@@ -718,6 +718,30 @@ async function reviewPush(repoPath, gitBin) {
   return { ok: true }
 }
 
+// The ship bar's PR row: identity, the commit GitHub knows as the head, and its
+// check rollup exactly as gh reports it (the renderer owns the classification).
+const PR_VIEW_FIELDS = 'url,state,number,headRefName,headRefOid,statusCheckRollup'
+const NO_PR_RE = /no pull requests? found/i
+const PR_CHECKS_CAP = 100
+
+const checkPayload = check => ({
+  kind: check?.__typename === 'StatusContext' ? 'status' : 'run',
+  name: String(check?.name || check?.context || ''),
+  status: String(check?.status || ''),
+  conclusion: String(check?.conclusion || ''),
+  state: String(check?.state || ''),
+  url: String(check?.detailsUrl || check?.targetUrl || '')
+})
+
+const shipPrPayload = pr => ({
+  url: pr.url,
+  state: pr.state,
+  number: pr.number,
+  branch: String(pr.headRefName || ''),
+  headSha: String(pr.headRefOid || ''),
+  checks: Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup.slice(0, PR_CHECKS_CAP).map(checkPayload) : null
+})
+
 // gh availability + auth + whether this branch already has a PR. Reads only;
 // drives the PR button's enabled/label state. `ghReady` is false when gh is
 // missing OR not authenticated — either way the PR action can't run.
@@ -740,19 +764,24 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
     return { ghReady: false, pr: null }
   }
 
-  const view = await runGh(['pr', 'view', '--json', 'url,state,number'], cwd, ghBin)
+  const [view, localSha] = await Promise.all([
+    runGh(['pr', 'view', '--json', PR_VIEW_FIELDS], cwd, ghBin),
+    reviewRevParse(repoPath, 'HEAD', gitBin)
+  ])
 
   if (!view.ok) {
     // gh exits non-zero when no PR exists for the branch — that's not an error.
-    return { ghReady: true, pr: null }
+    // Anything else (network, rate limit, revoked token) means "couldn't ask",
+    // which the pane must not read as "this branch has no PR".
+    return { ghReady: true, pr: null, localSha, prLookupFailed: !NO_PR_RE.test(view.stderr) }
   }
 
   try {
     const pr = JSON.parse(view.stdout)
 
-    return { ghReady: true, pr: pr && pr.url ? { url: pr.url, state: pr.state, number: pr.number } : null }
+    return { ghReady: true, pr: pr && pr.url ? shipPrPayload(pr) : null, localSha }
   } catch {
-    return { ghReady: true, pr: null }
+    return { ghReady: true, pr: null, localSha, prLookupFailed: true }
   }
 }
 

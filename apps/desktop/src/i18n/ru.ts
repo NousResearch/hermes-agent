@@ -34,6 +34,18 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  prChecks: {
+    pr: n => `PR #${n}`,
+    passing: total => `Все проверки пройдены: ${total}`,
+    failing: (failed, total) => `Не пройдено проверок: ${failed} из ${total}`,
+    pending: (pending, total) => `Выполняется проверок: ${pending} из ${total}`,
+    none: 'Проверки не найдены',
+    unknown: 'Состояние проверок неизвестно — GitHub CLI (gh) не отвечает или не выполнен вход',
+    outdated: sha => `Проверки относятся к ${sha}; отправьте изменения, чтобы проверить последний коммит`,
+    refresh: 'Обновить проверки',
+    openLog: name => `Открыть журнал ${name}`,
+    moreFailed: n => `ещё ${n}`
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

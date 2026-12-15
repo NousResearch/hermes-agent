@@ -535,10 +535,42 @@ def review_ship_info(cwd: str) -> dict:
     Create PR (gated on ghReady) can run without launching it."""
     if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd) or not _gh(cwd, ["auth", "status"])[0]:
         return {"ghReady": False, "pr": None}
-    pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
+    local_sha = _git_line(cwd, ["rev-parse", "HEAD"]) or None
+    ok, out, err = _gh(cwd, ["pr", "view", "--json", _PR_VIEW_FIELDS])
+    if not ok:
+        # No PR for the branch is an answer; anything else (network, revoked token) is "couldn't
+        # ask", which the pane must not read as "this branch has no PR".
+        return {"ghReady": True, "pr": None, "localSha": local_sha,
+                "prLookupFailed": "no pull requests found" not in err.lower()}
+    try:
+        pr = json.loads(out)
+    except json.JSONDecodeError:
+        return {"ghReady": True, "pr": None, "localSha": local_sha, "prLookupFailed": True}
     if pr and pr.get("url"):
-        return {"ghReady": True, "pr": {"url": pr["url"], "state": pr.get("state"), "number": pr.get("number")}}
-    return {"ghReady": True, "pr": None}
+        return {"ghReady": True, "pr": _ship_pr_payload(pr), "localSha": local_sha}
+    return {"ghReady": True, "pr": None, "localSha": local_sha}
+
+
+# The ship bar's PR row: identity, the commit GitHub knows as the head, and its check rollup as
+# gh reports it (the Desktop renderer owns the classification). Mirrors the Electron reader.
+_PR_VIEW_FIELDS = "url,state,number,headRefName,headRefOid,statusCheckRollup"
+_PR_CHECKS_CAP = 100
+
+
+def _check_payload(check: dict) -> dict:
+    return {"kind": "status" if check.get("__typename") == "StatusContext" else "run",
+            "name": str(check.get("name") or check.get("context") or ""),
+            "status": str(check.get("status") or ""), "conclusion": str(check.get("conclusion") or ""),
+            "state": str(check.get("state") or ""),
+            "url": str(check.get("detailsUrl") or check.get("targetUrl") or "")}
+
+
+def _ship_pr_payload(pr: dict) -> dict:
+    rollup = pr.get("statusCheckRollup")
+    return {"url": pr["url"], "state": pr.get("state"), "number": pr.get("number"),
+            "branch": str(pr.get("headRefName") or ""), "headSha": str(pr.get("headRefOid") or ""),
+            "checks": [_check_payload(c) for c in rollup[:_PR_CHECKS_CAP] if isinstance(c, dict)]
+            if isinstance(rollup, list) else None}
 
 
 # GraphQL asks per branch so the answer can't be crowded out like a `gh pr list`

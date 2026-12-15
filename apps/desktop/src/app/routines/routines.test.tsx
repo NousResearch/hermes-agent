@@ -22,9 +22,10 @@ import {
 } from '@/store/desktop-metrics-test-locks'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
+import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
 
@@ -672,9 +673,52 @@ describe('creating a routine', () => {
     )
   })
 
+  it.each(['resolve', 'reject', 'replace'])('ignores a delayed paused lookup after opening another sheet (%s)', async outcome => {
+    const lookup = deferred<{ install_id: string; profile: string }>()
+    api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
+    api.createPausedCronJob.mockResolvedValue({ ...paused, id: 'old', profile: 'default', next_run_at: null })
+    const first = renderPage()
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Old draft' } })
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+    expect(api.getPausedCronTarget).toHaveBeenCalledTimes(1)
+
+    if (outcome !== 'replace') {
+      first.unmount()
+      await waitFor(() => expect($routineSheet.get().mode).toBe('closed'))
+    }
+    const selection = { id: failing.id, profile: 'ops' }
+    act(() => {
+      selectRoutine(selection)
+      openRoutineSheet({ mode: 'edit', ref: selection })
+    })
+    if (outcome !== 'replace') {
+      renderPage()
+    }
+
+    const next = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
+    await act(async () => {
+      if (outcome !== 'reject') {
+        lookup.resolve({ install_id: 'machine', profile: 'default' })
+      } else {
+        lookup.reject(new Error('old request failed'))
+      }
+    })
+    expect.soft($routineSelection.get()).toEqual(selection)
+    expect.soft($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
+    expect.soft(next.isConnected).toBe(true)
+    expect.soft(api.createPausedCronJob).not.toHaveBeenCalled()
+    expect.soft(notify).not.toHaveBeenCalled()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
   it('saves a new routine paused in its one create request, then opens it to inspect before it is armed', async () => {
     const target = { install_id: 'machine', profile: 'main-ops' }
-    api.getPausedCronTarget.mockResolvedValue(target)
+    const lookup = deferred<typeof target>()
+    api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
     api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: target.profile })
     openRoutineSheet({ mode: 'create', profile: 'ops' })
     renderPage()
@@ -685,7 +729,9 @@ describe('creating a routine', () => {
     fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
     fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
+    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+    expect(api.createPausedCronJob).not.toHaveBeenCalled()
+    await act(async () => lookup.resolve(target))
 
     // Paused at birth: the scheduler never holds an armed copy, so no later request can lose the pause.
     expect(api.createPausedCronJob).toHaveBeenCalledTimes(1)
@@ -782,6 +828,18 @@ describe('creating a routine', () => {
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
 
     expect(within(created).getByRole('combobox', { name: copy.agent }).textContent).toBe('ops')
+  })
+
+  it('leaves newer link state alone when the previous page resets before the next mount', async () => {
+    const first = renderPage()
+    await openNewRoutine()
+    first.unmount()
+    const selection = { id: failing.id, profile: 'ops' }
+    selectRoutine(selection)
+    openRoutineSheet({ mode: 'edit', ref: selection })
+    await act(() => new Promise(resolve => setTimeout(resolve)))
+    expect($routineSelection.get()).toEqual(selection)
+    expect($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
   })
 
   it('closes the sheet when the page goes away, so coming back starts clean', async () => {

@@ -1,7 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -136,7 +136,8 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
   const open = sheet.mode === 'create' || editing !== null
   // Opened by a store write, not a Radix trigger: remember what had focus so closing returns there.
   const opener = useRef<HTMLElement | null>(null)
-  const liveKey = editing ? `edit:${editing.id}` : sheet.mode === 'create' ? `create:${sheet.profile ?? ''}` : null
+  // A second opening for the same agent is still a new draft, even during the previous exit animation.
+  const liveKey = useMemo(() => (sheet.mode === 'closed' ? null : randomUuid()), [sheet])
   const { payload: active, release } = useSheetExitPayload<ActiveRoutineSheet>(
     open && liveKey ? { job: editing, key: liveKey, sheet } : null
   )
@@ -238,9 +239,42 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     setDraft(current => draftFromTemplate(picked, current))
   }
 
+  // The sheet can be replaced without a page or profile switch. Its exit animation keeps this body alive.
+  const ownsSheet = () => $routineSheet.get() === sheet
+
+  async function save(attempt: null | PausedAttempt) {
+    return source.mutate(async isCurrent => {
+      if (job) {
+        return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+      }
+
+      const scope = source.createScope(draft.profile)
+      const body = createPayload(draft)
+
+      if (!attempt) {
+        return createCronJob(body, scope)
+      }
+
+      const resolved = await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
+
+      if (!isCurrent()) {
+        return null
+      }
+
+      setStaged({ ...attempt, resolved })
+      const saved = await createPausedCronJob(attempt.id, body, scope, resolved)
+
+      if (!confirmedPaused(saved, resolved.profile)) {
+        throw new Error(copy.pauseUnconfirmed)
+      }
+
+      return saved
+    }, ownsSheet)
+  }
+
   /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. */
   async function persist(paused: boolean) {
-    if (saving) {
+    if (saving || !ownsSheet()) {
       return
     }
 
@@ -261,18 +295,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     const recordFirstRoutine = firstRoutineRecorder(job, source)
 
     try {
-      const resolved = attempt
-        ? await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
-        : null
-      const bound = attempt && resolved ? { ...attempt, resolved } : null
-      setStaged(bound)
-      const saved = await save(job, draft, source, bound)
+      const saved = await save(attempt)
 
-      if (resolved && saved !== null && !confirmedPaused(saved, resolved.profile)) {
-        throw new Error(copy.pauseUnconfirmed)
-      }
-
-      if (saved) {
+      if (saved && ownsSheet()) {
         recordFirstRoutine?.('ia.sticking.first_routine')
 
         // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits.
@@ -288,9 +313,13 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         selectRoutine(refOf(saved))
       }
     } catch (err) {
-      notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave)
+      if (ownsSheet()) {
+        notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave)
+      }
     } finally {
-      setSaving(false)
+      if (ownsSheet()) {
+        setSaving(false)
+      }
     }
   }
 
@@ -418,23 +447,4 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>
   )
-}
-
-/** A stale answer after a switch is null. A paused attempt never uses the armed create route. */
-function save(
-  job: CronJob | null,
-  draft: RoutineDraft,
-  source: RoutineSource,
-  attempt: null | { id: string; resolved: PausedCronTarget }
-): Promise<CronJob | null> {
-  return source.mutate(() => {
-    if (job) {
-      return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
-    }
-
-    const scope = source.createScope(draft.profile)
-    const body = createPayload(draft)
-
-    return attempt ? createPausedCronJob(attempt.id, body, scope, attempt.resolved) : createCronJob(body, scope)
-  })
 }

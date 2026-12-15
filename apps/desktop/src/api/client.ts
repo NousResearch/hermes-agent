@@ -122,6 +122,18 @@ export function withExplicitOwner(params: Record<string, unknown>, profile: stri
   return Object.defineProperty({ ...params }, EXPLICIT_OWNER_PROFILE, { value: profile })
 }
 
+function applyExplicitOwner(params: Record<string, unknown>, profiles?: Set<string>): Record<string, unknown> {
+  const owner = (params as Record<PropertyKey, unknown>)[EXPLICIT_OWNER_PROFILE]
+
+  if (params.profile !== undefined || typeof owner !== 'string' || !profiles?.size) {
+    return params
+  }
+
+  const named = canonicalProfile(owner)
+
+  return profiles.size === 1 && profiles.has(named) ? params : { ...params, profile: named }
+}
+
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
   const strip = LEGACY_STRIP[method]
 
@@ -585,15 +597,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const profiles = this.sessionProfiles.get(String(sid ?? ''))
-    const owner = (params as Record<PropertyKey, unknown>)[EXPLICIT_OWNER_PROFILE]
-
-    if (params.profile === undefined && typeof owner === 'string' && profiles?.size) {
-      const named = canonicalProfile(owner)
-
-      if (profiles.size !== 1 || !profiles.has(named)) {
-        params = { ...params, profile: named }
-      }
-    }
+    params = applyExplicitOwner(params, profiles)
 
     if (params.profile === undefined && profiles?.size) {
       if (profiles.size !== 1) {

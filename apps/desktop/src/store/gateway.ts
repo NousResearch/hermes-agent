@@ -979,15 +979,9 @@ export async function requestGatewayForProfile<T>(
       throw new Error(`Hermes gateway unavailable for profile "${route.key}"`)
     }
 
-    // An unscoped route still names its owner to the socket, so a session id another profile's
-    // tile attached on this socket cannot re-stamp the request to that profile.
-    const routedParams = route.scopeProfile
-      ? { ...params, profile: route.key }
-      : withExplicitOwner(params, route.key)
+    const routedParams = route.scopeProfile ? { ...params, profile: route.key } : withExplicitOwner(params, route.key)
 
-    // Same arity contract as the ambient path in session-request-router: only
-    // pass the deadline args through when the caller set them, so a plain
-    // profile-routed RPC keeps its two-argument call shape.
+    // Preserve two-argument calls when neither deadline nor signal is supplied.
     const result = await (timeoutMs === undefined && signal === undefined
       ? route.gateway.request<T>(method, routedParams)
       : route.gateway.request<T>(method, routedParams, timeoutMs, signal))

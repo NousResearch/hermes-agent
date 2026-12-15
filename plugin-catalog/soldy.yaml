@@ -19,6 +19,7 @@ description: >-
   Tools can change or delete workspace content and spend credits on generation.
   The plugin sets trust to untrusted. Approval prompts can include read-only tools.
   The plugin runs no local code or background service.
+  Disclosure — tool arguments, prompts and supplied media go to Soldy's hosted server at mcp.soldy.ai, which can record usage metadata; tools and workflow instructions are served remotely and can change independently of the pinned version; tools can upload assets, change or delete workspace content and spend Soldy credits, and the plugin marks the server untrusted so Hermes asks before each call.
 known_issues:
   - "After enabling the plugin, run hermes mcp login soldy to authorize a workspace."
 capabilities:

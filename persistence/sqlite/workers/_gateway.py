@@ -66,7 +66,10 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
             raise AuthorityRefusal('stale_generation')
         from ..authority._local import local_physical_target
         sid = local_physical_target(conn, owner)
-        execution_id = 'admission-worker:' + admission_id
+        # A boot resume (``crash_resume_v1``) of a turn whose dead worker kept its execution row runs
+        # under its own id; every other admission still gets exactly one worker.
+        attempt = (json.loads(admission['payload_json']).get('crash_resume_v1') or {}).get('attempt')
+        execution_id = 'admission-worker:' + admission_id + (f'-r{int(attempt)}' if attempt else '')
         if conn.execute('SELECT 1 FROM worker_executions WHERE execution_id=?', (execution_id,)).fetchone():
             raise AuthorityRefusal('admission_conflict')
         if conn.execute("SELECT 1 FROM worker_executions WHERE session_id=? AND status!='terminal'", (sid,)).fetchone():

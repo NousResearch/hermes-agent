@@ -206,6 +206,21 @@ def _pathspec_batches(pathspecs):
         yield batch
 
 
+def _put_back_left_entries(git_cmd: list[str], cwd: Path, stash_ref: str, leave) -> None:
+    """Write the left entries a stash had to take back to disk, so dropping or parking it loses none."""
+    from hermes_cli.update_custody import run_git
+
+    entries = set(leave)
+    stashed = _git_paths_z(git_cmd, ["ls-tree", "-r", "--name-only", "-z", f"{stash_ref}^3"], cwd) or ()
+    missing = [p for p in stashed if not (cwd / p).exists() and (
+        p in entries or any(p[:i + 1] in entries for i, c in enumerate(p) if c == "/"))]
+    if not missing:
+        return
+    pathspecs = "\0".join(_literal(p) for p in missing).encode("utf-8", "surrogateescape")
+    run_git(git_cmd, ["restore", f"--source={stash_ref}^3", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            cwd=cwd, input=pathspecs, capture_output=True, check=True)
+
+
 def _ask_keep_local_changes(changes: _LocalChanges) -> bool:
     """The restore question, asked BEFORE anything moves: keeping means stash and re-apply after the
     update; declining discards now, so no stash entry is ever left behind. Closed stdin keeps them."""
@@ -265,9 +280,9 @@ def _stash_local_changes_if_needed(
         _discard_local_changes_before_update(git_cmd, cwd, changes, checkout_move=checkout_move)
         return None
     if not leave_fits:
-        # Stashed with the rest and restored after the update, as before entries were left in place.
+        # The stash takes them with the rest; they are written back as soon as it exists.
         print(f"→ Too many untracked entries ({len(leave)}) to leave out of the stash; "
-              "they are stashed and restored with your changes.")
+              "a copy is stashed and they are put straight back.")
         leave = ()
     status = subprocess.CompletedProcess([], 0, changes.porcelain, "")
     # Unmerged index entries (interrupted merge/rebase) make `git stash` fail with
@@ -292,6 +307,8 @@ def _stash_local_changes_if_needed(
     prev_stash = _git_run(git_cmd, ["rev-parse", "--verify", "refs/stash"], cwd).stdout.strip()
     with (checkout_move or _no_move)(revert=True):  # push and reset put every tracked change back to HEAD
         stash_ref = _push_stash(git_cmd, cwd, stash_name, prev_stash, leave=leave)
+        if not leave_fits:
+            _put_back_left_entries(git_cmd, cwd, stash_ref, changes.leave_untracked)
     _pending_autostash = (stash_ref, len(_porcelain_records(status.stdout)) - len(leave))
     return stash_ref
 

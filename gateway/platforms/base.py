@@ -123,10 +123,12 @@ def _thread_metadata_for_source(source, reply_to_message_id: str | None = None) 
     if scope_id:
         metadata["slack_team_id"] = str(scope_id)
     if platform == "qqbot" and reply_to_message_id is not None:
-        metadata["reply_to_message_id"] = str(reply_to_message_id)
-        user_id = getattr(source, "user_id", None)
-        if user_id:
-            metadata["user_id"] = str(user_id)
+        reply_anchor = str(reply_to_message_id).strip()
+        if reply_anchor:
+            metadata["reply_to_message_id"] = reply_anchor
+            user_id = getattr(source, "user_id", None)
+            if user_id:
+                metadata["user_id"] = str(user_id)
     if not metadata:
         return None
     if platform == "telegram" and getattr(source, "chat_type", None) == "dm":

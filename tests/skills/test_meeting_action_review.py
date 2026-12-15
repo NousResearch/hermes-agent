@@ -16,6 +16,7 @@ GENERATED = {
         {"id": "A2", "outcome": "Draft pricing FAQ", "owner": "", "due": "", "source": "[00:11:30] Sam",
          "quote": "someone should write the pricing FAQ"},
         {"id": "A3", "outcome": "Fix SSO login redirect", "owner": "Lee", "due": "", "source": "[00:20:02]"},
+        {"id": "A4", "outcome": "Draft pricing FAQ.", "owner": "Sam", "due": "", "source": "[00:31:00]"},
     ],
 }
 TICKETS = [{"id": "ENG-88", "title": "Fix SSO login redirect", "status": "open", "owner": "Lee"}]
@@ -71,15 +72,19 @@ def test_edited_double_start_opens_one_scoped_draft(tmp_path):
         assert sorted(r["created"] for _, r in results) == [False, True]
         assert len({r["draft"]["draft_id"] for _, r in results}) == 1
         assert _post(url, "wrong", "/start", {"id": "A1"})[0] == 403
+        # the duplicate proposal links to the same draft; ids never escape drafts/
+        status, dup = _post(url, token, "/start", {"id": "A4"})
+        assert status == 200 and not dup["created"] and dup["draft"]["draft_id"] == results[0][1]["draft"]["draft_id"]
+        assert _post(url, token, "/start", {"id": "../minutes"})[0] == 404
     finally:
         proc.terminate()
         proc.wait(timeout=10)
     drafts = list((ws / "drafts").iterdir())
     assert [p.name for p in drafts] == ["A2.json"]
-    draft = json.loads(drafts[0].read_text(encoding="utf-8"))
+    draft = json.loads(drafts[0].read_text(encoding="utf-8-sig"))
     assert draft["action"] == {"id": "A2", "outcome": "Draft pricing FAQ", "owner": "Sam", "due": "2027-03-01"}
     assert draft["context"]["source_span"] == "[00:11:30] Sam" and draft["external_effects"] == []
-    text = drafts[0].read_text(encoding="utf-8")
+    text = drafts[0].read_text(encoding="utf-8-sig")
     for leaked in ("overloaded", "/srv/rec", "Send invite list", "ENG-88", "Ship the beta"):
         assert leaked not in text, leaked
     assert (ws / "minutes.json").read_bytes() == minutes_before

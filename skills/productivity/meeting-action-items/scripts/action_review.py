@@ -12,11 +12,13 @@ minutes.json, notes.md or sources.json.
 
 Workspace files this script owns:
   review.json   owner/due edits, each bound to the generated action it edits.
-  drafts/<id>.json  one draft per action, claimed with O_EXCL: a double-click
-                or a racing second Start returns the same draft.
+  drafts/<id>.json  one draft per action. Edits and Start hold minutes.py's
+                workspace lock (.refresh.lock), so a refresh, a double-click
+                or a racing second Start never yields a second draft; proposals
+                with the same outcome share one draft.
 The optional tickets.json ([{id, title, status, owner, due}], written by the
-tracker reconcile step) marks a proposal as an existing ticket: it gets a
-review panel and never a draft, so nothing is recreated.
+tracker reconcile step) marks a proposal as an existing ticket (same id, or
+the same outcome): it gets a review panel and never a draft.
 
 A draft carries only the selected action (outcome, owner, due, source span
 and optional quote) plus the meeting title and date. Private notes, other
@@ -27,6 +29,7 @@ the server binds 127.0.0.1 and this script makes no outbound connection.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import html
@@ -40,7 +43,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MINUTES, NOTES, REVIEW, TICKETS, DRAFTS = "minutes.json", "notes.md", "review.json", "tickets.json", "drafts"
+LOCK = ".refresh.lock"  # minutes.py's workspace lock; shared so refresh and Start serialize
+LOCK_WAIT_S = 5.0
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 APPROVAL_NOTE = "Draft only. Any ticket write, message or send needs its own approval."
 
 
@@ -53,7 +59,7 @@ class Refused(Exception):
 
 
 def _read_json(path: Path, default):
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else default
 
 
 def _write_json(path: Path, obj) -> None:
@@ -71,6 +77,30 @@ def _fp(action: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+@contextlib.contextmanager
+def _locked(ws: Path):
+    """Hold the workspace lock minutes.py takes, waiting briefly for a holder."""
+    fd = os.open(ws / LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.monotonic() + LOCK_WAIT_S
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise Refused("meeting workspace busy (a refresh or export is running); retry") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
 def _minutes(ws: Path) -> dict:
     cur = _read_json(ws / MINUTES, None)
     if cur is None:
@@ -79,13 +109,19 @@ def _minutes(ws: Path) -> dict:
 
 
 def _ticket_match(action: dict, tickets: list[dict]) -> dict | None:
-    want = action.get("ticket")
-    outcome = _norm(action.get("outcome", ""))
+    """The existing record this proposal is: same ticket id, else the same outcome."""
+    want, outcome = action.get("ticket"), _norm(action.get("outcome", ""))
     for ticket in tickets:
-        title = _norm(ticket.get("title", ""))
-        if (want and want == ticket.get("id")) or (title and outcome and (title in outcome or outcome in title)):
+        if want and want == ticket.get("id"):
+            return ticket
+    for ticket in tickets:
+        if outcome and _norm(ticket.get("title", "")) == outcome:
             return ticket
     return None
+
+
+def _draft_path(ws: Path, aid: str) -> Path | None:
+    return ws / DRAFTS / f"{aid}.json" if SAFE_ID.match(aid) else None
 
 
 def proposals(ws: Path) -> list[dict]:
@@ -95,13 +131,18 @@ def proposals(ws: Path) -> list[dict]:
     tickets = _read_json(ws / TICKETS, [])
     actions = cur["generated"]["actions"]
     seen: dict[str, str] = {}
+    group_draft: dict[str, str] = {}  # one draft per duplicate group
     rows = []
+    for action in actions:
+        path = _draft_path(ws, action["id"])
+        draft = _read_json(path, None) if path else None
+        if draft:
+            group_draft.setdefault(_norm(action["outcome"]), action["id"])
     for action in actions:
         edit = edits.get(action["id"])
         stale = bool(edit) and edit.get("base") != _fp(action)
         live = edit if edit and not stale else {}
         key = _norm(action["outcome"])
-        draft = _read_json(ws / DRAFTS / f"{action['id']}.json", None)
         rows.append({
             "id": action["id"], "outcome": action["outcome"], "source": action.get("source", ""),
             "quote": action.get("quote", ""),
@@ -110,7 +151,7 @@ def proposals(ws: Path) -> list[dict]:
             "edited": bool(live), "stale_edit": stale,
             "private_note": bool(action.get("private_note")),
             "duplicate_of": seen.get(key), "ticket": _ticket_match(action, tickets),
-            "draft_id": draft["draft_id"] if draft else None,
+            "draft_of": group_draft.get(key),
         })
         seen.setdefault(key, action["id"])
     return rows
@@ -132,6 +173,13 @@ def _check_fields(owner: str | None, due: str | None) -> None:
 
 def save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> dict:
     _check_fields(owner, due)
+    _minutes(ws)
+    with _locked(ws):
+        _save_edit(ws, aid, owner, due)
+    return next(p for p in proposals(ws) if p["id"] == aid)
+
+
+def _save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> None:
     actions = {a["id"]: a for a in _minutes(ws)["generated"]["actions"]}
     if aid not in actions:
         raise Refused(f"no proposed action {aid}", 404)
@@ -146,7 +194,6 @@ def save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> dict:
         edit["due"] = due
     review["edits"][aid] = edit
     _write_json(ws / REVIEW, review)
-    return next(p for p in proposals(ws) if p["id"] == aid)
 
 
 def _startable(row: dict | None, aid: str) -> dict:
@@ -157,28 +204,26 @@ def _startable(row: dict | None, aid: str) -> dict:
                       "nothing is recreated")
     if row["private_note"]:
         raise Refused(f"{aid} repeats your private note; it stays yours and is never drafted")
+    if not SAFE_ID.match(aid):
+        raise Refused(f"{aid!r} is not a draftable action id (letters, digits, '.', '_', '-')", 400)
     return row
 
 
-def _await_draft(path: Path, aid: str) -> dict:
-    """Read a claimed draft, waiting briefly while its winner is still writing it."""
-    for _ in range(100):
-        text = path.read_text(encoding="utf-8")
-        try:
-            return json.loads(text)
-        except ValueError:
-            time.sleep(0.02)
-    raise Refused(f"draft for {aid} is still being written; reload")
-
-
 def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = None) -> tuple[dict, bool]:
-    """Create the one draft for an action. Returns (draft, created)."""
-    path = ws / DRAFTS / f"{aid}.json"
-    if path.exists():
-        return _await_draft(path, aid), False
-    _startable(next((p for p in proposals(ws) if p["id"] == aid), None), aid)
-    if owner is not None or due is not None:
-        save_edit(ws, aid, owner, due)
+    """Create the one draft for an action (or its duplicate group). Returns (draft, created)."""
+    _check_fields(owner, due)
+    _minutes(ws)
+    with _locked(ws):  # serializes double presses, racing Starts and minutes.py refresh
+        row = next((p for p in proposals(ws) if p["id"] == aid), None)
+        if row and row["draft_of"]:  # already started, here or on a duplicate
+            return _read_json(_draft_path(ws, row["draft_of"]), None), False
+        _startable(row, aid)
+        if owner is not None or due is not None:
+            _save_edit(ws, aid, owner, due)
+        return _write_draft(ws, aid), True
+
+
+def _write_draft(ws: Path, aid: str) -> dict:
     row = next(p for p in proposals(ws) if p["id"] == aid)
     cur = _minutes(ws)
     draft = {
@@ -189,13 +234,8 @@ def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = 
         "approval": APPROVAL_NOTE, "external_effects": [],
     }
     (ws / DRAFTS).mkdir(exist_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:  # a racing Start won; return its draft
-        return _await_draft(path, aid), False
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(draft, indent=2, ensure_ascii=False) + "\n")
-    return draft, True
+    _write_json(_draft_path(ws, aid), draft)  # atomic: readers never see a partial draft
+    return draft
 
 
 # --- HTML -----------------------------------------------------------------
@@ -236,7 +276,7 @@ function card(p) {{
   if (p.private_note) warns.push("Repeats your private note - it stays yours and is never drafted");
   const due = p.due === "unresolved" ? "" : p.due;
   const btn = p.ticket ? `<button data-act="review" data-id="${{esc(p.id)}}">Review existing ticket</button>`
-    : p.draft_id ? `<button data-act="open" data-id="${{esc(p.id)}}">Open draft</button>`
+    : p.draft_of ? `<button data-act="open" data-id="${{esc(p.id)}}">Open draft${{p.draft_of !== p.id ? ` (shared with ${{esc(p.draft_of)}})` : ""}}</button>`
     : `<button data-act="start" data-id="${{esc(p.id)}}" ${{p.private_note ? "disabled" : ""}}>Start draft</button>`;
   const sel = p.id === selected;
   return `<div class="card${{sel ? " sel" : ""}}" id="c-${{esc(p.id)}}"><label><input type="radio" name="sel" value="${{esc(p.id)}}" ${{sel ? "checked" : ""}}> <b>${{esc(p.id)}}</b></label>
@@ -286,7 +326,8 @@ document.addEventListener("click", async ev => {{
   inflight.add(id); b.disabled = true;
   try {{
     const res = await call("/start", {{id, ...(b.dataset.act === "start" ? fields(id) : {{}})}});
-    rows = rows.map(r => r.id === id ? {{...r, draft_id: res.draft.draft_id, owner: res.draft.action.owner, due: res.draft.action.due}} : r);
+    const group = r => r.duplicate_of || r.id, g = group(row), of = res.draft.action.id;
+    rows = rows.map(r => group(r) === g ? {{...r, draft_of: of}} : r);  // one draft per duplicate group
     render(); showDraft(res.draft, res.created);
   }} catch (e) {{
     document.getElementById("m-" + id).innerHTML = `<span class="err"> ${{esc(e.message)}}</span>`; b.disabled = false;
@@ -367,7 +408,7 @@ def cmd_serve(args) -> None:
 
 def cmd_start(args) -> None:
     draft, created = start_draft(Path(args.workspace), args.id, args.owner, args.due)
-    print(f"{'started' if created else 'already started'} {draft['draft_id']} for {args.id} "
+    print(f"{'started' if created else 'already started'} {draft['draft_id']} for {draft['action']['id']} "
           f"(owner {draft['action']['owner']}, due {draft['action']['due']}); {APPROVAL_NOTE}")
 
 
@@ -375,7 +416,7 @@ def cmd_list(args) -> None:
     for p in proposals(Path(args.workspace)):
         notes = [f"duplicate of {p['duplicate_of']}"] if p["duplicate_of"] else []
         notes += [f"existing ticket {p['ticket'].get('id')}"] if p["ticket"] else []
-        notes += [f"draft {p['draft_id']}"] if p["draft_id"] else []
+        notes += [f"draft {p['draft_of']}"] if p["draft_of"] else []
         print(f"{p['id']}: {p['outcome']} | owner {p['owner']} | due {p['due']} <- {p['source']}"
               + (f"  [{'; '.join(notes)}]" if notes else ""))
 

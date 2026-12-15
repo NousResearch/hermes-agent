@@ -119,7 +119,7 @@ describe('composer Send on a touch tap (#167389)', () => {
     fireEvent.pointerDown(send, tapAt(120, 300))
     fireEvent.pointerUp(send, tapAt(120, 300))
     // The synthesized click lands on the same button element, now rendered as Stop.
-    fireEvent.click(send)
+    fireEvent.click(send, { detail: 1 })
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onStop).not.toHaveBeenCalled()
@@ -166,9 +166,32 @@ describe('composer Send on a touch tap (#167389)', () => {
 
     fireEvent.pointerDown(stop, tapAt(120, 300))
     fireEvent.pointerUp(stop, tapAt(120, 300))
-    fireEvent.click(stop)
+    fireEvent.click(stop, { detail: 1 })
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('a keyboard activation of Stop right after a dropped-click send still stops', () => {
+    const { onSubmit, onStop, send } = renderComposer()
+
+    fireEvent.pointerDown(send, tapAt(120, 300))
+    fireEvent.pointerUp(send, tapAt(120, 300))
+
+    // Space on the focused primary action is a detail-0 click, not a tap tail.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }), { detail: 0 })
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('a second finger while another touch is down does not submit', () => {
+    const { onSubmit, send } = renderComposer()
+    const secondary = { ...tapAt(120, 300), isPrimary: false, pointerId: 2 }
+
+    fireEvent.pointerDown(send, secondary)
+    fireEvent.pointerUp(send, secondary)
+
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

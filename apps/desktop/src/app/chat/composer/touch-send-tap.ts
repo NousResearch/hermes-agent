@@ -43,6 +43,14 @@ export function useTouchSendTap(onTouchSubmit?: () => void) {
   const submittedAt = useRef(0)
 
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    // A second finger while another touch is down is not a tap on Send: Chrome
+    // delivers its pointerup with no click, so the fallback would send from a
+    // gesture the user never aimed at the button.
+    if (event.pointerType === 'touch' && !event.isPrimary) {
+      start.current = null
+      return
+    }
+
     // A press always starts a new gesture; any previous tap's click has
     // already been delivered by now.
     submittedAt.current = 0
@@ -55,7 +63,7 @@ export function useTouchSendTap(onTouchSubmit?: () => void) {
       const began = start.current
       start.current = null
 
-      if (event.pointerType !== 'touch' || !began) {
+      if (event.pointerType !== 'touch' || !event.isPrimary || !began) {
         return
       }
 
@@ -97,7 +105,10 @@ export function useTouchSendTap(onTouchSubmit?: () => void) {
   const swallowTrailingClick = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     const submitted = submittedAt.current
 
-    if (!submitted) {
+    // Keyboard and assistive activations are detail-0 clicks; they are never
+    // the synthesized tail of a touch tap, so the guard must not eat them —
+    // pressing Stop from the keyboard right after a send has to work.
+    if (!submitted || event.detail === 0) {
       return false
     }
 

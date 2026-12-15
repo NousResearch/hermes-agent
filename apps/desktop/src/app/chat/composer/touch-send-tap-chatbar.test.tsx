@@ -92,7 +92,7 @@ describe('composer Send from a touch tap with no click (#167389)', () => {
 
     const send = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
 
-    const tap = { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'touch' }
+    const tap = { clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: 'touch' }
 
     await act(async () => {
       fireEvent.pointerDown(send, tap)

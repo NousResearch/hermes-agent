@@ -57,6 +57,41 @@ def diagnostic_event(ev) -> bool:
     if ev.kind in {"blocked", "block_loop_detected"}:
         return (ev.payload or {}).get("kind") != "needs_input"
     return ev.kind == "status" and (ev.payload or {}).get("status") in {"blocked", "triage"}
+
+
+def _review_conclusions(conn: Any, task_id: str, events: list) -> dict:
+    """Map completed-event id -> review-conclusion info for this batch.
+
+    A ``completed`` event stamped ``review_concluded`` by ``complete_task`` is
+    the proof that the review lane concluded (approved). Rows written before
+    that stamp fall back to the closing run's claim: ``source_status=review``
+    means the completion WAS the reviewer's approval. The woken origin chat
+    then gets told the review is concluded instead of being asked to check a
+    result a separate reviewer run already checked.
+    """
+    out: dict = {}
+    for ev in events:
+        if ev.kind != "completed":
+            continue
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        conclusion = payload.get("review_concluded")
+        if conclusion is None and ev.run_id:
+            from hermes_cli import kanban_db
+            if kanban_db._retry_status_for_run(conn, task_id, ev.run_id) == "review":
+                conclusion = {}
+        if conclusion is not None:
+            info = dict(conclusion) if isinstance(conclusion, dict) else {}
+            info["run_id"] = ev.run_id
+            out[ev.id] = info
+    return out
+
+
+def _review_verdict_text(conclusion: dict) -> str:
+    """Name how a concluded review lane ended: the approving run, or a human."""
+    run_id = conclusion.get("run_id")
+    if conclusion.get("approval") == "manual" or run_id is None:
+        return t("gateway.kanban.ping.review_verdict_manual")
+    return t("gateway.kanban.ping.review_verdict_reviewer", run_id=run_id)
 # Consecutive send failures (adapter raised OR reported SendResult(success=False))
 # before a sub is dropped as a dead chat. 12 ≈ 60s at the 5s cadence: a transient
 # API outage must not permanently unsubscribe a live review-gate channel.
@@ -339,7 +374,8 @@ class _Collector:
         task = self.kb.get_task(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,
+                "board": slug, "review_concluded": _review_conclusions(conn, sub["task_id"], events)}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -417,6 +453,14 @@ def _fmt_completed(ev, n) -> tuple:
     elif n.task and n.task.result:
         wake_handoff = _first_line(n.task.result, 160)
     handoff = f"\n{wake_handoff}" if wake_handoff is not None else ""
+    conclusion = n.review_concluded.get(ev.id)
+    if conclusion:
+        # The review lane concluded with this very completion: name the
+        # verdict and its provenance instead of the plain done line.
+        return (t("gateway.kanban.ping.completed_after_review",
+                  head=n.head, title=n.title,
+                  verdict=_review_verdict_text(conclusion), handoff=handoff),
+                wake_handoff, None)
     return t("gateway.kanban.ping.completed", head=n.head, title=n.title, handoff=handoff), wake_handoff, None
 
 
@@ -528,6 +572,8 @@ class _KanbanNotification:
         self.sub_profile = sub.get("notifier_profile") or ""
         self.title = (task.title if task else sub["task_id"])[:120]
         self.board_tag = t("gateway.kanban.ping.board_tag", board=self.board_slug) if self.board_slug else ""
+        # completed-event id -> review-conclusion info (collector-classified).
+        self.review_concluded: dict = d.get("review_concluded") or {}
         # Attribute the ping to the worker that did the work.
         tag = t("gateway.kanban.ping.assignee_tag", assignee=task.assignee) if task and task.assignee else ""
         self.head = t("gateway.kanban.ping.head", board_tag=self.board_tag, assignee_tag=tag, task_id=self.task_id)
@@ -607,11 +653,29 @@ class _KanbanNotification:
         # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
         _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in self.wake_kinds]
         _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
-        synth = t(
-            "gateway.kanban.wake.message",
-            task_id=sub["task_id"], status=_status, title=self.title,
-            assignee=task.assignee if task else "", board=self.board_slug,
-        )
+        # A batch whose only wake business is the review lane's own lifecycle
+        # (handoff and/or a completion that concluded the review) gets the
+        # review-concluded template: it names the verdict and drops the
+        # "check the result or decide the next step" instruction, because a
+        # separate reviewer run already checked the result. Any other wake
+        # kind in the batch (blocked, changes_requested, ...) still needs the
+        # generic template.
+        concluded = [self.review_concluded[ev.id] for ev in self.d["events"]
+                     if ev.kind == "completed" and ev.id in self.review_concluded]
+        review_concluded_batch = bool(concluded) and self.wake_kinds <= {"completed", "review_requested"}
+        if review_concluded_batch:
+            synth = t(
+                "gateway.kanban.wake.message_review_concluded",
+                task_id=sub["task_id"], status=_status, title=self.title,
+                assignee=task.assignee if task else "", board=self.board_slug,
+                verdict=_review_verdict_text(concluded[-1]),
+            )
+        else:
+            synth = t(
+                "gateway.kanban.wake.message",
+                task_id=sub["task_id"], status=_status, title=self.title,
+                assignee=task.assignee if task else "", board=self.board_slug,
+            )
         # Label as an automatic notification and carry the handoff so the
         # creator inspects the board instead of re-decomposing.
         if self.wake_handoff:
@@ -621,7 +685,7 @@ class _KanbanNotification:
         # The woken session is the ORIGIN chat; the review itself is a
         # separate dispatcher-spawned reviewer run. Say so, or the woken
         # chat mistakes itself for the reviewer and duplicates the run.
-        if "review_requested" in self.wake_kinds:
+        if "review_requested" in self.wake_kinds and not review_concluded_batch:
             synth += "\n" + t("gateway.kanban.wake.review_requested_role")
         self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
 

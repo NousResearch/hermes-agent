@@ -2678,6 +2678,11 @@ def complete_task(
             conn, task_id, outcome="completed", status="done", summary=handoff_summary,
             metadata=metadata,
         )
+        # Completion out of ``review`` IS the review's conclusion (an approval):
+        # stamp it on the event so downstream notifiers can tell a
+        # review-concluded completion from a plain one instead of implying the
+        # woken origin chat still owes a review a reviewer run already did.
+        reviewer_run_id = run_id
         # Never-claimed task: synthesize a run so the handoff fields survive.
         if run_id is None and (summary or metadata or result or prior_status == "review"):
             synth_summary, synth_metadata = handoff_summary, metadata
@@ -2690,9 +2695,17 @@ def complete_task(
         event_summary = handoff_summary
         if prior_status == "review" and not event_summary:
             event_summary = _REVIEW_APPROVED_NOTE
+        event_payload = _completed_event_payload(result, event_summary, verified_cards, metadata)
+        # A reviewer-run approval closes from ``running`` (the reviewer claimed
+        # the card), a human approval from ``review`` with no run: classify by
+        # the closing run's claim, not by ``prior_status`` alone.
+        if reviewer_run_id is not None and _retry_status_for_run(conn, task_id, reviewer_run_id) == "review":
+            event_payload["review_concluded"] = {"approval": "reviewer_run"}
+        elif prior_status == "review":
+            event_payload["review_concluded"] = {"approval": "manual"}
         _append_event(
             conn, task_id, "completed",
-            _completed_event_payload(result, event_summary, verified_cards, metadata),
+            event_payload,
             run_id=run_id,
         )
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)

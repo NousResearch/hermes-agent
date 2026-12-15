@@ -71,6 +71,8 @@ export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
 /** Zip-bomb guard: the sum of the parts we inflate. */
 const MAX_UNCOMPRESSED_BYTES = 96 * 1024 * 1024
 const MAX_ANCHORS = 4000
+/** Total `text:s` spaces one ODF document may expand to. */
+const MAX_ODF_EXPANDED_SPACES = 1_000_000
 const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
 
 /** Why a container could not be rendered; the pane picks its fallback copy from this. */
@@ -182,6 +184,7 @@ function wantedPart(name: string): boolean {
   return (
     name === '[Content_Types].xml' ||
     name === 'content.xml' ||
+    name === 'META-INF/manifest.xml' ||
     name === 'word/document.xml' ||
     name === 'word/styles.xml' ||
     name === 'xl/workbook.xml' ||
@@ -281,6 +284,17 @@ export function renderDocumentPreview(bytes: Uint8Array, path: string): Document
     throw new DocumentPreviewError(
       `${ext.toUpperCase()} expands past the ${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB inline preview limit.`,
       'too-large'
+    )
+  }
+
+  // A password-protected ODF stays a ZIP; only its manifest says the parts are
+  // ciphertext, which would otherwise surface as "not well-formed XML".
+  const manifest = zip['META-INF/manifest.xml']
+
+  if (manifest && /<(?:[\w.-]+:)?encryption-data\b/.test(strFromU8(manifest))) {
+    throw new DocumentPreviewError(
+      `This ${ext} is password-protected. Hermes does not decrypt documents for preview — open it in its editor.`,
+      'encrypted'
     )
   }
 
@@ -464,8 +478,11 @@ function readRelationships(zip: Record<string, Uint8Array>, part: string, base: 
 
 interface DocxContext {
   anchors: DocumentAnchor[]
+  /** Relationship id → image part; encoded lazily, once per part, by `docxImageFor`. */
   images: Map<string, string>
+  encoded: Map<string, string>
   imageBudget: number
+  zip: Record<string, Uint8Array>
   paragraphs: number
   tables: number
 }
@@ -481,10 +498,12 @@ function renderWordDocument(zip: Record<string, Uint8Array>): RenderedBody {
   const body = firstNamed(document.documentElement, 'body', W_NS) ?? document.documentElement
   const context: DocxContext = {
     anchors: [],
+    encoded: new Map(),
     imageBudget: MAX_IMAGES_BYTES,
     images: docxImages(zip),
     paragraphs: 0,
-    tables: 0
+    tables: 0,
+    zip
   }
   const blocks = renderDocxBlocks(body, context)
 
@@ -508,7 +527,9 @@ function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
       continue
     }
 
-    images.set(id, `data:${mime};base64,${toBase64(bytes)}`)
+    // Only the part name: thousands of ids may point at one image, and most
+    // relationships are never drawn, so encoding waits for a real reference.
+    images.set(id, part)
   }
 
   return images
@@ -761,13 +782,22 @@ function docxImageFor(relId: string, context: DocxContext): string {
     return ''
   }
 
-  const dataUrl = context.images.get(relId)
+  const part = context.images.get(relId)
+  const bytes = part ? context.zip[part] : undefined
 
-  if (!dataUrl || context.imageBudget <= 0) {
+  // Every drawn copy repeats the data URL in the fragment, so each one is
+  // charged, and the charge lands before any base64 string is built.
+  if (!part || !bytes || bytes.byteLength > context.imageBudget) {
     return ''
   }
 
-  context.imageBudget -= Math.floor((dataUrl.length * 3) / 4)
+  context.imageBudget -= bytes.byteLength
+  let dataUrl = context.encoded.get(part)
+
+  if (!dataUrl) {
+    dataUrl = `data:${IMAGE_MIME[documentPreviewExtension(part)]};base64,${toBase64(bytes)}`
+    context.encoded.set(part, dataUrl)
+  }
 
   return `<img class="doc-image" alt="" src="${dataUrl}"/>`
 }
@@ -1415,7 +1445,7 @@ function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<
     html = blocks.join('')
   }
 
-  return { html, truncated: budget.truncated }
+  return { html, truncated: budget.truncated || odfSpacesClipped.has(document) }
 }
 
 function collectOdfBlocks(container: Element, out: string[], ext: string, budget: OdfBudget): void {
@@ -1467,6 +1497,34 @@ function collectOdfBlocks(container: Element, out: string[], ext: string, budget
   }
 }
 
+/** `<text:s text:c="N"/>` expands to N spaces; a few bytes of markup could
+ *  otherwise allocate hundreds of megabytes on the window's thread. Spaces
+ *  already expanded are tracked per parsed `content.xml`. */
+const odfSpacesUsed = new WeakMap<Document, number>()
+const odfSpacesClipped = new WeakSet<Document>()
+
+function odfSpaceCount(element: Element): number {
+  const declared = Number(attrValue(element, 'c') || '1')
+  const count = Number.isFinite(declared) && declared >= 1 ? Math.floor(declared) : 1
+  const owner = element.ownerDocument
+  const used = (odfSpacesUsed.get(owner) ?? 0) + count
+
+  if (used > MAX_ODF_EXPANDED_SPACES) {
+    throw new DocumentPreviewError(
+      `This document expands past the ${MAX_ODF_EXPANDED_SPACES.toLocaleString('en-US')}-space inline preview limit.`,
+      'too-large'
+    )
+  }
+
+  odfSpacesUsed.set(owner, used)
+
+  if (count > MAX_ODF_SPACES) {
+    odfSpacesClipped.add(owner)
+  }
+
+  return Math.min(count, MAX_ODF_SPACES)
+}
+
 function renderOdfText(node: Element): string {
   const parts: string[] = []
 
@@ -1485,7 +1543,7 @@ function renderOdfText(node: Element): string {
 
       switch (child.localName) {
         case 's':
-          parts.push(' '.repeat(odfCount(attrValue(child, 'c'), MAX_ODF_SPACES)))
+          parts.push(' '.repeat(odfSpaceCount(child)))
           break
         case 'tab':
           parts.push('<span class="doc-tab"></span>')

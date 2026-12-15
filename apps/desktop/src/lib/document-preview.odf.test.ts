@@ -131,7 +131,7 @@ describe('ODF display limits', () => {
   it('bounds ODT table repeats and space runs', () => {
     const result = renderDocumentPreview(
       odf(
-        `<office:text><text:p>a<text:s text:c="1000000000"/>b</text:p><table:table>${row(cell('z', ' table:number-columns-repeated="1000000"'), ' table:number-rows-repeated="1000000000"')}</table:table></office:text>`
+        `<office:text><text:p>a<text:s text:c="1000"/>b</text:p><table:table>${row(cell('z', ' table:number-columns-repeated="1000000"'), ' table:number-rows-repeated="1000000000"')}</table:table></office:text>`
       ),
       '/tmp/bomb.odt'
     )

@@ -92,7 +92,7 @@ def test_local_file_is_uploaded_and_its_file_url_replaces_it(net, png):
     assert out == [FILE_URL, "https://example.com/end.png"]  # remote URL untouched, order kept
     route, put = fake.requests
     assert route.headers["authorization"] == "Bearer nous-token"
-    assert json.loads(route.content) == {"file_name": "still.png", "content_type": "image/png", "size_bytes": png.stat().st_size}
+    assert json.loads(route.content) == {"file_name": "image.png", "content_type": "image/png", "size_bytes": png.stat().st_size}
     assert put.content == png.read_bytes()
     assert put.headers["content-type"] == "image/png"
     assert "authorization" not in put.headers  # the Nous bearer never goes to fal storage
@@ -161,7 +161,7 @@ def test_gateway_refusal_surfaces_its_message_and_nothing_is_put(net, mp4):
 
     message = str(caught.value)
     assert "require a paid plan" in message and "FREE_CREDITS_TOOL_NOT_COVERED" in message and "HTTP 403" in message
-    assert "clip.mp4" in message
+    assert "video" in message
     assert [r.method for r in fake.requests] == ["POST"]
 
 
@@ -181,7 +181,7 @@ def test_video_and_audio_upload_with_their_sniffed_type(net, request, kind, fixt
     })
     assert prepare_media_inputs([str(path)], kind=kind, managed=True) == [FILE_URL]
     route, put = fake.requests
-    assert json.loads(route.content) == {"file_name": path.name, "content_type": mime, "size_bytes": path.stat().st_size}
+    assert json.loads(route.content) == {"file_name": f"{kind}{path.suffix}", "content_type": mime, "size_bytes": path.stat().st_size}
     assert put.content == path.read_bytes() and put.headers["content-type"] == mime
 
 
@@ -191,6 +191,56 @@ def test_wrong_kind_is_refused_before_any_request(net, png, kind):
     with pytest.raises(ValueError, match=f"Could not read source {kind}"):
         prepare_media_inputs([str(png)], kind=kind, managed=True)
     assert fake.requests == []
+
+
+def _noise_png(path, side, mode="RGBA"):
+    import os
+
+    from PIL import Image
+    Image.frombytes(mode, (side, side), os.urandom(side * side * len(mode))).save(path)
+    return path
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_invalid_entry_anywhere_in_a_list_uploads_nothing(net, png, tmp_path, managed):
+    """Every input is read and type-checked before the first upload: a list with one bad entry never
+    leaves the good ones public on fal's CDN. Covers an extension that lies about video content."""
+    (tmp_path / "fake.mp4").write_bytes(b"this is not a video, whatever the name says" * 4)
+    fake = net({})
+    with pytest.raises(ValueError, match="not a recognized video"):
+        prepare_media_inputs([str(tmp_path / "fake.mp4")], kind="video", managed=managed)
+    with pytest.raises(ValueError, match="Could not read source image"):
+        prepare_media_inputs([str(png), str(tmp_path / "missing.png")], kind="image", managed=managed)
+    assert fake.requests == []
+
+
+def test_data_urls_are_type_checked_on_the_inline_route(net, wav):
+    import base64
+    lying = "data:image/png;base64," + base64.b64encode(wav.read_bytes()).decode()
+    with pytest.raises(ValueError, match="Could not read source image"):
+        prepare_media_inputs([lying], kind="image", managed=False)
+
+
+def test_inline_route_holds_the_aggregate_budget_past_the_256px_floor(net, tmp_path):
+    """16 incompressible 256px alpha PNGs used to come back ~5.6M characters against a 3.5M budget."""
+    from tools import fal_media_inputs
+    paths = [str(_noise_png(tmp_path / f"r{i}.png", 256)) for i in range(16)]
+    out = prepare_media_inputs(paths, kind="image", managed=False)
+    assert all(u.startswith("data:image/png;base64,") for u in out)
+    assert sum(map(len, out)) <= fal_media_inputs._FAL_INLINE_BUDGET
+
+
+def test_image_over_the_managed_cap_is_downscaled_before_upload(net, monkeypatch, tmp_path):
+    from tools import fal_media_inputs
+    monkeypatch.setitem(fal_media_inputs._MANAGED_UPLOAD_CAPS, "image", 60_000)
+    big = _noise_png(tmp_path / "big.png", 512, mode="RGB")
+    fake = net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+    assert prepare_media_inputs([str(big)], kind="image", managed=True) == [FILE_URL]
+    route, put = fake.requests
+    assert json.loads(route.content)["content_type"] == "image/jpeg" and len(put.content) <= 60_000
 
 
 def test_direct_route_uploads_video_with_the_users_fal_key(net, monkeypatch, mp4):
@@ -205,7 +255,7 @@ def test_direct_route_uploads_video_with_the_users_fal_key(net, monkeypatch, mp4
     monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client", lambda _module: _Client())
     fake = net({})
     assert prepare_media_inputs([str(mp4)], kind="video", managed=False) == ["https://v3b.fal.media/files/direct/clip.mp4"]
-    assert uploads == [(mp4.read_bytes(), "video/mp4", "clip.mp4")] and fake.requests == []
+    assert uploads == [(mp4.read_bytes(), "video/mp4", "video.mp4")] and fake.requests == []
 
 
 def test_storage_refusing_the_put_is_an_error_not_a_dangling_file_url(net, png):

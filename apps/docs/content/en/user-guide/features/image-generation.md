@@ -305,7 +305,7 @@ Two inputs drive the edit:
 
 | Backend | Image-to-image | Reference cap | How |
 |---|---|---|---|
-| **FAL.ai** (edit-capable models below) | ✓ | up to 16 (per model) | routes to the model's `/edit` endpoint; on the Nous Tool Gateway (paid plans) local files are uploaded to FAL's CDN at full size (kept 24 hours), otherwise they are embedded in the request and downscaled to fit 3.5 MB in total |
+| **FAL.ai** (edit-capable models below) | ✓ | up to 16 (per model) | routes to the model's `/edit` endpoint; on the Nous Tool Gateway (paid plans) local files are uploaded to FAL's CDN at full size (see the note below), otherwise they are embedded in the request and downscaled to fit 3.5 MB in total |
 | **OpenAI** (GPT Image 2 / 2.5 Flare / Sunburst) | ✓ | up to 16 | `images.edit()` |
 | **xAI** (Grok Imagine) | ✓ | 1 | `/v1/images/edits` (`grok-imagine-image-quality`) |
 | **Krea** (`Krea 3`) | ✓ | up to 4 | instruction-following edit of the pictures given (`image_urls`); local files are embedded in the request, up to 3 MB in total |
@@ -318,6 +318,12 @@ FAL models with an editing endpoint: `flux-2/klein/9b`, `flux-2-pro`,
 `qwen-image`, plus GPT Image 2.5 Flare and Sunburst above. Pure text-to-image FAL models (`z-image/turbo`, `recraft`,
 `krea/*`) reject image inputs with a clear error pointing you at an
 edit-capable model.
+
+:::note[FAL on the Nous Tool Gateway: uploaded files are public by link for 24 hours]
+
+On a paid Nous plan, a local image (and, for video generation, a local start or end frame) is uploaded to FAL's CDN before the job runs. Anyone who has the returned link can open the file until FAL deletes it 24 hours later. The upload is named neutrally (`image.png`), so your local file name is not published. Uploads count against the gateway's per-account daily limits. Images over 50 MB are downscaled before upload. To keep a file off the CDN, use your own `FAL_KEY` (images are then sent inside the request) or pass a URL you host.
+
+:::
 
 :::note[OpenAI (Codex auth): the backend decides quality and size]
 

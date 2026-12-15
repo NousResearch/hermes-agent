@@ -26,14 +26,16 @@ import base64
 import io
 import logging
 import mimetypes
-import os
 from typing import Any, Optional
 
 import httpx
 
 from tools.context import run_async
 from tools.fal_common import direct_fal_client, import_fal_client
-from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source, resolve_local_source_to_data_url
+from tools.image_source import (
+    ImageResolutionError, ResolveContext, ResolvedImage, detect_video_mime_from_bytes, resolve_image_source,
+    resolve_local_source_to_data_url,
+)
 from tools.managed_tool_gateway import build_vendor_gateway_url, resolve_managed_tool_gateway
 from utils.url_safety import create_ssrf_safe_client
 
@@ -49,6 +51,9 @@ _UPLOAD_PATH = "/api/uploads/fal"
 _FREE_TIER_CODE = "FREE_CREDITS_TOOL_NOT_COVERED"
 # Local video/audio reads use the resolver's host ceiling (the gateway allows 500 MiB video, 100 MiB audio).
 _MAX_LOCAL_MEDIA_BYTES = 250 * 1024 * 1024
+# The gateway's default per-file caps (hermes-portal FAL_CDN_UPLOAD_MAX_*_BYTES), checked before any upload so
+# a list never half-uploads; an image over its cap is downscaled instead (it used to be inlined and shrunk).
+_MANAGED_UPLOAD_CAPS = {"image": 50 * 1024 * 1024, "video": _MAX_LOCAL_MEDIA_BYTES, "audio": 100 * 1024 * 1024}
 
 _ROUTE_TIMEOUT_SECONDS = 30.0
 # A PUT carries up to hundreds of MB on an ordinary uplink, so only its write phase is long.
@@ -83,13 +88,15 @@ def _refusal(response: Any) -> UploadRefused:
     return UploadRefused(f"the gateway refused the upload (HTTP {response.status_code})", code)
 
 
-def _file_name(source: str, mime: str, kind: str) -> str:
-    """A safe display name for fal's URL: the local basename, or ``<kind>.<ext>`` for ``data:`` URLs."""
-    if not source.startswith("data:"):
-        name = os.path.basename(source.strip().removeprefix("file://"))
-        if name and all(ch.isprintable() for ch in name):
-            return name[:255]
-    return f"{kind}{mimetypes.guess_extension(mime) or ''}"
+def _file_name(mime: str, kind: str) -> str:
+    """A neutral name for fal's PUBLIC URL (``video.mp4``): the local file name never leaves the machine."""
+    return f"{kind}{_EXTENSIONS.get(mime) or mimetypes.guess_extension(mime) or ''}"
+
+
+# Sniffed types whose extension mimetypes does not know on every Python build.
+_EXTENSIONS = {"audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/aac": ".aac", "audio/flac": ".flac", "audio/ogg": ".ogg",
+               "audio/mp4": ".m4a", "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm",
+               "video/x-matroska": ".mkv", "video/x-msvideo": ".avi", "image/jpeg": ".jpg"}
 
 
 def _put_bytes(client: Any, url: str, body: bytes, mime: str) -> Any:
@@ -167,13 +174,27 @@ def _parse_upload_answer(answer: Any) -> tuple[str, str, Optional[dict[str, Any]
     return upload_url, file_url, multipart
 
 
-def _read_source(source: str, kind: str, task_id: Optional[str]):
-    """Guarded read of a local path or ``data:`` URL whose sniffed type must be ``kind``."""
+def _read_source(source: str, kind: str, task_id: Optional[str]) -> ResolvedImage:
+    """Guarded read of a local path or ``data:`` URL whose CONTENT must be ``kind``.
+
+    Images and audio are sniffed by magic bytes in the resolver; a video's extension proves
+    nothing there, so its bytes are sniffed here too and the sniffed type is what gets declared.
+    """
     try:
-        return run_async(resolve_image_source(source, ResolveContext(task_id=task_id), permitted=(kind,),
-                                              max_host_bytes=None if kind == "image" else _MAX_LOCAL_MEDIA_BYTES))
+        resolved = run_async(resolve_image_source(source, ResolveContext(task_id=task_id), permitted=(kind,),
+                                                  max_host_bytes=None if kind == "image" else _MAX_LOCAL_MEDIA_BYTES))
     except ImageResolutionError as exc:
         raise ValueError(f"Could not read source {kind}: {exc}") from exc
+    if kind == "video":
+        sniffed = detect_video_mime_from_bytes(resolved.data)
+        if sniffed is None:
+            raise ValueError("Could not read source video: its content is not a recognized video "
+                             "(mp4, mov, webm, mkv or avi expected)")
+        resolved = ResolvedImage(data=resolved.data, mime=sniffed, origin=resolved.origin)
+    cap = _MANAGED_UPLOAD_CAPS[kind]
+    if kind != "image" and len(resolved.data) > cap:
+        raise ValueError(f"Could not read source {kind}: {len(resolved.data)} bytes is over the {cap}-byte upload limit")
+    return resolved
 
 
 def _managed_token() -> str:
@@ -183,35 +204,46 @@ def _managed_token() -> str:
     return token
 
 
-def _upload_managed(source: str, kind: str, task_id: Optional[str]) -> str:
-    resolved = _read_source(source, kind, task_id)
-    name = _file_name(source, resolved.mime, kind)
+def _fit_managed_image(resolved: ResolvedImage) -> ResolvedImage:
+    """An image over the gateway's per-file cap is re-encoded smaller instead of being refused with
+    a 413 (before uploads such images were inlined and downscaled; keep them working)."""
+    cap = _MANAGED_UPLOAD_CAPS["image"]
+    if len(resolved.data) <= cap:
+        return resolved
+    header, _, payload = _shrink_data_url(_data_url(resolved), cap * 4 // 3 - 64).partition(",")
+    data = base64.b64decode(payload)
+    if len(data) > cap:
+        raise ValueError(f"Could not read source image: it is over the {cap}-byte upload limit even after downscaling")
+    return ResolvedImage(data=data, mime=header[len("data:"):].split(";", 1)[0], origin=resolved.origin)
+
+
+def _upload_managed(resolved: ResolvedImage, kind: str, token: str) -> str:
     try:
-        file_url = upload_to_managed_fal_cdn(resolved.data, resolved.mime, name, token=_managed_token())
+        file_url = upload_to_managed_fal_cdn(resolved.data, resolved.mime, _file_name(resolved.mime, kind), token=token)
     except UploadRefused as exc:
-        raise UploadRefused(f"Could not upload source {kind} '{name}' through the Nous tool gateway: {exc}", exc.code) from exc
+        raise UploadRefused(f"Could not upload source {kind} through the Nous tool gateway: {exc}", exc.code) from exc
     except ValueError as exc:
-        raise ValueError(f"Could not upload source {kind} '{name}' through the Nous tool gateway: {exc}") from exc
-    logger.debug("Uploaded %s (%d bytes, %s) to fal CDN through the Nous tool gateway", name, len(resolved.data), resolved.mime)
+        raise ValueError(f"Could not upload source {kind} through the Nous tool gateway: {exc}") from exc
+    logger.debug("Uploaded a %s (%d bytes, %s) to fal CDN through the Nous tool gateway", kind, len(resolved.data), resolved.mime)
     return file_url
 
 
-def _upload_direct(source: str, kind: str, task_id: Optional[str]) -> str:
+def _upload_direct(resolved: ResolvedImage, kind: str) -> str:
     """Direct FAL: a video/audio file goes to fal storage with the user's own FAL_KEY."""
-    resolved = _read_source(source, kind, task_id)
-    name = _file_name(source, resolved.mime, kind)
     try:
-        url = direct_fal_client(import_fal_client()).upload(resolved.data, resolved.mime, file_name=name)
+        url = direct_fal_client(import_fal_client()).upload(resolved.data, resolved.mime, file_name=_file_name(resolved.mime, kind))
     except Exception as exc:  # fal_client raises its own HTTP/transport errors; never echo the request
-        raise ValueError(f"Could not upload source {kind} '{name}' to fal storage ({type(exc).__name__})") from exc
+        raise ValueError(f"Could not upload source {kind} to fal storage ({type(exc).__name__})") from exc
     if not (isinstance(url, str) and url.startswith("https://")):
-        raise ValueError(f"fal storage returned no URL for source {kind} '{name}'")
+        raise ValueError(f"fal storage returned no URL for source {kind}")
     return url
 
 
 # The managed FAL gateway answers HTTP 413 above ~4.5 MB of request body (probed: 4.0 MB of base64
 # passes, 4.5 MB fails), so inlined sources share this budget and are downscaled to fit it.
 _FAL_INLINE_BUDGET = 3_500_000
+# How far the FAL inline path may shrink each image (long edge) to make a whole list fit the budget.
+_FAL_MIN_INLINE_SIDE = 32
 
 
 def _inline_local_sources(sources: list, task_id: Optional[str] = None) -> list:
@@ -223,22 +255,46 @@ def _inline_local_sources(sources: list, task_id: Optional[str] = None) -> list:
         raise ValueError(f"Could not read source image: {exc}") from exc
 
 
-def _fit_inline_budget(urls: list, budget: int) -> list:
-    """Downscale the ``data:`` URLs in ``urls`` until together they fit ``budget`` characters."""
+def _fit_inline_budget(urls: list, budget: int, *, min_side: int = 256) -> list:
+    """Downscale the ``data:`` URLs in ``urls`` toward ``budget`` characters in total (best effort:
+    no image is shrunk below ``min_side`` on its long edge)."""
     inline = [u for u in urls if u.startswith("data:")]
     if sum(map(len, inline)) <= budget:
         return urls
     share = budget // len(inline)
-    return [_shrink_data_url(u, share) if u.startswith("data:") and len(u) > share else u for u in urls]
+    return [_shrink_data_url(u, share, min_side=min_side) if u.startswith("data:") and len(u) > share else u for u in urls]
 
 
 def _inline_fal_sources(sources: list, task_id: Optional[str] = None) -> list:
-    """FAL only fetches URLs: inline local paths, then fit the managed gateway's body budget."""
-    return _fit_inline_budget(_inline_local_sources(sources, task_id), _FAL_INLINE_BUDGET)
+    """FAL only fetches URLs: inline local paths and ``data:`` URLs as validated images, fitted to
+    the managed gateway's body budget. Raises ``ValueError`` when the list cannot fit at all."""
+    resolved = {i: _read_source(s, "image", task_id) for i, s in enumerate(sources) if not _is_remote_url(s)}
+    return _inline_resolved(sources, resolved)
 
 
-def _shrink_data_url(url: str, budget: int) -> str:
-    """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits."""
+def _inline_resolved(sources: list, resolved: dict) -> list:
+    """Enforce the AGGREGATE budget: the 256px floor alone let 16 small alpha images total ~5.6M."""
+    fitted = _fit_inline_budget([_data_url(resolved[i]) if i in resolved else s for i, s in enumerate(sources)],
+                                _FAL_INLINE_BUDGET)
+    if _inline_chars(fitted) > _FAL_INLINE_BUDGET:
+        fitted = _fit_inline_budget(fitted, _FAL_INLINE_BUDGET, min_side=_FAL_MIN_INLINE_SIDE)
+    if (total := _inline_chars(fitted)) > _FAL_INLINE_BUDGET:
+        raise ValueError(f"The source images are too large to send inline together ({total} characters, limit "
+                         f"{_FAL_INLINE_BUDGET}); pass fewer images or public https URLs.")
+    return fitted
+
+
+def _inline_chars(urls: list) -> int:
+    return sum(len(u) for u in urls if u.startswith("data:"))
+
+
+def _data_url(resolved: ResolvedImage) -> str:
+    return f"data:{resolved.mime or 'application/octet-stream'};base64,{base64.b64encode(resolved.data).decode('ascii')}"
+
+
+def _shrink_data_url(url: str, budget: int, *, min_side: int = 256) -> str:
+    """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits
+    or reaches ``min_side``."""
     from PIL import Image, ImageOps  # health: allow PLC0415 -- Pillow only loads when a source must be downscaled, not at tool registration
     try:
         img = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
@@ -256,10 +312,10 @@ def _shrink_data_url(url: str, budget: int) -> str:
         buf = io.BytesIO()
         frame.save(buf, fmt, quality=90)
         out = f"data:{mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-        if len(out) <= budget or side <= 256:
+        if len(out) <= budget or side <= min_side:
             logger.info("Downscaled FAL source image to %s (%d bytes inline)", frame.size, len(out))
             return out
-        side = int(side * 0.75)
+        side = max(min_side, int(side * 0.75))
 
 
 def _check_kind(kind: str) -> None:
@@ -279,19 +335,28 @@ def prepare_media_input(value: str, *, kind: str, managed: bool, task_id: Option
 
 
 def prepare_media_inputs(values: list[str], *, kind: str, managed: bool, task_id: Optional[str] = None) -> list[str]:
-    """:func:`prepare_media_input` over a list, keeping order. Inlined images share one body budget."""
+    """:func:`prepare_media_input` over a list, keeping order. Inlined images share one body budget.
+
+    Every local/``data:`` input is read and validated before anything is uploaded, so an invalid
+    list never leaves some of its files public on fal's CDN.
+    """
     _check_kind(kind)
     sources = [(v or "").strip() if isinstance(v, str) else "" for v in values]
     if not all(sources):
         raise ValueError(f"source {kind} is empty")
+    resolved = {i: _read_source(s, kind, task_id) for i, s in enumerate(sources) if not _is_remote_url(s)}
+    if not resolved:
+        return sources
     if not managed:
         if kind == "image":
-            return _inline_fal_sources(sources, task_id)
-        return [s if _is_remote_url(s) else _upload_direct(s, kind, task_id) for s in sources]
+            return _inline_resolved(sources, resolved)
+        return [_upload_direct(resolved[i], kind) if i in resolved else s for i, s in enumerate(sources)]
+    uploads = {i: _fit_managed_image(r) for i, r in resolved.items()} if kind == "image" else resolved
+    token = _managed_token()
     try:
-        return [s if _is_remote_url(s) else _upload_managed(s, kind, task_id) for s in sources]
+        return [_upload_managed(uploads[i], kind, token) if i in uploads else s for i, s in enumerate(sources)]
     except UploadRefused as exc:
         if kind != "image" or exc.code != _FREE_TIER_CODE:
             raise
-        logger.info("Managed media uploads are paid-only; inlining %d source image(s) instead", len(sources))
-        return _inline_fal_sources(sources, task_id)
+        logger.info("Managed media uploads are paid-only; inlining %d source image(s) instead", len(resolved))
+        return _inline_resolved(sources, resolved)

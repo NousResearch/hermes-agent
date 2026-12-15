@@ -384,28 +384,26 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
 
 
 _GOALS_SCHEMA_TEXT = (
-    "GOALS: 'goals' = an outcome the user EXPLICITLY asks you to keep in mind across sessions, "
-    "plus what to watch for; never infer one. Context only, never permission to act.\n\n")
+    "GOALS: 'goals' = outcomes the user EXPLICITLY asked you to keep in mind, plus what to watch "
+    "for; never infer one. Context, never permission to act.\n\n")
 
 MEMORY_SCHEMA: dict[str, Any] = {
     "name": "memory",
     "description": (
         "Save durable facts to persistent memory that survive across sessions. Memory is "
         "injected into every future turn, so keep entries compact and high-signal.\n\n"
-        "HOW: make ALL your changes to one target in ONE call via an 'operations' array (each "
-        "item: {action, content?, old_text?}). The batch applies atomically and the char limit is "
-        "checked only on the FINAL result — so a single call can remove/patch stale entries "
-        "to free room AND add new ones, even when an add alone would overflow. The response "
-        "reports current/limit chars and confirms completion; one batch call finishes the "
-        "update, so don't repeat it.\n\n"
+        "HOW: make ALL your changes to one target in ONE 'operations' call. The char limit is "
+        "checked only on the FINAL result, so one call can remove/patch stale entries to free "
+        "room AND add new ones, even when an add alone would overflow. One call finishes the "
+        "update; don't repeat it.\n\n"
         "WHEN: only for facts that apply to EVERY session regardless of task: who the user "
         "is, stable environment facts, standing conventions with no task home. Anything "
         "learned while doing a task (procedures, pitfalls, and the user's preferences and "
         "corrections for that kind of work) belongs in the task's skill via skill_manage, "
         "where it loads only when relevant; memory is injected into every turn and must "
         "stay small.\n\n"
-        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
-        "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "IF FULL: the rejected add shows current entries; reissue as ONE batch that frees room "
+        "and adds it.\n\n"
         "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
         "notes (environment, conventions, tool quirks, lessons).\n\n"
         + _GOALS_SCHEMA_TEXT +
@@ -422,7 +420,7 @@ MEMORY_SCHEMA: dict[str, Any] = {
             "target": {
                 "type": "string",
                 "enum": ["memory", "user", "goals"],
-                "description": "Which store: 'memory' personal notes, 'user' user profile, 'goals' user goals."
+                "description": "Which store (described above)."
             },
             "operations": {
                 "type": "array",

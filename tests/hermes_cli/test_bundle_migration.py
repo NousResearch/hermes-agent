@@ -861,6 +861,35 @@ def test_empty_migrate_from_source_and_zero_commit_date_are_rejected(
 
 
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("change", ["dirty", "fork"])
+def test_desktop_rechecks_custom_checkout_before_force_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root, version="0.24.0")
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    command = f'#!/bin/sh\nexec "{source_root}/.hermes/bin/hermes" "$@"\n'
+    shim.write_text(command, encoding="utf-8")
+    assert inspect_source_install(hermes_home).can_delete_checkout
+    if change == "dirty":
+        (source_root / "my_script.py").touch()
+    else:
+        _git(source_root, "remote", "set-url", "origin", "https://github.com/custom/hermes-agent.git")
+
+    result = migrate_from_source(
+        source_root=source_root, hermes_home=hermes_home, delete_checkout=False,
+        require_compatible=True, force_stop=True,
+    )
+    assert result.status == "deferred"
+    assert shim.read_text(encoding="utf-8") == command
+    # An explicit CLI switch is still available to the owner of a custom install.
+    assert migrate_from_source(source_root=source_root, hermes_home=hermes_home, delete_checkout=False).ok
+    assert not shim.exists()
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_automatic_switch_rechecks_compatibility_before_removing_launchers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -528,6 +528,7 @@ def migrate_from_source(
     hermes_home: Path | None = None,
     delete_checkout: bool = True,
     require_compatible: bool = False,
+    confirmed_downgrade: bool = False,
     force_stop: bool = False,
     re_register_service: bool = True,
     running_bundle_root: Path | None = None,
@@ -557,6 +558,7 @@ def migrate_from_source(
                 hermes_home=lock_home,
                 delete_checkout=delete_checkout,
                 require_compatible=require_compatible,
+                confirmed_downgrade=confirmed_downgrade,
                 force_stop=force_stop,
                 re_register_service=re_register_service,
                 running_bundle_root=running_bundle_root,
@@ -587,6 +589,7 @@ def _migrate_from_source_locked(
     hermes_home: Path,
     delete_checkout: bool,
     require_compatible: bool,
+    confirmed_downgrade: bool,
     force_stop: bool,
     re_register_service: bool,
     running_bundle_root: Path | None,
@@ -616,8 +619,15 @@ def _migrate_from_source_locked(
     home = Path(inspection.hermes_home)
     warnings: list[str] = list(inspection.warnings)
 
-    # Desktop's earlier inspection was outside the lock. Confirming a stop is not consent to downgrade.
+    # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
     risk = inspection.downgrade_risk
+    if (require_compatible or confirmed_downgrade) and inspection.found and (
+        source_root is None or not inspection.can_delete_checkout
+    ):
+        return MigrationResult(
+            ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
+            error="Leaving a custom or changed checkout on source.",
+        )
     if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
         return MigrationResult(
             ok=False,

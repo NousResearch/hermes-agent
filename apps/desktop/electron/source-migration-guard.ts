@@ -107,6 +107,7 @@ export interface SourceMigrationExecutionResult {
     | 'switched_only'
     | 'cleaned_dangling_shims'
     | 'live_work_blocked'
+    | 'deferred'
     | 'refused'
     | 'failed'
     | 'nothing_to_migrate'
@@ -137,6 +138,7 @@ export type SourceMigrationGuardResult = {
     | 'migrated-deleted'
     | 'migrated-partial'
     | 'migrated-switched-over'
+    | 'migration-deferred'
     | 'migration-failed'
     | 'no-payload'
     | 'no-source-install'
@@ -518,6 +520,12 @@ async function finalizeMigrationOutcome(
   report: SourceInspectionReport,
   execResult: SourceMigrationExecutionResult
 ): Promise<SourceMigrationGuardResult> {
+  if (execResult.status === 'deferred') {
+    deps.log(`[migration] deferring source migration: ${execResult.error}`)
+
+    return { action: 'continue', reason: 'migration-deferred' }
+  }
+
   if (!execResult.ok || !SUCCEEDED_STATUSES.has(execResult.status)) {
     const detail = execResult.error || execResult.warnings.join('\n') || `status: ${execResult.status}`
 
@@ -661,6 +669,11 @@ export async function guardSourceToBundleMigration(
 
     if (!hasActionableSourceFindings(report)) {
       return { action: 'continue', reason: 'no-source-install' }
+    }
+
+    // Don't repair or redirect custom installations, even after a previous switch.
+    if (report.found && !report.git?.safe_to_delete) {
+      return { action: 'continue', reason: 'migration-deferred' }
     }
 
     const saved = readSourceMigrationPreference(deps.userDataDir)

@@ -222,38 +222,26 @@ describe('guardSourceToBundleMigration', () => {
     expect(readSourceMigrationPreference(userDataDir)).toBeNull()
   })
 
-  it('silently switches a modified checkout only once', async () => {
-    const dirtyReport = makeInspection({
+  it.each(['uncommitted_changes', 'non_official_remote'])('leaves a custom checkout alone: %s', async reason => {
+    const report = makeInspection({
       can_delete_checkout: false,
       git: {
         ...makeInspection().git!,
-        is_clean: false,
+        is_clean: reason !== 'uncommitted_changes',
+        is_official_origin: reason !== 'non_official_remote',
         safe_to_delete: false,
-        keep_reasons: ['non_official_remote', 'uncommitted_changes']
+        keep_reasons: [reason]
       }
     })
     const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({
-      inspectSource: vi.fn(async () => dirtyReport)
+      inspectSource: vi.fn(async () => report)
     })
 
-    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
-      action: 'continue',
-      reason: 'migrated-switched-over',
-      sourceRoot: '/home/u/.hermes/hermes-agent'
-    })
-
-    expect(migrateSource).toHaveBeenCalledWith(
-      expect.objectContaining({ sourceRoot: dirtyReport.source_root, forceStop: false })
-    )
-    expect(afterMigrate).toHaveBeenCalledTimes(1)
-    expect(readSourceMigrationPreference(userDataDir)?.outcome).toBe('switched-over')
-
-    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
-      action: 'continue',
-      reason: 'dismissed'
-    })
-    expect(migrateSource).toHaveBeenCalledTimes(1)
+    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({ action: 'continue', reason: 'migration-deferred' })
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).not.toHaveBeenCalled()
+    expect(afterMigrate).not.toHaveBeenCalled()
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull()
   })
 
   it('warns prominently and defaults to Not now when downgrade or newer DB schema risk is detected', async () => {

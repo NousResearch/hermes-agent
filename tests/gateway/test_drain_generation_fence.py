@@ -162,11 +162,12 @@ class _SlowSendAdapter(_Adapter):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("internal", [False, True], ids=["human", "wake"])
-async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monkeypatch, tmp_path, internal):
-    """The old turn wakes from delivering its reply after /stop or /new took the session: the
-    follow-up it dequeued must not start a model turn or be acknowledged on that stale turn. A human
-    follow-up is dropped as /stop drops queued input; a wake goes back to the queue head so the
-    current owner runs it exactly once."""
+@pytest.mark.parametrize("stop_at", ["reply_send", "cache_refresh"])
+async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monkeypatch, tmp_path, internal, stop_at):
+    """The old turn wakes from delivering its reply (or from the follow-up's last await, the cache
+    re-baseline) after /stop or /new took the session: the follow-up it dequeued must not start a
+    model turn. A human follow-up is dropped as /stop drops queued input; a wake goes back to the
+    queue head so the current owner runs it exactly once."""
     import importlib
     import types
     fake_run_agent = types.ModuleType("run_agent")
@@ -192,17 +193,30 @@ async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monke
                           internal=internal)
     adapter._pending_messages[key] = queued
     generation = runner._begin_session_run_generation(key)
+    paused = adapter.send_entered
+    if stop_at == "cache_refresh":
+        paused, resume = asyncio.Event(), asyncio.Event()
+        adapter.send_release.set()
+
+        async def _refresh(session_key, session_id):
+            paused.set()
+            await resume.wait()
+
+        runner._refresh_agent_cache_message_count = _refresh
     task = asyncio.create_task(runner._run_agent(
         message="first", context_prompt="", history=[], source=source, session_id="sess-wake",
         session_key=key, run_generation=generation,
     ))
     try:
-        await asyncio.wait_for(adapter.send_entered.wait(), timeout=5)
+        await asyncio.wait_for(paused.wait(), timeout=5)
         runner._invalidate_session_run_generation(key, reason="/stop")  # the new owner takes the session
         adapter.send_release.set()
+        if stop_at == "cache_refresh":
+            resume.set()
         await asyncio.wait_for(task, timeout=5)
         assert _FollowupAgent.calls == ["first"]
-        assert adapter.acknowledged == []
+        if stop_at == "reply_send":
+            assert adapter.acknowledged == []
         assert adapter.sent == ["reply to first"]
         assert adapter._pending_messages.get(key) is (queued if internal else None)
     finally:

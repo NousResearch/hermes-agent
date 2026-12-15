@@ -90,6 +90,17 @@ def test_resolve_multi_local_batch_echoes_first_entry_as_the_retry_shape():
     retry = err.split("Retry with only: ", 1)[1].split(" then issue", 1)[0]
     assert json.loads(retry) == {"calls": [first]}
 
+def test_tool_call_schema_description_matches_local_batch_rule():
+    # The schema must not invite batching that resolve_underlying_call rejects: local
+    # tools take one entry per call, and only connectors__ names batch together.
+    from tools.deferral import bridge_tool_schemas
+
+    schemas = {s["function"]["name"]: s["function"] for s in bridge_tool_schemas(3)}
+    description = schemas["tool_call"]["description"]
+    assert "batch independent calls" not in description
+    assert "Local tools take a single entry per call" in description
+    assert "connectors__" in description
+
 
 def test_resolve_unknown_name_points_at_tool_search_not_direct_call():
     # An unregistered name (typically a deferred MCP tool cited by its bare suffix) must

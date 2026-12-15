@@ -5,7 +5,6 @@ import {
   $dismissedFreeTierNoticeIds,
   $freeTierNotices,
   $limitCardFreeTierNotice,
-  $sidebarFreeTierNotice,
   $trayFreeTierNotice,
   dismissFreeTierNotice,
   type FreeTierNotice,
@@ -60,7 +59,6 @@ describe('setFreeTierNotices', () => {
     setFreeTierNotices([])
     expect($freeTierNotices.get()).toEqual([])
     expect($trayFreeTierNotice.get()).toBeNull()
-    expect($sidebarFreeTierNotice.get()).toBeNull()
     expect($limitCardFreeTierNotice.get()).toBeNull()
   })
 
@@ -69,14 +67,12 @@ describe('setFreeTierNotices', () => {
 
     setFreeTierNotices([
       notice({ id: 'expired', expiresAt: now - 1 }),
-      notice({ id: 'future', placement: 'sidebar', expiresAt: now + 60_000 }),
+      notice({ id: 'future', placement: 'limit_card', expiresAt: now + 60_000 }),
       notice({ id: 'no-expiry', placement: 'limit_card' })
     ])
 
     expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['future', 'no-expiry'])
-    expect($trayFreeTierNotice.get()).toBeNull()
-    expect($sidebarFreeTierNotice.get()?.id).toBe('future')
-    expect($limitCardFreeTierNotice.get()?.id).toBe('no-expiry')
+    expect($limitCardFreeTierNotice.get()?.id).toBe('future')
   })
 
   it('filters malformed entries and untrusted links while keeping the notice', () => {
@@ -106,33 +102,35 @@ describe('setFreeTierNotices', () => {
   })
 })
 
-describe('the trial card fields (Figma 660:4963)', () => {
-  it('keeps a validated tone, badge, status label and second action', () => {
+describe('the trial-ended notice fields (Figma 666:1406)', () => {
+  it('keeps a validated tone, badge, compact copy and second action', () => {
     setFreeTierNotices([
       notice({
         id: 'trial-ended',
-        placement: 'sidebar',
+        placement: 'limit_card',
         tone: 'danger',
-        badge: '  Trial ended  ',
-        statusLabel: '  Paused  ',
+        badge: '  7-day free trial ended · Cloud Agent paused  ',
+        compactTitle: '  This chat is read-only  ',
+        compactBody: '  Your trial ended and your Cloud Agent is paused.  ',
         secondaryCtaLabel: '  Continue on local free model (Desktop)  ',
         secondaryCtaUrl: 'https://portal.nousresearch.com/desktop'
       })
     ])
 
-    expect($sidebarFreeTierNotice.get()).toEqual({
-      badge: 'Trial ended',
+    expect($limitCardFreeTierNotice.get()).toEqual({
+      badge: '7-day free trial ended · Cloud Agent paused',
+      compactBody: 'Your trial ended and your Cloud Agent is paused.',
+      compactTitle: 'This chat is read-only',
       id: 'trial-ended',
-      placement: 'sidebar',
+      placement: 'limit_card',
       secondaryCtaLabel: 'Continue on local free model (Desktop)',
       secondaryCtaUrl: 'https://portal.nousresearch.com/desktop',
-      statusLabel: 'Paused',
       title: 'A free-tier note',
       tone: 'danger'
     })
   })
 
-  it.each(['neutral', 'warning', 'danger'] as const)('keeps the %s tone', tone => {
+  it.each(['neutral', 'warning', 'danger', 'success'] as const)('keeps the %s tone', tone => {
     setFreeTierNotices([notice({ tone })])
 
     expect($trayFreeTierNotice.get()?.tone).toBe(tone)
@@ -171,7 +169,7 @@ describe('the trial card fields (Figma 660:4963)', () => {
 
   it('treats blank new fields as absent', () => {
     setFreeTierNotices([
-      notice({ badge: '   ', secondaryCtaLabel: '', secondaryCtaUrl: '   ', statusLabel: '\t' })
+      notice({ badge: '   ', compactBody: '', compactTitle: '  ', secondaryCtaLabel: '', secondaryCtaUrl: '   ' })
     ])
 
     expect($freeTierNotices.get()).toEqual([{ id: 'notice-1', placement: 'tray', title: 'A free-tier note' }])
@@ -182,13 +180,17 @@ describe('placement selectors', () => {
   it('picks the notice for each placement', () => {
     setFreeTierNotices([
       notice({ id: 'tray-note', placement: 'tray', title: 'Tray' }),
-      notice({ id: 'sidebar-note', placement: 'sidebar', title: 'Sidebar' }),
       notice({ id: 'limit-note', placement: 'limit_card', title: 'Limit' })
     ])
 
     expect($trayFreeTierNotice.get()?.title).toBe('Tray')
-    expect($sidebarFreeTierNotice.get()?.title).toBe('Sidebar')
     expect($limitCardFreeTierNotice.get()?.title).toBe('Limit')
+  })
+
+  it('refuses the retired sidebar placement, so nothing renders its old card', () => {
+    setFreeTierNotices([notice({ id: 'sidebar-note', placement: 'sidebar' as FreeTierNotice['placement'] })])
+
+    expect($freeTierNotices.get()).toEqual([])
   })
 })
 

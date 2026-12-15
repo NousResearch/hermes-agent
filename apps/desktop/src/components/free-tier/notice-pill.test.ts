@@ -6,9 +6,10 @@ import { describe, expect, it } from 'vitest'
 
 import { parseCssBlocks } from '@/lib/design-tokens'
 
-// The pill's three tones are color.css's --msg-chip-* roles, the same pairs the messaging status chips
-// wear. Vitest hands CSS imports over empty, so their cascade is rebuilt from the shipped files' text
-// and the pairs are proven at ≥ 4.5:1 in both modes here.
+// The pill's tones are color.css's --msg-chip-* roles, the same pairs the messaging status chips
+// wear (the success tone reads the good pair). Vitest hands CSS imports over empty, so their
+// cascade is rebuilt from the shipped files' text and the pairs are proven at ≥ 4.5:1 in both
+// modes here.
 const TOKENS = join(dirname(fileURLToPath(import.meta.url)), '../../app/redesign/tokens')
 const read = (stem: string) => readFileSync(join(TOKENS, `${stem}.css`), 'utf8')
 
@@ -112,7 +113,7 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05)
 }
 
-const TONES = ['neutral', 'attention', 'danger'] as const
+const TONES = ['neutral', 'attention', 'danger', 'good'] as const
 
 describe('the free-tier notice pill', () => {
   it.each(['dark', 'light'] as const)('keeps every tone at AA in %s mode', (mode) => {

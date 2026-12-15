@@ -2,7 +2,7 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -13,6 +13,7 @@ import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/trans
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
 import { ChatIdentityChip } from '@/components/chat-identity-chip'
+import { ComposerSlot } from '@/components/free-tier/trial-ended'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -776,7 +777,7 @@ const ChatViewContent = memo(function ChatViewContent({
             overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
             suppressOverlay={routeSessionMismatch}
           >
-            <Suspense fallback={<ChatBarFallback />}>
+            <ComposerSlot empty={messagesEmpty} fallback={<ChatBarFallback />}>
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
@@ -809,7 +810,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 sessionLoading={loadingSession}
                 state={chatBarState}
               />
-            </Suspense>
+            </ComposerSlot>
           </FloatingComposerSurface>
         )}
       </ChatRuntimeBoundary>

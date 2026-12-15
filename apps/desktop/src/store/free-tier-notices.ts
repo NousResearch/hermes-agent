@@ -1,7 +1,8 @@
 /**
  * Optional free-tier notices the backend may attach to the `free_tier.status`
  * read. This module is a renderer-side cache only: it validates and holds
- * whatever the backend sends and exposes one active notice per placement.
+ * whatever the backend sends and exposes one active notice per placement
+ * (the rail's notifications tray, and the trial-ended notice the composer's place carries).
  *
  * Dormant by default — `$freeTierNotices` starts empty, so every surface that
  * reads a selector here renders exactly as it did before any notice exists.
@@ -12,22 +13,30 @@ import { atom, computed } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
-export type FreeTierNoticePlacement = 'limit_card' | 'sidebar' | 'tray'
+/**
+ * Which surface a notice belongs to (Figma 666:1406):
+ * - `tray`: the rail's Notifications & updates popover (§4.1, §4.2d, §4.4).
+ * - `limit_card`: the trial-ended notice — the centered card on an empty chat
+ *   (§4.2) and the compact paused composer bar on an existing one (§4.2b/c).
+ */
+export type FreeTierNoticePlacement = 'limit_card' | 'tray'
 
-/** How loudly a notice's status pill speaks (Figma 660:4963 §3.2 neutral, §4.1 warning, §4.2 danger). */
-export type FreeTierNoticeTone = 'danger' | 'neutral' | 'warning'
+/** How loudly a notice's status pill speaks (Figma §4.1 warning, §4.2 danger, §4.4 success). */
+export type FreeTierNoticeTone = 'danger' | 'neutral' | 'success' | 'warning'
 
-const TONES: readonly FreeTierNoticeTone[] = ['neutral', 'warning', 'danger']
+const TONES: readonly FreeTierNoticeTone[] = ['neutral', 'warning', 'danger', 'success']
 
 export interface FreeTierNotice {
   id: string
   placement: FreeTierNoticePlacement
   title: string
   body?: string
-  /** A short status pill above the copy ("Free tier · Local", "Trial ends in 2 days", "Trial ended"). */
+  /** The compact paused composer bar's headline (Figma 753:1625 "This chat is read-only"); falls back to `title`. */
+  compactTitle?: string
+  /** The compact bar's quieter line (753:1626 "Your trial ended and your Cloud Agent is paused."). */
+  compactBody?: string
+  /** A short status pill above the copy ("Trial ends in 2 days", "Plus active"). */
   badge?: string
-  /** Muted metadata on the header's trailing edge ("Paused"). */
-  statusLabel?: string
   /** The quieter second action ("Continue on local free model (Desktop)"). */
   secondaryCtaLabel?: string
   /** Where the second action leaves for; refused unless it is on the Portal origin. */
@@ -77,7 +86,7 @@ function text(value: unknown): string | null {
   return trimmed ? trimmed : null
 }
 
-const TEXT_FIELDS = ['body', 'badge', 'statusLabel', 'secondaryCtaLabel', 'ctaLabel'] as const
+const TEXT_FIELDS = ['body', 'compactTitle', 'compactBody', 'badge', 'secondaryCtaLabel', 'ctaLabel'] as const
 
 /** Every plain-text field the backend may send, kept only when it holds something after trimming. */
 function assignText(notice: FreeTierNotice, record: Record<string, unknown>) {
@@ -100,7 +109,7 @@ function sanitizeNotice(raw: unknown): FreeTierNotice | null {
   const title = text(record.title)
   const placement = record.placement
 
-  if (!id || !title || (placement !== 'limit_card' && placement !== 'sidebar' && placement !== 'tray')) {
+  if (!id || !title || (placement !== 'limit_card' && placement !== 'tray')) {
     return null
   }
 
@@ -196,5 +205,4 @@ function activeNotice(placement: FreeTierNoticePlacement) {
 }
 
 export const $trayFreeTierNotice = activeNotice('tray')
-export const $sidebarFreeTierNotice = activeNotice('sidebar')
 export const $limitCardFreeTierNotice = activeNotice('limit_card')

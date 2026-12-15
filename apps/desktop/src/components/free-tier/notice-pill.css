@@ -35,3 +35,8 @@
   background: var(--msg-chip-danger-fill, var(--ui-bg-quaternary));
   color: var(--msg-chip-danger-ink, var(--ui-text-primary));
 }
+
+.free-tier-notice-pill[data-tone='success'] {
+  background: var(--msg-chip-good-fill, var(--ui-bg-quaternary));
+  color: var(--msg-chip-good-ink, var(--ui-text-primary));
+}

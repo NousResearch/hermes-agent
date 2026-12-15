@@ -3,6 +3,7 @@ import { computed } from 'nanostores'
 import { type ComponentType, createContext, use } from 'react'
 import { useNavigate } from 'react-router'
 
+import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -63,19 +64,16 @@ interface TrayCardViewProps {
   /** What the row's × does and says, for an item that has its own way out (it answers a question,
    *  say). Every other row's × clears it from the tray until it has news again. */
   clear?: { label: string; run: () => void }
-  /** False keeps the row's × off: an item its provider says cannot be put away here. */
-  dismissible?: boolean
   unseen: boolean
 }
 
 /** The tray's one row shape (Figma E6 18677:29931): a glyph, the title and its line, the action at
  *  the end with its chevron, in the welcome card's row language. Items compose it so every entry
  *  reads alike; an item that needs a different shape renders its own. */
-export function TrayCard({ action, clear: ownClear, description, dismissible, glyph, title, unseen }: TrayCardViewProps) {
+export function TrayCard({ action, clear: ownClear, description, glyph, title, unseen }: TrayCardViewProps) {
   const copy = useDiscoveryCopy()
   const clearFromTray = use(TrayItemClearContext)
-  const clear =
-    dismissible === false ? undefined : (ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray }))
+  const clear = ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray })
 
   return (
     <article className="discovery-tray-card" data-slot="tray-card" data-unseen={unseen || undefined}>
@@ -315,8 +313,10 @@ function UsageStatsCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
-/** An optional free-tier notice the backend attached to its status read. The row is news while
- *  the notice is active; dismissing it records the notice as dismissed everywhere. */
+/** An optional free-tier notice the backend attached to its status read (Figma 666:1406 §4.1,
+ *  4.2d, 4.4): the tray's own row shape — a glyph, the notice's title and line, an optional tone
+ *  pill and the solid "Upgrade plan" action (755:1789, 755:1899, 755:1810). The row is news while
+ *  the notice is active; its × records the notice as dismissed everywhere. */
 const $freeTierNoticeItem = computed($trayFreeTierNotice, notice => (notice ? { news: notice.id } : null))
 
 function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
@@ -328,40 +328,54 @@ function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
     return null
   }
 
+  const tone = notice.tone ?? 'neutral'
   const ctaUrl = sanitizePortalNoticeUrl(notice.ctaUrl)
 
   return (
-    <TrayCard
-      action={{
-        label: notice.ctaLabel ?? t.common.continue,
-        run: () => {
-          close()
-          if (ctaUrl) {
-            openExternalLink(ctaUrl)
+    <article className="discovery-tray-notice" data-slot="tray-notice" data-tone={tone} data-unseen={unseen || undefined}>
+      <Codicon aria-hidden className="discovery-tray-notice-glyph" name="info" />
+      <div className="discovery-tray-notice-text">
+        {notice.badge && <FreeTierNoticePill tone={tone}>{notice.badge}</FreeTierNoticePill>}
+        <h3 className="discovery-tray-notice-title">
+          {notice.title}
+          {unseen && <Badge variant="default">{copy.tray.newBadge}</Badge>}
+        </h3>
+        {notice.body && <p className="discovery-tray-notice-line">{notice.body}</p>}
+        <button
+          className="discovery-tray-notice-action"
+          onClick={() => {
+            close()
 
-            return
-          }
+            if (ctaUrl) {
+              openExternalLink(ctaUrl)
 
-          openFreeTierSignIn()
-        }
-      }}
-      clear={
-        notice.dismissible !== false
-          ? {
-              label: copy.tray.dismiss,
-              run: () => {
-                dismissFreeTierNotice(notice.id)
-                dismiss()
-              }
+              return
             }
-          : undefined
-      }
-      description={notice.body}
-      dismissible={notice.dismissible}
-      glyph="sparkle"
-      title={notice.title}
-      unseen={unseen}
-    />
+
+            openFreeTierSignIn()
+          }}
+          type="button"
+        >
+          {notice.ctaLabel ?? t.common.continue}
+        </button>
+      </div>
+      {notice.dismissible !== false && (
+        <Tip label={copy.tray.dismiss}>
+          <Button
+            aria-label={copy.tray.dismiss}
+            className="discovery-tray-notice-clear"
+            onClick={() => {
+              dismissFreeTierNotice(notice.id)
+              dismiss()
+            }}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <X />
+          </Button>
+        </Tip>
+      )}
+    </article>
   )
 }
 

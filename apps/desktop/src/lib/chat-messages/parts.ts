@@ -797,7 +797,10 @@ export function appendAssistantTextPart(
   // spaced path (`MEDIA:/tmp/AI Brain/report.pdf`) split across deltas would
   // otherwise settle on a card for `/tmp/AI` and keep the rest as prose (#96657).
   const previous = parts[index]
-  const source = `${previous?.type === 'text' ? (previous.mediaSource ?? previous.text) : ''}${delta}`
+  // With no rendered tags the part already contains the complete raw text.
+  // Reuse it so the marker scan and the view read the same string.
+  const source =
+    previous?.type === 'text' && typeof previous.mediaSource === 'string' ? previous.mediaSource + delta : part.text
 
   if (!source.includes('MEDIA:')) {
     return next

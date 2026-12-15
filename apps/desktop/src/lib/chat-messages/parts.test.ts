@@ -17,6 +17,28 @@ describe('renderMediaTags with interior spaces', () => {
     expect(mediaTagValues(`ready\nMEDIA:${SPACED}\nMEDIA:/tmp/a.png`)).toEqual([SPACED, '/tmp/a.png'])
   })
 
+  it('recognizes a tag split across individual chunks after plain text and a resumed prefix', () => {
+    const raw = 'first paragraph\nM'
+    const first = appendAssistantTextPart([], raw)
+    const resumed = structuredClone(first)
+
+    for (const start of [first, resumed]) {
+      let parts = start
+
+      for (const chunk of ['E', 'D', 'I', 'A', ':', '/tmp/a', ' report.pdf']) {
+        parts = appendAssistantTextPart(parts, chunk)
+      }
+
+      expect(parts).toEqual([
+        {
+          type: 'text',
+          text: 'first paragraph\n[File: a report.pdf](#media:%2Ftmp%2Fa%20report.pdf)',
+          mediaSource: 'first paragraph\nMEDIA:/tmp/a report.pdf'
+        }
+      ])
+    }
+  })
+
   it('settles on the complete path when the stream splits inside it', () => {
     const chunks = ['ready\nMEDIA:/tmp/AI', ' Brain/re', 'port.pdf', '\nall done']
     let parts = appendAssistantTextPart([], chunks[0])

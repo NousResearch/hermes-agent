@@ -7,6 +7,8 @@ Only the machine owner reads it: it spans every chat, so a peer or bot principal
 A prompt with a credential shape is the exception: it is neither served nor added.
 """
 import asyncio
+import os
+import stat
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
@@ -53,6 +55,16 @@ def _read(path: Path) -> list[str]:
     return entries
 
 
+def _ensure_owner_only(path: Path) -> None:
+    """Create the history file owner-only (0600) and tighten an existing broader one (POSIX)."""
+    try:
+        os.close(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        if os.name == 'posix' and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _append(path: Path, text: str) -> None:
     from prompt_toolkit.history import FileHistory
     # The file is plaintext and every surface completes from it: Desktop adds no credential to it.
@@ -61,6 +73,7 @@ def _append(path: Path, text: str) -> None:
     history = FileHistory(str(path))
     # The CLI never stores the same prompt twice in a row; neither does Desktop.
     if next(iter(history.load_history_strings()), None) != text:
+        _ensure_owner_only(path)
         history.store_string(text)
 
 

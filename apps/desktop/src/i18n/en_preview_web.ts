@@ -81,6 +81,7 @@ export const enPreviewWeb: Translations['preview']['web'] = {
     ended: reason =>
       ({
         'guest-gone': 'Stopped: the page closed',
+        'left-tab': 'Stopped: you left this tab',
         'limit-bytes': 'Stopped at the size limit',
         'limit-duration': 'Stopped at the 2 minute limit',
         'limit-frames': 'Stopped at the frame limit',

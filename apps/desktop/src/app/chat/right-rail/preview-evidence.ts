@@ -28,7 +28,7 @@ export type EvidenceLimits = { [K in keyof typeof EVIDENCE_LIMITS]: number }
 
 export type EvidenceStatus = 'discarded' | 'idle' | 'paused' | 'recording' | 'stopped'
 
-export type EvidenceEndReason = 'guest-gone' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped'
+export type EvidenceEndReason = 'guest-gone' | 'left-tab' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped'
 
 export interface EvidenceFrame {
   at: number

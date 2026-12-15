@@ -1,8 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $currentCwd } from '@/store/session'
 
 import {
@@ -91,9 +94,10 @@ const clock = (ms: number) => {
 /**
  * Evidence walkthrough for the selected Browser tab: start, a visible
  * recording indicator, step markers, stop or cancel, then a local replay with
- * the revision. Unmounting (tab closed or switched) discards the recording.
+ * the revision. Only the selected tab records: hiding or parking it stops the
+ * recording, and unmounting (tab closed) discards it.
  */
-export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | null }) {
+export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGuest | null; tabId?: string }) {
   const { t } = useI18n()
   const copy = t.preview.web.evidence
   const cwd = useStore($currentCwd)
@@ -103,8 +107,17 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
   const [frameIndex, setFrameIndex] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   const live = snap?.status === 'recording' || snap?.status === 'paused'
+  const paneVisible = usePaneVisible()
+  const parkedPanes = useStore($parkedTreePanes)
+  const selected = paneVisible && !(tabId && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`))
 
   useEffect(() => () => recorderRef.current?.cancel(), [])
+
+  useEffect(() => {
+    if (!selected) {
+      recorderRef.current?.stop('left-tab')
+    }
+  }, [selected])
 
   useEffect(() => {
     const recorder = recorderRef.current
@@ -155,7 +168,7 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
       <div className="pointer-events-none absolute bottom-3 left-3 z-10" data-slot="preview-evidence">
         <button
           aria-label={copy.startHint}
-          className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-(--ui-stroke-soft) bg-(--ui-surface-raised) px-2.5 py-1 text-xs font-medium shadow-md hover:bg-(--ui-surface-hover)"
+          className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium shadow-md hover:bg-accent"
           data-evidence-action="start"
           onClick={() => void start()}
           type="button"
@@ -172,28 +185,45 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
 
     return (
       <div
-        className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3"
+        className="absolute inset-x-0 top-0 z-20 flex flex-col gap-1 border-b-2 border-red-500 bg-background px-3 py-1.5 text-xs shadow-md"
+        data-evidence-frames={snap.frames.length}
         data-evidence-status={snap.status}
         data-slot="preview-evidence"
+        role="status"
       >
-        <div
-          className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-red-500/60 bg-(--ui-surface-raised) px-3 py-1.5 text-xs shadow-lg"
-          role="status"
-        >
+        <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden
             className={cn(
-              'size-2.5 rounded-full',
+              'size-2.5 shrink-0 rounded-full',
               snap.status === 'paused' ? 'bg-amber-500' : 'animate-pulse bg-red-500'
             )}
           />
-          <span className="font-semibold" data-evidence-indicator>
+          <span className="min-w-0 flex-1 font-semibold" data-evidence-indicator>
             {snap.status === 'paused' ? copy.paused : copy.recording(elapsed, snap.frames.length)}
           </span>
-          <span className="opacity-60">{copy.localOnly}</span>
+          <button
+            className="shrink-0 rounded-md px-1.5 py-0.5 font-semibold hover:bg-accent"
+            data-evidence-action="stop"
+            onClick={() => recorderRef.current?.stop()}
+            type="button"
+          >
+            {copy.stop}
+          </button>
+          <button
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-red-500 hover:bg-accent"
+            data-evidence-action="cancel"
+            onClick={discard}
+            type="button"
+          >
+            {copy.cancel}
+          </button>
+        </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 opacity-60">{copy.localOnly}</span>
           <input
             aria-label={copy.stepPlaceholder}
-            className="h-6 w-32 rounded-md border border-(--ui-stroke-soft) bg-transparent px-1.5"
+            className="h-6 min-w-0 flex-1 rounded-md border border-border bg-transparent px-1.5"
             maxLength={EVIDENCE_LIMITS.maxStepLabel}
             onChange={event => setStepLabel(event.target.value)}
             onKeyDown={event => {
@@ -206,28 +236,12 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
             value={stepLabel}
           />
           <button
-            className="rounded-md px-1.5 py-0.5 hover:bg-(--ui-surface-hover)"
+            className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-accent"
             data-evidence-action="mark"
             onClick={markStep}
             type="button"
           >
             {copy.markStep}
-          </button>
-          <button
-            className="rounded-md px-1.5 py-0.5 font-semibold hover:bg-(--ui-surface-hover)"
-            data-evidence-action="stop"
-            onClick={() => recorderRef.current?.stop()}
-            type="button"
-          >
-            {copy.stop}
-          </button>
-          <button
-            className="rounded-md px-1.5 py-0.5 text-red-500 hover:bg-(--ui-surface-hover)"
-            data-evidence-action="cancel"
-            onClick={discard}
-            type="button"
-          >
-            {copy.cancel}
           </button>
         </div>
       </div>
@@ -240,7 +254,7 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
 
   return (
     <div
-      className="absolute inset-0 z-20 flex flex-col gap-2 overflow-hidden bg-(--ui-surface-base) p-3 text-xs"
+      className="absolute inset-0 z-20 flex flex-col gap-2 overflow-hidden bg-background p-3 text-xs"
       data-evidence-status="stopped"
       data-slot="preview-evidence"
     >
@@ -254,7 +268,7 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
         <span className="opacity-60">{copy.localOnly}</span>
         <span className="ml-auto flex gap-1">
           <button
-            className="rounded-md px-2 py-0.5 hover:bg-(--ui-surface-hover)"
+            className="rounded-md px-2 py-0.5 hover:bg-accent"
             data-evidence-action="again"
             onClick={() => void start()}
             type="button"
@@ -262,7 +276,7 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
             {copy.recordAgain}
           </button>
           <button
-            className="rounded-md px-2 py-0.5 text-red-500 hover:bg-(--ui-surface-hover)"
+            className="rounded-md px-2 py-0.5 text-red-500 hover:bg-accent"
             data-evidence-action="discard"
             onClick={discard}
             type="button"
@@ -271,7 +285,7 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
           </button>
         </span>
       </div>
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
           {frame ? (
             <>
@@ -298,14 +312,14 @@ export function PreviewEvidencePanel({ guest }: { guest: () => EvidenceGuest | n
           )}
         </div>
         {snap.steps.length > 0 ? (
-          <ol className="w-48 shrink-0 space-y-1 overflow-auto" data-evidence-steps>
-            <li className="font-semibold">{copy.steps}</li>
+          <ol className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-auto" data-evidence-steps>
+            <li className="px-1.5 py-0.5 font-semibold">{copy.steps}</li>
             {snap.steps.map((step, index) => (
               <li key={`${step.at}-${index}`}>
                 <button
                   className={cn(
-                    'w-full rounded-md px-1.5 py-0.5 text-left hover:bg-(--ui-surface-hover)',
-                    step.frame === shown && 'bg-(--ui-surface-hover)'
+                    'rounded-md border border-border px-1.5 py-0.5 text-left hover:bg-accent',
+                    step.frame === shown && 'bg-accent'
                   )}
                   disabled={total === 0}
                   onClick={() => setFrameIndex(Math.min(step.frame, total - 1))}

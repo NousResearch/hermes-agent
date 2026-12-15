@@ -4150,7 +4150,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         revision: (revision: string) => string
         revisionUnknown: string
         heldBack: (count: number) => string
-        ended: (reason: 'guest-gone' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped') => string
+        ended: (reason: 'guest-gone' | 'left-tab' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped') => string
         frameOf: (index: number, total: number) => string
         steps: string
         noFrames: string

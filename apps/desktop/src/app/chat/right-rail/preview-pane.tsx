@@ -1568,6 +1568,7 @@ export function PreviewPane({
             consoleState={consoleState}
             copy={copy}
             draftNote={draftNote}
+            evidenceTabId={tabId}
             evidenceWebview={webviewRef}
             isWebPreview={isWebPreview}
             loadError={loadError}
@@ -1596,6 +1597,7 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState,
   copy,
   draftNote,
+  evidenceTabId,
   evidenceWebview,
   isWebPreview,
   loadError,
@@ -1621,6 +1623,7 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState: ReturnType<typeof previewConsoleState>
   copy: ReturnType<typeof useI18n>['t']['preview']['web']
   draftNote: string
+  evidenceTabId: string | undefined
   evidenceWebview: React.RefObject<PreviewWebview | null>
   isWebPreview: boolean
   loadError: unknown
@@ -1654,7 +1657,7 @@ function PreviewAnnotateAndConsoleOverlays({
         />
       ) : null}
       {usesWebview && isWebPreview && !loadError && !annotate.mode ? (
-        <PreviewEvidencePanel guest={() => createPreviewEvidenceGuest(evidenceWebview.current)} />
+        <PreviewEvidencePanel guest={() => createPreviewEvidenceGuest(evidenceWebview.current)} tabId={evidenceTabId} />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
         <PortalAnnotatePill

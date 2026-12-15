@@ -65,6 +65,13 @@ describe('routeAllowance', () => {
           }
         }
       ]),
+      catalog('nous', [
+        {
+          slug: 'nous',
+          plan_usage: { kind: 'usage_window', gauges: [{ label: 'day', left_fraction: 0.2, style: 'red' }] },
+          usage: { accounts: [{ id: 'a', state: 'ready', windows: [] }] }
+        }
+      ]),
       // An on-demand provider the picker has not read yet.
       catalog('openai-codex', [{ ...codex, usage: { on_demand: true } }]),
       undefined

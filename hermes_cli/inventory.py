@@ -935,11 +935,21 @@ def _reorder_canonical(rows: list[dict]) -> list[dict]:
 
 def _attach_nous_plan_usage(row: dict, *, warm: bool):
     """Stamp ``plan_usage`` from the portal snapshot (window plans only) and return the PickerUsage (or
-    None). A cache-only open reads the last snapshot at any age: the 60s account cache has usually lapsed
-    by the time someone opens the composer menu. Accounts without a window plan get nothing."""
+    None). The plan shape survives cache expiry for pricing and featured models, but the numbers
+    and billing state do not. A Portal login cannot speak for an entire credential pool."""
     try:
+        from dataclasses import replace
+
+        from hermes_cli.auth import read_credential_pool
         from hermes_cli.model_picker_usage import nous_picker_usage
-        usage = nous_picker_usage(warm=warm, any_age=not warm)
+
+        if len(read_credential_pool("nous")) > 1:
+            return None
+        usage = nous_picker_usage(warm=warm)
+        if usage is None and not warm:
+            shape = nous_picker_usage(any_age=True)
+            if shape is not None:
+                usage = replace(shape, gauges=(), paused_reason=None, credits_pay=None)
     except Exception:
         logging.getLogger(__name__).debug("Nous plan usage unavailable", exc_info=True)
         return None

@@ -127,3 +127,24 @@ it('an open picker drops a past reading the moment its window resets and keeps i
 
   expect(screen.getByText('8% left as of 5 min. ago')).toBeTruthy()
 })
+
+it('drops a live window at reset without a new catalog or an unrelated render', () => {
+  vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const { container } = render(
+    view({
+      ...provider([]),
+      usage: {
+        windows: [
+          { label: 'Session', used_percent: 92, resets_at: iso(1) },
+          { label: 'Weekly', used_percent: 85, resets_at: iso(2) }
+        ]
+      }
+    })
+  )
+
+  expect(container.textContent).toContain('8% left')
+  act(() => void vi.advanceTimersByTime(61_000))
+  expect(container.textContent).toContain('15% left')
+  act(() => void vi.advanceTimersByTime(60_000))
+  expect(container.textContent).toBe('')
+})

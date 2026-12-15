@@ -124,7 +124,7 @@ export function routeAllowance(
 ): RouteAllowance | undefined {
   const row = options ? routeRow(options) : undefined
 
-  if (!row || row.is_user_defined) {
+  if (!row || row.is_user_defined || row.usage?.accounts?.length) {
     return undefined
   }
 
@@ -138,7 +138,7 @@ export function routeAllowance(
 
   const usage = row.usage
 
-  if (!usage || usage.accounts?.length) {
+  if (!usage) {
     return undefined
   }
 

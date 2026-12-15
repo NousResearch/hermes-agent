@@ -147,14 +147,18 @@ function lastKnownChipState(
   }
 }
 
-/** The provider's last reading as of now. An open picker re-reads it the moment one of its
- *  windows resets or it expires, whenever the provider's reading changes, and every
- *  STALE_NOTE_TICK_MS while one is shown so its age and next try stay current. */
-function useLastKnownUsage(provider: ModelOptionProvider): { last: LastKnownUsageView | null; now: number } {
+/** Re-evaluate live windows at each reset. A dated reading also wakes for expiry and relative time. */
+function useChipUsage(provider: ModelOptionProvider): { last: LastKnownUsageView | null; now: number } {
   const now = useWakingClock(nowMs => {
+    const live = usageWindows(provider, nowMs)
+    const resets = live?.flatMap(window => (window.resetMs === null ? [] : [window.resetMs])) ?? []
     const change = lastKnownChangeMs(lastKnownUsage(provider, nowMs))
 
-    return change === null ? null : Math.min(change, nowMs + STALE_NOTE_TICK_MS)
+    if (change !== null) {
+      resets.push(change, nowMs + STALE_NOTE_TICK_MS)
+    }
+
+    return resets.length ? Math.min(...resets) : null
   }, provider.usage)
 
   return { last: lastKnownUsage(provider, now), now }
@@ -162,7 +166,7 @@ function useLastKnownUsage(provider: ModelOptionProvider): { last: LastKnownUsag
 
 function useChipState(provider: ModelOptionProvider): ChipState | null {
   const { locale, t } = useI18n()
-  const { last, now } = useLastKnownUsage(provider)
+  const { last, now } = useChipUsage(provider)
   const copy = t.shell.modelMenu
   const pool = poolChipState(provider, copy)
 
@@ -183,7 +187,7 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
     }
   }
 
-  const windows = usageWindows(provider)
+  const windows = usageWindows(provider, now)
   const tightest = windows?.[0]
   const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
 

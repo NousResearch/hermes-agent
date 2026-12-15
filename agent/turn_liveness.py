@@ -129,13 +129,25 @@ def _resend_guidance(states) -> str:
     by_state = {}
     for ticket, state in states.items():
         by_state.setdefault(state, []).append(str(ticket))
-    copy = (
-        (STEER_CONSUMED, "Read by the model before the stall (do not resend): {}."),
-        (STEER_NEEDS_CONFIRMATION, "Sent to the model but unanswered; do not resend. Check what changed first: {}."),
-        (STEER_UNKNOWN, "Delivery could not be confirmed; check the result before resending: {}."),
-        (STEER_PENDING, "Not yet read; kept queued and will run once: {}."),
-    )
-    return " ".join(text.format(", ".join(by_state[state])) for state, text in copy if by_state.get(state))
+    return " ".join(f"{text}: {', '.join(by_state[state])}." for state, text in STEER_EVIDENCE_COPY.items()
+                    if by_state.get(state))
+
+
+# One sentence per reconciled state, shared by the abort notice and a client reading ``steer_evidence``
+# off ``prompt.receipt`` after a reconnect (``steer_evidence_notice``), so both say the same thing.
+STEER_EVIDENCE_COPY = {
+    STEER_CONSUMED: "Read by the model before the stall (do not resend)",
+    STEER_NEEDS_CONFIRMATION: "Sent to the model but unanswered; do not resend. Check what changed first",
+    STEER_UNKNOWN: "Delivery could not be confirmed; check the result before resending",
+    STEER_PENDING: "Not yet read; kept queued and will run once",
+}
+
+
+def steer_evidence_notice(evidence) -> str | None:
+    """The line a client shows for a queued correction a receipt reports ``interrupted`` with
+    ``steer_evidence``: it was steered into a turn that then stopped. None without evidence."""
+    copy = STEER_EVIDENCE_COPY.get(evidence) if evidence != STEER_PENDING else None
+    return f"Queued correction steered into a turn that stopped. {copy}." if copy else None
 
 
 class TurnLivenessWatchdog:

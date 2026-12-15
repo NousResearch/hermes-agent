@@ -119,6 +119,16 @@ describe('a pinned zone around its clock changes, on the scheduler\'s rules', ()
     expect(run?.at.toISOString()).toBe('2026-11-01T05:30:00.000Z')
   })
 
+  it('never reruns a wall time already passed in the first half of a repeated hour', () => {
+    // 1 Nov 2026 05:30Z is 01:30 EDT: the scheduler's next wall hour is 02:00 (EST, 07:00Z), not 01:00 EST.
+    const hourly = nextFirstRun(pick({ frequency: 'hourly' }), Date.parse('2026-11-01T05:30:00Z'), 'America/New_York')
+    // 7 Nov 2027 05:45Z is 01:45 EDT: 01:30 has passed on the wall, so the next run is 8 Nov 01:30 EST.
+    const daily = nextFirstRun(pick({ time: '01:30' }), Date.parse('2027-11-07T05:45:00Z'), 'America/New_York')
+
+    expect(hourly?.at.toISOString()).toBe('2026-11-01T07:00:00.000Z')
+    expect(daily?.at.toISOString()).toBe('2027-11-08T06:30:00.000Z')
+  })
+
   it('reads a skipped spring-forward time on the offset before the change', () => {
     // 14 Mar 2027: 02:30 does not exist in New York; the scheduler's fold-0 reading is 02:30 EST = 07:30Z.
     const run = nextFirstRun(pick({ time: '02:30' }), Date.parse('2027-03-14T05:00:00Z'), 'America/New_York')

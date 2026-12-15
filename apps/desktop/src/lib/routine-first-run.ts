@@ -46,6 +46,8 @@ interface CalendarDay {
 interface WallClock {
   /** Today's [year, month (1–12), day] on this clock. */
   today: (nowMs: number) => [number, number, number]
+  /** What this clock reads at `nowMs`, as the UTC instant with the same digits (seconds kept). */
+  reading: (nowMs: number) => number
   /** Every instant `y-m-d h:mi` reads on this clock, earliest first: two inside a repeated (fall-back)
    *  hour; inside a skipped (spring-forward) hour, the one the offset before the change gives. Same
    *  rules as the scheduler (both folds of a repeated hour, fold 0 for a skipped one). */
@@ -73,6 +75,11 @@ function wallClock(read: WallReader): WallClock {
       const reads = [...new Set([before, after])].filter(at => at + offsetAt(at) === wall).sort((x, z) => x - z)
 
       return reads.length ? reads : [before]
+    },
+    reading: nowMs => {
+      const [y, m, d, h, mi] = read(nowMs)
+
+      return Date.UTC(y, m - 1, d, h, mi) + (nowMs - Math.floor(nowMs / MINUTE_MS) * MINUTE_MS)
     },
     today: nowMs => {
       const [y, m, d] = read(nowMs)
@@ -126,6 +133,15 @@ function clockFor(zone: string | undefined): WallClock | null {
 const firstInstant = (wall: WallClock, y: number, m: number, d: number, h: number, mi: number) =>
   wall.instants(y, m, d, h, mi)[0]
 
+/** The scheduler's next run at wall time `y-m-d h:mi`: none unless the wall reads it strictly after
+ *  it reads now (a time already passed in the first half of a repeated hour does not run again in the
+ *  second), else its earliest reading still ahead of now (the second half's, once the first has gone). */
+function nextAt(wall: WallClock, nowMs: number, y: number, m: number, d: number, h: number, mi: number) {
+  return Date.UTC(y, m - 1, d, h, mi) > wall.reading(nowMs)
+    ? wall.instants(y, m, d, h, mi).find(instant => instant > nowMs)
+    : undefined
+}
+
 /** The first day from today (at `hour:minute` on `wall`) that `matches` and is still ahead of `nowMs`. */
 function nextDay(
   nowMs: number,
@@ -142,9 +158,7 @@ function nextDay(
       continue
     }
 
-    const at = wall
-      .instants(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), clock[0], clock[1])
-      .find(instant => instant > nowMs)
+    const at = nextAt(wall, nowMs, day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), clock[0], clock[1])
 
     if (at !== undefined) {
       return new Date(at)
@@ -194,7 +208,7 @@ function nextHour(nowMs: number, wall: WallClock): FirstRun {
   const [y, m, d] = wall.today(nowMs)
 
   for (let hour = 0; hour < 48; hour += 1) {
-    const at = wall.instants(y, m, d, hour, 0).find(instant => instant > nowMs)
+    const at = nextAt(wall, nowMs, y, m, d, hour, 0)
 
     if (at !== undefined) {
       return { at: new Date(at), style: 'relative' }

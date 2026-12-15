@@ -1,6 +1,6 @@
 name: tokenscope
 repo: https://github.com/bdaly3412/tokenscope
-sha: 5d71fb7c1f08852d7e08d8f4fba5d21152606cc9
+sha: e024a454915c88f932a85eee665beed4172b2cc0
 title: TokenScope
 description: >-
   Local-first profiler for AI agent token usage, context waste and cache behaviour. After each model
@@ -19,7 +19,9 @@ description: >-
   Hermes `state.db` and session files read-only; Claude Code transcripts only with `ingest
   claude-code`. Dashboard and Desktop reports cover only the active profile (ledger, session
   metadata, cached reports); a combined view is a separate explicit choice that works only for
-  profiles the host lists in `TOKENSCOPE_COMBINED_PROFILES`. Context alert (pre_llm_call, on for
+  profiles the host lists in `TOKENSCOPE_COMBINED_PROFILES`. Dashboard and Desktop optimisation
+  reports omit shared outcomes and compression experiments because those stores lack profile
+  ownership. The local CLI can use that evidence. Context alert (pre_llm_call, on for
   the default profile's top-level chats, including gateway chats, not only local interactive
   sessions; `alert off` stops it): at 120K/150K prompt tokens, or 60K after an idle hour, adds one note to the user
   message asking the agent to tell you and write a handoff (`.hermes-handoff/LATEST.md`) in the working
@@ -43,9 +45,9 @@ version: "0.8.1"
 docs_url: https://github.com/bdaly3412/tokenscope#readme
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-dashboard-overview.png
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-dashboard-tool-waste.png
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-cli-profile.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/e024a454915c88f932a85eee665beed4172b2cc0/docs/img/catalog/synthetic-dashboard-overview.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/e024a454915c88f932a85eee665beed4172b2cc0/docs/img/catalog/synthetic-dashboard-tool-waste.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/e024a454915c88f932a85eee665beed4172b2cc0/docs/img/catalog/synthetic-cli-profile.png
 platforms: []
 known_issues:
   - "Restart the gateway (or reopen Hermes) after installing so the hooks load."

@@ -44,6 +44,14 @@ GH_PR_MERGE_DESCRIPTION = "gh pr merge (merges a pull request)"
 GH_API_WRITE_DESCRIPTION = "gh api write (POST/PUT/PATCH/DELETE or GraphQL mutation)"
 GH_RELEASE_DESCRIPTION = "gh release create/delete"
 GH_RELEASE_EDIT_DESCRIPTION = "gh release edit (changes a published release)"
+GH_PR_WRITE_DESCRIPTION = "gh pr comment/create/edit/close/reopen/review/ready (writes to a PR)"
+GH_ISSUE_WRITE_DESCRIPTION = "gh issue create/comment/edit/close/reopen/delete/transfer (writes to an issue)"
+GH_REPO_WRITE_DESCRIPTION = "gh repo edit/delete/archive/rename (writes repo settings)"
+GH_LABEL_WRITE_DESCRIPTION = "gh label create/delete/edit (writes labels)"
+GH_SECRET_VAR_WRITE_DESCRIPTION = "gh secret/variable set/delete (writes secrets/variables)"
+GH_GIST_WRITE_DESCRIPTION = "gh gist create/edit/delete (writes gists)"
+GH_WORKFLOW_RUN_DESCRIPTION = "gh workflow run (triggers a workflow)"
+GH_RUN_WRITE_DESCRIPTION = "gh run rerun/cancel (writes run state)"
 GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION = "git push to main/master (default branch)"
 GIT_PUSH_ALL_DESCRIPTION = "git push --all/--mirror (includes the default branch)"
 
@@ -87,9 +95,17 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
+    (_GH + r'pr' + _GH_OPTS + r'(?:comment|create|edit|close|reopen|review|ready)\b', GH_PR_WRITE_DESCRIPTION),
     (_GH + r'release' + _GH_OPTS + r'(?:create|delete)\b', GH_RELEASE_DESCRIPTION),
     # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
     (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
+    (_GH + r'issue' + _GH_OPTS + r'(?:create|comment|edit|close|reopen|delete|transfer)\b', GH_ISSUE_WRITE_DESCRIPTION),
+    (_GH + r'repo' + _GH_OPTS + r'(?:edit|delete|archive|rename)\b', GH_REPO_WRITE_DESCRIPTION),
+    (_GH + r'label' + _GH_OPTS + r'(?:create|delete|edit)\b', GH_LABEL_WRITE_DESCRIPTION),
+    (_GH + r'(?:secret|variable)' + _GH_OPTS + r'(?:set|delete)\b', GH_SECRET_VAR_WRITE_DESCRIPTION),
+    (_GH + r'gist' + _GH_OPTS + r'(?:create|edit|delete)\b', GH_GIST_WRITE_DESCRIPTION),
+    (_GH + r'workflow' + _GH_OPTS + r'run\b', GH_WORKFLOW_RUN_DESCRIPTION),
+    (_GH + r'run' + _GH_OPTS + r'(?:rerun|cancel)\b', GH_RUN_WRITE_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),

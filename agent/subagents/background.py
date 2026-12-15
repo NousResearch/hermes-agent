@@ -1354,9 +1354,8 @@ def interrupt_for_session(
 ) -> int:
     """Signal running async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
-    # Its children already waiting to resume must not wake up after the person stopped or closed it. The live runs
-    # are read only after that cancel: an automatic continue that recorded its start before it is live by then, and
-    # one that records its start later sees the cancel and never runs.
+    # Cancel pending resumes before reading the live runs. A child that starts during cancellation
+    # is already registered, so the interrupt can still reach it.
     from agent.subagents.auto_resume import supersede_for_session
     try:
         supersede_for_session(session_key=session_key, origin_ui_session_id=origin_ui_session_id,

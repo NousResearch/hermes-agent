@@ -7,7 +7,7 @@ description: >-
   machine (CALM -> FOCUSED -> DRIFTING -> HANDOFF_READY), trajectory/axis-delta telemetry,
   and secret-redacted markdown/JSON handoff brief generator with /autobot slash command
   (status, brief, history, config, export, reset; 4 tools, 6 hooks, 1 skill; stdlib-only,
-  offline). Disclosure: local-only with zero network calls, subprocesses, or background
+  offline). Disclosure — local-only with zero network calls, subprocesses, or background
   services; persists bounded session telemetry counters and transition history (capped at
   1000 sessions and 256 tool keys per session) in SQLite WAL at
   <HERMES_HOME>/plugin-data/autobot-governor/governor.db (0600, symlink-refused, with
@@ -20,7 +20,7 @@ description: >-
 maintainer: 1nc0gn30
 tier: community
 category: tools
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.23.2"
 docs_url: https://github.com/1nc0gn30/hermes-autobot-governor#readme
 image: https://raw.githubusercontent.com/1nc0gn30/hermes-autobot-governor/fdffc070f8b4214fb7a06310b4587f3033c0ac8c/docs/banner.png
 version: "1.1.0"

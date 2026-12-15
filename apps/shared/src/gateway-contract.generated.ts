@@ -2680,7 +2680,7 @@ export interface FailedDelegation {
   stop_receipt?: SubagentStopReceipt | null
   child_session_id?: string | null
 }
-/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
+/** ``agent/subagents/stop_receipt.py::stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
 export interface SubagentStopReceipt {
   succeeded: number
   failed: number

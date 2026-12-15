@@ -16,9 +16,8 @@ from types import SimpleNamespace
 
 from agent.completion_notices.rendering import _format_batch_delegation
 from agent.subagents.batch import _Batch, _run_children_parallel
-from agent.subagents.child_run import (
-    _CallOutcomeLedger, _ChildRun, _SchemaOutcome, _build_result_entry, _stop_receipt,
-)
+from agent.subagents.child_run import _ChildRun, _SchemaOutcome, _build_result_entry
+from agent.subagents.stop_receipt import CallOutcomeLedger, stop_receipt
 from agent.tool_dispatch_helpers import make_tool_result_message, record_call_outcome
 from agent.subagents.registry import (
     _register_subagent, _unregister_subagent, interrupt_subagent, list_active_subagents,
@@ -219,7 +218,7 @@ def test_stopped_bridge_batch_counts_each_connector_call_by_its_indexed_result()
         {"role": "assistant", "content": "", "tool_calls": [_tool_call("b1", "tool_call", json.dumps(batch))]},
         {"role": "tool", "tool_call_id": "b1", "content": json.dumps(content)},
     ]
-    receipt = _stop_receipt(messages)
+    receipt = stop_receipt(messages)
     assert {k: receipt[k] for k in ("succeeded", "failed", "skipped", "unknown")} == {
         "succeeded": 1, "failed": 0, "skipped": 1, "unknown": 1}
     assert [(c["tool"], c.get("target"), c["outcome"], c["call_id"]) for c in receipt["calls"]] == [
@@ -232,7 +231,7 @@ def test_receipt_reads_outcomes_recorded_at_result_time_not_the_rewritten_transc
     compression replaces earlier rows with prose. Outcomes recorded as each result row was built survive both; a
     local deferred call keeps its own id and raw reply (an unindexed ``results`` list is its data, not a batch);
     ``calls`` given as a JSON string still name the tool that ran; older calls past the cap are counted as omitted."""
-    child = SimpleNamespace(_call_outcome_recorder=_CallOutcomeLedger())
+    child = SimpleNamespace(_call_outcome_recorder=CallOutcomeLedger())
     browser_error = json.dumps({"success": False, "error": "Navigation failed: net::ERR_NAME_NOT_RESOLVED " + "x" * 40})
     row = make_tool_result_message("browser_navigate", browser_error, "w1")
     assert "untrusted_tool_result" in row["content"]  # what the transcript holds is not the tool's raw report
@@ -245,7 +244,7 @@ def test_receipt_reads_outcomes_recorded_at_result_time_not_the_rewritten_transc
     compressed = [{"role": "user", "content": "[CONTEXT COMPACTION] earlier turns summarized"},
                   {"role": "assistant", "content": "", "tool_calls": [_tool_call("d1", "tool_call", local)]},
                   {"role": "tool", "tool_call_id": "d1", "content": "{}"}]
-    receipt = _stop_receipt(compressed, child._call_outcome_recorder)
+    receipt = stop_receipt(compressed, child._call_outcome_recorder)
     assert {k: receipt[k] for k in ("succeeded", "failed", "skipped", "unknown")} == {
         "succeeded": 23, "failed": 1, "skipped": 0, "unknown": 0}
     assert receipt["omitted"] == 4 and len(receipt["calls"]) == 20

@@ -341,7 +341,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
 
 
 def _stop_receipt_lines(r: dict) -> list:
-    """What a stopped child had done, from its recorded tool outcomes (``child_run._stop_receipt``), and whether
+    """What a stopped child had done, from its recorded tool outcomes (``stop_receipt.stop_receipt``), and whether
     its worker was still inside a step when the result was taken. Nothing is rolled back or rerun."""
     lines, receipt = [], r.get("stop_receipt")
     if isinstance(receipt, dict):

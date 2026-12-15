@@ -359,7 +359,7 @@ class TestConcurrentToolExecution:
         that returned its own error is ``failed``."""
         import time
         import agent.tool_executor as te
-        from agent.subagents.child_run import _CallOutcomeLedger as CallOutcomeLedger
+        from agent.subagents.stop_receipt import CallOutcomeLedger
         from tools.context import is_interrupted
 
         monkeypatch.setattr(te, "_MAX_TOOL_WORKERS", 2)  # the third call has to queue

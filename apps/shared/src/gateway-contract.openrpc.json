@@ -48977,7 +48977,7 @@
       },
       "SubagentStopReceipt": {
         "additionalProperties": false,
-        "description": "``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome.\n``succeeded`` is the tool's own report (returned without an error), not an independent effect check.",
+        "description": "``agent/subagents/stop_receipt.py::stop_receipt``: a stopped child's tool calls by recorded outcome.\n``succeeded`` is the tool's own report (returned without an error), not an independent effect check.",
         "properties": {
           "succeeded": {
             "title": "Succeeded",

@@ -431,7 +431,7 @@ class ToolRegistry:
     # for a canonical tool (e.g. ``shell`` for ``terminal``). These are NOT
     # advertised in the schema — they only correct a hallucinated name at
     # dispatch time so the call succeeds instead of erroring as "Unknown tool".
-    _TOOL_NAME_ALIASES: Dict[str, str] = {
+    _TOOL_NAME_ALIASES: dict[str, str] = {
         "shell": "terminal",
     }
 

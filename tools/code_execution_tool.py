@@ -82,7 +82,7 @@ def _assemble_stdout_result(
     tail: bytes = b"",
     *,
     total_bytes: Optional[int] = None,
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """Build display stdout plus explicit truncation metadata.
 
     The agent receives execute_code results as JSON. A textual truncation
@@ -104,7 +104,7 @@ def _assemble_stdout_result(
     else:
         stdout_text = captured.decode("utf-8", errors="replace")
 
-    metadata: Dict[str, Any] = {
+    metadata: dict[str, Any] = {
         "stdout_truncated": truncated,
         "stdout_bytes_captured": len(captured),
         "stdout_bytes_total": total,
@@ -119,7 +119,7 @@ def _assemble_stdout_result(
     return stdout_text, metadata
 
 
-def _truncate_stdout_text(stdout_text: str) -> Tuple[str, Dict[str, Any]]:
+def _truncate_stdout_text(stdout_text: str) -> tuple[str, dict[str, Any]]:
     """Cap a complete stdout string by bytes using the same head/tail policy."""
     stdout_bytes = stdout_text.encode("utf-8", errors="replace")
     if len(stdout_bytes) <= MAX_STDOUT_BYTES:
@@ -230,14 +230,14 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None):
                 resolve_passthrough_value,
             )
         except Exception:
-            _ep = lambda _: False  # noqa: E731
-            resolve_passthrough_value = lambda _name, _fallback: None  # noqa: E731
+            _ep = lambda _: False
+            resolve_passthrough_value = lambda _name, _fallback: None
         is_passthrough = _ep
     else:
         try:
             from tools.env_passthrough import resolve_passthrough_value
         except Exception:
-            resolve_passthrough_value = lambda _name, _fallback: None  # noqa: E731
+            resolve_passthrough_value = lambda _name, _fallback: None
     if is_windows is None:
         is_windows = _IS_WINDOWS
 
@@ -428,7 +428,7 @@ def _sandbox_failure_hint(stderr_text: str, enabled_tools=None) -> Optional[str]
     return None
 
 
-def generate_hermes_tools_module(enabled_tools: List[str],
+def generate_hermes_tools_module(enabled_tools: list[str],
                                  transport: str = "uds") -> str:
     """
     Build the source code for the hermes_tools.py stub module.
@@ -672,7 +672,7 @@ def _rpc_server_loop(
             try:
                 conn, _ = server_sock.accept()
                 break
-            except socket.timeout:
+            except TimeoutError:
                 continue
         if conn is None:
             return
@@ -682,7 +682,7 @@ def _rpc_server_loop(
         while True:
             try:
                 chunk = conn.recv(65536)
-            except socket.timeout:
+            except TimeoutError:
                 break
             if not chunk:
                 break
@@ -765,7 +765,7 @@ def _rpc_server_loop(
 
                 conn.sendall((result + "\n").encode())
 
-    except socket.timeout:
+    except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:
         logger.debug("RPC listener socket error: %s", e, exc_info=True)
@@ -1063,7 +1063,7 @@ def _rpc_poll_loop(
 def _execute_remote(
     code: str,
     task_id: Optional[str],
-    enabled_tools: Optional[List[str]],
+    enabled_tools: Optional[list[str]],
 ) -> str:
     """Run a script on the remote terminal backend via file-based RPC.
 
@@ -1215,7 +1215,7 @@ def _execute_remote(
     stdout_text = redact_sensitive_text(stdout_text, code_file=True)
 
     # Build response
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "status": status,
         "output": stdout_text,
         "exit_code": exit_code,
@@ -1255,7 +1255,7 @@ def _execute_remote(
 def execute_code(
     code: str,
     task_id: Optional[str] = None,
-    enabled_tools: Optional[List[str]] = None,
+    enabled_tools: Optional[list[str]] = None,
 ) -> str:
     """
     Run a Python script in a sandboxed child process with RPC access
@@ -1684,7 +1684,7 @@ def execute_code(
         stderr_text = redact_sensitive_text(stderr_text, code_file=True)
 
         # Build response
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "status": status,
             "output": stdout_text,
             "exit_code": exit_code,
@@ -1918,6 +1918,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
 
         return subprocess.run(
             [python_path, "-c", code],
+            check=False,
             timeout=5,
             capture_output=True,
             text=text,
@@ -2089,8 +2090,8 @@ _TOOL_DOC_LINES = [
 ]
 
 
-def build_execute_code_schema(enabled_sandbox_tools: set = None,
-                              mode: str = None) -> dict:
+def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
+                              mode: str | None = None) -> dict:
     """Build the execute_code schema with description listing only enabled tools.
 
     When tools are disabled via ``hermes tools`` (e.g. web is turned off),

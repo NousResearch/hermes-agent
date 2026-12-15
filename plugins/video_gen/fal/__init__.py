@@ -15,7 +15,7 @@ import threading
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.video_gen_provider import VideoGenProvider, error_response, success_response
+from agent.video_gen_provider import VideoGenProvider, check_media_request, error_response, success_response
 
 from . import media_ops
 
@@ -264,6 +264,11 @@ def _media_spec(meta: dict[str, Any], kind: str) -> Optional[dict[str, Any]]:
     return meta.get(f"{kind}_input")
 
 
+def _media_caps(meta: dict[str, Any]) -> dict[str, Any]:
+    """The ``video_input`` / ``audio_input`` capability views of a family (what check_media_request judges)."""
+    return {f"{k}_input": media_ops.spec_summary(spec) for k in ("video", "audio") if (spec := _media_spec(meta, k))}
+
+
 def _modalities(meta: dict[str, Any]) -> list[str]:
     """Inputs the family can take: text/image endpoints, plus "video" (edit) and "audio" (avatar; its image is required)."""
     mods = [m for m in ("text", "image") if meta[f"{m}_endpoint"]]
@@ -486,8 +491,14 @@ UPSCALER_ENDPOINT = "fal-ai/seedvr/upscale/video"
 UPSCALER_FACTOR = 2
 
 
+class _UpscaledURL(str):
+    """The SeedVR output URL, carrying the upscale job's ``request_id`` (the provenance a later
+    managed edit of THAT clip must name)."""
+    request_id = ""
+
+
 def _upscale_video(video_url: str, source_request_id: Optional[str] = None) -> Optional[str]:
-    """Best-effort SeedVR2 upscale; returns the new URL or None (never raises)."""
+    """Best-effort SeedVR2 upscale; returns the new URL (an ``_UpscaledURL`` naming its job) or None (never raises)."""
     try:
         logger.info("Upscaling video with SeedVR2 (%dx)...", UPSCALER_FACTOR)
         arguments: dict[str, Any] = {"video_url": video_url, "upscale_mode": "factor", "upscale_factor": UPSCALER_FACTOR}
@@ -496,14 +507,18 @@ def _upscale_video(video_url: str, source_request_id: Optional[str] = None) -> O
                 raise RuntimeError("Managed SeedVR upscale requires the source FAL request id")
             arguments["source_request_id"] = source_request_id
         from tools.fal_common import wait_fal_queue_result
-        result = wait_fal_queue_result(_submit_fal_video_request(UPSCALER_ENDPOINT, arguments))
+        handle = _submit_fal_video_request(UPSCALER_ENDPOINT, arguments)
+        result = wait_fal_queue_result(handle)
     except Exception as exc:
         logger.warning("Video upscale failed: %s", exc)
         return None
     _video, url = _video_url_from_result(result)
     if not url:
         logger.warning("Video upscaler returned no URL")
-    return url
+        return None
+    upscaled = _UpscaledURL(url)
+    upscaled.request_id = str(getattr(handle, "request_id", "") or "")
+    return upscaled
 
 
 _NO_BACKEND_MSG = ("No FAL backend available. Either set FAL_KEY (run `hermes tools` → Video Generation → FAL to configure) "
@@ -559,7 +574,10 @@ class FALVideoGenProvider(VideoGenProvider):
         if family:
             # A family whose endpoint takes no duration (fixed length / frame count) advertises no bounds, not a fictitious 1-1s window.
             durations = family["durations"]
-            media = {f"{k}_input": media_ops.spec_summary(spec) for k in ("video", "audio") if (spec := _media_spec(family, k))}
+            media = _media_caps(family)
+            # An avatar-only family states its endpoint's own default tier (the schema must not claim 720p).
+            if not (family["text_endpoint"] or family["image_endpoint"]) and family.get("audio_input"):
+                media["default_resolution"] = family["audio_input"]["default_resolution"]
             return {"modalities": _modalities(family) or ["text"], "aspect_ratios": list(family["aspect_ratios"] or []),
                     "resolutions": list(family["resolutions"] or []),
                     **({"max_duration": max(durations), "min_duration": min(durations)} if durations else {}),
@@ -577,13 +595,13 @@ class FALVideoGenProvider(VideoGenProvider):
 
     def generate(
         self, prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None,
-        duration: Optional[int] = None, aspect_ratio: str = "16:9", resolution: Optional[str] = None, negative_prompt: Optional[str] = None,
+        duration: Optional[int] = None, aspect_ratio: Optional[str] = None, resolution: Optional[str] = None, negative_prompt: Optional[str] = None,
         audio: Optional[bool] = None, seed: Optional[int] = None, upscale: Optional[bool] = None,
         end_image_url: Optional[str] = None, camera_motion: Optional[str] = None, video_url: Optional[str] = None,
         audio_url: Optional[str] = None, source_request_id: Optional[str] = None, **kwargs: Any,
     ) -> dict[str, Any]:
         """``video_url`` edits a clip and ``audio_url`` drives an avatar when the family declares that input (``media_ops``);
-        ``resolution`` None means the endpoint's default on those paths and 720p on text/image-to-video."""
+        ``resolution`` / ``aspect_ratio`` None mean the endpoint's default on those paths and 720p / 16:9 on text/image-to-video."""
         try:  # a stored selection that cannot run gets the honest selection-naming error from the strict resolver
             if not _fal_video_available():
                 return _fal_error(_NO_BACKEND_MSG, "auth_required", prompt)
@@ -599,20 +617,24 @@ class FALVideoGenProvider(VideoGenProvider):
         except ImportError:
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
         image_url_norm = (image_url or "").strip() or None
-        video_url, audio_url = (video_url or "").strip() or None, (audio_url or "").strip() or None
         end_image_norm = (end_image_url or "").strip() or None
         camera_norm = (camera_motion or "").strip() or None
+        if video_url is not None or audio_url is not None or source_request_id is not None:
+            # The same validator video_generate runs, so a direct provider call refuses exactly what the tool refuses.
+            raw = {"video_url": video_url, "audio_url": audio_url, "source_request_id": source_request_id, "image_url": image_url,
+                   "reference_image_urls": reference_image_urls, "end_image_url": end_image_url, "camera_motion": camera_motion,
+                   "duration": duration, "aspect_ratio": aspect_ratio, "resolution": resolution, "negative_prompt": negative_prompt,
+                   "audio": audio, "seed": seed, "upscale": upscale,
+                   **{k: kwargs.get(k) for k in ("reference_video_urls", "reference_audio_urls")}}
+            return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
         refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm)
         if refusal:
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
-        if (video_url or audio_url or family.get("audio_input")) and (end_image_norm or camera_norm):
-            return _fal_error("end_image_url and camera_motion apply to text/image-to-video only, not to clip edits or avatars.",
+        if family.get("audio_input") and not (family["text_endpoint"] or family["image_endpoint"]):
+            return _fal_error(f"FAL family {family_id}: audio_url (the speech) and image_url (the face) are required for a talking avatar.",
                               "invalid_request", prompt, model=family_id)
-        if video_url or audio_url or family.get("audio_input"):
-            return self._generate_media(family_id, family, prompt=prompt, image_url=image_url_norm, video_url=video_url, audio_url=audio_url,
-                                        source_request_id=(source_request_id or "").strip() or None, resolution=resolution,
-                                        duration=duration, seed=seed, task_id=kwargs.get("task_id"))
         resolution = resolution or "720p"
+        aspect_ratio = aspect_ratio or "16:9"
         modality_used = "image" if image_url_norm else "text"  # routes to the i2v vs t2v endpoint
         endpoint = family[f"{modality_used}_endpoint"]
         if not endpoint:
@@ -648,7 +670,8 @@ class FALVideoGenProvider(VideoGenProvider):
         if upscale and not upscaled:
             logger.warning("Video upscale pass failed — returning native-resolution video")
         url = upscaled_url or url
-        request_id = "" if upscaled else request_id  # provenance must name the job that produced `video`
+        # Provenance names the job that produced `video`: the SeedVR job when upscaled, omitted when unknown.
+        request_id = getattr(upscaled_url, "request_id", "") if upscaled else request_id
         extra: dict[str, Any] = {"endpoint": endpoint, "upscaled": upscaled, **({"upscale_factor": UPSCALER_FACTOR} if upscaled else {}),
                                  **({"request_id": request_id} if request_id else {})}
         if isinstance(video, dict):  # native-resolution file_size no longer applies after an upscale
@@ -659,35 +682,31 @@ class FALVideoGenProvider(VideoGenProvider):
             duration=int("".join(c for c in str(payload["duration"]) if c.isdigit()) or "0") if "duration" in payload else 0,
         )
 
-    def _generate_media(self, family_id: str, family: dict[str, Any], *, prompt: str, image_url: Optional[str], video_url: Optional[str],
-                        audio_url: Optional[str], source_request_id: Optional[str], resolution: Optional[str], duration: Optional[int],
-                        seed: Optional[int], task_id: Optional[str]) -> dict[str, Any]:
-        """Source-video edit or speech-driven avatar; refuses inputs the family can't take instead of dropping them."""
-        if video_url and audio_url:
-            return _fal_error("Pass either video_url (edit a clip) or audio_url (talking avatar), not both.", "invalid_request", prompt, model=family_id)
-        kind = "video" if video_url else "audio"
-        spec = _media_spec(family, kind)
-        if spec is None:
-            able = sorted(fid for fid, meta in FAL_FAMILIES.items() if _media_spec(meta, kind))
-            what = "edit a source video (video_url)" if kind == "video" else "take driving audio (audio_url)"
-            return _fal_error(f"FAL family {family_id} cannot {what}. Families that can: {', '.join(able)} "
-                              f"(set via `hermes tools` → Video Generation).", "modality_unsupported", prompt, model=family_id)
-        if kind == "video" and image_url:
-            return _fal_error(f"{spec['endpoint']} edits the clip from the prompt alone; it takes no image_url.", "invalid_request", prompt, model=family_id)
-        missing = media_ops.missing_media_error(spec, video_url=video_url, audio_url=audio_url, image_url=image_url)
-        if missing:
-            return _fal_error(f"FAL family {family_id}: {missing}.", "invalid_request", prompt, model=family_id)
+    def _generate_media(self, family_id: str, family: dict[str, Any], raw: dict[str, Any], *, prompt: str,
+                        task_id: Optional[str]) -> dict[str, Any]:
+        """Source-video edit or speech-driven avatar. Every input is validated first (shared with the tool),
+        then the job's media are uploaded together, then the strict payload is submitted."""
+        checked, error = check_media_request(_media_caps(family), raw)
+        if error:
+            kind = "video" if raw.get("video_url") is not None else "audio"
+            if error.startswith("the configured video model cannot"):
+                able = sorted(fid for fid, meta in FAL_FAMILIES.items() if _media_spec(meta, kind))
+                what = "edit a source video (video_url)" if kind == "video" else "take driving audio (audio_url)"
+                return _fal_error(f"FAL family {family_id} cannot {what}. Families that can: {', '.join(able)} "
+                                  f"(set via `hermes tools` → Video Generation).", "modality_unsupported", prompt, model=family_id)
+            return _fal_error(f"FAL family {family_id}: {error}.", "invalid_request", prompt, model=family_id)
+        spec = _media_spec(family, "video" if "video_url" in checked else "audio")
+        if spec is None:  # check_media_request only passes inputs the family declares
+            return _fal_error(f"FAL family {family_id} declares no spec for this input.", "invalid_request", prompt, model=family_id)
         if not prompt:
             return _fal_error("prompt is required.", "missing_prompt", prompt, model=family_id)
-        resolution = (family.get("resolution_aliases") or {}).get((resolution or "").lower(), resolution) if resolution else None
         try:
             from tools.fal_common import wait_fal_queue_result
             managed = _resolve_managed_fal_video_gateway() is not None
-            payload = media_ops.build_media_payload(spec, prompt=prompt, video_url=video_url, audio_url=audio_url, image_url=image_url,
-                                                    source_request_id=source_request_id, resolution=resolution, duration=duration,
-                                                    seed=seed, managed=managed, task_id=task_id)
+            payload = media_ops.build_media_payload(spec, checked, prompt=prompt, image_url=(raw.get("image_url") or "").strip() or None,
+                                                    managed=managed, task_id=task_id)
         except (ValueError, RuntimeError) as exc:
-            return _fal_error(str(exc), "invalid_request", prompt, model=family_id)
+            return _fal_error(str(exc), "invalid_input_media", prompt, model=family_id)
         try:
             result, request_id = media_ops.run_media_op(spec, payload, submit=_submit_fal_video_request, wait=wait_fal_queue_result)
         except Exception as exc:
@@ -696,13 +715,15 @@ class FALVideoGenProvider(VideoGenProvider):
         video, url = _video_url_from_result(result)
         if not url:
             return _fal_error("FAL returned no video URL in response", "empty_response", prompt, model=family_id)
+        seconds = media_ops.output_seconds(spec, payload, video)
         extra: dict[str, Any] = {"endpoint": spec["endpoint"], "operation": spec["operation"], "upscaled": False,
-                                 **({"request_id": request_id} if request_id else {})}
+                                 **({"request_id": request_id} if request_id else {}),
+                                 **({"duration_seconds": seconds} if seconds is not None else {})}
         if isinstance(video, dict):
-            extra.update({k: video[k] for k in ("file_size", "content_type", "duration") if video.get(k)})
-        frames = payload.get("num_frames")
-        return success_response(video=url, model=family_id, prompt=prompt, modality=kind, provider="fal", extra=extra,
-                                duration=round(frames / media_ops.INFINITALK_FPS) if frames else 0)
+            extra.update({k: video[k] for k in ("file_size", "content_type") if video.get(k)})
+        # `duration` is whole seconds of the produced clip when known (0 = follows the source clip, not reported).
+        return success_response(video=url, model=family_id, prompt=prompt, modality=spec["kind"], provider="fal", extra=extra,
+                                duration=round(seconds) if seconds else 0)
 
 
 def register(ctx) -> None:

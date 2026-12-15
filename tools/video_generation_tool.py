@@ -20,6 +20,8 @@ from agent.video_gen_provider import (
     COMMON_RESOLUTIONS,
     DEFAULT_ASPECT_RATIO,
     DEFAULT_RESOLUTION,
+    MEDIA_INPUTS,
+    check_media_request,
     error_response)
 from tools.registry import registry, tool_error
 
@@ -156,59 +158,40 @@ def _normalize_reference_images(value: Any) -> Optional[list[str]]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()] or None
 
 
-# Optional args a media-input call may carry, checked against the spec's ``params``; the
-# defaults of the text/image path (aspect 16:9, 720p) are never applied on this path.
-_MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "audio", "seed", "upscale")
-_MEDIA_KINDS = (("video_url", "video_input", "video"), ("audio_url", "audio_input", "audio"))
-
-
-def _clean_str(value: Any) -> Optional[str]:
-    return value.strip() or None if isinstance(value, str) else None
-
-
 def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_name: str,
                          model: Optional[str]) -> tuple[dict[str, Any], Optional[str]]:
-    """Validate ``video_url`` / ``audio_url`` / ``source_request_id`` against the active model's
-    media spec. Returns ``(provider kwargs, error)``; empty kwargs = not a media-input call."""
-    present = [(arg, cap, kind) for arg, cap, kind in _MEDIA_KINDS if _clean_str(args.get(arg))]
-    source_request_id = _clean_str(args.get("source_request_id"))
+    """``check_media_request`` plus the tool-only checks: ``operation`` is never a parameter, and a
+    resolution only a source-media spec accepts (Grok edit's ``auto``) needs that source."""
     if "operation" in args:
         return {}, ("`operation` is not a video_generate parameter: pass video_url to edit a clip or "
                     "audio_url to drive a talking avatar, when the configured model supports it")
-    if not present:
-        return {}, ("source_request_id only applies together with video_url" if source_request_id else None)
-    if len(present) > 1:
-        return {}, "pass either video_url (edit a clip) or audio_url (talking avatar), not both"
-    arg, cap, kind = present[0]
-    spec = caps.get(cap)
-    if not isinstance(spec, dict):
-        return {}, (f"the configured video model ({provider_name}/{model or 'default'}) cannot take {arg}; "
-                    f"the user can pick a model that does via `hermes tools` → Video Generation")
-    if source_request_id and kind != "video":
-        return {}, "source_request_id only applies together with video_url"
-    if _normalize_reference_images(args.get("reference_image_urls")):
-        return {}, f"reference_image_urls cannot be combined with {arg}"
-    if kind == "video" and _clean_str(args.get("image_url")):
-        return {}, "image_url cannot be combined with video_url; describe the edit in the prompt"
-    if spec.get("requires_image") and not _clean_str(args.get("image_url")):
-        return {}, f"image_url (the face to animate) is required with {arg}"
-    allowed = set(spec.get("params") or ())
-    refused = [k for k in _MEDIA_TUNABLES if k not in allowed and args.get(k) not in (None, "")]
-    if refused:
-        return {}, (f"{', '.join(refused)} not supported with {arg} on this model"
-                    f" (supported: {', '.join(sorted(allowed)) or 'prompt only'})")
-    resolution = _clean_str(args.get("resolution"))
-    if resolution and spec.get("resolutions") and resolution not in spec["resolutions"]:
-        return {}, f"resolution must be one of {', '.join(spec['resolutions'])} with {arg}"
-    return {arg: _clean_str(args.get(arg)), **({"source_request_id": source_request_id} if source_request_id else {})}, None
-
+    media, error = check_media_request(caps, args)
+    if error and error.startswith("the configured video model cannot"):
+        error = error.replace("the configured video model", f"the configured video model ({provider_name}/{model or 'default'})", 1)
+    if error or media:
+        return media, error
+    resolution = args.get("resolution")
+    media_only = {r for _a, cap, _k in MEDIA_INPUTS for r in ((caps.get(cap) or {}).get("resolutions") or ())
+                  } - set(caps.get("resolutions") or ())
+    if isinstance(resolution, str) and resolution.strip() in media_only:
+        return {}, f"resolution {resolution.strip()!r} only applies when editing a clip or driving an avatar"
+    return {}, None
 
 
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
+    task_id = _kw.get("task_id")
+    provider = _resolve_active_provider()
+    caps = _provider_call(provider, "capabilities", {}) if provider is not None else {}
+    # Config, then provider default; a ``model`` in args is ignored (models do not choose models).
+    model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
+    # Every input is judged before any file is read, inlined or uploaded.
+    media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
+                          if provider is not None else ({}, None))
+    if media_error is not None:
+        return tool_error(media_error)
     image_url = (args.get("image_url") or "").strip() or None
     reference_image_urls = _normalize_reference_images(args.get("reference_image_urls"))
-    task_id = _kw.get("task_id")
 
     # Confinement chokepoint (mirrors image_generate): non-local backends hand providers data: URLs.
     from tools.image_generation_tool import _confine_source_images
@@ -220,13 +203,6 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     # provider resolves local files itself (FAL uploads them on the managed route); only a
     # provider declaring an inline body budget gets its sources downscaled.
     sources = ([image_url] if image_url else []) + (reference_image_urls or [])
-    provider = _resolve_active_provider()
-    caps = _provider_call(provider, "capabilities", {}) if provider is not None else {}
-    model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
-    media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
-                          if provider is not None else ({}, None))
-    if media_error is not None:
-        return tool_error(media_error)
     if sources and not caps.get("accepts_local_image_paths"):
         from tools.fal_media_inputs import _fit_inline_budget, _inline_local_sources
         try:
@@ -248,8 +224,8 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
-    if media:  # only what the caller passed: text/image-path defaults would change price or be refused
-        optional = {k: v for k, v in optional.items() if args.get(k) not in (None, "")}
+    if media:  # the validated values only: text/image-path defaults would change price or be refused
+        optional = {}
 
     # Soft validation — providers do their own; our surface never accepts image-only.
     if not prompt:
@@ -258,7 +234,6 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     if provider is None:
         return _missing_provider_error(configured)
 
-    # Config, then provider default; a ``model`` in args is ignored (models do not choose models).
     kwargs: dict[str, Any] = {
         "model": model, "image_url": image_url, "reference_image_urls": reference_image_urls, **optional, **media,
         **({"task_id": task_id} if media and task_id else {})}
@@ -355,6 +330,20 @@ def _media_input_schema(caps: dict[str, Any], parts: list[str]) -> dict[str, Any
     return properties
 
 
+def _widen_resolution_for_media(param: dict[str, Any], caps: dict[str, Any]) -> None:
+    """Media specs may take resolutions the text path doesn't (Grok edit's ``auto``): add them to the
+    enum (the handler refuses them without that input) and state the model's real default, never 720p
+    when the endpoint runs another tier by default (Infinitalk: 480p)."""
+    specs = [caps[cap] for _a, cap, _k in MEDIA_INPUTS if isinstance(caps.get(cap), dict)]
+    if "enum" in param:
+        param["enum"] = list(dict.fromkeys([*param["enum"], *(r for spec in specs for r in spec.get("resolutions") or ())]))
+    default = caps.get("default_resolution")
+    if default:
+        param["default"] = default
+    elif "enum" in param and param.get("default") not in param["enum"]:
+        param.pop("default", None)
+
+
 def _schema(description: str, properties: dict[str, Any]) -> dict[str, Any]:
     return {
         "description": description,
@@ -437,6 +426,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         if caps.get(caps_key):
             param["enum"] = list(caps[caps_key])
         properties[key] = param
+    _widen_resolution_for_media(properties["resolution"], caps)
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):
             properties[key] = param

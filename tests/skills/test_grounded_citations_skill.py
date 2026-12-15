@@ -11,6 +11,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -628,6 +631,27 @@ def test_overlapping_origin_groups_merge_transitively_without_cycles(sources_mod
     sources_mod.main([*report, "merge"])
     _, repeated = _cli(sources_mod, capsys, *report, "limitations")
     assert repeated.split("## Source limitations")[-1] == text.split("## Source limitations")[-1]
+
+
+def test_concurrent_merges_rewrite_each_draft_once(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://one.example", "https://two.example"])
+    sources_mod.main([*report, "--worker", "w", "add", "https://two.example", "https://one.example"])
+    drafts = [tmp_path / f"section-{i}.md" for i in range(6)]
+    for draft in drafts:
+        draft.write_text("Two [1]. One [2].\n" * 2000, encoding="utf-8")
+
+    def merge(draft: Path) -> None:
+        subprocess.run(
+            [sys.executable, str(SCRIPT), *report, "merge", "--rewrite", f"w={draft}"],
+            stdin=subprocess.DEVNULL, check=True, timeout=30,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(drafts)) as pool:
+        list(pool.map(merge, drafts))
+    for draft in drafts:
+        sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"])
+        assert draft.read_text(encoding="utf-8") == "Two [2]. One [1].\n" * 2000
 
 
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:

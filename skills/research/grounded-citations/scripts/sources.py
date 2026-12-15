@@ -80,6 +80,7 @@ from citation_reports import (
     merge_fragments,
     publish,
     report_ledger_path,
+    report_lock,
     rewrite_worker_draft,
 )
 
@@ -584,7 +585,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     path = resolve_ledger_path(args.ledger, args.report, args.worker)
     if args.report:
-        ensure_report(args.report)
+        with report_lock(args.report):
+            ensure_report(args.report)
+            return _COMMANDS[args.cmd](args, path)
     return _COMMANDS[args.cmd](args, path)
 
 

@@ -1,6 +1,6 @@
 """Ledger primitives for the grounded-citations skill.
 
-Storage (atomic JSON file under a best-effort lock), source identity, the
+Storage (atomic JSON file under an OS-held lock), source identity, the
 Sources block renderer and draft verification.  ``sources.py`` is the CLI over
 these; ``citation_reports.py`` builds report-scoped ledgers on top of them.
 """
@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import citation_provenance as provenance
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 SCHEMA_VERSION = 1
 
@@ -77,46 +82,33 @@ def save_ledger(path: Path, data: dict[str, Any]) -> None:
 
 
 class LedgerLock:
-    """Best-effort cross-process lock (O_EXCL lockfile, stdlib only).
+    """Lock a stable sibling, not the JSON inode replaced by atomic writes.
 
-    Parallel subagents can share one ledger via --ledger; without a lock two
-    concurrent ``add`` calls can assign the same id.  Falls through after the
-    timeout rather than blocking a task forever — a stale lock must never
-    wedge the ledger.
+    The kernel releases the lock on close or process death. Never unlink the
+    sibling: a waiter may already have it open, and a time limit cannot prove
+    a slow writer is dead.
     """
 
-    def __init__(self, path: Path, timeout: float = 5.0) -> None:
+    def __init__(self, path: Path) -> None:
         self.lock_path = path.with_suffix(path.suffix + ".lock")
-        self.timeout = timeout
-        self.fd: int | None = None
 
     def __enter__(self) -> LedgerLock:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                self.fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
-            except FileExistsError:
-                if time.monotonic() >= deadline:
-                    # Assume a stale lock from a crashed run.
-                    try:
-                        self.lock_path.unlink()
-                    except OSError:
-                        return self
-                    continue
-                time.sleep(0.05)
+        self.fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == "nt":
+                # Lock the first byte, even beyond EOF. On contention Windows
+                # retries for ten seconds and then fails closed.
+                msvcrt.locking(self.fd, msvcrt.LK_LOCK, 1)
+            else:
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(self.fd)
+            raise
+        return self
 
     def __exit__(self, *_exc: object) -> None:
-        if self.fd is not None:
-            try:
-                os.close(self.fd)
-            except OSError:
-                pass
-        try:
-            self.lock_path.unlink()
-        except OSError:
-            pass
+        os.close(self.fd)
 
 
 def by_url(sources: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

@@ -316,6 +316,31 @@ the scope when the turn drains it. Auxiliary rows report `ttft_bucket`
 `hermes.model_call.count` contract remains readable only so pending local
 counters created by older builds can be exported without losing data.
 
+<a id="model-route-truth"></a>
+**Route truth (v4, additive).** `hermes.model_route.count` and
+`hermes.model_tokens.sum` also carry `route_class`: `welcome` (the Nous
+free-tier welcome host), `portal` (the Nous Portal inference host), `other`
+(any other endpoint) or `unknown` (no usable endpoint; every row recorded
+before this field). It is derived locally from the endpoint the request was
+actually sent to, after credential rotation and provider fallback, never from
+config; the URL and host never leave the machine. Provider stays `nous` on
+both Nous hosts, so `provider=nous` + `route_class` separates guest from Portal
+traffic; `route_class` is not a billing or signup signal. Auxiliary logical
+rows report `route_class` `unknown` (their scope has no endpoint); auxiliary
+attempt rows carry it. `hermes.model_attempt.count` {`provider`, `model`,
+`route_class`, `provider_kind`, `call_role`, `outcome`, `error_class`} has one
+row per physical provider attempt, scored on the route that attempt used: three
+OpenRouter 429s then an Anthropic success give three failed OpenRouter
+attempts plus one successful Anthropic attempt, while the logical route row
+stays one success. `provider_kind` (`shipped`, `custom`, `local`,
+`unresolved`) tells apart what `provider=custom` hides without naming it.
+Provider spellings Hermes resolves to one provider (`nous-portal`,
+`nousresearch`) export as `nous`. Owner-named model ids (`ft:` fine-tunes,
+`:ft-`/`/ft-` suffixes, `accounts/<id>/` paths, Bedrock custom or provisioned
+models) export as `custom` unless a public catalog lists them. Legacy shapes:
+route rows without `route_class` (and the older shapes listed above) and token
+rows without `route_class` still validate and drain.
+
 The first consented session start emits an empty `hermes.client.active` Relay
 mark. The agent-scoped subscriber creates a random UUID install identity and
 uses a transactional compare-and-set to record at most one client-active

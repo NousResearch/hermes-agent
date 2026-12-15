@@ -45,12 +45,14 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     projected.pop("display_kind", None)
     # The compressor merges the summary into the tail row when no standalone summary row can
     # alternate. When that tail was a producer notice, its ``display_kind`` sidecar never reached the
-    # carrier, and the unwrapped envelope would paint as a user message: name its kind again. A
-    # carrier stored ``hidden`` (a suppressed delivery) stays hidden rather than becoming a card.
+    # carrier, and the unwrapped envelope would paint as a user message: name its kind again. Persistence
+    # marks most such carriers ``hidden`` (``session_persistence._summary_display_kind``: the tail is no
+    # user turn), so only a muted delivery, which also files itself ``diagnostic``, stays hidden.
     notice = (producer_notice_display(flatten_message_text(projected.get("content")))
               if projected.get("role") == "user" else None)
     if notice is not None:
-        if kind == "hidden":
+        if kind == "hidden" and _metadata_dict(projected.get("display_metadata")).get(
+                "notification_category") == "diagnostic":
             projected["display_kind"] = kind
             return projected
         projected["display_kind"], label = notice
@@ -66,7 +68,7 @@ _DELEGATION_TITLE = re.compile(
     r"|A background subagent you dispatched earlier has finished\."
     r"|One subagent in a background fan-out you dispatched has failed )")
 _DELEGATION_TASK_HEADER = re.compile(
-    r"^--- [✓✗⚠] TASK (\d+)/\d+(?:: ([\s\S]*?))?  \(status=([^,)\n]*)([^\n]*)\) ---$", re.MULTILINE)
+    r"^--- [✓✗⚠] TASK (\d+)/(\d+)(?:: ([\s\S]*?))?  \(status=([^,)\n]*)([^\n]*)\) ---$", re.MULTILINE)
 # Goal and context are caller text and come first; the batch's role line and a single task's status line
 # are the producer's own, with a shape free text does not take, so parsing starts there.
 _DELEGATION_GOAL = re.compile(r"^(?:Original goal|Task): ([\s\S]*?)\n(?=Context you provided: |Toolsets: |Role: |Status: )",
@@ -76,9 +78,10 @@ _DELEGATION_STATUS = re.compile(
     r"^Status: (\S+)(?:   API calls: \S+)?   Duration: \S+s( \[TRUNCATED: hit max_iterations[^\n]*)?$", re.MULTILINE)
 _PROCESS_COMPLETION = re.compile(
     r"\[IMPORTANT: Background process \S+ (.+?) \(exit code ([^,)\n]+)(?:, SIGTERM)?\)\.\n"
-    r"(?:[\s\S]*?\n)?Command: ([\s\S]*?)\nOutput:\n[\s\S]*\]\s*\Z")
+    r"(?:(?:Started by subagent |Handed off to you by a subagent before it finished\. Purpose: )[\s\S]*?\n)??"
+    r"Command: ([\s\S]*?)\nOutput:\n[\s\S]*\]\s*\Z")
 _PROCESS_BATCH = re.compile(
-    r"\[IMPORTANT: (\d+) background processes completed\. Treat these results as one batch and give one consolidated "
+    r"\[IMPORTANT: ([2-9]|[1-9]\d{1,3}) background processes completed\. Treat these results as one batch and give one consolidated "
     r"response; preserve failures and actionable results\.\]\n\n\[IMPORTANT: Background process [\s\S]*\]\s*\Z")
 
 
@@ -101,14 +104,20 @@ def producer_notice_display(text: str) -> Optional[tuple[str, dict[str, Any]]]:
     from agent.completion_notices.rendering import (
         PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
     if title := _DELEGATION_TITLE.match(text):
-        event = _delegation_event(text, title)
+        if (event := _delegation_event(text, title)) is None:
+            return None
         results = event.get("results") or [event]
+        # The counts as ``gateway.wake._delegation_display_metadata`` files them.
+        done = sum(1 for r in results if r.get("status") in {"completed", "success"})
         failed = sum(1 for r in results if r.get("status") in {"failed", "error"})
         metadata = {"display_text": async_delegation_display_text(event), "delegation_id": title.group(2).split(",")[0],
-                    "task_count": len(results), "completed_count": len(results) - failed, "failed_count": failed}
+                    "task_count": len(results), "completed_count": done or len(results) - failed,
+                    "failed_count": failed}
         if title.group(1) == "TASK FAILED":  # an early warning, as ``gateway.wake`` files it
             metadata["notification_category"] = "diagnostic"
         return "async_delegation_complete", metadata
+    if not text.rstrip().endswith("]"):  # every process envelope closes its bracket; spare the regexes
+        return None
     if batch := _PROCESS_BATCH.match(text):
         # Several completions are labelled by their count alone (``process_completion_display_text``).
         return PROCESS_COMPLETE_DISPLAY_KIND, {"display_text": process_completion_display_text([{}] * int(batch.group(1)))}
@@ -117,33 +126,45 @@ def producer_notice_display(text: str) -> Optional[tuple[str, dict[str, Any]]]:
     return None
 
 
-def _delegation_event(text: str, title: re.Match) -> dict[str, Any]:
+def _delegation_event(text: str, title: re.Match) -> Optional[dict[str, Any]]:
+    """The event a delegation envelope was rendered from, or ``None`` when the producer's own lines
+    (the batch's role line, a task's status line) are missing: then a user pasted the title and intro."""
     group, group_size, size = title.group(3), title.group(4), title.group(5)
     if title.group(1) == "BATCH COMPLETE":
-        # A child's summary can quote a task header: take only as many as the intro names.
-        unit, role_line = int(group_size or size or 0), _BATCH_ROLE_LINE.search(text, title.end())
-        tasks = _DELEGATION_TASK_HEADER.findall(text, role_line.end())[:unit] if unit and role_line else []
-        results = [{"task_index": int(index) - 1, "goal": goal, "status": status, "truncated": "TRUNCATED" in rest}
-                   for index, goal, status, rest in tasks]
+        if (role_line := _BATCH_ROLE_LINE.search(text, title.end())) is None:
+            return None
+        results = _batch_results(text, role_line.end(), int(group_size or size or 0))
         if results:
             return {"results": results, **({"group": group} if group is not None else {})}
         # A batch that failed before any child reported writes only an ERROR section.
         return {"status": "failed" if "\n--- ERROR ---\n" in text else "completed",
                 **({"group": group} if group is not None else {})}
-    goal = _DELEGATION_GOAL.search(text, title.end())
+    statuses = list(_DELEGATION_STATUS.finditer(text, title.end()))
     if title.group(1) == "COMPLETE":
         # Caller-supplied context may contain a full Status/Duration line. Only the producer's
         # own status, immediately followed by its result separator, determines the card label.
-        status = next(
-            (match for match in _DELEGATION_STATUS.finditer(text, title.end())
-             if text.startswith("\n--- RESULT ---", match.end())),
-            None,
-        )
+        status = next((match for match in statuses if text.startswith("\n--- RESULT ---", match.end())), None)
     else:
-        status = _DELEGATION_STATUS.search(text, title.end())
-    return {"goal": goal.group(1) if goal else "",
-            "status": status.group(1) if status else ("failed" if title.group(1) == "TASK FAILED" else "completed"),
-            "truncated": bool(status and status.group(2))}
+        # A failed task's status line is followed only by its one-line error and transcript path,
+        # so the last one is the producer's; a multi-line goal before it can hold another.
+        status = statuses[-1] if statuses else None
+    if status is None:
+        return None
+    goal = _DELEGATION_GOAL.search(text, title.end(), status.end())
+    return {"goal": goal.group(1) if goal else "", "status": status.group(1), "truncated": bool(status.group(2))}
+
+
+def _batch_results(text: str, start: int, unit: int) -> list[dict[str, Any]]:
+    """The task headers the producer wrote: every one names the call's task count and they run in
+    task order, so a header a child's summary quotes (another count, or out of order) is skipped."""
+    results, total, last = [], None, 0
+    for match in _DELEGATION_TASK_HEADER.finditer(text, start):
+        index, count, goal, status, rest = match.groups()
+        if len(results) == unit or (total is not None and count != total) or int(index) <= last:
+            continue
+        total, last = count, int(index)
+        results.append({"task_index": last - 1, "goal": goal, "status": status, "truncated": "TRUNCATED" in rest})
+    return results
 
 
 def _process_event(completion: re.Match) -> dict[str, Any]:
@@ -151,8 +172,8 @@ def _process_event(completion: re.Match) -> dict[str, Any]:
     status, exit_code, command = completion.groups()
     reason = "killed" if status.startswith("terminated by ") else next(
         (key for key, value in _REASON_STATUS.items() if value == status), "exited")
-    return {"completion_reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else exit_code,
-            "command": command}
+    return {"completion_reason": reason, "exit_code": int(exit_code) if re.fullmatch(r"-?[0-9]{1,10}", exit_code)
+            else exit_code, "command": command}
 
 
 

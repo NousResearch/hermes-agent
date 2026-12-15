@@ -177,8 +177,9 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
-    from session_rules.turns import (
-        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
+    from agent.compaction_display import project_compaction_message_for_display
+    from gateway.response_filters import PRODUCER_NOTICE_DISPLAY_KINDS
+    from session_rules.turns import STEER_DISPLAY_KIND, steer_display_text, withheld_prompt_text
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -192,6 +193,10 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
         display_kind = msg.get("display_kind")
         content = msg.get("content")
         tool_calls = msg.get("tool_calls") or []
+        # A compaction carrier whose tail is a producer notice recaps as that notice, never as a typed ask.
+        if role == "user" and not display_kind and (shown := project_compaction_message_for_display(msg)) and (
+                shown.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS):
+            msg, display_kind = shown, shown["display_kind"]
         if display_kind == "hidden":
             continue
         if display_kind in _RESUME_EVENT_KEYS:

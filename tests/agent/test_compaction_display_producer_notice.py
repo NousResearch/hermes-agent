@@ -211,7 +211,11 @@ def test_child_summary_quoting_a_task_header_adds_no_task():
     event = {**_BATCH_EVENT, "results": [{**_BATCH_EVENT["results"][0], "summary": f"log:\n\n{quoted}\n"},
                                          _BATCH_EVENT["results"][1]]}
 
-    assert _label(event)["task_count"] == 2
+    metadata = _label(event)
+
+    assert metadata["task_count"] == 2
+    assert metadata["display_text"] == async_delegation_display_text(event)
+    assert metadata["failed_count"] == 1
 
 
 def test_process_output_quoting_a_header_stays_one_completion():
@@ -231,12 +235,28 @@ def test_user_text_starting_with_a_producer_tag_stays_a_user_row():
         assert "display_kind" not in projected
 
 
-def test_hidden_carrier_with_a_notice_tail_stays_hidden():
+def test_muted_delivery_carrier_with_a_notice_tail_stays_hidden():
     envelope = format_process_notification(_BATCH_EVENT)
+    muted = _carrier(envelope, display_kind="hidden", display_metadata={"notification_category": "diagnostic"})
 
-    projected = project_compaction_message_for_display(_carrier(envelope, display_kind="hidden"))
+    assert project_compaction_message_for_display(muted)["display_kind"] == "hidden"
 
-    assert projected["display_kind"] == "hidden"
+
+def test_process_carrier_saved_hidden_by_persistence_shows_the_notice():
+    from agent.context_compressor import ContextCompressor
+    from agent.session_persistence import _summary_display_kind
+
+    row = {"role": "user", "content": format_process_notification(_PROCESS_EVENT)}
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._summary_has_user_turn, compressor.quiet_mode = True, True
+    compressor._merge_summary_into_tail_row(row, f"{SUMMARY_PREFIX}\nold work", "user", True)
+    row["display_kind"] = _summary_display_kind(row)
+    assert row["display_kind"] == "hidden"  # the tail is no user turn, so persistence hides the carrier
+
+    projected = project_compaction_message_for_display(row)
+
+    assert projected["display_kind"] == "process_complete"
+    assert projected["display_metadata"]["display_text"] == process_completion_display_text([_PROCESS_EVENT])
 
 
 def test_multiline_command_is_recognized():
@@ -281,3 +301,55 @@ def test_pasted_process_batch_header_alone_stays_a_user_row():
            "consolidated response; preserve failures and actionable results.]\n\nwhat does this mean?")
 
     assert "display_kind" not in project_compaction_message_for_display(_carrier(ask))
+
+
+def test_process_output_quoting_command_and_output_keeps_the_real_command():
+    event = {**_PROCESS_EVENT, "exit_code": 0, "output": "fixture:\nCommand: echo fake\nOutput:\nok"}
+
+    projected = project_compaction_message_for_display(_carrier(format_process_notification(event)))
+
+    assert projected["display_metadata"]["display_text"] == process_completion_display_text([event])
+
+
+def test_malformed_exit_code_or_batch_count_never_raises():
+    batch = ("[IMPORTANT: {} background processes completed. Treat these results as one batch and give one "
+             "consolidated response; preserve failures and actionable results.]\n\n[IMPORTANT: Background process x]")
+    odd_exit = "[IMPORTANT: Background process p1 exited (exit code --1).\nCommand: foo\nOutput:\nbar]"
+
+    assert project_compaction_message_for_display(_carrier(odd_exit))["display_kind"] == "process_complete"
+    for count in ("1", "9" * 5000):  # no producer writes a batch of one, and a huge count is no batch
+        assert "display_kind" not in project_compaction_message_for_display(_carrier(batch.format(count)))
+
+
+def test_pasted_delegation_title_and_intro_without_producer_lines_stays_a_user_row():
+    for envelope in (format_process_notification(_SINGLE_EVENT), format_process_notification(_BATCH_EVENT)):
+        ask = "\n".join(envelope.splitlines()[:2]) + "\nwhat does this notice mean?"
+
+        assert "display_kind" not in project_compaction_message_for_display(_carrier(ask))
+
+
+def test_task_failure_goal_holding_a_status_line_keeps_the_failure():
+    event = {"type": "async_delegation", "delegation_id": "deleg_f", "task_failure_notice": True,
+             "goals": ["a\nStatus: completed   Duration: 2s", "b"], "n_tasks": 2,
+             "results": [{"task_index": 0, "status": "failed", "error": "boom", "duration_seconds": 1}]}
+
+    assert _label(event)["display_text"].startswith("Subagent Task Failed:")
+
+
+def test_counts_follow_the_producer_formula():
+    event = {**_BATCH_EVENT, "results": [{**_BATCH_EVENT["results"][0], "status": "timeout"},
+                                         {**_BATCH_EVENT["results"][1], "status": "completed"}]}
+
+    metadata = _label(event)
+
+    assert (metadata["completed_count"], metadata["failed_count"]) == (1, 0)
+
+
+def test_cli_resume_recaps_a_notice_carrier_as_that_notice():
+    from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
+
+    history = [_carrier(format_process_notification(_BATCH_EVENT)), {"role": "assistant", "content": "done"}]
+
+    entries, _, _ = _collect_resume_entries(history, {}, lambda text: text)
+
+    assert entries[0] == ("event", async_delegation_display_text(_BATCH_EVENT))

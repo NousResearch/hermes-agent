@@ -6,6 +6,7 @@ import {
   markInboxItemReadOnceDisplayed,
   resolveInboxAlert
 } from '@/store/inbox'
+import { offerInboxReceipt } from '@/store/inbox-receipt-handoff'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
@@ -84,6 +85,11 @@ export function openInboxItem(
 
   openCronRun(inboxRun(item, profile), id => {
     if (action.kind === 'popout') {
+      // The receiving window writes the receipt, at the revision opened here (never a later one).
+      if (item.unread && typeof item.read_revision === 'number') {
+        offerInboxReceipt(owner, id, item.read_revision)
+      }
+
       runNotificationFocusAction(id, action, navigate, from.pathname ?? INBOX_ROUTE)
 
       return

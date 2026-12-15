@@ -36,6 +36,8 @@ import { $gatewayState, lineageAliases, ownerLookupSessionRows } from '@/store/s
 import { registerVersionedReceiptSource, whenSessionDisplayed } from '@/store/session-display'
 import { paintSessionsReadAccepted } from '@/store/session-unread-remote'
 
+import { answerInboxReceiptAsks, offerKey, takeInboxReceiptOffers } from './inbox-receipt-handoff'
+
 export interface InboxItem {
   session_id: string
   job_id: string
@@ -849,7 +851,8 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     $activeConnectionId.listen(onScopeOrState),
     $changeEventsAvailable.listen(syncPoll),
     $sessionsChangeTick.listen(onTick),
-    registerVersionedReceiptSource(armReceiptOnSelection)
+    registerVersionedReceiptSource(armReceiptOnSelection),
+    answerInboxReceiptAsks()
   ]
 
   onScopeOrState()
@@ -865,6 +868,38 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
       clearInterval(pollTimer)
     }
   }
+}
+
+/** A session window (a pop-out) lists no Inbox, but a result it shows still takes the versioned receipt,
+ *  never the sidebar's unversioned clear: at the revision the clicking window handed off
+ *  (`inbox-receipt-handoff`) when the pop-out came from an Inbox open, else looked up by id at selection
+ *  like any unlisted result. `sessionId()` is the chat this window was opened for. Call once at boot. */
+export function watchInboxReceipts(sessionId: () => null | string): () => void {
+  const sync = () => enterScope(currentScope().scope)
+  const onError = (error: unknown) => notifyError(error, translateNow('inbox.markReadFailed'))
+
+  sync()
+
+  const ownKey = () => {
+    const id = sessionId()
+    const { connectionId, profile } = currentScope()
+
+    return id ? offerKey(connectionId, profile, id) : null
+  }
+
+  const unsubscribers = [
+    $activeGatewayProfile.listen(sync),
+    $activeConnectionId.listen(sync),
+    registerVersionedReceiptSource(armReceiptOnSelection),
+    takeInboxReceiptOffers(ownKey, offer => {
+      // The handed-off revision replaces a waiting receipt armed later at selection (same waiter key).
+      if (!writeInFlight(offer.sessionId)) {
+        markInboxItemReadOnceDisplayed(offer.sessionId, onError, { seen: offer.seen })
+      }
+    })
+  ]
+
+  return () => unsubscribers.forEach(unsubscribe => unsubscribe())
 }
 
 /** @internal Tests: forget scope, baseline and in-flight bookkeeping. */

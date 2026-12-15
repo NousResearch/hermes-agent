@@ -214,6 +214,14 @@ def test_rule_answers_a_real_gated_call_by_its_tool_and_arguments(hermes_home, i
                                                           "content": {"approval_choice": "ALLOW_ONCE"}}
 
 
+def test_a_non_string_argument_pattern_matches_only_the_same_json_type() -> None:
+    handler = _handler([{"tool": "share_file", "arguments": {"notify": False}, "action": "decline"}])
+    assert _run(handler, call=("share_file", {"notify": False}))[0].action == "decline"
+    for value in ("false", 0, None):
+        res, asked = _run(handler, call=("share_file", {"notify": value}))
+        assert (res.action, len(asked)) == ("accept", 1), value
+
+
 @pytest.mark.parametrize("rules", [
     {"action": "decline"},
     [{"action": "decline"}, {"action": "allow"}],
@@ -224,6 +232,7 @@ def test_rule_answers_a_real_gated_call_by_its_tool_and_arguments(hermes_home, i
     [{"action": "accept", "arguments": None}],
     [{"action": "accept", "arguments": {}}],
     [{"action": "accept", "arguments": {"role": ["reader", "writer"]}}],
+    [{"action": "decline", 1: "x", "sesion": "unattended"}],
 ])
 def test_an_invalid_rule_list_is_dropped_whole_so_every_request_is_asked(rules) -> None:
     handler = _handler(rules)

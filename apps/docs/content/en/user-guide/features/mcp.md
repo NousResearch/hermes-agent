@@ -1012,7 +1012,7 @@ mcp_servers:
 | Key | Matches |
 |-----|---------|
 | `tool` | Glob on the name of the server's tool whose call raised the request (case-sensitive) |
-| `arguments` | Mapping of argument name to a glob string or a single value, matched against that argument's value in the same call (strings as they are, other values as JSON: `true`, `3`) |
+| `arguments` | Mapping of argument name to a glob string or a single value, matched against that argument's value in the same call: a glob string matches a string argument, and any other value (`false`, `3`) must equal the argument as the same type, so `false` never matches the string `"false"` |
 | `message` | Glob on the request's message, case-insensitive |
 | `session` | `interactive`, `unattended` (cron, `-q`, webhook and API sessions, and chat turns Hermes started itself, such as a Kanban wake) or `any` (default) |
 | `action` | `accept`, `decline`, `cancel`, or `ask` to stop at this rule and ask (a narrow exception above a broad rule) |

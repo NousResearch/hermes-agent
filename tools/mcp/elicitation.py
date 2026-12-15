@@ -720,8 +720,12 @@ def _as_typed_answer(value: Any) -> Any:
     return str(value)
 
 
-def _match_text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+def _argument_matches(value: Any, pattern: Any) -> bool:
+    """A string pattern is a glob over a string argument; any other pattern (``false``, ``3``) must equal
+    the argument as the same JSON type, so ``dry_run: false`` never matches the string ``"false"``."""
+    if isinstance(pattern, str):
+        return isinstance(value, str) and fnmatch.fnmatchcase(value, pattern)
+    return type(value) is type(pattern) and value == pattern
 
 
 @dataclass(frozen=True)
@@ -730,7 +734,7 @@ class ElicitationRule:
 
     action: str
     tool: Optional[str] = None
-    arguments: tuple[tuple[str, str], ...] = ()
+    arguments: tuple[tuple[str, Any], ...] = ()
     message: Optional[str] = None
     session: str = "any"
     content: Optional[dict] = None
@@ -743,8 +747,7 @@ class ElicitationRule:
         tool_name, args = call
         if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
             return False
-        return all(name in args and fnmatch.fnmatchcase(_match_text(args[name]), pattern)
-                   for name, pattern in self.arguments)
+        return all(name in args and _argument_matches(args[name], pattern) for name, pattern in self.arguments)
 
     def accepted_content(self, schema: dict) -> Optional[dict]:
         """The configured answer when it fits *schema* (known fields, required ones present, enum values
@@ -779,7 +782,7 @@ class ElicitationRule:
 def _parse_rule(index: int, raw: Any) -> ElicitationRule:
     if not isinstance(raw, dict):
         raise ValueError(f"rule {index} is not a mapping")
-    unknown = sorted(set(raw) - _RULE_KEYS)
+    unknown = sorted(str(key) for key in set(raw) - _RULE_KEYS)
     if unknown:
         raise ValueError(f"rule {index} has unknown key(s) {unknown}; valid keys are {sorted(_RULE_KEYS)}")
     action = str(raw.get("action", "")).strip().lower()
@@ -801,7 +804,7 @@ def _parse_rule(index: int, raw: Any) -> ElicitationRule:
     return ElicitationRule(
         action=action,
         tool=raw.get("tool"),
-        arguments=tuple((str(name), _match_text(pattern)) for name, pattern in arguments.items()),
+        arguments=tuple((str(name), pattern) for name, pattern in arguments.items()),
         message=raw.get("message"),
         session=session,
         content=dict(content) if content is not None else None,

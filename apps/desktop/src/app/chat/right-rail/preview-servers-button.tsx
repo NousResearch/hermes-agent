@@ -6,11 +6,13 @@
  * user approved that exact command and folder (remembered per repository by
  * the backend), and Stop acts only on servers started here. The open popover
  * polls while a server is starting so readiness and failures show without a
- * click.
+ * click. Rows, a pending approval and action results belong to the connection,
+ * profile and folder they were read for: a late reply for another one is
+ * dropped, and the actions show only once the current one's list arrived.
  */
 
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -18,6 +20,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $currentCwd } from '@/store/session'
 
 import {
@@ -43,32 +47,61 @@ interface PreviewServersButtonProps {
 
 interface PendingApproval {
   recipe: PreviewRecipeRow
+  scope: string
   serverId?: string
+}
+
+interface ScopedSnapshot {
+  cwd: string
+  data: PreviewServersSnapshot
+  scope: string
 }
 
 export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewServersButtonProps) {
   const { t } = useI18n()
   const copy = t.preview.web.servers
   const cwd = useStore($currentCwd)
+  const connection = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
+  // Whose servers the popover is about: a reply or approval for another scope is never shown.
+  const scope = JSON.stringify([connection, profile || 'default', cwd])
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
   const [open, setOpen] = useState(false)
-  const [snapshot, setSnapshot] = useState<null | PreviewServersSnapshot>(null)
+  const [shown, setShown] = useState<null | ScopedSnapshot>(null)
   const [error, setError] = useState('')
   // The recipe awaiting approval, and the server to restart once approved (a withdrawn approval).
-  const [asking, setAsking] = useState<null | PendingApproval>(null)
+  const [pending, setAsking] = useState<null | PendingApproval>(null)
   const [busy, setBusy] = useState(false)
+  const snapshot = shown?.scope === scope ? shown.data : null
+  const asking = pending?.scope === scope ? pending : null
+  // Actions name the folder of the rows on screen, never one the chat moved to since.
+  const target = shown?.scope === scope ? shown.cwd : ''
 
   const refresh = useCallback(async () => {
     if (!cwd) {
       return
     }
 
+    const asked = scope
+
     try {
-      setSnapshot(await listPreviewServers(cwd))
-      setError('')
+      const data = await listPreviewServers(cwd)
+
+      if (scopeRef.current === asked) {
+        setShown({ cwd, data, scope: asked })
+        setError('')
+      }
     } catch (err) {
-      setError(copy.loadFailed(err instanceof Error ? err.message : String(err)))
+      if (scopeRef.current === asked) {
+        setError(copy.loadFailed(err instanceof Error ? err.message : String(err)))
+      }
     }
-  }, [copy, cwd])
+  }, [copy, cwd, scope])
+
+  useEffect(() => {
+    setError('')
+  }, [scope])
 
   useEffect(() => {
     if (!open) {
@@ -84,39 +117,48 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
   }, [open, refresh])
 
   const act = useCallback(
-    async (work: () => Promise<unknown>) => {
+    async (work: (folder: string, owner: string) => Promise<unknown>) => {
+      const folder = target
+      const owner = scope
+
+      if (!folder) {
+        return
+      }
+
       setBusy(true)
 
       try {
-        await work()
+        await work(folder, owner)
         await refresh()
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (scopeRef.current === owner) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
       } finally {
         setBusy(false)
       }
     },
-    [refresh]
+    [refresh, scope, target]
   )
 
   const run = (recipe: PreviewRecipeRow, approve: boolean) =>
-    act(async () => {
-      const result = await startPreviewServer(cwd, recipe.id, approve)
+    act(async (folder, owner) => {
+      const result = await startPreviewServer(folder, recipe.id, approve)
 
-      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe } : null)
+      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe, scope: owner } : null)
     })
 
   const restart = (serverId: string) =>
-    act(async () => {
-      const result = await restartPreviewServer(cwd, serverId)
+    act(async (folder, owner) => {
+      const result = await restartPreviewServer(folder, serverId)
 
-      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe, serverId } : null)
+      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe, scope: owner, serverId } : null)
     })
 
   // One call: approving a server's command relaunches that same server, never a second copy.
   const approve = ({ recipe, serverId }: PendingApproval) =>
-    act(async () => {
-      await (serverId ? restartPreviewServer(cwd, serverId, true) : startPreviewServer(cwd, recipe.id, true))
+    act(async folder => {
+      await (serverId ? restartPreviewServer(folder, serverId, true) : startPreviewServer(folder, recipe.id, true))
       setAsking(null)
     })
 
@@ -178,7 +220,7 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
                 setOpen(false)
               }}
               onRestart={() => void restart(server.id)}
-              onStop={() => void act(() => stopPreviewServers(cwd, server.id))}
+              onStop={() => void act(folder => stopPreviewServers(folder, server.id))}
               server={server}
             />
           ))}
@@ -194,7 +236,7 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
             <Button
               data-slot="preview-servers-stop-all"
               disabled={busy}
-              onClick={() => void act(() => stopPreviewServers(cwd))}
+              onClick={() => void act(folder => stopPreviewServers(folder))}
               size="xs"
               variant="ghost"
             >

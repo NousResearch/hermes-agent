@@ -134,9 +134,13 @@ def _annotations(record: dict[str, Any], local_map: dict[int, int], *fields: str
     result = record.copy()
     for field in fields:
         if record.get(field):
-            result[field], unknown = rewrite_citations(record[field], local_map)
-            if unknown:
-                raise SystemExit(f"error: worker {field} cites unassigned ids: {unknown}")
+            parts = []
+            for prose, url in provenance.annotation_parts(record[field]):
+                rewritten, unknown = rewrite_citations(prose, local_map)
+                if unknown:
+                    raise SystemExit(f"error: worker {field} cites unassigned ids: {unknown}")
+                parts.extend((rewritten, url))
+            result[field] = "".join(parts)
     return result
 
 
@@ -145,8 +149,11 @@ def _merge_entry(by_id: dict[int, dict[str, Any]], src: dict[str, Any], local_ma
     src = _annotations(src, local_map, "origin_reason")
     if src.get("class"):
         src["class"] = _annotations(src["class"], local_map, "reason")
-    reads = [_annotations(event, local_map, "note") for event in src.get("reads", [])]
-    _merge_list(target, "reads", reads, lambda r: (r.get("state"), r.get("via"), r.get("note")))
+    reads = [
+        _annotations(event, local_map, "note") if provenance.authored_note(event) else event
+        for event in src.get("reads", [])
+    ]
+    _merge_list(target, "reads", reads, provenance.read_identity)
     _merge_list(target, "quotes", src.get("quotes", []), lambda q: match_key(q.get("text", "")))
     for key in ("class", "kind", "alias", "path"):
         if key in src and key not in target:
@@ -261,9 +268,22 @@ def _appendix_refs(data: dict[str, Any], cited: set[int]) -> set[int]:
     """Ids the limitations appendix names beyond the prose: origins and open-claim accounts."""
     by_id = {s["id"]: s for s in data["sources"]}
     refs = {provenance.origin_root(by_id, i) for i in cited if i in by_id}
+    # Read the authored fields, not formatted output: a trailing [n] becomes
+    # [n]: in a claim heading, and error diagnostics can contain literal [n].
+    annotations = []
+    for sid in cited & by_id.keys():
+        source = by_id[sid]
+        if source.get("origin_reason"):
+            annotations.append(source["origin_reason"])
+        if not provenance.fully_read(source):
+            annotations.extend(e["note"] for e in source.get("reads", []) if e.get("note") and provenance.authored_note(e))
     for claim in data.get("claims", []):
         if claim.get("status") != "resolved":
             refs.update(claim["accounts"])
+            annotations.extend((claim["text"], claim["reason"]))
+    for annotation in annotations:
+        for prose, _ in provenance.annotation_parts(annotation):
+            refs.update(cited_ids(prose))
     return refs
 
 
@@ -282,7 +302,6 @@ def compose_publication(
     cited = cited_ids(draft_text)
     appendix = provenance.render_limitations(data, only=cited) if limitations else ""
     listed = cited | (_appendix_refs(data, cited) if appendix else set())
-    listed.update(cited_ids(appendix))  # Annotations may refer to additional sources.
     sources = sorted(data["sources"], key=lambda s: s["id"])
     body = strip_sources_block(draft_text).rstrip("\n")
     if redact:

@@ -177,7 +177,7 @@ def record_reads(path: Path, events: Iterable[tuple[str, str, str]], via: str) -
         for url, state, note in events:
             entry = index.get(normalize_url(url))
             if entry is not None:
-                provenance.record_read(entry, state, via=via, note=note)
+                provenance.record_read(entry, state, via=via, note=note, note_kind="tool")
 
     update_entries(path, mutate)
 

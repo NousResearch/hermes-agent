@@ -23,7 +23,7 @@ import hashlib
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # Ranked: a later full read outranks an earlier snippet; "unavailable" never
@@ -113,6 +113,16 @@ def _span_end(text: str, start: int) -> int:
     return i
 
 
+def annotation_parts(text: str) -> Iterator[tuple[str, str]]:
+    """Yield prose and the following literal URL; array keys are not citations."""
+    start = 0
+    while match := _URL_START_RE.search(text, start):
+        end = _span_end(text, match.start())
+        yield text[start:match.start()], text[match.start():end]
+        start = end
+    yield text[start:], ""
+
+
 def _today() -> str:
     return time.strftime("%Y-%m-%d")
 
@@ -126,13 +136,29 @@ def _note(text: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def record_read(entry: dict[str, Any], state: str, via: str = "", note: str = "") -> bool:
+def authored_note(event: dict[str, Any]) -> bool:
+    # Old fragments had no discriminator. Only unavailable events could carry
+    # arbitrary tool text, so keep those ambiguous legacy errors literal.
+    if "note_kind" in event:
+        return event["note_kind"] == "annotation"
+    return event.get("state") != "unavailable" and event.get("note") != "page truncated at extraction"
+
+
+def read_identity(event: dict[str, Any]) -> tuple[Any, ...]:
+    return event.get("state"), event.get("via", ""), event.get("note", ""), authored_note(event)
+
+
+def record_read(
+    entry: dict[str, Any], state: str, via: str = "", note: str = "", *, note_kind: str = "annotation"
+) -> bool:
     """Append a read event unless an identical one is already recorded."""
     if state not in READ_STATES:
         raise SystemExit(f"error: unknown read state {state!r} (use one of {', '.join(READ_STATES)})")
     event = {"state": state, "via": via, "note": _note(note)}
+    if event["note"]:
+        event["note_kind"] = note_kind
     reads = entry.setdefault("reads", [])
-    if any({k: r.get(k, "") for k in event} == event for r in reads):
+    if any(read_identity(r) == read_identity(event) for r in reads):
         return False
     reads.append({**event, "at": _today()})
     return True

@@ -32,6 +32,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from agent.media_input import VIDEO_GROUP_LABEL_PREFIX, media_subprocess_env
+
 logger = logging.getLogger(__name__)
 
 VIDEO_READ_TOOL = "video_read"
@@ -80,8 +82,6 @@ def video_id_for(path: str) -> str:
 
 
 def _group_path(text: str) -> Optional[str]:
-    from agent.media_input import VIDEO_GROUP_LABEL_PREFIX
-
     if not text.startswith(VIDEO_GROUP_LABEL_PREFIX) or " | " not in text:
         return None
     return text[len(VIDEO_GROUP_LABEL_PREFIX):text.rindex(" | ")] or None
@@ -219,10 +219,8 @@ def _tool(name: str) -> Optional[str]:
 
 
 def _run(cmd: list[str], timeout: float = _FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
-    from terminal_backends.local import build_subprocess_env
-
     return subprocess.run(cmd, check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                          env=build_subprocess_env())
+                          env=media_subprocess_env())
 
 
 def _metadata(path: str) -> dict[str, Any]:

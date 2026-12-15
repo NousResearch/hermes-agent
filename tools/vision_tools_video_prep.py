@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from agent.codex_responses_adapter import CodexUnsupportedVideoError
-from agent.media_input import frame_sampling_runs
+from agent.media_input import frame_sampling_runs, media_subprocess_env
 from hermes_platform.resolver import locate_command
-from terminal_backends.local import build_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +73,7 @@ async def _run_cancellable_subprocess(cmd: list[str], *, timeout: float) -> tupl
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=build_subprocess_env(),
+        env=media_subprocess_env(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)

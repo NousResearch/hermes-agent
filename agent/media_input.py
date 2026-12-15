@@ -28,6 +28,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import subprocess
 import tempfile
@@ -56,6 +57,13 @@ _MAX_FRAMES = 32
 _MAX_FPS = 2.0
 _SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
 _FFMPEG_TIMEOUT = 120.0
+_MEDIA_ENV_KEYS = frozenset({
+    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "XDG_RUNTIME_DIR",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC",
+    "HERMES_HOME", "HERMES_REAL_HOME", "HERMES_SCRATCH_DIR",
+})
 _AUDIO_CONTEXT_TOKENS_PER_SECOND = 10  # "about 600 tokens of context per minute" (OpenAI audio guide)
 AUDIO_PART_TYPES = frozenset({"input_audio", "audio"})
 # Text part opening one video's part group: ``[Video frames from <path> | <sampling>; <soundtrack>]``.
@@ -183,10 +191,23 @@ def _resolve_ffmpeg_tool(name: str) -> Optional[str]:
     return cmd[0] if cmd else None
 
 
-def _run(cmd: list[str], *, timeout: float = _FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
-    from terminal_backends.local import build_subprocess_env
+def media_subprocess_env() -> dict[str, str]:
+    """Restricted env for ffprobe/ffmpeg: skips terminal passthrough while keeping shared child guards."""
+    from terminal_backends.local import hermes_subprocess_env
 
-    return subprocess.run(cmd, check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=build_subprocess_env())
+    base = {key: value for key in _MEDIA_ENV_KEYS if (value := os.environ.get(key)) is not None}
+    return hermes_subprocess_env(inherit_credentials=False, base_env=base)
+
+
+def _run(cmd: list[str], *, timeout: float = _FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        env=media_subprocess_env(),
+    )
 
 
 def _probe(path: Path) -> _Probe:
@@ -667,6 +688,7 @@ __all__ = [
     "lookup_supports_audio",
     "media_duration_label",
     "media_kind",
+    "media_subprocess_env",
     "prepare_audio",
     "prepare_video",
     "split_media_paths",

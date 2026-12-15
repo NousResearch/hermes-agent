@@ -278,6 +278,34 @@ def test_mixed_kind_batch_validates_every_kind_before_any_upload(net, png, wav, 
     assert [json.loads(r.content)["content_type"] for r in fake.requests if r.method == "POST"] == ["image/png", "audio/wav"]
 
 
+def test_direct_mixed_batch_counts_only_images_against_the_inline_budget(net, monkeypatch, png, tmp_path):
+    """A small face plus a 3 MiB WAV as a data: URL on direct FAL: the audio is uploaded, so it must
+    not count toward (or be shrunk by) the 3.5M-character image budget."""
+    import wave
+    from tools.fal_media_inputs import prepare_media_batch
+    speech = tmp_path / "speech.wav"
+    with wave.open(str(speech), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        out.writeframes(bytes(3 * 1024 * 1024))
+    speech_url = "data:audio/wav;base64," + base64.b64encode(speech.read_bytes()).decode()
+    uploads = []
+
+    class _Client:
+        def upload(self, data, content_type, file_name=None):
+            uploads.append((len(data), content_type))
+            return "https://v3b.fal.media/files/direct/audio.wav"
+
+    monkeypatch.setattr("tools.fal_media_inputs.import_fal_client", lambda: object())
+    monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client", lambda _module: _Client())
+    fake = net({})
+    face, audio = prepare_media_batch([(str(png), "image"), (speech_url, "audio")], managed=False)
+    assert face.startswith("data:image/png;base64,") and base64.b64decode(face.split(",", 1)[1]) == png.read_bytes()
+    assert audio == "https://v3b.fal.media/files/direct/audio.wav"
+    assert uploads == [(speech.stat().st_size, "audio/wav")] and fake.requests == []
+
+
 def _peak_bytes_for(paths, monkeypatch):
     """tracemalloc peak while a direct-route video batch is staged and uploaded (sizes recorded only)."""
     import tracemalloc
@@ -314,7 +342,7 @@ def test_batch_memory_is_one_input_not_the_whole_list(net, monkeypatch, tmp_path
     assert eight < 3 * size < 8 * size  # holding every input would need 8x
 
 
-@pytest.mark.skipif(os.name != "posix", reason="link count and mode are POSIX concepts")
+@pytest.mark.platforms("posix")  # link count and mode are POSIX concepts
 def test_staged_inputs_are_anonymous_private_and_released(png):
     from tools.fal_media_inputs import stage_media_inputs
     with stage_media_inputs([str(png), "https://example.com/a.png"], kind="image") as batch:

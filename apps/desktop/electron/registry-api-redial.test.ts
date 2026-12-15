@@ -4,6 +4,7 @@ import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import { withCloudSignInSentinel } from './cloud-auth-errors'
 import { sendRegistryApiRequest } from './registry-api-redial'
+import { sshTransferSource } from './transfer-destination'
 
 interface Descriptor {
   baseUrl: string
@@ -35,6 +36,37 @@ test.each(['first dial', 'redial', 'same URL'])('checks the transfer destination
   }
   expect(fetch.mock.calls.map(([descriptor]) => descriptor)).not.toContain(edited)
   expect(ensure).toHaveBeenCalledTimes(stage === 'redial' ? 2 : 1)
+})
+
+// An SSH descriptor's base URL is a local tunnel; the pin is the saved row each (re)dial reads.
+test.each(['first dial', 'redial', 'unchanged'])('checks an SSH transfer source at dispatch: %s', async stage => {
+  const row = { host: 'one.example', kind: 'ssh', user: 'me' }
+  const expectedTransferSource = sshTransferSource(row)
+  const local = { baseUrl: 'http://127.0.0.1:1', gatewayEndpoint: { instance_id: 'old' } }
+  const ensure = vi.fn(async () => {
+    if (stage === 'first dial' || ensure.mock.calls.length > 1) {
+      row.host = stage === 'unchanged' ? row.host : 'two.example'
+    }
+    return local
+  })
+  const sentTo: string[] = []
+  const fetch = vi.fn(async () => {
+    sentTo.push(row.host)
+    if (stage === 'redial' && sentTo.length === 1) {
+      throw new Error('Gateway ticket bootstrap failed')
+    }
+    return 'sent'
+  })
+  const invoke = withCloudSignInSentinel(() => sendRegistryApiRequest({
+    ensure, expectedTransferSource, fetch, forget: vi.fn(), pathFor: () => '/api/ops/backup/chunk', savedRow: () => row
+  }))
+  const reply = invoke().then(unwrapCloudSignInIpc)
+  if (stage === 'unchanged') {
+    await expect(reply).resolves.toMatchObject({ response: 'sent' })
+  } else {
+    await expect(reply).rejects.toEqual({ hermesIpc: 'transfer-target-changed' })
+  }
+  expect(sentTo).not.toContain('two.example')
 })
 
 // #145759: a gateway restart retires the instance a cached local registry descriptor names, so the

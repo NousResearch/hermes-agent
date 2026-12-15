@@ -6,7 +6,7 @@ import { $agentTransfers, checkRestore, pauseRestore, retryTransfer, startTransf
 
 import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
 import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
-import { checkTransferDestination } from '../../electron/transfer-destination'
+import { checkTransferDestination, checkTransferSource } from '../../electron/transfer-destination'
 
 import {
   base64Bytes,
@@ -303,6 +303,42 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
     }
   }
 )
+
+it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH source at dispatch: %s', async mode => {
+  const source = { connectionId: 'box', profile: 'work' }
+  const row = { host: 'one.example', id: 'box', kind: 'ssh', label: 'Box', user: 'me' }
+  const destination = savedGateway()
+  vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [{ ...row }, destination] }) } } })
+  const current = () => $agentTransfers.get()[transferKey(source)]
+  const backend = fakeBackends(new Uint8Array(2))
+  const read: string[] = []
+  const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
+    if (owner.connectionId !== row.id) {
+      return backend.request(owner, req)
+    }
+    // The renderer already checked the registry; the row changes before Electron sends.
+    if (mode !== 'unchanged' && req.path.includes('/backup/chunk')) {
+      row.host = 'two.example'
+    }
+    checkTransferSource(req.expectedTransferSource, row)
+    read.push(row.host)
+    return backend.request(SOURCE, req)
+  })
+  vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
+  vi.useFakeTimers()
+  try {
+    startTransfer(source, agent)
+    await vi.runAllTimersAsync()
+    expect(read).not.toContain('two.example')
+    expect(current().status.kind).toBe(mode === 'unchanged' ? 'done' : 'failed')
+    expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'unchanged')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
 
 it.each(['offline', 'changed', 'unmount'])('pauses unresolved restore: %s', async mode => {
   const row = savedGateway()

@@ -24,3 +24,25 @@ export function checkTransferDestination(expected: string | undefined, baseUrl?:
     throw new TransferDestinationMismatch()
   }
 }
+
+interface SshSourceRow {
+  host?: string
+  kind?: string
+  port?: null | number
+  remoteHermesPath?: string
+  remoteProfile?: string
+  user?: string
+}
+
+// An SSH source has no URL: the saved fields choose the machine and the Hermes it reads.
+export function sshTransferSource(row?: SshSourceRow) {
+  return row?.kind === 'ssh'
+    ? JSON.stringify([row.host, row.port, row.user, row.remoteHermesPath, row.remoteProfile])
+    : undefined
+}
+
+export function checkTransferSource(expected: string | undefined, row?: SshSourceRow) {
+  if (expected !== undefined && sshTransferSource(row) !== expected) {
+    throw new TransferDestinationMismatch()
+  }
+}

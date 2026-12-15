@@ -19,7 +19,7 @@ import {
 } from '@/lib/agent-transfer'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
-import { transferDestination as reservationUrl } from '../../electron/transfer-destination'
+import { transferDestination as reservationUrl, sshTransferSource } from '../../electron/transfer-destination'
 
 // Capture identity separately: sending a 'local' pin would bypass per-profile routing.
 export const transferOwner = (source: TransferEndpoint): TransferEndpoint => ({
@@ -141,8 +141,9 @@ interface SourceDial {
 }
 
 function sourceDial(row?: DesktopRegistryConnection): SourceDial {
-  if (row?.kind === 'ssh') {
-    return { identity: JSON.stringify([row.host, row.port, row.user, row.remoteHermesPath, row.remoteProfile]) }
+  const ssh = sshTransferSource(row)
+  if (ssh) {
+    return { identity: ssh }
   }
   const url = reservationUrl(row?.url)
   if (!url) {
@@ -180,6 +181,13 @@ async function validateSource(id: string, expected?: SourceDial) {
   return current
 }
 
+function pinnedRequest(request: Parameters<TransferRequestFn>[1], url?: string, source?: SourceDial) {
+  if (url) {
+    return { ...request, expectedTransferUrl: url }
+  }
+  return source && !source.url ? { ...request, expectedTransferSource: source.identity } : request
+}
+
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
 function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
   const destination = reservationUrl(operation.agent.dashboardUrl)
@@ -199,7 +207,7 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
           ? { ...source, connectionId: operation.owner.connectionId }
           : source
     try {
-      return await transferRequest(endpoint, expected ? { ...request, expectedTransferUrl: expected } : request)
+      return await transferRequest(endpoint, pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial))
     } catch (error) {
       if (transferRouteChanged(error)) {
         throw owner === target ? new TransferTargetChanged() : new TransferSourceChanged()

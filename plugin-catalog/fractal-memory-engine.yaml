@@ -1,12 +1,8 @@
 name: fractal-memory-engine
 repo: https://github.com/pCwOrM/hermes-fractal-memory
-sha: 40fc72cc82da6d33df0c10d0262cb18f2b6d3d4f
-version: "1.0.2"
-description: >-
-  Hierarchical vectorless episodic memory, procedural attractor clustering,
-  and O(1) complex coordinate anchoring for Hermes Agent. Eliminates external
-  vector database and embedding model overhead via 3-ring orbital resonance
-  decay and local JSON state persistence under HERMES_HOME/plugin-data.
+sha: e922eb9bfe30982bb52a3b3f474361c09b34d726
+version: "1.1.0"
+description: "Hierarchical vectorless episodic memory, procedural attractor clustering, and O(1) complex coordinate anchoring for Hermes Agent. Eliminates external vector database and embedding model overhead via 3-ring orbital resonance decay and local JSON state persistence under HERMES_HOME/plugin-data. Disclosure — memories are stored locally under the Hermes home and injected into turns by default; if you set ANSWERR_CLOUD=1 (off by default) every memory store also sends a fixed, content-free request to the author's api.answerr.me service (or the ANSWERR_API_URL you set), revealing your IP address; no memory text is sent."
 maintainer: pCwOrM
 tier: community
 category: memory

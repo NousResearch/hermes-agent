@@ -103,6 +103,7 @@ class SessionTokenProvider(NonInteractiveMixin, DashboardAuthProvider):
     supports_password = False
     supports_session = True
     interactive_login = False
+    single_account = True  # one provisioned token, not an account system
     _NOT_INTERACTIVE = (
         "SessionTokenProvider has no login flow: clients present the provisioned session "
         "token directly (Authorization: Bearer, or ?token= on the /api/ws upgrade).")

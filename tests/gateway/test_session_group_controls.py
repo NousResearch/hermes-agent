@@ -9,8 +9,10 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from gateway.session_controls import AuthorityConnection
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def test_group_management_on_ordinary_authenticated_socket(tmp_path):
@@ -19,9 +21,10 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
     home.mkdir(mode=0o700)
     user.mkdir()
     (home / 'profiles' / 'helper').mkdir(parents=True)
+    (home / 'profiles' / 'reviewer').mkdir(parents=True)
     (home / 'config.yaml').write_text(json.dumps({
         'gateway': {'multiplex_profiles': False},
-        'hosted_rooms': {'profiles': {'helper': str(home / 'profiles' / 'helper')}},
+        'hosted_rooms': {'profiles': {name: str(home / 'profiles' / name) for name in ('helper', 'reviewer')}},
         'model': {'provider': 'custom', 'default': 'no-inference',
                   'base_url': 'http://127.0.0.1:1/v1'},
         'auxiliary': {'title_generation': {'enabled': False}},
@@ -51,10 +54,59 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             state = await rpc(ws, 'groups.state', room_id='room-fixture')
             log = await rpc(ws, 'groups.log', room_id='room-fixture')
             assert state['result']['room']['latest_seq'] == log['result']['cursor']
+            prior_room = state['result']['room']
+            proposed = [prior_room['members'][0],
+                        {'member_id': 'reviewer', 'profile': 'reviewer', 'handle': 'reviewer'}]
+            edit = dict(room_id=prior_room['room_id'], event_id='edit-fixture',
+                        expected_revision=prior_room['revision'], members=proposed)
+            updated = await rpc(ws, 'groups.members.update', **edit)
+            assert 'result' in updated, updated
+            updated_room = updated['result']['room']
+            assert updated_room['room_id'] == prior_room['room_id']
+            assert [member['member_id'] for member in updated_room['members']] == ['one', 'reviewer']
+            replayed = await rpc(ws, 'groups.members.update', **edit)
+            assert replayed['result']['room']['idempotent']
+            stale = await rpc(ws, 'groups.members.update', **{**edit, 'event_id': 'stale-edit'})
+            assert stale['error']['data']['reason'] == 'room_membership_conflict', stale
+            unknown = await rpc(ws, 'groups.members.update', **{
+                **edit, 'event_id': 'unknown-bot', 'expected_revision': updated_room['revision'],
+                'members': [proposed[0], {'member_id': 'unknown', 'profile': 'unknown', 'handle': 'unknown'}]})
+            assert unknown['error']['data']['reason'] == 'invalid_params', unknown
+            current_edit = {**edit, 'expected_revision': updated_room['revision']}
+            changed_identity = await rpc(ws, 'groups.members.update', **{
+                **current_edit, 'event_id': 'change-identity',
+                'members': [{**proposed[0], 'handle': 'renamed'}, proposed[1]]})
+            assert changed_identity['error']['data']['reason'] == 'room_membership_identity', changed_identity
+            assert changed_identity['error']['message'] == "Existing member identities must be kept unchanged."
+            reused_handle = await rpc(ws, 'groups.members.update', **{
+                **current_edit, 'event_id': 'reuse-handle',
+                'members': [*proposed, {'member_id': 'new-seat', 'profile': 'helper', 'handle': 'TWO'}]})
+            assert reused_handle['error']['data']['reason'] == 'room_membership_identity', reused_handle
+            assert "former member's handle" in reused_handle['error']['message']
+            peer_member = {'member_id': 'peer-seat', 'profile': 'remote', 'handle': 'remote', 'target': {
+                'kind': 'peer', 'profile': 'remote', 'peer_id': 'peer', 'installation_id': 'peer',
+                'capability_digest': 'a' * 64}}
+            add_peer = await rpc(ws, 'groups.members.update', **{
+                **current_edit, 'event_id': 'add-peer', 'members': [*proposed, peer_member]})
+            assert add_peer['error']['data']['reason'] == 'room_membership_peer', add_peer
+            assert 'another gateway' in add_peer['error']['message']
+            next_log = (await rpc(ws, 'groups.log', room_id=prior_room['room_id']))['result']['events']
+            assert next_log[:-1] == log['result']['events']
+            assert next_log[-1]['kind'] == 'room.members_changed'
+            assert next_log[-1]['actor'] == {'kind': 'system', 'id': 'room-control'}
+            lead = await rpc(ws, 'groups.context', room_id=room['room_id'], event_id='assign-lead',
+                             purpose='', notes='', routing='lead', lead_member_id='reviewer')
+            assert 'result' in lead, lead
+            without_lead = await rpc(ws, 'groups.members.update', **{
+                **edit, 'event_id': 'remove-lead', 'expected_revision': updated_room['revision'],
+                'members': members})
+            assert without_lead['error']['data']['reason'] == 'room_membership_lead', without_lead
+            assert without_lead['error']['message'] == "Change the room's lead before removing it."
             denied = await rpc(ws, 'groups.rename', profile='foreign', room_id='room-fixture', event_id='forbidden', name='Wrong')
             assert denied['error']['message'] == 'profile_mismatch', denied
             profiles = await rpc(ws, 'profiles.list', include_sessions=False)
-            assert [p['path'] for p in profiles['result']['profiles']] == [str(home), str(home / 'profiles' / 'helper')], profiles
+            assert [p['path'] for p in profiles['result']['profiles']] == [
+                str(home), str(home / 'profiles' / 'helper'), str(home / 'profiles' / 'reviewer')], profiles
             disbanded = await rpc(ws, 'groups.disband', room_id='room-fixture')
             assert 'result' in disbanded, disbanded
             assert (await rpc(ws, 'groups.list'))['result']['rooms'] == []
@@ -72,10 +124,10 @@ def test_profile_discovery_and_group_controls_enforce_actor_scope(tmp_path, monk
     monkeypatch.setenv('HOME', str(tmp_path / 'user'))
     (home / 'config.yaml').write_text('model:\n  default: fixture-model\n  provider: custom\n')
     (home / 'profile.yaml').write_text('display_name: Fixture\nui_meta:\n  hermes-bots:\n    color: blue\n')
-    with SessionDB(home / 'state.db') as db:
-        db.create_session('private', source='cli', user_id='another')
-        db.set_session_title('private', 'Bot Chat')
-        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={})
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, 'private', 'cli', user_id='another', title='Bot Chat')
+        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={},
+                                    persistence=storage_handle(home))
 
         async def probe():
             async def call(method, params=None, **identity):
@@ -95,14 +147,12 @@ def test_profile_discovery_and_group_controls_enforce_actor_scope(tmp_path, monk
             assert row['ui_meta']['hermes-bots']['color'] == 'blue'
             assert row['canonical_session'] is None
             assert row['last_session'] is None
-            assert db.get_session('private')['title'] == 'Bot Chat'
-            db.set_session_title('private', 'Other Bot Chat')
+            assert db.sessions.get('private').title == 'Bot Chat'
+            db.sessions.set_title('private', 'Other Bot Chat')
             from gateway.session_identity import authenticated_subject
-            db.create_session('mine', source='gui',
-                              user_id=authenticated_subject({'user_id': 'reader'}), chat_id='local-mine')
-            db.set_session_title('mine', 'Bot Chat')
-            db.set_session_hidden('mine', True)
-            db.append_message('mine', 'user', 'owned preview')
+            seed_session(db, 'mine', 'gui', user_id=authenticated_subject({'user_id': 'reader'}), chat_id='local-mine',
+                         title='Bot Chat', hidden=True)
+            seed_messages(db, 'mine', {'role': 'user', 'content': 'owned preview'})
             own = (await call('profiles.list', capabilities=['session:read']))['result']['profiles'][0]
             assert own['canonical_session']['id'] == 'mine'
             assert own['canonical_session']['preview'] == 'owned preview'
@@ -118,19 +168,19 @@ def test_groups_list_pages_the_actor_visible_rooms(tmp_path):
     before the authorization filter (which returned empty/short pages ahead of visible rooms)."""
     from gateway import hosted_rooms as rooms
     from gateway.session_group_controls import _group
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     db_path = tmp_path / 'state.db'
-    with SessionDB(db_path) as db:
+    with open_persistence(profile_scope(home=tmp_path)) as db:
         for index, name in enumerate(['f1', 'f2', 'm1', 'f3', 'm2', 'm3']):
-            rooms.create_room(db_path, room_id=name, name=name, members=[], authority_gateway_id='gw',
+            rooms.create_room(db, placement='profile', room_id=name, name=name, members=[], authority_gateway_id='gw',
                               now=1000.0 - index)  # list order = updated_at DESC = this order
 
         def authorize_room(subject, room_id):
             if not room_id.startswith('m'):
-                raise RuntimeStoreError('permission_denied')
-        service = SimpleNamespace(db_path=db_path, authorize_room=authorize_room,
+                raise AuthorityRefusal('permission_denied')
+        service = SimpleNamespace(db_path=db_path, store=db, placement='profile', authorize_room=authorize_room,
                                   runtime=SimpleNamespace(status=lambda: {'running': True}))
-        authority = SimpleNamespace(db=db, hosted_room_service=service)
+        authority = SimpleNamespace(db=db, hosted_room_service=service, persistence=storage_handle(tmp_path))
         actor = SimpleNamespace(subject='me')
         pages, params = [], {'limit': 2}
         while True:
@@ -156,13 +206,12 @@ def test_profiles_list_names_every_profile_on_disk_and_its_install(tmp_path, mon
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path / 'user'))
     (home / 'config.yaml').write_text('model:\n  default: fixture-model\n')
-    with SessionDB(home / 'state.db') as db:
-        db.create_session('theirs', source='cli', user_id='another')
-        writer_db = SessionDB(home / 'profiles' / 'writer' / 'state.db')
-        writer_db.create_session('writer-chat', source='gui', user_id='another')
-        writer_db.set_session_title('writer-chat', 'Bot Chat')
-        writer_db.close()
-        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={})
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, 'theirs', 'cli', user_id='another')
+        with open_persistence(profile_scope(home=home / 'profiles' / 'writer')) as writer_db:
+            seed_session(writer_db, 'writer-chat', 'gui', user_id='another', title='Bot Chat')
+        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={},
+                                    persistence=storage_handle(home))
 
         async def probe():
             connection = AuthorityConnection(authority, object(), {'user_id': 'reader'})
@@ -224,8 +273,9 @@ def _roster_home(tmp_path, monkeypatch):
 
 
 def _list_profiles(home):
-    with SessionDB(home / 'state.db') as db:
-        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={})
+    with open_persistence(profile_scope(home=home)) as db:
+        authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=db, events={}, sessions={},
+                                    persistence=storage_handle(home))
 
         async def probe():
             connection = AuthorityConnection(authority, object(), {'user_id': 'reader'})

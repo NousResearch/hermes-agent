@@ -31,7 +31,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 
 from agent.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
-from model_tools import TOOL_TO_TOOLSET_MAP
+from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
 from toolset_distributions import (
     list_distributions,
@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 # Auto-derived from model_tools so it stays in sync as tools are added. Gives every
 # trajectory a consistent tool_stats schema (Arrow/Parquet for HF datasets) and filters
 # corrupted entries (hallucinated tool names) when combining trajectories.
-ALL_POSSIBLE_TOOLS = set(TOOL_TO_TOOLSET_MAP.keys())
+ALL_POSSIBLE_TOOLS = set(get_all_tool_names())
 
 DEFAULT_TOOL_STATS = {'count': 0, 'success': 0, 'failure': 0}
 _REASONING_KEYS = ("total_assistant_turns", "turns_with_reasoning", "turns_without_reasoning")
@@ -580,7 +580,7 @@ class BatchRunner:
 
         return completed_prompts
 
-    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[dict], list[int]]:
+    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[tuple[int, dict[str, Any]]], list[int]]:
         """Return ``([(index, entry)] not yet completed, [skipped indices])``."""
         filtered_dataset = []
         skipped_indices = []
@@ -947,10 +947,10 @@ def main(
         python batch_runner.py --list_distributions
     """
     if list_distributions:
-        from toolset_distributions import print_distribution_info
+        from toolset_distributions import list_distributions as get_distributions, print_distribution_info
         print("📊 Available Toolset Distributions")
         print("=" * 70)
-        all_dists = list_distributions()
+        all_dists = get_distributions()
         for dist_name in sorted(all_dists.keys()):
             print_distribution_info(dist_name)
 

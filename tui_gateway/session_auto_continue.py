@@ -277,11 +277,10 @@ def _session_compression_in_flight(session: dict) -> bool:
     if not sid:
         return False
     try:
-        with _session_db(session) as db:
-            get_holder = getattr(db, "get_compression_lock_holder", None)
-            if not callable(get_holder):
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
                 return False
-            holder = get_holder(sid)
+            holder = persistence.coordination.get_compression_lock_holder(session_id=sid)
     except Exception:
         logger.debug("compression in-flight check failed for session %s", sid, exc_info=True)
         return False
@@ -312,8 +311,8 @@ def _persist_queued_user_row(session: dict, envelope: dict, display_kind: str | 
     if isinstance(staged, dict) and isinstance(staged.get("_row_id"), int):
         # Merge sync: the envelope text grew; the already-written row must not lag it.
         if staged.get("content") != envelope.get("text"):
-            with _session_db(session) as db:
-                if db is None:
+            with _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is None:
                     return
                 try:
                     # The staged dict records the session its row was written under; a rotated-away
@@ -322,9 +321,9 @@ def _persist_queued_user_row(session: dict, envelope: dict, display_kind: str | 
                     # new id (the original was deactivated and cloned): follow it or the update
                     # no-ops against the dead original (#123675).
                     key = _submit_row_owner_key(staged, session)
-                    live_id = db.resolve_active_row_id(key, staged["_row_id"])
+                    live_id = persistence.messages.resolve_active_row_id(key, staged["_row_id"])
                     updated = live_id is not None and bool(
-                        db.set_user_message_content(key, live_id, envelope["text"]))
+                        persistence.messages.set_user_message_content(key, live_id, envelope["text"]))
                 except Exception:
                     logger.debug("queued-prompt row merge update failed", exc_info=True)
                     return
@@ -338,7 +337,7 @@ def _persist_queued_user_row(session: dict, envelope: dict, display_kind: str | 
         return
     # ``display_metadata`` marker: ``reopen_session`` retires still-marked rows after a restart
     # discarded the in-memory queue (#125577); the drain's replacement row is unmarked.
-    from hermes_state_common import QUEUED_PROMPT_METADATA_KEY
+    from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
     staged = _write_submit_user_row(
         session, envelope.get("text"), display_kind,
         accept_metadata={QUEUED_PROMPT_METADATA_KEY: True})
@@ -370,15 +369,15 @@ def _replace_queued_user_row_for_turn(session: dict, queued: dict, is_dispatchin
     if is_dispatching:
         _persist_submit_user_row(session, queued.get("text"), queued.get("_queued_display_kind"))
     else:
-        from hermes_state_common import QUEUED_PROMPT_METADATA_KEY
+        from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
         _persist_submit_user_row(session, queued.get("text"), queued.get("_queued_display_kind"),
                                  accept_metadata={QUEUED_PROMPT_METADATA_KEY: True})
     fresh = session.get("_submit_user_row")
     if not (isinstance(fresh, dict) and isinstance(fresh.get("_row_id"), int)):
         return None  # re-append wrote nothing: keep the accept-time row active
     queued["_submit_user_row"] = fresh  # the envelope follows the live row (a retry drains cleanly)
-    with _session_db(session) as db:
-        if db is None:
+    with _session_db(session) as db, _persistence_for(db) as persistence:
+        if persistence is None:
             return
         try:
             # The accept-time dict records the session its row was written under; a rotated-away
@@ -388,9 +387,9 @@ def _replace_queued_user_row_for_turn(session: dict, queued: dict, is_dispatchin
             # the row that is live NOW, or the clone stays active beside its replacement and the
             # queued prompt is active twice after the drain (#123675).
             key = _submit_row_owner_key(early, session)
-            live_id = db.resolve_active_row_id(key, early["_row_id"])
+            live_id = persistence.messages.resolve_active_row_id(key, early["_row_id"])
             if live_id is not None:
-                db.deactivate_message(key, live_id)
+                persistence.messages.deactivate_message(key, live_id)
         except Exception:
             # Both rows briefly active merges in projection but never loses the message; deleting or
             # losing text would be worse.
@@ -416,9 +415,15 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
             return None  # turn ended since prompt.submit's busy check; caller retries on the idle session
         # Typed while the turn ran, in any busy mode: the running turn no longer counts as unattended.
         session["_turn_user_input"] = True
-        image_paths = list(session.get("attached_images", []))
-        if image_paths:
-            session["attached_images"] = []  # claim now so a later paste isn't consumed when the turn yields
+        # Claim images AND staged audio/video together so a later paste isn't consumed when the turn yields
+        # and a clip never stays pending for the next, unrelated prompt.
+        claimed_images = list(session.get("attached_images") or [])
+        claimed_media = list(session.get("attached_media") or [])
+        image_paths = claimed_images + claimed_media
+        if claimed_images:
+            session["attached_images"] = []
+        if claimed_media:
+            session["attached_media"] = []
     plain_text = _coerce_message_text(text).strip() if not image_paths and _is_text_only_busy_payload(text) else ""
     # Text-only corrections steer/redirect in place when supported; media payloads and older agents fall through to
     # the proven interrupt + queue path.
@@ -434,8 +439,10 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     # interrupt can wait behind the op it cancels.
     with session["history_lock"]:
         if not session.get("running"):
-            if image_paths:
-                session["attached_images"] = image_paths + list(session.get("attached_images", []))
+            if claimed_images:
+                session["attached_images"] = claimed_images + list(session.get("attached_images") or [])
+            if claimed_media:
+                session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a

@@ -27,9 +27,9 @@ import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsRequestRouteKey,
   desktopGitRoot,
   isReadFileErrorResult,
-  readDesktopFileDataUrl,
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
@@ -49,10 +49,20 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
-import { markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/preview'
+import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import {
+  isPreviewTargetRetargeted,
+  isRenamedPreviewTarget,
+  markPreviewTabMissing,
+  openPreview,
+  type PreviewTarget
+} from '@/store/preview'
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
+
+import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -73,9 +83,9 @@ const TONE_STYLES: Record<EmptyStateTone, { cube: string; primary: string }> = {
     primary: 'border-border bg-background text-foreground hover:bg-accent'
   },
   warning: {
-    cube: 'text-amber-500/70 dark:text-amber-300/70',
+    cube: 'text-ds-warning/70',
     primary:
-      'border-amber-400/40 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-300/30 dark:bg-amber-300/15 dark:text-amber-100 dark:hover:bg-amber-300/20'
+      'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
   }
 }
 
@@ -317,7 +327,7 @@ async function readTextPreview(filePath: string, sessionId?: string) {
 }
 
 // Lightweight markdown renderer for file previews. Streamdown does the parse;
-// our components keep typography simple and route fenced code through Shiki
+// our components keep typography simple and route fenced code through the highlighter
 // without the library's copy/download/fullscreen chrome.
 const MD_TAG_CLASSES = {
   h1: 'mb-3 mt-6 text-3xl font-bold leading-tight tracking-tight first:mt-0',
@@ -372,7 +382,7 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
   const highlighted = <ShikiHighlighter code={code} language={language} theme={SHIKI_THEME} />
 
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
-  // registry the chat transcript uses); everything else stays on Shiki.
+  // registry the chat transcript uses); everything else stays on the highlighter.
   return <RichCodeBlock code={code} fallback={highlighted} language={language} />
 }
 
@@ -614,7 +624,7 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
   event.dataTransfer.effectAllowed = 'copy'
 }
 
-/** Windowed, Shiki-highlighted source. The gutter's line selection produces a
+/** Windowed, syntax-highlighted source. The gutter's line selection produces a
  *  `path:line` composer ref, so it is inert without a `filePath` (artifact
  *  content has no path to reference lines against). */
 export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
@@ -712,6 +722,7 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
                     className={cn(
                       'h-5 w-9 pr-2 leading-5 tabular-nums transition-colors',
                       filePath && 'cursor-pointer',
+                      // A line-selection highlight, not a status: stays off the ds- status roles.
                       selected
                         ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
                         : filePath && 'hover:text-foreground'
@@ -740,26 +751,202 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
-export function LocalFilePreview({
-  onClose,
-  onSelectRendered,
-  reloadKey,
-  sessionId,
-  target
-}: {
-  /** Closes the preview's tab; offered when the file can't be shown. */
+class FileRenamedDuringSaveError extends Error {
+  constructor() {
+    super('This file was renamed while saving. Save again to write to the new path.')
+    this.name = 'FileRenamedDuringSaveError'
+  }
+}
+
+async function runCoordinatedFileSave(options: {
+  baseline: string
+  draftRef: React.RefObject<string>
+  filePath: string
+  filePathRef: React.RefObject<string>
+  force: boolean
+  saveScope: string
+  saveScopeChangedMessage: string
+  saveTarget: PreviewTarget
+  sessionId?: string
+}): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+    options
+  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+  const startFileRenameSeq = getFileRenameSeq()
+
+  const requireEditorOwner = () => {
+    if (
+      fileEditScopeKey() !== saveScope ||
+      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
+    ) {
+      throw new Error(saveScopeChangedMessage)
+    }
+  }
+
+  const requirePathUnchanged = () => {
+    if (
+      filePathRef.current !== filePath ||
+      isPreviewTargetRetargeted(saveTarget) ||
+      wasFilePathRenamedSince(startFileRenameSeq, saveRouteKey, filePath)
+    ) {
+      throw new FileRenamedDuringSaveError()
+    }
+  }
+
+  return withFileSaveLock(saveRouteKey, filePath, async () => {
+    requireEditorOwner()
+    requirePathUnchanged()
+
+    // Stale-on-disk guard: re-read what's on disk now and compare to the
+    // snapshot the user started from. If something changed underneath (an
+    // agent edit, an external save), don't clobber it silently — surface the
+    // choice. `force` is the user picking "overwrite" from that banner.
+    if (!force) {
+      try {
+        const current = await readTextPreview(filePath, sessionId)
+
+        requireEditorOwner()
+        requirePathUnchanged()
+
+        if (!current.binary && (current.text ?? '') !== baseline) {
+          return { kind: 'conflict' }
+        }
+      } catch (error) {
+        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
+          throw error
+        }
+        // Couldn't re-read for the check — fall through after re-checking owner and rename state.
+      }
+    }
+
+    // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
+    requireEditorOwner()
+    requirePathUnchanged()
+
+    // Sample the live draft immediately before writing so keystrokes typed
+    // during a slow conflict read are included in the saved bytes.
+    const writtenDraft = draftRef.current
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
+    requirePathUnchanged()
+
+    return { kind: 'saved', writtenDraft }
+  })
+}
+
+function useInPlaceRenameReset(
+  filePath: string,
+  reloadKey: number,
+  target: PreviewTarget,
+  onReset: () => void,
+  onInPlaceRename: () => void
+) {
+  const prevFilePathRef = useRef(filePath)
+  const prevReloadKeyRef = useRef(reloadKey)
+  const targetRef = useRef(target)
+  const onResetRef = useRef(onReset)
+  const onInPlaceRenameRef = useRef(onInPlaceRename)
+  targetRef.current = target
+  onResetRef.current = onReset
+  onInPlaceRenameRef.current = onInPlaceRename
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  useEffect(() => {
+    const isInPlaceRename =
+      prevReloadKeyRef.current === reloadKey &&
+      prevFilePathRef.current !== filePath &&
+      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    prevFilePathRef.current = filePath
+    prevReloadKeyRef.current = reloadKey
+
+    if (isInPlaceRename) {
+      onInPlaceRenameRef.current()
+    } else {
+      onResetRef.current()
+    }
+  }, [filePath, reloadKey])
+}
+
+function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+  canEdit: boolean
+  filePath: string
+  isMarkdown: boolean
+  mode: PreviewViewMode
+  onEdit: () => void
+  sessionId?: string
+  text: string
+  truncated?: boolean
+}) {
+  const { t } = useI18n()
+  // Export works on the whole rendered report, never a truncated read.
+  const exportable = isMarkdown && mode === 'rendered' && !truncated
+
+  if (!canEdit && !exportable) {
+    return null
+  }
+
+  return (
+    <>
+      {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
+      {canEdit && (
+        <Tip label={`${t.preview.edit} (e)`}>
+          <button
+            className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
+            onClick={onEdit}
+            type="button"
+          >
+            <Pencil className="size-3" />
+            {t.preview.edit}
+          </button>
+        </Tip>
+      )}
+    </>
+  )
+}
+
+function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
+  target: PreviewTarget
+  state: LocalPreviewState
+  onSelectRendered?: () => void
+  showSource: () => void
+}) {
+  const { t } = useI18n()
+  const binary = target.binary || state.binary
+  const size = target.byteSize || state.byteSize
+
+  if (!binary && target.transient && !target.dataUrl && onSelectRendered) {
+    return (
+      <PreviewEmptyState
+        body={`${target.label} · ${formatBytes(size)}`}
+        primaryAction={{ label: t.preview.previewAnyway, onClick: onSelectRendered }}
+        secondaryAction={{ label: t.preview.source, onClick: showSource }}
+        title={t.preview.largeTitle}
+        tone="warning"
+      />
+    )
+  }
+
+  return (
+    <PreviewEmptyState
+      body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
+      primaryAction={{ label: t.preview.previewAnyway, onClick: showSource }}
+      title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
+      tone="warning"
+    />
+  )
+}
+
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+  autoReloadKey?: number
+  initialSource?: boolean
   onClose?: () => void
-  /** Present when the pane can render this file live (HTML). Adds the
-   *  `rendered` mode to the switcher and routes its selection to the pane. */
   onSelectRendered?: () => void
   reloadKey: number
-  /** The session whose tab this is: a gateway read and Save resolve `/workspace` in its sandbox. */
   sessionId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
   const [state, setState] = useState<LocalPreviewState>({ loading: true })
-  const [forcePreview, setForcePreview] = useState(false)
+  const [forcePreview, setForcePreview] = useState(initialSource)
   const [pdfError, setPdfError] = useState<string>()
   const [pdfUrl, setPdfUrl] = useState<string>()
   // User-picked view; null = auto (diff when changed, else rendered markdown,
@@ -771,6 +958,9 @@ export function LocalFilePreview({
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
   const [editing, setEditing] = useState(false)
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+  const editStartAutoKeyRef = useRef(0)
   const draftRef = useRef('')
   const baselineRef = useRef('')
   const editorScopeRef = useRef('')
@@ -787,20 +977,37 @@ export function LocalFilePreview({
   const connection = useStore($connection)
   const fsCacheKey = desktopFsCacheKey(connection)
   const filePath = filePathForTarget(target)
+  const filePathRef = useRef(filePath)
+  filePathRef.current = filePath
+  const renameAbortErrorRef = useRef(false)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    setUserMode(null)
-    setEditing(false)
-    setDirty(false)
-    setSaving(false)
-    setSaveError(null)
-    setConflict(false)
-    draftRef.current = ''
-    baselineRef.current = ''
-  }, [filePath, reloadKey])
+  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+
+  useInPlaceRenameReset(
+    filePath,
+    reloadKey,
+    target,
+    () => {
+      setUserMode(null)
+      setEditing(false)
+      setDirty(false)
+      setSaving(false)
+      renameAbortErrorRef.current = false
+      setSaveError(null)
+      setConflict(false)
+      draftRef.current = ''
+      baselineRef.current = ''
+    },
+    () => {
+      if (renameAbortErrorRef.current) {
+        renameAbortErrorRef.current = false
+      } else {
+        setSaveError(null)
+      }
+    }
+  )
 
   // In source mode HTML files take the same path as plain text files; the
   // pane owns the rendered (webview) mode. `previewKind === 'binary'` arrives
@@ -829,9 +1036,12 @@ export function LocalFilePreview({
 
       try {
         if (isImage || isPdf) {
-          // Prefer bytes the caller already handed us (a pasted/dropped
-          // screenshot) over re-reading a path that may be transient/unreadable.
-          const dataUrl = target.dataUrl || (await readDesktopFileDataUrl(filePath, { sessionId }))
+          const dataUrl = await resolveBinaryPreviewDataUrl(
+            filePath,
+            target.dataUrl,
+            reloadKey > 0 || selfReload > 0,
+            sessionId
+          )
 
           if (active) {
             setState({ dataUrl, loading: false })
@@ -964,6 +1174,7 @@ export function LocalFilePreview({
   }, [target.url, editing, dirty])
 
   const beginEdit = () => {
+    editStartAutoKeyRef.current = autoReloadKey
     const text = state.text ?? ''
     editorScopeRef.current = fileEditScopeKey()
     baselineRef.current = text
@@ -1018,6 +1229,9 @@ export function LocalFilePreview({
     setEditing(false)
     setSaveError(null)
     setConflict(false)
+    if (autoReloadKey !== editStartAutoKeyRef.current) {
+      setSelfReload(n => n + 1)
+    }
   }
 
   const discardAndReload = () => {
@@ -1033,51 +1247,48 @@ export function LocalFilePreview({
     }
 
     setSaving(true)
+    renameAbortErrorRef.current = false
     setSaveError(null)
 
-    // Keep the edit's owner across awaits: the FS facade routes each call via
-    // the window's current connection, which can change while validation waits.
-    const saveScope = editorScopeRef.current
-
-    const requireEditorOwner = () => {
-      if (fileEditScopeKey() !== saveScope) {
-        throw new Error(t.preview.saveScopeChanged)
-      }
-    }
+    const savePath = filePath
 
     try {
-      requireEditorOwner()
+      const outcome = await runCoordinatedFileSave({
+        baseline: baselineRef.current,
+        draftRef,
+        filePath: savePath,
+        filePathRef,
+        force,
+        saveScope: editorScopeRef.current,
+        saveScopeChangedMessage: t.preview.saveScopeChanged,
+        saveTarget: target,
+        sessionId
+      })
 
-      // Stale-on-disk guard: re-read what's on disk now and compare to the
-      // snapshot the user started from. If something changed underneath (an
-      // agent edit, an external save), don't clobber it silently — surface the
-      // choice. `force` is the user picking "overwrite" from that banner.
-      if (!force) {
-        try {
-          const current = await readTextPreview(filePath, sessionId)
+      if (outcome.kind === 'conflict') {
+        setConflict(true)
 
-          if (!current.binary && (current.text ?? '') !== baselineRef.current) {
-            setConflict(true)
-            setSaving(false)
-
-            return
-          }
-        } catch {
-          // Couldn't re-read for the check — fall through and attempt the write.
-        }
+        return
       }
 
-      // Also guards Overwrite: bypassing a content conflict never authorizes
-      // writing the same path on another connection/profile or this device.
-      requireEditorOwner()
-      await writeDesktopFileText(filePath, draftRef.current, { sessionId })
-      baselineRef.current = draftRef.current
-      setDirty(false)
+      baselineRef.current = outcome.writtenDraft
       setConflict(false)
-      setEditing(false)
       notifyWorkspaceChanged()
-      setSelfReload(n => n + 1)
+
+      // Keep the editor open and dirty if the user typed additional edits while
+      // the write request was in flight, so those keystrokes are never dropped.
+      if (draftRef.current !== outcome.writtenDraft) {
+        setDirty(true)
+      } else {
+        setDirty(false)
+        setEditing(false)
+        setSelfReload(n => n + 1)
+      }
     } catch (error) {
+      if (error instanceof FileRenamedDuringSaveError && filePathRef.current === savePath) {
+        renameAbortErrorRef.current = true
+      }
+
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
       setSaving(false)
@@ -1098,7 +1309,7 @@ export function LocalFilePreview({
           trailing={<EditControls dirty={dirty} onCancel={cancelEdit} onSave={() => void saveEdit()} saving={saving} />}
         />
         {conflict && (
-          <div className="shrink-0 border-b border-amber-400/40 bg-amber-50 px-3 py-2 text-[0.7rem] text-amber-900 dark:border-amber-300/30 dark:bg-amber-300/10 dark:text-amber-100">
+          <div className="shrink-0 border-b border-ds-warning/40 bg-ds-warning/10 px-3 py-2 text-[0.7rem] text-ds-warning">
             <div className="font-semibold">{t.preview.diskChangedTitle}</div>
             <div className="mt-0.5 leading-relaxed">{t.preview.diskChangedBody}</div>
             <div className="mt-1.5 flex gap-3">
@@ -1166,15 +1377,12 @@ export function LocalFilePreview({
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {
-    const binary = target.binary || state.binary
-    const size = target.byteSize || state.byteSize
-
     return (
-      <PreviewEmptyState
-        body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
-        primaryAction={{ label: t.preview.previewAnyway, onClick: () => setForcePreview(true) }}
-        title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
-        tone="warning"
+      <FilePreviewWarning
+        onSelectRendered={onSelectRendered}
+        showSource={() => setForcePreview(true)}
+        state={state}
+        target={target}
       />
     )
   }
@@ -1259,18 +1467,16 @@ export function LocalFilePreview({
           modes={modes}
           onSelect={selectMode}
           trailing={
-            canEdit ? (
-              <Tip label={`${t.preview.edit} (e)`}>
-                <button
-                  className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
-                  onClick={beginEdit}
-                  type="button"
-                >
-                  <Pencil className="size-3" />
-                  {t.preview.edit}
-                </button>
-              </Tip>
-            ) : null
+            <PreviewTrailingActions
+              canEdit={canEdit}
+              filePath={filePath}
+              isMarkdown={isMarkdown}
+              mode={mode}
+              onEdit={beginEdit}
+              sessionId={sessionId}
+              text={state.text}
+              truncated={state.truncated}
+            />
           }
         />
         <div className="min-h-0 flex-1 overflow-auto">

@@ -71,12 +71,12 @@ export const libTextEn = {
       providerTitle: (label: string) => `Out of credits · ${label}`,
       // A usage-window plan's limit (usageLimitDialog).
       limitTitle: 'Limit reached',
-      limitOpenTopup: 'Open /topup',
+      limitOpenTopup: 'Open /billing topup',
       /** {0} = model label (with its note) */
       limitSwitchTo: (label: string) => `Switch to ${label}`,
-      limitCreditsAdd: 'Or add credits with /topup.',
-      limitCreditsBoth: 'Or add credits and turn on Keep going in /topup.',
-      limitCreditsUse: 'Or turn on Keep going in /topup to use your credits.'
+      limitCreditsAdd: 'Or add credits with /billing topup.',
+      limitCreditsBoth: 'Or add credits and turn on Keep going in /billing topup.',
+      limitCreditsUse: 'Or turn on Keep going in /billing topup to use your credits.'
     },
 
     // lib/subagentTree.ts — the `d2 · 7 agents · 124 tools · 2m 14s` summary chip.
@@ -142,7 +142,11 @@ export const libTextEn = {
     // domain/attachments.ts — the composer token an attached image renders as.
     attachments: {
       /** {0} = 1-based image index; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
-      imageToken: (index: string) => `[[ Image ${index} ]]`
+      imageToken: (index: string) => `[[ Image ${index} ]]`,
+      /** {0} = the audio file's name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      audioToken: (name: string) => `[[ Audio: ${name} ]]`,
+      /** {0} = the video's file name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      videoToken: (name: string) => `[[ Video: ${name} ]]`
     },
 
     // hooks/useCompletion.ts — the placeholder row when the completer RPC fails.

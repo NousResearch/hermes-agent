@@ -13,7 +13,7 @@ import shutil
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 def test_dead_cwd_runs_in_fallback_and_reports_it_once(tmp_path):
@@ -26,17 +26,17 @@ def test_dead_cwd_runs_in_fallback_and_reports_it_once(tmp_path):
     try:
         shutil.rmtree(doomed)
 
-        first = env.execute("pwd", timeout=30)
+        first = env.execute("pwd", timeout=30, allow_cwd_fallback=True)
         assert first["returncode"] == 0, first["output"]
         assert first["output"].strip() == str(tmp_path)
         assert first["cwd_fallback"] == {"requested": str(doomed), "used": str(tmp_path)}
 
-        explicit = env.execute("pwd", cwd=str(doomed), timeout=30)
+        explicit = env.execute("pwd", cwd=str(doomed), timeout=30, allow_cwd_fallback=True)
         assert explicit["returncode"] == 0, explicit["output"]
         assert explicit["cwd_fallback"]["requested"] == str(doomed)
 
         env.cwd = str(doomed)  # a stale env cwd must not taint a command given a live one
-        healthy = env.execute("pwd", cwd=str(tmp_path), timeout=30)
+        healthy = env.execute("pwd", cwd=str(tmp_path), timeout=30, allow_cwd_fallback=True)
         assert healthy["returncode"] == 0 and "cwd_fallback" not in healthy
     finally:
         env.cleanup()
@@ -46,7 +46,7 @@ def test_terminal_tool_recovers_a_dead_session_cwd_with_a_model_notice(tmp_path,
     """The session record carries the dead path on every call; the tool must run, warn, then heal.
     An explicit ``workdir`` that does not exist is refused instead."""
     from tools.terminal_tool import terminal_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
 
     sub = tmp_path / "proj" / "sub"
     sub.mkdir(parents=True)

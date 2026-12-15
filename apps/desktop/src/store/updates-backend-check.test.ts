@@ -4,7 +4,7 @@ import { deriveUpdateStatus } from '@/components/update-status'
 import { en } from '@/i18n/en'
 import type { BackendUpdateCheckResponse } from '@/types/hermes'
 
-import { mapBackendCheck } from './updates'
+import { mapBackendCheck } from './updates-backend-check'
 
 const response = (over: Partial<BackendUpdateCheckResponse> = {}): BackendUpdateCheckResponse => ({
   install_method: 'git',
@@ -38,6 +38,77 @@ describe('mapBackendCheck', () => {
     expect(status.error).toBeUndefined()
     expect(status.behind).toBe(0)
     expect(status.updateAvailable).not.toBe(true)
+  })
+
+  it('preserves track metadata when up to date across stable, ahead-of-release, main, canary, and older backends', () => {
+    const stable = mapBackendCheck(
+      response({
+        channel: 'stable',
+        branch: null,
+        source_version: '0.23.6',
+        ahead_of_release: false
+      })
+    )
+
+    expect(stable.channel).toBe('stable')
+    expect(stable.branch).toBeUndefined()
+    expect(stable.sourceVersion).toBe('0.23.6')
+    expect(stable.aheadOfRelease).toBe(false)
+    expect(stable.latestTag).toBeUndefined()
+
+    const ahead = mapBackendCheck(
+      response({
+        channel: 'stable',
+        branch: null,
+        source_version: '0.23.6',
+        ahead_of_release: true
+      })
+    )
+
+    expect(ahead.channel).toBe('stable')
+    expect(ahead.sourceVersion).toBe('0.23.6')
+    expect(ahead.aheadOfRelease).toBe(true)
+
+    const main = mapBackendCheck(
+      response({
+        channel: null,
+        branch: 'main',
+        source_version: null,
+        ahead_of_release: null
+      })
+    )
+
+    expect(main.channel).toBeUndefined()
+    expect(main.branch).toBe('main')
+    expect(main.sourceVersion).toBeUndefined()
+    expect(main.aheadOfRelease).toBeUndefined()
+
+    const canary = mapBackendCheck(
+      response({
+        channel: 'canary',
+        branch: null,
+        source_version: '0.24.0',
+        ahead_of_release: false
+      })
+    )
+
+    expect(canary.channel).toBe('canary')
+    expect(canary.sourceVersion).toBe('0.24.0')
+    expect(canary.aheadOfRelease).toBe(false)
+
+    const legacy = mapBackendCheck(response())
+
+    expect(legacy.channel).toBeUndefined()
+    expect(legacy.branch).toBeUndefined()
+    expect(legacy.sourceVersion).toBeUndefined()
+    expect(legacy.aheadOfRelease).toBeUndefined()
+    expect(legacy.channelSelectable).toBeUndefined()
+
+    const selectable = mapBackendCheck(response({ channel: 'canary', channel_selectable: true }))
+    expect(selectable.channelSelectable).toBe(true)
+
+    const notSelectable = mapBackendCheck(response({ channel: 'canary', channel_selectable: false }))
+    expect(notSelectable.channelSelectable).toBeUndefined()
   })
 
   it('names a held backend instead of calling it the latest version', () => {

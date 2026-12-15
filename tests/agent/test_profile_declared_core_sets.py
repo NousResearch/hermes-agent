@@ -64,5 +64,17 @@ def test_declared_message_carriers_are_unpriced():
         assert {"acme_sig", "acme_thoughts"} <= unpriced_replay_fields()
         assert estimate_messages_tokens_rough([carried]) == estimate_messages_tokens_rough([plain])
     with patch("providers.list_providers", return_value=[PLAIN]):
-        fresh = {**plain, "acme_sig": "s" * 4000, "acme_thoughts": "t" * 4000}  # new strings: no memo hit
-        assert estimate_messages_tokens_rough([fresh]) > estimate_messages_tokens_rough([plain])
+        # A different profile may estimate the identical history against a different plugin set.
+        assert estimate_messages_tokens_rough([carried]) > estimate_messages_tokens_rough([plain])
+
+
+def test_history_estimate_uses_one_carrier_snapshot_even_during_registration():
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    plain = [{"role": "assistant", "content": f"response {i}"} for i in range(2)]
+    carried = [{**row, "acme_sig": "opaque" * 1000} for row in plain]
+    expected = estimate_messages_tokens_rough(plain)
+    # The plugin is removed between snapshots. No estimate should price half a history.
+    with patch("providers.list_providers", side_effect=[[ACME], [PLAIN]]):
+        assert estimate_messages_tokens_rough(carried) == expected
+        assert estimate_messages_tokens_rough(carried) > expected

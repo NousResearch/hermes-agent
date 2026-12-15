@@ -181,7 +181,7 @@ _UNPRICED_CORE_FIELDS = frozenset({"_anthropic_content_blocks", "reasoning_detai
 
 def unpriced_replay_fields() -> frozenset[str]:
     """The core unpriced carriers plus every message carrier key a registered profile declares
-    (``ProviderProfile.message_carrier_*``). Resolve once per message, never per key."""
+    (``ProviderProfile.message_carrier_*``). Snapshot once per estimate against the bound profile."""
     from agent.reasoning_carriers import declared_carrier_keys
 
     opaque, text = declared_carrier_keys()

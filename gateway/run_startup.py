@@ -98,6 +98,11 @@ def _own_policy_envs(platform) -> Optional[tuple]:
     return (*own, authz_field(platform.value, "allow_all_env", entry))
 
 
+def _resume_interruption_token(entry) -> tuple:
+    """Identity of one restart interruption: scheduling claims it, dispatch re-checks it."""
+    return entry.session_id, entry.last_resume_marked_at or entry.updated_at
+
+
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
@@ -154,6 +159,11 @@ class GatewayStartupMixin:
         until it finishes, else a user message can race it)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         try:
+            # Scheduling and dispatch are separate event-loop turns; a reset, suspension or human
+            # message may have superseded this wake in between. Returning lets the finally release
+            # our pre-claimed slot.
+            if self._startup_resume_superseded(event, session_key):
+                return
             prime_revived_egress(adapter, event)
             await adapter.handle_message(event)
             session_tasks = getattr(adapter, "_session_tasks", {})
@@ -165,6 +175,34 @@ class GatewayStartupMixin:
             _pre_state = self._peek_session_state(session_key)
             if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
                 self._release_running_agent_state(session_key)
+
+    def _startup_resume_superseded(self, event: MessageEvent, session_key: str) -> bool:
+        """True when a scheduled startup resume is no longer current: the entry left
+        ``resume_pending``, was suspended or replaced, a human message for it is queued behind the
+        restore gate, or the slot no longer holds our pending sentinel."""
+        from gateway.run import _AGENT_PENDING_SENTINEL
+        token = (event.metadata or {}).get("resume_interruption")
+        if token is None:
+            return False
+        store = self.session_store
+        store._ensure_loaded()
+        with store._lock:
+            entry = store._entries.get(session_key)
+            current = _resume_interruption_token(entry) if entry is not None else None
+            valid = bool(entry and entry.resume_pending and not entry.suspended)
+        human_waiting = any(
+            not queued.internal and self._session_key_for_source(queued.source) == session_key
+            for queued in getattr(self, "_startup_restore_queue", ())
+        )
+        state = self._peek_session_state(session_key)
+        ours = bool(state) and state.turn.agent is _AGENT_PENDING_SENTINEL
+        if valid and current == token and not human_waiting and ours:
+            return False
+        logger.info(
+            "Skipping superseded startup resume for %s (valid=%s same_interruption=%s human_waiting=%s "
+            "slot_ours=%s)", session_key, valid, current == token, human_waiting, ours,
+        )
+        return True
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
@@ -641,7 +679,12 @@ class GatewayStartupMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window
         from gateway.run_restored_delivery import resumable
         window = _auto_continue_freshness_window()
-        ready = [(e, r) for e in candidates if (r := resumable(self, e, window, recheck=started is not None))]
+        claims = self.__dict__.setdefault("_resume_interruption_claims", {})
+        ready = [
+            (e, r) for e in candidates
+            if claims.get(e.session_key) != _resume_interruption_token(e)
+            and (r := resumable(self, e, window, recheck=started is not None))
+        ]
         # Cold/reloading owner allowlists of resumable entries: those wait off the loop, the rest go now (#152902).
         if started is None and (homes := self._unready_authorization_homes(r[0] for _, r in ready)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             cold = [e for e, r in ready if self._authorization_home_for_source(r[0]) in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -651,17 +694,23 @@ class GatewayStartupMixin:
                 self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
         scheduled = 0
         for entry, (source, adapter) in ready:
+            token = _resume_interruption_token(entry)
+            if claims.get(entry.session_key) == token:
+                continue
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
             # await queues instead of building a duplicate AIAgent.
             _resume_state = self._session_state(entry.session_key)
+            claims[entry.session_key] = token
             _resume_state.turn.agent = _AGENT_PENDING_SENTINEL
             _resume_state.turn.started_ts = time.time()
             note_running_chat_owner(self, entry.session_key, source)  # this loop runs in the launch scope
             self._persist_active_agents()
             # Empty-text internal event: the _is_resume_pending branch prepends the reason-aware note.
-            event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True)
+            # The token lets dispatch re-check that this wake is still current.
+            event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True,
+                                 metadata={"resume_interruption": token})
             task = self._retain_background_task(
                 asyncio.create_task(self._run_startup_resume_event(adapter, event, entry.session_key))
             )

@@ -33,6 +33,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import sys
 import zipfile
@@ -48,6 +49,7 @@ BP = Decimal("0.0001")
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "9p", "davfs", "fuse.s3fs", "afpfs"}
 SYNC_DIR_MARKERS = ("dropbox", "onedrive", "google drive", "googledrive", "icloud", "mobile documents", "box sync", "mega")
 FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+CORE_TIME_RE = re.compile(rb"(<dcterms:(?:created|modified)[^>]*>)[^<]*(</dcterms:(?:created|modified)>)")
 
 
 class InputError(Exception):
@@ -230,16 +232,26 @@ def compute_snapshot(holdings_csv: Path, prices_csv: Path, policy: dict) -> dict
 # ----------------------------------------------------------------- rendering
 
 
-def _normalize_zip(data: bytes) -> bytes:
-    """Rewrite an OOXML zip with fixed entry times so equal inputs give equal bytes."""
+def _normalize_zip(data: bytes, stamp: str) -> bytes:
+    """Rewrite an OOXML zip so equal inputs give equal bytes.
+
+    Entry times are fixed, every ``docProps/core.xml`` created/modified time is
+    set to the snapshot date, and embedded workbooks (the deck chart's data
+    sheet, which python-pptx stamps with the wall clock) get the same treatment.
+    """
     src = zipfile.ZipFile(io.BytesIO(data))
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
+            payload = src.read(info.filename)
+            if info.filename.endswith("docProps/core.xml"):
+                payload = CORE_TIME_RE.sub(rb"\g<1>" + stamp.encode() + rb"\g<2>", payload)
+            elif info.filename.endswith((".xlsx", ".xlsm", ".docx", ".pptx")):
+                payload = _normalize_zip(payload, stamp)
             fixed = zipfile.ZipInfo(info.filename, date_time=FIXED_ZIP_TIME)
             fixed.compress_type = zipfile.ZIP_DEFLATED
             fixed.external_attr = 0o600 << 16
-            dst.writestr(fixed, src.read(info.filename))
+            dst.writestr(fixed, payload)
     return out.getvalue()
 
 
@@ -305,7 +317,7 @@ def write_workbook(snap: dict, path: Path) -> None:
     wb.properties.modified = stamp_time
     buf = io.BytesIO()
     wb.save(buf)
-    path.write_bytes(_normalize_zip(buf.getvalue()))
+    path.write_bytes(_normalize_zip(buf.getvalue(), snap["snapshot_date"] + "T00:00:00Z"))
 
 
 def write_deck(snap: dict, path: Path) -> None:
@@ -385,7 +397,7 @@ def write_deck(snap: dict, path: Path) -> None:
     cp.revision = 1
     buf = io.BytesIO()
     prs.save(buf)
-    path.write_bytes(_normalize_zip(buf.getvalue()))
+    path.write_bytes(_normalize_zip(buf.getvalue(), snap["snapshot_date"] + "T00:00:00Z"))
 
 
 # -------------------------------------------------------------- reconciliation

@@ -7,9 +7,12 @@ approved for private data.
 """
 
 import importlib.util
+import io
 import json
+import re
 import shutil
 import socket
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 
@@ -92,6 +95,15 @@ def test_workbook_and_deck_reconcile_offline_and_tampering_is_caught(tmp_path, m
     assert _build(mod, tmp_path, b) == 0
     for name in ("snapshot.json", "review.xlsx", "review.pptx"):
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
+    # Same bytes across runs on different days: every stamped time, the deck
+    # chart's embedded workbook included, is the snapshot date, never the clock.
+    with zipfile.ZipFile(a / "review.pptx") as deck_zip:
+        embedded = [n for n in deck_zip.namelist() if n.endswith(".xlsx")]
+        assert embedded
+        for inner in embedded:
+            with zipfile.ZipFile(io.BytesIO(deck_zip.read(inner))) as inner_zip:
+                times = re.findall(rb"<dcterms:(?:created|modified)[^>]*>([^<]*)<", inner_zip.read("docProps/core.xml"))
+                assert times and set(times) == {b"2026-12-11T00:00:00Z"}, (inner, times)
 
     tampered = tmp_path / "tampered"
     shutil.copytree(a, tampered)

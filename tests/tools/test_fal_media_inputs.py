@@ -9,10 +9,12 @@ from __future__ import annotations
 import base64
 import json
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
-from tools.fal_media_inputs import prepare_fal_image_inputs
+from tools.fal_media_inputs import prepare_media_inputs
 
 ROUTE = "https://tool-gateway.nousresearch.com/api/uploads/fal"
 UPLOAD_URL = "https://v3b.fal.media/files/b/up/still.png?signature=s"
@@ -42,6 +44,8 @@ def net(monkeypatch):
     monkeypatch.delenv("TOOL_GATEWAY_URL", raising=False)
     monkeypatch.delenv("TOOL_GATEWAY_DOMAIN", raising=False)
     monkeypatch.delenv("TOOL_GATEWAY_SCHEME", raising=False)
+    monkeypatch.setattr("tools.fal_media_inputs.resolve_managed_tool_gateway",
+                        lambda vendor: SimpleNamespace(nous_user_token="nous-token"))
 
     def install(routes):
         fake = _FakeNet(routes)
@@ -58,13 +62,32 @@ def png(tmp_path):
     return path
 
 
+@pytest.fixture
+def mp4(tmp_path):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + bytes(64))
+    return path
+
+
+@pytest.fixture
+def wav(tmp_path):
+    import wave
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(8000)
+        out.writeframes(bytes(1600))
+    return path
+
+
 def test_local_file_is_uploaded_and_its_file_url_replaces_it(net, png):
     fake = net({
         ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "2026-12-15T00:00:00Z"}),
         ("PUT", UPLOAD_URL): httpx.Response(200),
     })
 
-    out = prepare_fal_image_inputs([str(png), "https://example.com/end.png"], managed_token="nous-token")
+    out = prepare_media_inputs([str(png), "https://example.com/end.png"], kind="image", managed=True)
 
     assert out == [FILE_URL, "https://example.com/end.png"]  # remote URL untouched, order kept
     route, put = fake.requests
@@ -82,7 +105,7 @@ def test_data_url_is_uploaded_too_on_the_managed_route(net, png):
     })
     data_url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode("ascii")
 
-    assert prepare_fal_image_inputs([data_url], managed_token="t") == [FILE_URL]
+    assert prepare_media_inputs([data_url], kind="image", managed=True) == [FILE_URL]
     assert json.loads(fake.requests[0].content)["file_name"] == "image.png"
     assert fake.requests[1].content == png.read_bytes()
 
@@ -100,7 +123,7 @@ def test_multipart_answer_puts_each_part_then_completes_with_their_etags(net, pn
     routes[("POST", complete)] = httpx.Response(200)
     fake = net(routes)
 
-    assert prepare_fal_image_inputs([str(png)], managed_token="t") == [FILE_URL]
+    assert prepare_media_inputs([str(png)], kind="image", managed=True) == [FILE_URL]
 
     puts = [r for r in fake.requests if r.method == "PUT"]
     assert [str(r.url) for r in puts] == parts
@@ -121,22 +144,68 @@ def test_malformed_multipart_answer_is_refused_before_any_put(net, png, multipar
     fake = net({("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x",
                                                            "multipart": multipart})})
     with pytest.raises(ValueError, match="multipart upload answer|upload answer was malformed"):
-        prepare_fal_image_inputs([str(png)], managed_token="t")
+        prepare_media_inputs([str(png)], kind="image", managed=True)
     assert [r.method for r in fake.requests] == ["POST"]
 
 
-def test_gateway_refusal_surfaces_its_message_and_nothing_is_put(net, png):
-    fake = net({("POST", ROUTE): httpx.Response(403, json={"error": {
-        "code": "FREE_CREDITS_TOOL_NOT_COVERED",
-        "message": "Media uploads are not included in free tool credits and require a paid plan."}})})
+_FREE_TIER_REFUSAL = httpx.Response(403, json={"error": {
+    "code": "FREE_CREDITS_TOOL_NOT_COVERED",
+    "message": "Media uploads are not included in free tool credits and require a paid plan."}})
+
+
+def test_gateway_refusal_surfaces_its_message_and_nothing_is_put(net, mp4):
+    fake = net({("POST", ROUTE): _FREE_TIER_REFUSAL})
 
     with pytest.raises(ValueError) as caught:
-        prepare_fal_image_inputs([str(png)], managed_token="t")
+        prepare_media_inputs([str(mp4)], kind="video", managed=True)
 
     message = str(caught.value)
     assert "require a paid plan" in message and "FREE_CREDITS_TOOL_NOT_COVERED" in message and "HTTP 403" in message
-    assert "still.png" in message
+    assert "clip.mp4" in message
     assert [r.method for r in fake.requests] == ["POST"]
+
+
+def test_free_tier_images_fall_back_to_inline_data_urls(net, png):
+    """Uploads are paid-only, but free-tier image edits always worked inline: keep them working."""
+    net({("POST", ROUTE): _FREE_TIER_REFUSAL})
+    out = prepare_media_inputs([str(png), "https://example.com/a.png"], kind="image", managed=True)
+    assert out[0].startswith("data:image/png;base64,") and out[1] == "https://example.com/a.png"
+
+
+@pytest.mark.parametrize(("kind", "fixture", "mime"), [("video", "mp4", "video/mp4"), ("audio", "wav", "audio/wav")])
+def test_video_and_audio_upload_with_their_sniffed_type(net, request, kind, fixture, mime):
+    path = request.getfixturevalue(fixture)
+    fake = net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+    assert prepare_media_inputs([str(path)], kind=kind, managed=True) == [FILE_URL]
+    route, put = fake.requests
+    assert json.loads(route.content) == {"file_name": path.name, "content_type": mime, "size_bytes": path.stat().st_size}
+    assert put.content == path.read_bytes() and put.headers["content-type"] == mime
+
+
+@pytest.mark.parametrize("kind", ["video", "audio"])
+def test_wrong_kind_is_refused_before_any_request(net, png, kind):
+    fake = net({})
+    with pytest.raises(ValueError, match=f"Could not read source {kind}"):
+        prepare_media_inputs([str(png)], kind=kind, managed=True)
+    assert fake.requests == []
+
+
+def test_direct_route_uploads_video_with_the_users_fal_key(net, monkeypatch, mp4):
+    uploads = []
+
+    class _Client:
+        def upload(self, data, content_type, file_name=None):
+            uploads.append((data, content_type, file_name))
+            return "https://v3b.fal.media/files/direct/clip.mp4"
+
+    monkeypatch.setattr("tools.fal_media_inputs.import_fal_client", lambda: object())
+    monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client", lambda _module: _Client())
+    fake = net({})
+    assert prepare_media_inputs([str(mp4)], kind="video", managed=False) == ["https://v3b.fal.media/files/direct/clip.mp4"]
+    assert uploads == [(mp4.read_bytes(), "video/mp4", "clip.mp4")] and fake.requests == []
 
 
 def test_storage_refusing_the_put_is_an_error_not_a_dangling_file_url(net, png):
@@ -145,7 +214,7 @@ def test_storage_refusing_the_put_is_an_error_not_a_dangling_file_url(net, png):
         ("PUT", UPLOAD_URL): httpx.Response(403),
     })
     with pytest.raises(ValueError, match="HTTP 403"):
-        prepare_fal_image_inputs([str(png)], managed_token="t")
+        prepare_media_inputs([str(png)], kind="image", managed=True)
 
 
 @pytest.mark.parametrize("failing", ["route", "put", "complete"])
@@ -167,7 +236,7 @@ def test_unreachable_gateway_or_storage_is_an_error_naming_the_step(net, png, fa
     net(routes)
 
     with pytest.raises(ValueError) as caught:
-        prepare_fal_image_inputs([str(png)], managed_token="t")
+        prepare_media_inputs([str(png)], kind="image", managed=True)
     message = str(caught.value)
     assert "ReadTimeout" in message and ("gateway" in message if failing == "route" else "fal storage" in message)
     assert "signature" not in message
@@ -176,13 +245,13 @@ def test_unreachable_gateway_or_storage_is_an_error_naming_the_step(net, png, fa
 def test_unreadable_local_file_is_refused_before_any_request(net, tmp_path):
     fake = net({})
     with pytest.raises(ValueError, match="Could not read source image"):
-        prepare_fal_image_inputs([str(tmp_path / "missing.png")], managed_token="t")
+        prepare_media_inputs([str(tmp_path / "missing.png")], kind="image", managed=True)
     assert fake.requests == []
 
 
 def test_direct_route_inlines_local_files_without_any_request(net, png):
     fake = net({})
-    out = prepare_fal_image_inputs([str(png), "https://example.com/a.png"], managed_token=None)
+    out = prepare_media_inputs([str(png), "https://example.com/a.png"], kind="image", managed=False)
     assert out[0].startswith("data:image/png;base64,")
     assert out[1] == "https://example.com/a.png"
     assert fake.requests == []

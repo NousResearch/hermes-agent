@@ -39,6 +39,7 @@ from tools.image_generation_catalog import (
     UPSCALER_FACTOR, UPSCALER_GUIDANCE_SCALE, UPSCALER_MODEL, UPSCALER_NEGATIVE_PROMPT,
     UPSCALER_NUM_INFERENCE_STEPS, UPSCALER_RESEMBLANCE, UPSCALER_SAFETY_CHECKER, VALID_ASPECT_RATIOS,
 )
+from tools.fal_media_inputs import prepare_media_inputs
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, fal_key_is_configured, managed_nous_tools_enabled,
@@ -374,62 +375,6 @@ def _format_images(images: list, should_upscale: bool, prompt: str) -> list:
     return formatted
 
 
-# The managed FAL gateway answers HTTP 413 above ~4.5 MB of request body (probed: 4.0 MB of base64
-# passes, 4.5 MB fails), so inlined sources share this budget and are downscaled to fit it.
-_FAL_INLINE_BUDGET = 3_500_000
-
-
-def _inline_local_sources(sources: list) -> list:
-    """Local paths become ``data:`` URLs through the guarded resolver (credential-read guard,
-    image sniff) on every terminal backend; URLs and ``data:`` URLs pass through untouched."""
-    from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
-    try:
-        return [run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
-    except ImageResolutionError as exc:
-        raise ValueError(f"Could not read source image: {exc}") from exc
-
-
-def _fit_inline_budget(urls: list, budget: int) -> list:
-    """Downscale the ``data:`` URLs in ``urls`` until together they fit ``budget`` characters."""
-    inline = [u for u in urls if u.startswith("data:")]
-    if sum(map(len, inline)) <= budget:
-        return urls
-    share = budget // len(inline)
-    return [_shrink_data_url(u, share) if u.startswith("data:") and len(u) > share else u for u in urls]
-
-
-def _inline_fal_sources(sources: list) -> list:
-    """FAL only fetches URLs: inline local paths, then fit the managed gateway's body budget."""
-    return _fit_inline_budget(_inline_local_sources(sources), _FAL_INLINE_BUDGET)
-
-
-def _shrink_data_url(url: str, budget: int) -> str:
-    """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits."""
-    import base64
-    import io
-    from PIL import Image, ImageOps
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
-        img.load()
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return url  # not a raster Pillow reads (e.g. SVG): send as-is and let FAL report it
-    img = ImageOps.exif_transpose(img)  # re-encoding drops EXIF, so bake the orientation into the pixels
-    has_alpha = "A" in img.getbands() or "transparency" in img.info  # palette PNGs carry alpha in info
-    fmt, mime = ("PNG", "image/png") if has_alpha else ("JPEG", "image/jpeg")
-    img = img.convert("RGBA") if has_alpha else img.convert("RGB")
-    side = max(img.size)
-    while True:
-        frame = img.copy()
-        frame.thumbnail((side, side))
-        buf = io.BytesIO()
-        frame.save(buf, fmt, quality=90)
-        out = f"data:{mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-        if len(out) <= budget or side <= 256:
-            logger.info("Downscaled FAL source image to %s (%d bytes inline)", frame.size, len(out))
-            return out
-        side = int(side * 0.75)
-
-
 def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, source_images):
     """Validate inputs and return ``(endpoint, arguments)``; raises ValueError with the user-facing message."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -457,7 +402,8 @@ def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, 
             raise ValueError(
                 f"Model '{display}' accepts at most {max_refs} images per edit (image_url plus "
                 f"reference_image_urls), but {len(source_images)} were given. Send at most {max_refs} in total.")
-        inlined_sources = _inline_fal_sources(source_images)
+        inlined_sources = prepare_media_inputs(
+            source_images, kind="image", managed=_resolve_managed_fal_gateway() is not None)
         arguments = _build_fal_edit_payload(
             model_id, prompt, inlined_sources, aspect_lc, seed=seed, overrides=overrides)
         logger.info("Editing image with %s (%s) — %d source image(s), prompt: %s",

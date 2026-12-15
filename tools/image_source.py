@@ -59,7 +59,10 @@ _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
 
 
 async def resolve_image_source(
-    src: str, ctx: ResolveContext, *, permitted: tuple = ("image",)) -> ResolvedImage:
+    src: str, ctx: ResolveContext, *, permitted: tuple = ("image",),
+    max_host_bytes: Optional[int] = None) -> ResolvedImage:
+    """``max_host_bytes`` overrides the host-file read cap (uploaders stream video/audio past the
+    50 MiB ingest cap that inline consumers need); the 250 MiB ceiling in ``_finalize`` still holds."""
     if not isinstance(src, str) or not src.strip():
         raise SourceNotFound("image_url is required", src=str(src))
     s = src.strip()
@@ -91,7 +94,7 @@ async def resolve_image_source(
         _guard_credential_read(host_target, s)
         # Videos are never downscaled and video_analyze refuses over 50 MB of base64, so the
         # larger host budget only helps images; videos keep the ingest cap and fail at the stat.
-        cap = _MAX_HOST_READ_BYTES if "image" in permitted else _MAX_INGEST_BYTES
+        cap = max_host_bytes or (_MAX_HOST_READ_BYTES if "image" in permitted else _MAX_INGEST_BYTES)
         data = await asyncio.to_thread(_read_host_bytes_bounded, host_target, s, cap)
         return _finalize(data, "", "file", s, permitted)
     if _is_local_terminal_backend():
@@ -357,17 +360,45 @@ def _finalize(
     sniffed = _detect_image_mime_type_from_bytes(data)
     if sniffed is not None:
         if "image" not in permitted:
-            raise NotAnImage("source is an image, but this argument takes a video", src=src, origin=origin)
+            raise NotAnImage(f"source is an image, but this argument takes {' or '.join(permitted)}",
+                             src=src, origin=origin)
         return ResolvedImage(data=data, mime=sniffed, origin=origin)
     if "image" in permitted and b"<svg" in data[:4096].lower():
         # Pass SVG through — call sites rasterize it to PNG before embedding.
         return ResolvedImage(data=data, mime="image/svg+xml", origin=origin)
+    if "audio" in permitted:
+        audio_mime = _detect_audio_mime(data)
+        if audio_mime is not None:
+            return ResolvedImage(data=data, mime=audio_mime, origin=origin)
+        if "video" not in permitted:
+            raise NotAnImage("source is not a recognized audio file (mp3, wav, ogg, flac or m4a expected)",
+                             src=src, origin=origin)
     if "video" in permitted:
         video_mime = _detect_video_mime(data, src)
         if video_mime is not None:
             return ResolvedImage(data=data, mime=video_mime, origin=origin)
         raise NotAnImage("source is not a recognized video (mp4 expected)", src=src, origin=origin)
     raise NotAnImage("source is not a recognized image", src=src, origin=origin)
+
+
+def _detect_audio_mime(data: bytes) -> Optional[str]:
+    """Audio MIME from magic bytes only (an extension proves nothing about an upload's content)."""
+    head = data[:12]
+    if head.startswith(b"ID3"):
+        return "audio/mpeg"
+    if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:  # ADTS AAC sync, layer 0
+        return "audio/aac"
+    if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:  # MPEG audio frame sync
+        return "audio/mpeg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head.startswith(b"OggS"):
+        return "audio/ogg"
+    if head.startswith(b"fLaC"):
+        return "audio/flac"
+    if head[4:8] == b"ftyp" and head[8:11] in (b"M4A", b"M4B"):
+        return "audio/mp4"
+    return None
 
 
 def _detect_video_mime(data: bytes, src: str) -> Optional[str]:

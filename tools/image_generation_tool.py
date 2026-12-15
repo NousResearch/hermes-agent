@@ -908,7 +908,8 @@ def active_image_shapes() -> dict[str, Any]:
         try:
             provider = _get_plugin_provider(plugin_name)
             declared = (provider.capabilities() or {}).get("aspect_ratios") if provider else None
-        except Exception:
+        except Exception:  # third-party plugin code: the brief falls back to "every shape"
+            logger.debug("image_gen plugin %s capabilities() failed", plugin_name, exc_info=True)
             declared = None
         if isinstance(declared, dict):
             shapes = {k: str(v) for k, v in declared.items() if k in VALID_ASPECT_RATIOS}

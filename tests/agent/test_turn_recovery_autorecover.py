@@ -30,6 +30,7 @@ class _Agent:
     log_prefix = ""
     verbose = False
     provider = "custom"
+    base_url: str
     platform = "cli"
     _credential_pool = None
     _current_streamed_assistant_text = ""
@@ -619,7 +620,7 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     from agent.turn_recovery_autorecover import first_hop
     from tests.waiting import wait_until
     ar, net = _probe_tables
-    monkeypatch.setattr(ar, "_PROBE_SHARE_S", 30.0)  # a slow runner must not split one poll in two
+    monkeypatch.setattr(ar, "_PROBE_TIMEOUT_S", 30.0)
     for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
     profile_a, profile_b, other = _Agent(), _Agent(), _Agent()
@@ -627,7 +628,8 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     profile_b.base_url = "https://bob:sk-b-secret@api.example.test/v2"
     other.base_url = "https://other.example.test/v1"
     hop, other_hop = first_hop(profile_a), first_hop(other)
-    assert hop == first_hop(profile_b) == ("api.example.test", 443) and other_hop != hop
+    assert hop == first_hop(profile_b) == ("api.example.test", 443)
+    assert other_hop == ("other.example.test", 443)
 
     net.hold.clear()
     verdicts = {}
@@ -656,7 +658,7 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     for run in runs[1:]:
         run.join(5)
     assert verdicts == {"a": None, "b": True, "other": True}
-    assert sorted(h for h, _ in net.connects) == sorted([hop, other_hop])  # one connect per hop
+    assert len(net.connects) == 2 and {h for h, _ in net.connects} == {hop, other_hop}
     assert set(ar._PROBES) <= {hop, other_hop}
     assert "secret" not in repr(ar._PROBES) and "alice" not in repr(ar._PROBES)
     # A later poll by the same turn never reuses a finished check from before its last one (a check still running is joined).
@@ -714,7 +716,7 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     from agent.turn_recovery_autorecover import wait_for_network
     from tests.waiting import wait_until
     ar, net = _probe_tables
-    monkeypatch.setattr(ar, "_PROBE_SHARE_S", 30.0)
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: 11.0 if net.up.is_set() else 10.0))
     monkeypatch.setattr(ar, "_RECONNECT_SPACING_S", 5.0)
     monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
     for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
@@ -777,7 +779,7 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     late.base_url = "https://api.example.test/v1"
     late.sleep_outcome = {"interrupted": True}
     monkeypatch.setattr(ar, "_PROBES", {})  # a new outage: the reconnect probe above is not reused
-    monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (__import__("time").monotonic(), 1)})
+    monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (10.0, 1)})
     net.up.clear()
     t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), name="2", daemon=True)
     t.start()
@@ -786,6 +788,19 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     t.join(10)
     assert out[late] == ({"action": "return", "result": {"interrupted": True}}, True)
     assert not any("Network back" in s for s in late.statuses)
+
+
+def test_a_later_batch_gets_future_slots_in_the_same_release_window(monkeypatch):
+    from agent import turn_recovery_autorecover as ar
+    hop = ("api.example.test", 443)
+    monkeypatch.setattr(ar, "_RELEASES", {})
+    now = 100.0
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    assert ar.reconnect_delay(hop) == 0
+    now += 6.0
+    for i in range(1, 9):
+        delay = ar.reconnect_delay(hop)
+        assert i * ar._RECONNECT_SPACING_S <= delay <= (i + 1) * ar._RECONNECT_SPACING_S
 
 
 def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(monkeypatch):

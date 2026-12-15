@@ -185,18 +185,16 @@ def _prune_locked(now: float) -> None:
 
 
 def reconnect_delay(hop: tuple[str, int]) -> float:
-    """Seconds this turn waits after ``hop`` came back before resuming: 0 for the first turn the
-    reconnect releases, then one ``_RECONNECT_SPACING_S`` slot (jittered) per turn ahead of it,
-    wrapping inside ``_RECONNECT_STAGGER_CAP_S`` (measured from the first release)."""
-    now = time.monotonic()
+    """Assign a bounded delay from this turn's arrival, so a later batch gets future slots too."""
     with _PROBES_LOCK:
+        now = time.monotonic()
         _prune_locked(now)
         began, released = _RELEASES.get(hop, (now, 0))
         _RELEASES[hop] = (began, released + 1)
     if released == 0:
         return 0.0
-    slot = (released * _RECONNECT_SPACING_S) % _RECONNECT_STAGGER_CAP_S + random.uniform(0.0, _RECONNECT_SPACING_S)
-    return max(began + min(slot, _RECONNECT_STAGGER_CAP_S) - now, 0.0)
+    slot = (released * _RECONNECT_SPACING_S) % _RECONNECT_STAGGER_CAP_S
+    return min(slot + random.uniform(0.0, _RECONNECT_SPACING_S), _RECONNECT_STAGGER_CAP_S)
 
 
 def poll_slice(polls: int) -> float:

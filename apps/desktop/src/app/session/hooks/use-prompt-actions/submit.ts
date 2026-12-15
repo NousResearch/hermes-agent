@@ -511,6 +511,25 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+function routeNeedsResume(
+  route: null | string,
+  selected: null | string,
+  active: null | string,
+  getRuntimeIdForStoredSession: SubmitPromptDeps['getRuntimeIdForStoredSession']
+): boolean {
+  return Boolean(route && (route !== selected || !active || active !== getRuntimeIdForStoredSession(route)))
+}
+
+function pinnedTargetChanged(options: SubmitTextOptions | undefined, target: null | string): boolean {
+  if (options?.pinnedStoredSessionId === undefined || options.pinnedStoredSessionId === target) {
+    return false
+  }
+
+  options.onTargetChanged?.()
+
+  return true
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -749,13 +768,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const selectedStoredSessionId = selectedStoredSessionIdRef.current
       const routedStoredSessionId = getRoutedStoredSessionId()
 
-      const routedRuntimeId = routedStoredSessionId ? getRuntimeIdForStoredSession(routedStoredSessionId) : null
-
-      const routedSessionNeedsResume = Boolean(
-        routedStoredSessionId &&
-        (selectedStoredSessionId !== routedStoredSessionId ||
-          !startingActiveSessionId ||
-          startingActiveSessionId !== routedRuntimeId)
+      const routedSessionNeedsResume = routeNeedsResume(
+        routedStoredSessionId,
+        selectedStoredSessionId,
+        startingActiveSessionId,
+        getRuntimeIdForStoredSession
       )
 
       // For an ordinary foreground submit, the durable route is the authority
@@ -767,14 +784,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         targetStartedInCurrentView = true
       }
 
-      // A caller that showed its payload going to one chat (Quick Entry files) must not have it
-      // re-homed by the route override above: refuse before anything is uploaded or sent.
-      if (
-        options?.pinnedStoredSessionId !== undefined &&
-        (targetStoredSessionId ?? null) !== options.pinnedStoredSessionId
-      ) {
-        options.onTargetChanged?.()
-
+      // Refuse a rerouted Quick Entry drop before any file leaves the client.
+      if (pinnedTargetChanged(options, targetStoredSessionId)) {
         return false
       }
 

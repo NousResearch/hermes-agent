@@ -58,9 +58,14 @@ const QUICK_ENTRY_SESSION_OPTIONS = 5
  */
 export function quickEntrySubmitAck(
   submitted: boolean,
-  identity?: null | QuickEntryAcceptedIdentity
+  identity?: null | QuickEntryAcceptedIdentity,
+  rejection?: QuickEntrySubmitResult
 ): QuickEntrySubmitResult {
   if (!submitted) {
+    if (rejection) {
+      return rejection
+    }
+
     return {
       code: 'submit-rejected',
       message: 'The prompt was not accepted.',
@@ -283,8 +288,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       }
 
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
-      let uncertain = false
-      let retargeted = false
+      let rejection: QuickEntrySubmitResult | undefined
       const unknown: QuickEntrySubmitResult = {
         code: 'delivery-unknown',
         message: 'Delivery unconfirmed. Check the chat before sending again.',
@@ -304,34 +308,26 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
           ...(files?.length && {
             pinnedStoredSessionId: $selectedStoredSessionId.get() ?? null,
             onTargetChanged: () => {
-              retargeted = true
+              rejection = targetChanged
             }
           }),
           onDeliveryUnknown: () => {
-            uncertain = true
+            rejection = unknown
           },
           onAccepted: identity => {
             acceptedIdentity = identity
           }
         })
 
-        ack(
-          !submitted && retargeted
-            ? targetChanged
-            : !submitted && uncertain
-              ? unknown
-              : quickEntrySubmitAck(submitted, acceptedIdentity)
-        )
+        ack(quickEntrySubmitAck(submitted, acceptedIdentity, rejection))
       } catch (error) {
         ack(
-          uncertain
-            ? unknown
-            : {
-                code: 'submit-failed',
-                message: error instanceof Error ? error.message : String(error),
-                ok: false,
-                retryable: true
-              }
+          rejection ?? {
+            code: 'submit-failed',
+            message: error instanceof Error ? error.message : String(error),
+            ok: false,
+            retryable: true
+          }
         )
       }
     })

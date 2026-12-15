@@ -1,6 +1,7 @@
 name: tmewai
 repo: https://github.com/tonidan369-maker/hermes-tmewai
 sha: b5bc2e9090fcdb216ec3a05895c4fda3f8cb47c2
+subdir: tmewai
 description: >-
   Local, offline index for your own Facebook JSON export (Meta's
   your_activity_across_facebook.zip). Imports messages, comments (including

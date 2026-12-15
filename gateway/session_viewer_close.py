@@ -68,6 +68,20 @@ class _PendingClose:
         return cls(reason, record)
 
 
+def _chat_names_conversation(live):
+    """A human messaging lane currently names this conversation: its chat, not a viewer, decides when
+    that conversation ends. A local, API or producer-only transport, a history mount and a detached
+    copy the apps own all end with their own viewer. Membership in the shared non-messaging surface
+    set is default-deny, so a plugin platform's chat counts without being listed here
+    (gateway/session_context)."""
+    from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
+    source = live.source
+    if source is None or live.detached:
+        return False
+    platform = getattr(source, 'platform', None)
+    return str(getattr(platform, 'value', platform) or '').lower() not in NON_MESSAGING_SESSION_SURFACES
+
+
 async def close_viewer_session(authority, session_id, reason):
     """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle.
     Its own async delegations end now, mid-turn too, as main's CLI exit and TUI close ended them
@@ -78,6 +92,8 @@ async def close_viewer_session(authority, session_id, reason):
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
     if is_history_mount(live):
         return  # stored history: no route, agent or delegation of its own
+    if _chat_names_conversation(live):
+        return  # a view leaving cannot end a conversation its chat still names
     from agent.subagents.background import interrupt_for_session, refuse_for_session
     route = live.route
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
@@ -345,6 +361,12 @@ async def settle_viewer_close(authority, session_id):
     live = authority.sessions.get(session_id)
     if close is None or live is None or live.subscribers:
         authority.pending_closes.pop(session_id, None)
+        return
+    if _chat_names_conversation(live):
+        # A close saved by an older owner (or one stored before the chat took the conversation
+        # back) no longer applies, and settles nothing: the chat still names this conversation.
+        authority.pending_closes.pop(session_id, None)
+        await asyncio.to_thread(forget_persisted_close, authority, session_id, close.record)
         return
     if not await _resolve_abandoned_unknown(authority, session_id, live, close):
         return  # left paused (a viewer came back, or the resolution was refused)

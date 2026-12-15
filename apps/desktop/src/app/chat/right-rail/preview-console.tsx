@@ -222,23 +222,28 @@ function NetworkWatchToggle({ consoleState, onToggle }: { consoleState: PreviewC
   const minutesLeft = useMinutesLeft(watch)
   const active = watch.status !== 'off'
 
-  // Icon-only while off so the header fits a 22rem pane in any locale; the
-  // remaining time is the one word it shows while on.
+  // Keep the toggle under the pointer when the countdown appears or disappears.
   return (
-    <Tip label={active ? copy.stopHint : copy.startHint}>
-      <button
-        aria-label={copy.toggle}
-        aria-pressed={active}
-        className={cn(HEADER_BUTTON, active && 'bg-accent/60 text-foreground')}
-        data-testid="preview-network-toggle"
-        disabled={watch.status === 'starting'}
-        onClick={onToggle}
-        type="button"
-      >
-        <Activity className="size-3" />
-        {watch.status === 'on' && <span className="max-w-20 truncate">{copy.watching(minutesLeft)}</span>}
-      </button>
-    </Tip>
+    <>
+      {watch.status === 'on' && (
+        <span className="max-w-20 truncate text-[0.6875rem] text-muted-foreground tabular-nums">
+          {copy.watching(minutesLeft)}
+        </span>
+      )}
+      <Tip label={active ? copy.stopHint : copy.startHint}>
+        <button
+          aria-label={copy.toggle}
+          aria-pressed={active}
+          className={cn(HEADER_BUTTON, active && 'bg-accent/60 text-foreground')}
+          data-testid="preview-network-toggle"
+          disabled={watch.status === 'starting'}
+          onClick={onToggle}
+          type="button"
+        >
+          <Activity className="size-3" />
+        </button>
+      </Tip>
+    </>
   )
 }
 

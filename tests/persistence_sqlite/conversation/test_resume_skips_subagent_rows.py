@@ -5,8 +5,6 @@ marker, or any row the v33 backfill skips) became the chat's "continuation": res
 which the gateway mounts read-only, so every turn failed. The routing CTE had the same gap, so resuming such a row
 with ``include_compression_ancestors`` re-keyed the chat's rows onto the subagent's peer."""
 
-from contextlib import contextmanager
-
 import pytest
 
 from persistence.sqlite.conversation._store.compression import publish_compression_child
@@ -54,6 +52,14 @@ class TestForwardWalkSkipsSubagentRows:
         _worker_row(store, db, "chat", "worker", relabel=relabel)
         assert "_delegate_from" not in (get_session(db, "worker").get("model_config") or "")
         assert resolve_resume_session_id(db, "chat") == "chat"
+
+    def test_a_chat_resumes_itself_after_interrupted_compression(self, store, db):
+        seed_session(store, "chat", "telegram", **ROUTE)
+        _say(db, "chat")
+        _worker_row(store, db, "chat", "worker", relabel=True)
+        store.sessions.end("chat", "compression")
+        assert store.lineage.tip("chat") == "chat"
+        assert store.lineage.resolve_resume_target("chat") == "chat"
 
     def test_an_empty_chat_head_does_not_resume_into_its_worker_row(self, store, db):
         seed_session(store, "chat", "telegram", **ROUTE)

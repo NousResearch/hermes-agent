@@ -399,6 +399,10 @@
 
 .portal-sidebar .portal-section {
   display: flex;
+  /* A revealed sheet can be narrower than the session titles in the docked list. */
+  min-width: 0;
+  max-width: 100%;
+  align-self: stretch;
   min-height: 0;
   flex-direction: column;
 }

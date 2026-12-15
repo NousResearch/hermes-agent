@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.desktop_rig import paths, procs, rig, trees
+from scripts.desktop_rig import fake_provider, paths, procs, rig, trees
 from tests.waiting import wait_until
 
 # A run's root that starts a grandchild in a NEW session, the way an Electron leg starts its
@@ -83,3 +84,21 @@ def test_allocated_ports_are_bindable_and_never_busy_or_taken():
     finally:
         for sock in listeners:
             sock.close()
+
+
+def test_scripted_tool_calls_parse_nested_json_with_brackets_in_strings():
+    """A rig-tools script is one JSON value: `]]` inside an argument or a nested array never
+    cuts it short, and a script spanning lines still parses."""
+    script = [["drive_preview", {"action": "type", "text": "a]]b", "path": [[1, 2], [3]]}], ["read_preview", {}]]
+    compact = {"role": "user", "content": "rig-tools: " + json.dumps(script)}
+    assert json.loads(fake_provider.scripted_step([compact])[0]["function"]["arguments"]) == script[0][1]
+
+    user = {"role": "user", "content": "check it\nrig-tools: " + json.dumps(script, indent=2) + "\nrig-hold: 3"}
+    first, _ = fake_provider.scripted_step([user])
+    second, _ = fake_provider.scripted_step([user, {"role": "assistant"}, {"role": "tool"}])
+    done, hold = fake_provider.scripted_step([user, {"role": "tool"}, {"role": "tool"}])
+
+    assert first["function"]["name"] == "drive_preview"
+    assert json.loads(first["function"]["arguments"]) == script[0][1]
+    assert second["function"]["name"] == "read_preview"
+    assert (done, hold) == (None, 3.0)

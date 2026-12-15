@@ -12,7 +12,9 @@ of its own to the same browser:
   through and leaves still counts;
 - after the call, the check runs again. Anything sensitive, or any frame that could not be checked,
   withholds the WHOLE result: output and stderr are dropped and the screenshots and workspace files
-  the call wrote are deleted, because a mask that cannot be verified is no mask.
+  the call wrote are deleted, because a mask that cannot be verified is no mask;
+- when the call ends, the watcher's timer, observer and listener are torn down in every frame, so a page
+  that stays open is not scanned between calls.
 
 The user hands a page back through the session's approval prompt. A handback approves the exact
 pages listed (origin + path), for this task in this browser only: a replacement browser asks again,
@@ -25,7 +27,8 @@ part of a workspace file it grew, and the screenshots its own process saved (eac
 a digest of its bytes, and deleted only while the file still holds those bytes). Earlier files, a
 screenshot a failed capture never replaced, screenshots any other call saves meanwhile (also over the
 same path), and the harness's socket and pid stay.
-Links, named pipes and other special entries are never opened or removed.
+Links, named pipes and other special entries are never opened or removed, and an earlier file the shield
+could not read stays. A call whose screenshot log cannot be created does not run.
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ _CDP_TIMEOUT_S = 5.0
 _HANDBACK_ROUNDS = 3  # the user moved on to yet another protected page this many times: stop asking
 _SHADOW_POLL_MS = 250  # backstop if the page replaced the attachShadow hook below
 _SHADOW_EVENT = "__hermes-shadow-attached"
+_STOP = "__hermesShieldStop"  # the in-page watcher's teardown, in the isolated world only
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
 
 # Rendered fields only: a login form hidden in a closed menu shows the user nothing and holds nothing.
@@ -103,15 +107,28 @@ WATCH_SOURCE = "(() => {" + _CHECK_FN + f"""
   const observer = new MutationObserver(() => {{ report(); observeRoots(document); }});
   // SHADOW_HOOK_SOURCE announces each new shadow root the moment the page attaches it, so a field put in
   // one and removed again within a poll interval is still seen.
-  document.addEventListener({_SHADOW_EVENT!r}, () => {{ observeRoots(document); report(); }}, true);
+  const onShadow = () => {{ observeRoots(document); report(); }};
+  let timer = null;
   const start = () => {{
     observer.observe(document, opts);
     observeRoots(document);
     report();
-    setInterval(() => {{ observeRoots(document); report(); }}, {_SHADOW_POLL_MS});
+    timer = setInterval(onShadow, {_SHADOW_POLL_MS});
   }};
+  // One watcher per world: a previous call's (its teardown never ran) stops first. The call's end runs
+  // STOP_WATCHERS so nothing keeps scanning a page that stays open.
+  if (globalThis.{_STOP}) globalThis.{_STOP}();
+  globalThis.{_STOP} = () => {{
+    clearInterval(timer);
+    observer.disconnect();
+    document.removeEventListener({_SHADOW_EVENT!r}, onShadow, true);
+    document.removeEventListener('readystatechange', start);
+    delete globalThis.{_STOP};
+  }};
+  document.addEventListener({_SHADOW_EVENT!r}, onShadow, true);
   if (document.documentElement) start(); else document.addEventListener('readystatechange', start, {{once: true}});
 }})()"""
+STOP_WATCHERS = f"(() => {{ if (globalThis.{_STOP}) globalThis.{_STOP}(); return true; }})()"
 
 
 def shield_enabled() -> bool:
@@ -242,6 +259,8 @@ class ShieldWatch:
 
     async def _close(self) -> None:
         if self._ws is not None:
+            with contextlib.suppress(Exception):  # bounded: the socket always closes inside stop()'s timeout
+                await asyncio.wait_for(self._stop_page_watchers(), 2)
             await self._ws.close()
         if self._reader is not None:
             self._reader.cancel()
@@ -324,29 +343,39 @@ class ShieldWatch:
             await asyncio.gather(*self._setup_tasks, return_exceptions=True)
             self._setup_tasks.clear()
 
-    async def _check_all(self) -> ShieldVerdict:
-        await self._attach_missing()
+    async def _in_every_frame(self, expression: str):
+        """Evaluate ``expression`` in the shield's isolated world of every frame this watch reaches (a
+        cross-site frame through its own session). Yields ``(frame, reply)``."""
         own_targets = {s["targetId"] for s in self._sessions.values()}
-        verdict = ShieldVerdict()
-        if self._unwatched:
-            verdict.unverifiable = "a tab or frame could not be watched"
         for sid, info in list(self._sessions.items()):
             tree = (await self._cdp("Page.getFrameTree", session_id=sid)).get("frameTree") or {}
             for frame in _frames(tree):
-                # A cross-site frame is its own target, checked through its own session.
                 if frame.get("id") in own_targets and frame.get("id") != info["targetId"]:
                     continue
                 world = await self._cdp("Page.createIsolatedWorld",
                                         {"frameId": frame["id"], "worldName": _WORLD}, sid)
-                reply = await self._cdp("Runtime.evaluate", {"expression": CHECK_EXPRESSION, "returnByValue": True,
-                                                             "contextId": world["executionContextId"]}, sid)
-                if reply.get("exceptionDetails"):
-                    verdict.unverifiable = f"a frame of {page_key(frame.get('url', ''))} could not be checked"
-                    continue
-                value = (reply.get("result") or {}).get("value") or {}
-                if value.get("kinds"):
-                    verdict.sensitive.append(SensitiveFrame(url=str(value.get("url") or frame.get("url") or ""),
-                                                            kinds=tuple(sorted(value["kinds"]))))
+                yield frame, await self._cdp("Runtime.evaluate", {"expression": expression, "returnByValue": True,
+                                                                  "contextId": world["executionContextId"]}, sid)
+
+    async def _stop_page_watchers(self) -> None:
+        """Clear every watcher's timer, observer and listener before the connection goes: the page may
+        stay open long after this call."""
+        async for _frame, _reply in self._in_every_frame(STOP_WATCHERS):
+            pass
+
+    async def _check_all(self) -> ShieldVerdict:
+        await self._attach_missing()
+        verdict = ShieldVerdict()
+        if self._unwatched:
+            verdict.unverifiable = "a tab or frame could not be watched"
+        async for frame, reply in self._in_every_frame(CHECK_EXPRESSION):
+            if reply.get("exceptionDetails"):
+                verdict.unverifiable = f"a frame of {page_key(frame.get('url', ''))} could not be checked"
+                continue
+            value = (reply.get("result") or {}).get("value") or {}
+            if value.get("kinds"):
+                verdict.sensitive.append(SensitiveFrame(url=str(value.get("url") or frame.get("url") or ""),
+                                                        kinds=tuple(sorted(value["kinds"]))))
         return verdict
 
 
@@ -410,17 +439,21 @@ def _digest(path: str, size: int) -> str:
     return h.hexdigest()
 
 
-# path -> (size, mtime_ns, sha256)
+# path -> (size, mtime_ns, sha256; "" when its content could not be read)
 Snapshot = dict[str, tuple[int, int, str]]
 
 
 def snapshot_outputs(roots: list[str]) -> Snapshot:
-    """What already exists in the call's workspace: taken right before the call runs."""
+    """What already exists in the call's workspace: taken right before the call runs. A file whose content
+    cannot be read is still recorded as existing, so the call can never pass it off as its own output."""
     out: Snapshot = {}
     for path in _candidates(roots):
-        with contextlib.suppress(OSError):
-            if st := _regular(path):
-                out[path] = (st.st_size, st.st_mtime_ns, _digest(path, st.st_size))
+        if st := _regular(path):
+            try:
+                digest = _digest(path, st.st_size)
+            except OSError:
+                digest = ""
+            out[path] = (st.st_size, st.st_mtime_ns, digest)
     return out
 
 
@@ -467,11 +500,13 @@ def _discard_shots(shots: list[dict[str, str]]) -> tuple[list[str], set[str]]:
 
 def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[str]:
     """Remove what the call wrote to ``path``: a new file goes; a file it appended to is cut back to its
-    earlier content; a file it rewrote goes. Untouched files stay. Returns the name when something went."""
+    earlier content; a file it rewrote goes. Untouched files stay, and so does an earlier file whose content
+    could not be read before the call (nothing proves which bytes are the call's). Returns the name when
+    something went."""
     st = _regular(path)
     if st is None:
         return None
-    if prior is not None and (st.st_size, st.st_mtime_ns) == prior[:2]:
+    if prior is not None and ((st.st_size, st.st_mtime_ns) == prior[:2] or not prior[2]):
         return None
     if prior is not None and prior[2] and st.st_size >= prior[0] and _digest(path, prior[0]) == prior[2]:
         os.truncate(path, prior[0])
@@ -582,6 +617,11 @@ def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[
     """browser_exec under the shield: ``run`` returns ``{"proc": CompletedProcess}``; a withheld call returns
     the refusal dict instead, after deleting the screenshots (listed in ``shots_log``) and workspace files
     it wrote."""
+    if not shots_log:
+        # Without the per-call log a screenshot this call saves outside the workspace could not be found
+        # again to withhold it: refuse before anything is captured.
+        return _refusal([], "this call's screenshot log could not be created", ran=False, handed_back=False,
+                        removed=[])
     before: Snapshot = {}
 
     def run_owned() -> dict[str, Any]:

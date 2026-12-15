@@ -3,6 +3,7 @@ to one, and a handback makes only the approved page readable."""
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -213,17 +214,63 @@ def test_withheld_call_removes_only_screenshot_bytes_it_wrote(tmp_path, shield, 
 def test_workspace_named_pipe_never_stalls_a_call(tmp_path):
     """A named pipe (or a link to one) in the workspace is skipped, never opened: opening it would block
     before the call even starts, beyond the reach of its timeout."""
-    (tmp_path / "notes.txt").write_text("notes")
-    os.mkfifo(tmp_path / "pipe")
-    os.symlink(tmp_path / "pipe", tmp_path / "pipe-link")
+    # Its own directory: tmp_path also holds the sandbox Hermes home, where the child's first config read
+    # seeds SOUL.md (seen on macOS), and that file is no part of this workspace.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("notes")
+    os.mkfifo(workspace / "pipe")
+    os.symlink(workspace / "pipe", workspace / "pipe-link")
     code = ("import sys; from browser.sensitive_pages import snapshot_outputs, _discard_outputs;"
             "s = snapshot_outputs([sys.argv[1]]); print(sorted(s));"
             "print(_discard_outputs('', 0.0, {}, [sys.argv[1]], []))")
-    proc = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, check=False,
+    proc = subprocess.run([sys.executable, "-c", code, str(workspace)], capture_output=True, text=True, check=False,
                           encoding="utf-8", timeout=30, cwd=os.path.dirname(os.path.dirname(sp.__file__)))
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.splitlines()[0] == repr([str(tmp_path / "notes.txt")])
-    assert (tmp_path / "pipe").exists() and os.path.islink(tmp_path / "pipe-link")
+    assert proc.stdout.splitlines()[0] == repr([str(workspace / "notes.txt")])
+    assert (workspace / "pipe").exists() and os.path.islink(workspace / "pipe-link")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
+def test_withheld_call_keeps_a_file_it_could_not_read_before(tmp_path, shield):
+    """A workspace file the shield cannot read is still an earlier file: a withheld call never deletes it."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    locked = workspace / "locked.txt"
+    locked.write_text("earlier, unreadable")
+    locked.chmod(0)
+    try:
+        _Watch.verdicts = [sp.ShieldVerdict(), sp.ShieldVerdict(sensitive=[LOGIN])]
+        shield.append("decline")
+        result = sp.guard_exec({"BU_CDP_URL": WS}, "t", time.time(),
+                               lambda: {"proc": subprocess.CompletedProcess([], 0, "", "")},
+                               discard_roots=[str(workspace)], shots_log=str(tmp_path / "shots.log"))
+        assert result["code"] == "sensitive_page_withheld"
+        assert locked.exists() and "locked.txt" not in result.get("discarded_files", [])
+    finally:
+        locked.chmod(0o600)
+    assert locked.read_text() == "earlier, unreadable"
+
+
+def test_call_without_a_screenshot_log_never_runs(tmp_path, shield):
+    """No per-call screenshot log means a protected screenshot could not be withheld: refuse up front."""
+    _Watch.verdicts = [sp.ShieldVerdict(), sp.ShieldVerdict()]
+    ran = []
+    result = sp.guard_exec({"BU_CDP_URL": WS}, "t", time.time(),
+                           lambda: ran.append(1) or {"proc": subprocess.CompletedProcess([], 0, "", "")},
+                           discard_roots=[str(tmp_path)], shots_log=None)
+    assert not ran and result["code"] == "sensitive_page_withheld"
+
+
+@pytest.mark.parametrize(("saved", "enabled"), [(None, False), ("off", False), ("shield", True), ("Shield ", True)])
+def test_shield_switch_is_read_from_the_saved_config(saved, enabled):
+    """browser.sensitive_pages as the browser tool reads it: from the profile's config.yaml, off by default."""
+    from hermes_constants import get_hermes_home
+    config = get_hermes_home() / "config.yaml"
+    config.write_text("model: {}\n" if saved is None else f"browser:\n  sensitive_pages: '{saved}'\n",
+                      encoding="utf-8")
+    assert sp.shield_enabled() is enabled
 
 
 def test_timed_out_call_on_protected_page_leaves_nothing(tmp_path, shield):
@@ -285,6 +332,46 @@ def _chrome() -> str:
     return found[-1] if found else (shutil.which("chromium") or shutil.which("google-chrome") or "")
 
 
+@contextlib.contextmanager
+def _live_page(tmp_path, page):
+    """A headless Chromium on a loopback port showing ``page``: yields (browser ws, page ws)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen([_chrome(), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", page],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def browser_ws() -> str:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                return json.load(r)["webSocketDebuggerUrl"]
+        except OSError:
+            return ""
+
+    def page_ws() -> str:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
+                return next((t["webSocketDebuggerUrl"] for t in json.load(r)
+                             if t["type"] == "page" and t["url"].startswith("data:")), "")
+        except OSError:
+            return ""
+
+    try:
+        yield wait_until(browser_ws, timeout=10), wait_until(page_ws, timeout=10)
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _page_eval(page_ws: str, expression: str) -> None:
+    from websockets.sync.client import connect
+    with connect(page_ws, proxy=None) as ws:
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
+                            "params": {"awaitPromise": True, "expression": expression}}))
+        ws.recv(timeout=5)
+
+
 @pytest.mark.skipif(not _chrome(), reason="needs a local Chromium")
 @pytest.mark.parametrize("root", [
     "document.getElementById('host').shadowRoot",  # a shadow root the page already had
@@ -293,45 +380,39 @@ def _chrome() -> str:
 def test_watcher_sees_a_form_that_flashes_inside_a_shadow_root(tmp_path, root):
     """Real Chromium: a password field shown in a shadow root and removed well inside one poll interval,
     before the final check, is still reported."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     page = ("data:text/html,<body><div id=host></div><div id=late></div><script>"
             "document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<p>hi</p>'</script></body>")
-    proc = subprocess.Popen([_chrome(), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
-                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", page],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    def browser_ws() -> str:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
-                return json.load(r)["webSocketDebuggerUrl"]
-        except OSError:
-            return ""
-
-    try:
-        def page_ws() -> str:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
-                return next((t["webSocketDebuggerUrl"] for t in json.load(r)
-                             if t["type"] == "page" and t["url"].startswith("data:")), "")
-
-        watch = sp.ShieldWatch(wait_until(browser_ws, timeout=10))
-        wait_until(page_ws, timeout=10)
+    with _live_page(tmp_path, page) as (browser_ws, page_ws):
+        watch = sp.ShieldWatch(browser_ws)
         watch.start()
         try:
-            from websockets.sync.client import connect
-            with connect(page_ws(), proxy=None) as ws:
-                # Resolves once the field is gone again, so the final check sees an ordinary page.
-                ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"awaitPromise": True,
-                    "expression": (
-                        f"new Promise((done) => {{ const r = {root};"
-                        " const i = document.createElement('input'); i.type = 'password'; r.appendChild(i);"
-                        " requestAnimationFrame(() => setTimeout(() => { i.remove(); done(1); }, 10)); })")}}))
-                ws.recv(timeout=5)
+            # Resolves once the field is gone again, so the final check sees an ordinary page.
+            _page_eval(page_ws, f"new Promise((done) => {{ const r = {root};"
+                                " const i = document.createElement('input'); i.type = 'password'; r.appendChild(i);"
+                                " requestAnimationFrame(() => setTimeout(() => { i.remove(); done(1); }, 10)); })")
             verdict = watch.check()
         finally:
             watch.stop()
-        assert not verdict.unverifiable, verdict.unverifiable
-        assert any("sign-in" in f.kinds for f in verdict.sensitive), verdict
-    finally:
-        proc.kill()
-        proc.wait(timeout=5)
+    assert not verdict.unverifiable, verdict.unverifiable
+    assert any("sign-in" in f.kinds for f in verdict.sensitive), verdict
+
+
+@pytest.mark.skipif(not _chrome(), reason="needs a local Chromium")
+def test_finished_call_leaves_no_watcher_running_in_the_page(tmp_path):
+    """Real Chromium: once a call's watch ends, its in-page timer, observer and listener are gone, so a page
+    that stays open is not scanned by every earlier call's watcher. The connection stays open here so a
+    still-running watcher would be heard."""
+    page = "data:text/html,<body><div id=host></div></body>"
+    with _live_page(tmp_path, page) as (browser_ws, page_ws):
+        watch = sp.ShieldWatch(browser_ws)
+        watch.start()
+        try:
+            watch._call(watch._stop_page_watchers(), timeout=10)
+            _page_eval(page_ws, "new Promise((done) => { const i = document.createElement('input');"
+                                " i.type = 'password'; document.body.appendChild(i);"
+                                " document.getElementById('host').attachShadow({mode: 'open'});"
+                                " setTimeout(() => { i.remove(); done(1); }, 1000); })")
+            seen = dict(watch._seen)
+        finally:
+            watch.stop()
+    assert seen == {}, f"a stopped watcher still reported {seen}"

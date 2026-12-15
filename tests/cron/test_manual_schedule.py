@@ -37,6 +37,21 @@ def test_manual_job_runs_each_time_it_is_asked_and_never_by_clock(manual_job):
         assert not _due(job_id)  # no scheduled fire follows a manual run
 
 
+def test_doctor_accepts_a_healthy_manual_job_and_a_spent_one_promises_no_run(manual_job):
+    from hermes_cli.cron import _cron_doctor_issues_for_job, _next_run_row
+
+    job_id, _marker = manual_job
+    stored = jobs.get_job(job_id)
+    assert not [i for i in _cron_doctor_issues_for_job(stored) if "next_run_at" in i]
+    assert _next_run_row(stored) == ("Next run", "only when you run it (no clock)")
+
+    jobs.update_job(job_id, {"repeat": {"times": 1, "completed": 0}})
+    assert execute_job_for_event(job_id, "event context")["success"]
+    spent = jobs.get_job(job_id)
+    assert spent["state"] == "completed"
+    assert _next_run_row(spent) == ("Next run", "none (run limit reached)")
+
+
 def test_pause_blocks_the_event_route_and_resume_invents_no_due_run(manual_job):
     job_id, marker = manual_job
     jobs.pause_job(job_id)

@@ -63,6 +63,20 @@ export function routineSpent(job: CronJob): boolean {
   return state === 'completed' || (state === 'error' && !RECURRING.has(job.schedule?.kind ?? ''))
 }
 
+/** What the Next run fact says: paused, a time, "when you run it" for a manual routine that can still
+ *  run, or nothing — a routine that used up its runs is not promised another, manual or not. */
+export function routineNextRun(job: CronJob): 'manual' | 'none' | 'paused' | { at: string } {
+  if (routinePaused(job)) {
+    return 'paused'
+  }
+
+  if (job.next_run_at) {
+    return { at: job.next_run_at }
+  }
+
+  return job.schedule?.kind === 'manual' && !routineSpent(job) ? 'manual' : 'none'
+}
+
 export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
   if (routineIssue(job, nowMs)) {
     return 'attention'

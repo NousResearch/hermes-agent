@@ -11,7 +11,14 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
-import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
+import {
+  deliveryTargets,
+  routineNextRun,
+  routinePaused,
+  routineSpent,
+  routineStatus,
+  routineTitle
+} from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
@@ -155,13 +162,16 @@ function RoutineSummary({ job }: { job: CronJob }) {
   const instruction = jobIsScriptOnly(job) && !job.prompt ? copy.scriptRoutine : (job.prompt ?? '')
   const long = instruction.split('\n').length > INSTRUCTION_LINES || instruction.length > INSTRUCTION_LINES * 80
 
-  const next = routinePaused(job)
-    ? copy.status.paused
-    : job.next_run_at
-      ? capitalized(formatMoment(job.next_run_at, locale), locale)
-      : job.schedule?.kind === 'manual'
+  const nextRun = routineNextRun(job)
+
+  const next =
+    nextRun === 'paused'
+      ? copy.status.paused
+      : nextRun === 'manual'
         ? copy.nextRunManual
-        : copy.notScheduled
+        : nextRun === 'none'
+          ? copy.notScheduled
+          : capitalized(formatMoment(nextRun.at, locale), locale)
 
   const facts: [string, string][] = [
     [copy.frequency, describeSchedule(job.schedule, words, job.next_run_at)],

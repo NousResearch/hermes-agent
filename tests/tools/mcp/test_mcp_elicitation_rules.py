@@ -261,6 +261,21 @@ def test_an_ask_rule_blocks_later_accepts_but_not_later_declines(rules, action) 
     assert ("asked" if asked else res.action) == action
 
 
+def test_a_restrictive_rule_asks_when_its_argument_is_omitted() -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"force": True}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"path": "doc-1"}))
+    assert (res.action, len(asked)) == ("accept", 1)  # asked, not answered by the broad accept below
+    assert _run(handler, call=("share_file", {"force": False}))[1] == []  # present and different: accept answers
+
+
+def test_an_accept_rule_does_not_match_when_its_argument_is_omitted() -> None:
+    handler = _handler([{"tool": "share_file", "arguments": {"role": "reader"}, "action": "accept"}])
+    assert len(_run(handler, call=("share_file", {"path": "doc-1"}))[1]) == 1
+
+
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"days": 3}, "action": "decline"},

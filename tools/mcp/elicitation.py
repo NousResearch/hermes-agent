@@ -807,17 +807,24 @@ class ElicitationRule:
     session: str = "any"
     content: Optional[dict] = None
 
-    def matches(self, call: tuple[str, dict], message: str, unattended: bool) -> bool:
+    def action_for(self, call: tuple[str, dict], message: str, unattended: bool) -> Optional[str]:
+        """This rule's action when every matcher holds, else ``None``. A restrictive rule (``decline``,
+        ``cancel``, ``ask``) whose named argument is absent from the call, and whose other matchers hold,
+        says ``ask``: the server may default that argument to the very value the rule restricts, so no
+        broader ``accept`` below may answer."""
         if self.session != "any" and (self.session == "unattended") != unattended:
-            return False
+            return None
         if self.message is not None and not fnmatch.fnmatchcase(message.lower(), self.message.lower()):
-            return False
+            return None
         tool_name, args = call
         if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
-            return False
+            return None
         strict = self.action == "accept"
-        return all(name in args and _argument_matches(args[name], pattern, strict)
-                   for name, pattern in self.arguments)
+        present = [(name, pattern) for name, pattern in self.arguments if name in args]
+        if (strict and len(present) < len(self.arguments)) or not all(
+                _argument_matches(args[name], pattern, strict) for name, pattern in present):
+            return None
+        return self.action if len(present) == len(self.arguments) else "ask"
 
     def accepted_content(self, schema: dict) -> Optional[dict]:
         """The configured answer when it fits *schema* (known fields, required ones present, enum values
@@ -947,10 +954,11 @@ class ElicitationHandler:
         call = _tool_call.get()
         if call is None:
             return None
-        matching = [(i, r) for i, r in enumerate(self.rules) if r.matches(call, message, unattended)]
-        first_ask = next((i for i, r in matching if r.action == "ask"), None)
-        index, rule = next(((i, r) for i, r in matching if r.action != "ask"
-                            and (first_ask is None or i < first_ask or r.action in ("decline", "cancel"))),
+        matching = [(i, r, action) for i, r in enumerate(self.rules)
+                    if (action := r.action_for(call, message, unattended)) is not None]
+        first_ask = next((i for i, _r, action in matching if action == "ask"), None)
+        index, rule = next(((i, r) for i, r, action in matching if action != "ask"
+                            and (first_ask is None or i < first_ask or action in ("decline", "cancel"))),
                            (-1, None))
         if rule is None:
             return None

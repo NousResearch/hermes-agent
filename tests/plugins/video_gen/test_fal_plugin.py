@@ -1109,3 +1109,25 @@ class TestMediaInputs:
         monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda h: next(results))
         result = fal_plugin.FALVideoGenProvider().generate("a dog", model="pixverse-v6", upscale=True)
         assert result["upscaled"] is True and result["video"] == "https://fake/up.mp4" and result["request_id"] == "seedvr-2"
+
+    @pytest.mark.parametrize("selection", ["FAL_VIDEO_MODEL", "video_gen.fal.model"])
+    def test_avatar_selected_below_video_gen_model_is_what_dispatch_runs(self, submitted, monkeypatch, selection):
+        """capabilities() advertises audio_url for an env / nested-config selection; video_generate passes
+        default_model() as the explicit model when video_gen.model is unset, so it must name that same family."""
+        import json
+
+        from tools import video_generation_tool as vgt
+        fal_plugin, calls, _uploads, _refused = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: None)
+        monkeypatch.delenv("FAL_VIDEO_MODEL", raising=False)
+        cfg = {"video_gen": {"provider": "fal", **({"fal": {"model": "infinitalk"}} if selection != "FAL_VIDEO_MODEL" else {})}}
+        if selection == "FAL_VIDEO_MODEL":
+            monkeypatch.setenv("FAL_VIDEO_MODEL", "infinitalk")
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+        monkeypatch.setattr(vgt, "_read_configured_video_model", lambda: None)
+        provider = fal_plugin.FALVideoGenProvider()
+        monkeypatch.setattr(vgt, "_resolve_active_provider", lambda: provider)
+        assert "audio_input" in provider.capabilities()
+        out = json.loads(vgt._handle_video_generate({"prompt": "talk", "image_url": "https://e/f.png", "audio_url": "https://e/a.mp3"}))
+        assert out.get("endpoint") == "fal-ai/infinitalk", out
+        assert [ep for ep, _ in calls] == ["fal-ai/infinitalk"]

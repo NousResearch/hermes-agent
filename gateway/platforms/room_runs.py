@@ -122,7 +122,7 @@ def followup_context(adapter, request, dispatch, *, session_id):
                               delegation_ids=ref["delegation_ids"])
 
 
-async def prepare_run_input(adapter, request, user_message, *, session_id, room_dispatch, _openai_error):
+async def prepare_followup_input(adapter, request, user_message, *, session_id, room_dispatch, _openai_error):
     """Expand on the lender after replay so retiring a result cannot break an accepted POST retry."""
     if room_dispatch and room_dispatch.get("room_followup"):
         from gateway.platforms.api_server_authority_runs import store_error_response
@@ -132,4 +132,4 @@ async def prepare_run_input(adapter, request, user_message, *, session_id, room_
         except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
             return user_message, store_error_response(_openai_error, exc)
         user_message += "\n\n" + context
-    return user_message, adapter._concurrency_limited_response()
+    return user_message, None

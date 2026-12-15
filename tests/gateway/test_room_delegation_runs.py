@@ -162,6 +162,7 @@ async def test_exact_followup_post_replays_after_retirement_and_rejects_a_differ
         accepted = await first.json()
         await asyncio.wait_for(started.wait(), timeout=5)
         receipt.clear()
+        monkeypatch.setattr(adapter, "_concurrency_limited_response", lambda: web.Response(status=429))
         replay = await client.post("/v1/runs", json=body, headers=headers)
         assert replay.status == 202
         replayed = await replay.json()
@@ -170,4 +171,12 @@ async def test_exact_followup_post_replays_after_retirement_and_rejects_a_differ
                                      headers={**headers, "X-Hermes-Room-Parent-Run": "different-parent"})
         assert conflict.status == 409
         assert (await conflict.json())["error"]["code"] == "idempotency_key_conflict"
+        fresh = {"input": prompt, "hosted_room_dispatch": {**dispatch, "task_id": "fresh-report"}}
+        fresh_headers = {**headers, "Idempotency-Key": "room:fresh-report:1"}
+        denied = await client.post("/v1/runs", json=fresh, headers=fresh_headers)
+        assert denied.status == 409
+        assert (await denied.json())["error"]["code"] == "not_found"
+        receipt.append("private child detail")
+        limited = await client.post("/v1/runs", json=fresh, headers=fresh_headers)
+        assert limited.status == 429
         assert launched == [prompt + "\n\nprivate child detail"]

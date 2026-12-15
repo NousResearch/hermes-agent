@@ -11,14 +11,24 @@ minutes.json, notes.md or sources.json.
   list <ws>               proposals with edits, duplicates and draft state.
 
 Workspace files this script owns:
-  review.json   owner/due edits, each bound to the generated action it edits.
-  drafts/<id>.json  one draft per action. Edits and Start hold minutes.py's
-                workspace lock (.refresh.lock), so a refresh, a double-click
-                or a racing second Start never yields a second draft; proposals
-                with the same outcome share one draft.
+  review.json   owner/due edits, each bound to the revision it edits.
+  drafts/<id>.json  one draft per action revision. Edits and Start hold
+                minutes.py's workspace lock (.refresh.lock), so a refresh, a
+                double-click or a racing second Start never yields a second
+                draft; proposals with the same outcome share one draft.
+  drafts/superseded/  drafts of an earlier revision of an action, moved aside
+                when that action is started again; never shown as its draft.
+Every proposal has a revision: a hash of the exact generated action (source
+and quote included) and the meeting's title and date. Owner/due edits do not
+change it; a refresh that changes the action does. The review page sends the
+revision it showed with every edit and Start, and a mismatch is refused (409),
+so a stale page can never edit, start or reopen a different action. The CLI
+start addresses an action by its id alone. Once an action has a draft, its
+owner and due are fixed: edits are refused.
 The optional tickets.json ([{id, title, status, owner, due}], written by the
 tracker reconcile step) marks a proposal as an existing ticket (same id, or
-the same outcome): it gets a review panel and never a draft.
+the same outcome); a ticket on any duplicate covers the whole group, which
+then gets a review panel and never a draft, even if one was started before.
 
 A draft carries only the selected action (outcome, owner, due, source span
 and optional quote) plus the meeting title and date. Private notes, other
@@ -73,9 +83,11 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", str(text).lower()).split())
 
 
-def _fp(action: dict) -> str:
-    raw = json.dumps([action.get("outcome"), action.get("owner"), action.get("due")], sort_keys=True)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+def _revision(cur: dict, action: dict) -> str:
+    """Identity of one exact generated action in one meeting; user edits never change it."""
+    raw = json.dumps({"meeting": [cur.get("title"), cur.get("date")], "action": action},
+                     sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 @contextlib.contextmanager
@@ -127,38 +139,63 @@ def _draft_path(ws: Path, aid: str) -> Path:
     return ws / DRAFTS / f"{aid}.json"
 
 
+def _current_draft(ws: Path, aid: str, revision: str) -> dict | None:
+    """The stored draft for exactly this action revision; any other version is not its draft."""
+    if not SAFE_ID.fullmatch(aid):
+        return None
+    draft = _read_json(_draft_path(ws, aid), None)
+    if isinstance(draft, dict) and draft.get("revision") == revision \
+            and (draft.get("action") or {}).get("id") == aid:
+        return draft
+    return None
+
+
 def proposals(ws: Path) -> list[dict]:
-    """Generated actions with edits, duplicate warnings, ticket matches and draft state."""
+    """Generated actions with revisions, edits, duplicates, ticket matches and draft state."""
     cur = _minutes(ws)
     edits = _read_json(ws / REVIEW, {}).get("edits", {})
     tickets = _read_json(ws / TICKETS, [])
     actions = cur["generated"]["actions"]
     seen: dict[str, str] = {}
     group_draft: dict[str, str] = {}  # one draft per duplicate group
+    group_ticket: dict[str, dict] = {}  # a ticket on any duplicate covers the group
+    for action in actions:
+        key = _norm(action["outcome"])
+        if _current_draft(ws, action["id"], _revision(cur, action)):
+            group_draft.setdefault(key, action["id"])
+        ticket = _ticket_match(action, tickets)
+        if ticket:
+            group_ticket.setdefault(key, ticket)
     rows = []
     for action in actions:
-        if not SAFE_ID.fullmatch(action["id"]):
-            continue
-        draft = _read_json(_draft_path(ws, action["id"]), None)
-        if draft:
-            group_draft.setdefault(_norm(action["outcome"]), action["id"])
-    for action in actions:
+        rev = _revision(cur, action)
         edit = edits.get(action["id"])
-        stale = bool(edit) and edit.get("base") != _fp(action)
+        stale = bool(edit) and edit.get("base") != rev
         live = edit if edit and not stale else {}
         key = _norm(action["outcome"])
         rows.append({
-            "id": action["id"], "outcome": action["outcome"], "source": action.get("source", ""),
-            "quote": action.get("quote", ""),
+            "id": action["id"], "revision": rev, "outcome": action["outcome"],
+            "source": action.get("source", ""), "quote": action.get("quote", ""),
             "owner": live.get("owner", action.get("owner") or "unresolved"),
             "due": live.get("due", action.get("due") or "unresolved"),
             "edited": bool(live), "stale_edit": stale,
             "private_note": bool(action.get("private_note")),
-            "duplicate_of": seen.get(key), "ticket": _ticket_match(action, tickets),
+            "duplicate_of": seen.get(key), "ticket": group_ticket.get(key),
             "draft_of": group_draft.get(key),
         })
         seen.setdefault(key, action["id"])
     return rows
+
+
+def _row(ws: Path, aid: str, revision: str | None) -> dict:
+    """The proposal a request names; a page's revision must still be the current one."""
+    row = next((p for p in proposals(ws) if p["id"] == aid), None)
+    if row is None:
+        raise Refused(f"no proposed action {aid}", 404)
+    if revision is not None and revision != row["revision"]:
+        raise Refused(f"{aid} changed since this page loaded (the minutes were refreshed); "
+                      "reload and review it again")
+    return row
 
 
 def _valid_date(text: str) -> bool:
@@ -175,34 +212,33 @@ def _check_fields(owner: str | None, due: str | None) -> None:
         raise Refused("due must be a YYYY-MM-DD date or 'unresolved'; never invent one", 400)
 
 
-def save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> dict:
+def save_edit(ws: Path, aid: str, owner: str | None, due: str | None, revision: str | None = None) -> dict:
+    """Edit owner/due. ``revision`` (sent by the review page) must match the current action."""
     _check_fields(owner, due)
     _minutes(ws)
     with _locked(ws):
-        _save_edit(ws, aid, owner, due)
-    return next(p for p in proposals(ws) if p["id"] == aid)
+        row = _row(ws, aid, revision)
+        if row["draft_of"]:
+            raise Refused(f"{aid} already has a draft ({row['draft_of']}); its owner and due are fixed")
+        _save_edit(ws, row, owner, due)
+        return _row(ws, aid, row["revision"])
 
 
-def _save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> None:
-    actions = {a["id"]: a for a in _minutes(ws)["generated"]["actions"]}
-    if aid not in actions:
-        raise Refused(f"no proposed action {aid}", 404)
+def _save_edit(ws: Path, row: dict, owner: str | None, due: str | None) -> None:
     review = _read_json(ws / REVIEW, {"edits": {}})
-    edit = review["edits"].get(aid) or {}
-    if edit.get("base") != _fp(actions[aid]):
+    edit = review["edits"].get(row["id"]) or {}
+    if edit.get("base") != row["revision"]:
         edit = {}
-    edit.update(base=_fp(actions[aid]), at=time.time())
+    edit.update(base=row["revision"], at=time.time())
     if owner is not None:
         edit["owner"] = owner.strip()
     if due is not None:
         edit["due"] = due
-    review["edits"][aid] = edit
+    review["edits"][row["id"]] = edit
     _write_json(ws / REVIEW, review)
 
 
-def _startable(row: dict | None, aid: str) -> dict:
-    if row is None:
-        raise Refused(f"no proposed action {aid}", 404)
+def _startable(row: dict, aid: str) -> dict:
     if row["ticket"]:
         raise Refused(f"{aid} matches existing ticket {row['ticket'].get('id')}: review it, "
                       "nothing is recreated")
@@ -213,19 +249,29 @@ def _startable(row: dict | None, aid: str) -> dict:
     return row
 
 
-def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = None) -> tuple[dict, bool]:
-    """Create the one draft for an action (or its duplicate group). Returns (draft, created)."""
+def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = None,
+                revision: str | None = None) -> tuple[dict, bool]:
+    """Create the one draft for an action (or its duplicate group). Returns (draft, created).
+
+    ``revision`` (sent by the review page) must match the current action, also
+    when the draft already exists; the CLI passes None and addresses the id alone.
+    """
     _check_fields(owner, due)
     _minutes(ws)
     with _locked(ws):  # serializes double presses, racing Starts and minutes.py refresh
-        row = next((p for p in proposals(ws) if p["id"] == aid), None)
-        if row and row["draft_of"]:  # already started, here or on a duplicate
-            draft = _read_json(_draft_path(ws, row["draft_of"]), None)
+        row = _startable(_row(ws, aid, revision), aid)  # tickets win over any draft
+        if row["draft_of"]:  # already started, here or on a duplicate
+            group = next(p for p in proposals(ws) if p["id"] == row["draft_of"])
+            draft = _current_draft(ws, group["id"], group["revision"])
+            changed = [f for f, v in (("owner", owner), ("due", due))
+                       if v is not None and (v.strip() if f == "owner" else v) != draft["action"][f]]
+            if changed:
+                raise Refused(f"{aid} already has a draft ({draft['draft_id']}); its "
+                              f"{' and '.join(changed)} can no longer be edited")
             _check_draft_context(ws, draft)
             return draft, False
-        _startable(row, aid)
         if owner is not None or due is not None:
-            _save_edit(ws, aid, owner, due)
+            _save_edit(ws, row, owner, due)
         return _write_draft(ws, aid), True
 
 
@@ -248,11 +294,27 @@ def _check_draft_context(ws: Path, draft: dict) -> None:
         raise Refused("Review the action and its context: private notes and source references cannot enter drafts.")
 
 
+def _set_aside(ws: Path, aid: str) -> None:
+    """Keep an earlier revision's draft, out of the way of the new one."""
+    path = _draft_path(ws, aid)
+    if not path.exists():
+        return
+    old = _read_json(path, {})
+    rev = str(old.get("revision") or "unversioned") if isinstance(old, dict) else "unversioned"
+    keep = ws / DRAFTS / "superseded"
+    keep.mkdir(exist_ok=True)
+    dest = keep / f"{aid}.{rev[:24]}.json"
+    while dest.exists():
+        dest = keep / f"{aid}.{rev[:24]}.{secrets.token_hex(3)}.json"
+    os.replace(path, dest)
+
+
 def _write_draft(ws: Path, aid: str) -> dict:
     row = next(p for p in proposals(ws) if p["id"] == aid)
     cur = _minutes(ws)
     draft = {
         "draft_id": f"draft-{aid}-{secrets.token_hex(4)}", "status": "draft", "created_at": time.time(),
+        "revision": row["revision"],
         "action": {k: row[k] for k in ("id", "outcome", "owner", "due")},
         "context": {"meeting": cur["title"], "date": cur["date"], "source_span": row["source"],
                     "quote": row["quote"]},
@@ -260,6 +322,7 @@ def _write_draft(ws: Path, aid: str) -> dict:
     }
     _check_draft_context(ws, draft)
     (ws / DRAFTS).mkdir(exist_ok=True)
+    _set_aside(ws, aid)
     _write_json(_draft_path(ws, aid), draft)  # atomic: readers never see a partial draft
     return draft
 
@@ -403,11 +466,13 @@ def make_handler(ws: Path, token: str, port_ref: list):
                 return self._send(403, json.dumps({"error": "forbidden"}))
             try:
                 body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536)) or b"{}")
-                aid = str(body.get("id", ""))
+                aid, revision = str(body.get("id", "")), body.get("revision")
+                if self.path in ("/edit", "/start") and (not isinstance(revision, str) or not revision):
+                    raise Refused("revision required: reload the review page", 400)
                 if self.path == "/edit":
-                    out = save_edit(ws, aid, body.get("owner"), body.get("due"))
+                    out = save_edit(ws, aid, body.get("owner"), body.get("due"), revision)
                 elif self.path == "/start":
-                    draft, created = start_draft(ws, aid, body.get("owner"), body.get("due"))
+                    draft, created = start_draft(ws, aid, body.get("owner"), body.get("due"), revision)
                     out = {"draft": draft, "created": created}
                 else:
                     raise Refused("not found", 404)

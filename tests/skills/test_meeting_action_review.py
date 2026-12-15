@@ -22,18 +22,31 @@ GENERATED = {
 TICKETS = [{"id": "ENG-88", "title": "Fix SSO login redirect", "status": "open", "owner": "Lee"}]
 
 
-def _workspace(tmp_path):
-    ws, gen = tmp_path / "ws", tmp_path / "gen.json"
-    gen.write_text(json.dumps(GENERATED), encoding="utf-8")
+MINUTES_PY = [sys.executable, "-I", str(SKILL / "minutes.py")]
+CLI = [sys.executable, "-I", str(SKILL / "action_review.py")]
+
+
+def _refresh(tmp_path, ws, generated):
+    gen = tmp_path / "gen.json"
+    gen.write_text(json.dumps(generated), encoding="utf-8")
     srcs = tmp_path / "s.json"
     srcs.write_text(json.dumps([{"kind": "transcript", "path": "/srv/rec/meet.vtt"}]), encoding="utf-8")
-    run = [sys.executable, "-I", str(SKILL / "minutes.py")]
-    subprocess.run([*run, "init", ws, "--title", "Beta", "--date", "2027-02-14"], check=True)
+    subprocess.run([*MINUTES_PY, "refresh", ws, "--generated", gen, "--sources", srcs], check=True,
+                   capture_output=True)
+
+
+def _workspace(tmp_path):
+    ws = tmp_path / "ws"
+    subprocess.run([*MINUTES_PY, "init", ws, "--title", "Beta", "--date", "2027-02-14"], check=True)
     with open(ws / "notes.md", "a", encoding="utf-8") as fh:
         fh.write(NOTE)
-    subprocess.run([*run, "refresh", ws, "--generated", gen, "--sources", srcs], check=True)
+    _refresh(tmp_path, ws, GENERATED)
     (ws / "tickets.json").write_text(json.dumps(TICKETS), encoding="utf-8")
     return ws
+
+
+def _cli(*args):
+    return subprocess.run([*CLI, *map(str, args)], capture_output=True, text=True, encoding="utf-8", check=False)
 
 
 def _serve(ws):
@@ -43,6 +56,11 @@ def _serve(ws):
     page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
     token = json.loads(page.split("const TOKEN = ", 1)[1].split(";", 1)[0])
     return proc, url, token, page
+
+
+def _revs(page):
+    rows = json.loads(page.split("let rows = ", 1)[1].split(";\nconst inflight", 1)[0])
+    return {r["id"]: r["revision"] for r in rows}
 
 
 def _post(url, token, path, body):
@@ -59,11 +77,14 @@ def test_edited_double_start_opens_one_scoped_draft(tmp_path):
     ws = _workspace(tmp_path)
     minutes_before = (ws / "minutes.json").read_bytes()
     proc, url, token, page = _serve(ws)
+    rev = _revs(page)
     try:
         assert "[00:11:30] Sam" in page and "Existing ticket" in page
+        assert _post(url, token, "/start", {"id": "A2"})[0] == 400  # the page must say which version
         results = []
         clicks = [threading.Thread(target=lambda: results.append(
-            _post(url, token, "/start", {"id": "A2", "owner": "Sam", "due": "2027-03-01"}))) for _ in range(2)]
+            _post(url, token, "/start", {"id": "A2", "revision": rev["A2"], "owner": "Sam",
+                                         "due": "2027-03-01"}))) for _ in range(2)]
         for t in clicks:
             t.start()
         for t in clicks:
@@ -73,9 +94,9 @@ def test_edited_double_start_opens_one_scoped_draft(tmp_path):
         assert len({r["draft"]["draft_id"] for _, r in results}) == 1
         assert _post(url, "wrong", "/start", {"id": "A1"})[0] == 403
         # the duplicate proposal links to the same draft; ids never escape drafts/
-        status, dup = _post(url, token, "/start", {"id": "A4"})
+        status, dup = _post(url, token, "/start", {"id": "A4", "revision": rev["A4"]})
         assert status == 200 and not dup["created"] and dup["draft"]["draft_id"] == results[0][1]["draft"]["draft_id"]
-        assert _post(url, token, "/start", {"id": "../minutes"})[0] == 404
+        assert _post(url, token, "/start", {"id": "../minutes", "revision": "x"})[0] == 404
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -92,13 +113,51 @@ def test_edited_double_start_opens_one_scoped_draft(tmp_path):
 
 def test_existing_ticket_is_review_only_and_bad_date_refused(tmp_path):
     ws = _workspace(tmp_path)
-    cli = [sys.executable, "-I", str(SKILL / "action_review.py")]
-    def start(*extra):
-        return subprocess.run([*cli, "start", ws, *extra], capture_output=True, text=True, encoding="utf-8",
-                              check=False)
-
-    out = start("A3")
+    out = _cli("start", ws, "A3")
     assert out.returncode == 2 and "existing ticket ENG-88" in out.stderr
-    out = start("A1", "--due", "next week")
+    out = _cli("start", ws, "A1", "--due", "next week")
     assert out.returncode == 2 and "never invent" in out.stderr
     assert not (ws / "drafts").exists() and not (ws / "review.json").exists()
+
+
+def test_stale_page_and_ticketed_duplicate_never_reach_a_draft(tmp_path):
+    """A page loaded before a refresh can't edit, start or reopen the changed action; a
+    ticket on any duplicate wins over an existing draft; old drafts are kept, never reattributed."""
+    ws = _workspace(tmp_path)
+    proc, url, token, page = _serve(ws)
+    old = _revs(page)
+    try:
+        status, first = _post(url, token, "/start", {"id": "A2", "revision": old["A2"], "owner": "Sam"})
+        assert status == 200 and first["created"]
+        assert _post(url, token, "/edit", {"id": "A2", "revision": old["A2"], "due": "2027-04-01"})[0] == 409
+        assert _cli("start", ws, "A2", "--owner", "Lee").returncode == 2  # owner fixed once drafted
+        changed = json.loads(json.dumps(GENERATED))
+        changed["actions"][1]["quote"] = "Sam: I'll write the pricing FAQ"  # same id and outcome
+        _refresh(tmp_path, ws, changed)
+        for path in ("/start", "/edit"):  # reopen included: the draft belongs to the old version
+            status, body = _post(url, token, path, {"id": "A2", "revision": old["A2"], "owner": "Sam"})
+            assert status == 409 and "changed since" in body["error"], (path, body)
+        new = _revs(urllib.request.urlopen(url, timeout=10).read().decode("utf-8"))
+        assert new["A2"] != old["A2"] and new["A1"] == old["A1"]
+        listed = _cli("list", ws).stdout
+        assert "A2: Draft pricing FAQ | owner unresolved" in listed and "draft A2" not in listed
+        status, second = _post(url, token, "/start", {"id": "A2", "revision": new["A2"]})
+        assert status == 200 and second["created"]
+        assert second["draft"]["context"]["quote"] == "Sam: I'll write the pricing FAQ"
+        # a ticket recorded on the duplicate A4 covers A2 too, before any reopen
+        changed["actions"][3]["ticket"] = "ENG-90"
+        _refresh(tmp_path, ws, changed)
+        (ws / "tickets.json").write_text(json.dumps(
+            TICKETS + [{"id": "ENG-90", "title": "Pricing FAQ page", "status": "open"}]), encoding="utf-8")
+        new = _revs(urllib.request.urlopen(url, timeout=10).read().decode("utf-8"))
+        status, body = _post(url, token, "/start", {"id": "A2", "revision": new["A2"]})
+        assert status == 409 and "ENG-90" in body["error"]
+        out = _cli("start", ws, "A2")
+        assert out.returncode == 2 and "existing ticket ENG-90" in out.stderr
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    current = json.loads((ws / "drafts" / "A2.json").read_text(encoding="utf-8-sig"))
+    assert current["draft_id"] == second["draft"]["draft_id"]
+    kept = [json.loads(p.read_text(encoding="utf-8-sig")) for p in (ws / "drafts" / "superseded").iterdir()]
+    assert [(d["draft_id"], d["revision"]) for d in kept] == [(first["draft"]["draft_id"], old["A2"])]

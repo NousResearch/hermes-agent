@@ -1151,7 +1151,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
   const scrollSessionId = useThreadSessionScrollId(sessionId)
-  const sideQuestionSurface = useComposerSurfaceId()
 
   useThreadBottomFollow({
     isAtBottom,
@@ -1932,9 +1931,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       <div
         className="size-full overflow-x-hidden overflow-y-auto overscroll-contain"
         data-following={followingBottom ? 'true' : 'false'}
-        // Pins a highlighted excerpt to this pane and chat (store/side-question-stage.ts).
-        data-side-question-session={sessionId ?? undefined}
-        data-side-question-surface={sideQuestionSurface ?? undefined}
         data-slot="aui_thread-viewport"
         ref={scrollRef as React.RefCallback<HTMLDivElement>}
       >

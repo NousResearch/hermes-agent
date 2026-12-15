@@ -127,6 +127,15 @@ export function captureSideQuestion(
   }
 }
 
+/** Marks the element holding a pane's transcript with the pane and the chat it shows, so a
+ *  highlighted excerpt is pinned to both. */
+export function sideQuestionScopeAttrs(surfaceId: null | string, sessionId: null | string | undefined) {
+  return {
+    'data-side-question-session': sessionId || undefined,
+    'data-side-question-surface': surfaceId || undefined
+  }
+}
+
 export function stageSideQuestion(staged: StagedSideQuestion) {
   $stagedSideQuestions.set({ ...$stagedSideQuestions.get(), [staged.surfaceId]: staged })
 }

@@ -89,7 +89,7 @@ import {
 } from '@/store/profile'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
-import { toggleReview } from '@/store/review'
+import { toggleFocusedReview } from '@/store/review'
 import {
   $activeSessionId,
   $currentModel,
@@ -485,7 +485,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         toggleTerminalPane()
       }
     },
-    'view.toggleReview': toggleReview,
+    'view.toggleReview': toggleFocusedReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()
         ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()

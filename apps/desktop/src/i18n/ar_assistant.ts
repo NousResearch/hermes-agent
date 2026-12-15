@@ -64,6 +64,7 @@ export const arAssistant = {
       worked: 'عمل',
       workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
+      reviewGroup: count => `${count} مراجعات للتحسين الذاتي`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
       copy: 'نسخ',
@@ -297,6 +298,8 @@ export const arAssistant = {
       filesChanged: count => `${count} ملفات تم تغييرها`,
       reviewChanges: 'مراجعة',
       readAloudFailed: 'فشلت القراءة بصوت عال',
+      saidAloud: 'قيل بصوت عال',
+      youSaid: 'قلت:',
       preparingAudio: 'جار تجهيز الصوت',
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
@@ -360,13 +363,8 @@ export const arAssistant = {
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
       device: {
-        title: 'هل تريد التشغيل على حاسوبك؟',
-        allowOnce: 'السماح مرة واحدة',
-        allowSession: 'السماح لهذه المحادثة',
-        deny: 'رفض',
         badge: 'حاسوبك',
-        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
-        sendFailed: 'تعذر إرسال إجابتك'
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.'
       }
     },
     clarify: {

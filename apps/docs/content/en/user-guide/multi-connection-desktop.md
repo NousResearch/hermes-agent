@@ -213,7 +213,11 @@ The union roster is what multi-machine surfaces (and the built-in
   bare name.
 - Every registered machine, SSH included, connects when Desktop starts and
   stays connected: its default agent holds one open connection for the life
-  of the window and is redialed every 30 seconds while it is down. The
+  of the window and reconnects through the normal retry backoff when it drops.
+  A machine that stops answering (powered off, VPN down) is retried at a
+  slower pace, at most every 5 minutes, so it reconnects by itself once it is
+  back. A permanent startup failure (a broken local install) stays parked until
+  an explicit retry, recovery signal or connection edit. The
   machine's dot in the sidebar (and its status in the machine menu and on the
   Machines page) follows that connection: green while it is open, orange while
   it dials, grey once it drops. An unreachable machine reports per-row instead
@@ -349,11 +353,53 @@ backend boundary changes filesystem, credentials, tools, and trust context, so
 cross-machine execution should be an explicit bridge rather than an accidental
 side effect of sharing one Desktop window.
 
+## Seeing which machine is behind
+
+Every row on **Settings → Machines** shows the Hermes version that machine is
+running (for example `v1.0.3`), read from the machine itself. A machine with an
+update waiting carries an **Update available (v1.0.2 → v1.0.3)** badge and its
+own **Update** button, so you can update just that one. A Hermes Cloud machine
+shows its version with **Updated by Hermes Cloud** and no button: the platform
+updates it. A machine Hermes cannot reach right now reads **Version unknown**
+rather than claiming it is up to date.
+
+These background checks never wake a machine: Hermes asks only machines it
+already has a connection open to, so it does not open an SSH tunnel or start a
+backend just to read a version. A machine you have not opened since launch
+reads **Version unknown** until you open it, or until **Update all** or its
+**Update** asks it directly. This device's row follows the app's own updater,
+which is what updates it.
+
+**Settings → About & Updates** lists every saved machine once, in the same
+order as Settings → Machines, whichever machine the window is on: each row
+shows the machine's name, its version and its status (**Up to date**,
+**Update available (v1.0.2 → v1.0.3)**, **Version unknown** or **Updated by
+Hermes Cloud**), and its own **Update** button when it is behind. The machine
+this window is on wears a **This window** tag; switching windows moves the
+tag, never the row. **This device** is the desktop app and the Hermes agent it
+runs: its version is the app's, and its **Update** is the app's own update,
+which brings the local agent current too (a packaged app ships the agent
+inside it; a source checkout's update runs `hermes update` on the tree the app
+is built from). Its row also keeps **What's new**. Above the list,
+**Check for updates** asks every machine again, and **Update all** updates
+every machine that is behind (the same plan as Settings → Machines). The
+update channel and background-download rows sit under **Updates** below the
+list. When an update waits on any saved machine — not only the one the
+window is on — the **Update available** row at the bottom of the left rail
+appears (hover it to see which machine) and opens Settings → Machines. When the
+window is on the machine that is behind, the updates window names it: *Cloud
+box: update available — Currently on v1.0.2. Updating installs v1.0.3.*
+
 ## Updating every instance at once
 
 **Settings → Machines → Update all instances** (shown once more than one
-connection is registered) dispatches `hermes update` to every eligible
-connection in parallel:
+connection is registered) first asks every machine for its version, then lists
+each one with what will happen to it — `v1.0.2 → v1.0.3`, **Up to date**, or
+left as is when it could not be checked. Only the machines that are behind are
+updated; when none are, Hermes says so and updates nothing (or names each
+machine it could not check). Each machine gets one bounded check, so one that
+is asleep or offline does not hold up the rest. It dispatches
+`hermes update` to those connections in parallel:
 
 - **Local** updates through the app's own update pipeline (the same flow as
   Settings → Updates).

@@ -4441,13 +4441,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return channel_context, thread_root_media_urls, thread_root_media_types
 
     @staticmethod
-    def _media_message_type(media_types: list[str]) -> MessageType:
-        """PHOTO/VIDEO/VOICE/DOCUMENT by the first matching media prefix; TEXT when none."""
+    def _media_message_type(media_types: list[str], *, voice_clip: bool = True) -> MessageType:
+        """PHOTO/VIDEO/VOICE/DOCUMENT by the first matching media prefix; TEXT when none. Audio is
+        VOICE (speech-to-text) for a recorded clip and AUDIO (an audio file attachment) otherwise."""
         if not media_types:
             return MessageType.TEXT
         for prefix, kind in (
             ("image/", MessageType.PHOTO), ("video/", MessageType.VIDEO),
-            ("audio/", MessageType.VOICE)):
+            ("audio/", MessageType.VOICE if voice_clip else MessageType.AUDIO)):
             if any(m.startswith(prefix) for m in media_types):
                 return kind
         return MessageType.DOCUMENT
@@ -4787,7 +4788,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         unfurls, file text, history) must never mutate arguments."""
         if is_command_text:
             text = command_probe_text
-        msg_type = MessageType.COMMAND if is_command_text else self._media_message_type(media_types)
+        voice_clip = any(_is_slack_voice_clip(f) for f in event.get("files") or () if isinstance(f, dict))
+        msg_type = MessageType.COMMAND if is_command_text else self._media_message_type(media_types, voice_clip=voice_clip)
         user_name = await self._resolve_user_name(user_id, chat_id=channel_id, team_id=team_id)
         channel_name = await self._resolve_channel_name(channel_id, team_id=team_id)
         if is_dm and thread_ts and msg_type != MessageType.COMMAND:  # titles the AI Agent Messages tab

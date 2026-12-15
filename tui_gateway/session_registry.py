@@ -298,6 +298,11 @@ def _start_agent_build(sid: str, session: dict) -> None:
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
             from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            # The client shows only the message; without this line a backend serving several profiles
+            # keeps no trace of which profile's chat could not start, or why (#162590, #159884).
+            logger.warning("agent build failed sid=%s profile_home=%s: %s",  # ty: ignore[unresolved-reference]
+                           sid, profile_home or "<launch>", e,
+                           exc_info=not isinstance(e, ProviderNotConfiguredError))
             surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
             auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
             current["agent_error_surface"] = auth_or_provider_surface

@@ -22,7 +22,7 @@ from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
-from agent.stream_diag import buffer_connect_exhausted_notice
+from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
@@ -102,10 +102,13 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     before = len(json.dumps(items, default=str).encode("utf-8"))
     if before <= DEFAULT_BUDGET.turn_budget:
         return api_kwargs
+    # A skill_view output loads whole (tools/results.py PINNED_THRESHOLDS), on a retry too.
+    skill_calls = {item.get("call_id") for item in items
+                   if isinstance(item, dict) and item.get("type") == "function_call" and item.get("name") == "skill_view"}
     pruned_items, pruned = [], 0
     for item in items:
         output = item.get("output") if isinstance(item, dict) and item.get("type") == "function_call_output" else None
-        if isinstance(output, str):
+        if isinstance(output, str) and item.get("call_id") not in skill_calls:
             replaced = maybe_persist_tool_result(content=output, tool_name="codex_zero_event_retry",
                                                  tool_use_id=str(item.get("call_id") or "call"),
                                                  config=DEFAULT_BUDGET, threshold=DEFAULT_BUDGET.default_result_size)
@@ -891,6 +894,22 @@ def _codex_event_has_content(event: Any) -> bool:
     return False
 
 
+def _codex_wire_output_kind(event: Any) -> str | None:
+    """First-output kind of an event no delivery seam surfaces: a function call starting (``tool``), or
+    a refusal (``refusal``: a non-empty refusal delta, or a done message item carrying a refusal part,
+    collected as answer text and never streamed). Text/reasoning/commentary stamp where delivered."""
+    event_type = str(_event_field(event, "type") or "")
+    if event_type == "response.refusal.delta":
+        return "refusal" if _event_field(event, "delta") else None
+    if event_type == "response.output_item.done":
+        parts = _event_field(_event_field(event, "item"), "content") or ()
+        return "refusal" if any(_event_field(p, "type") == "refusal" and _event_field(p, "refusal")
+                                for p in parts if p is not None) else None
+    if ("function_call" in event_type or event_type == "response.output_item.added") and _codex_event_has_content(event):
+        return "tool"
+    return None
+
+
 def _raise_stream_error(event: Any) -> None:
     """Raise ``_StreamErrorEvent`` from a ``type=error`` SSE frame. The spec puts code/message/param at the
     top level, but the SDK and several proxies nest them under ``error``; read top-level first, then the envelope."""
@@ -1296,7 +1315,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         # wrapper around this callback already keeps a retired worker from overwriting a newer request.
         if getattr(agent, "_last_api_first_chunk_at", None) is None:
             agent._last_api_first_chunk_at = now
+        api_timing_mark(agent, "first_chunk")
         has_progress = _codex_event_has_content(event)
+        if kind := _codex_wire_output_kind(event):  # text/reasoning/commentary stamp at delivery
+            note_first_output(agent, kind)
         first_event = first_progress = False
         if watchdog_state is not None:
             with watchdog_state.lock:
@@ -1334,7 +1356,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
+        return api_timed_open(agent, active_client.responses.create, **bypass_sdk_request_transform(stream_kwargs))
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)
@@ -1435,8 +1457,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     show_commentary = getattr(agent, "show_commentary", True)
     wants_commentary = getattr(agent, "interim_assistant_callback", None) is not None and show_commentary
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
-    call_role = ("delegated" if getattr(agent, "is_subagent", False)
-                 else "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary")
+    call_role = relay_llm.model_call_role(agent)
     for attempt in range(max_stream_retries + 1):
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before retry")

@@ -14,6 +14,7 @@ import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pan
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { $simpleChatChipHosts } from '@/lib/simple-chat-chip-host'
 import { setInterfaceMode } from '@/store/interface-mode'
 import {
   $sidebarOpen,
@@ -110,7 +111,7 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
   setInterfaceMode('simple')
 
   try {
-    const { container } = renderZone()
+    const { container, unmount } = renderZone()
 
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
@@ -125,6 +126,12 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     for (const toggle of wrap.querySelectorAll('.portal-simple-panel-toggle')) {
       expect(toggle.className).toContain('[-webkit-app-region:no-drag]')
     }
+
+    // The band publishes its chip slot for as long as it is up: that is how the chat chip docks.
+    const slot = wrap.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!
+    expect($simpleChatChipHosts.get()[slot.id]).toBe(slot)
+    unmount()
+    expect($simpleChatChipHosts.get()[slot.id]).toBeUndefined()
   } finally {
     dispose()
   }

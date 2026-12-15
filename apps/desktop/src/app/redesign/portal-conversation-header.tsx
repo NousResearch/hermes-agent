@@ -1,7 +1,9 @@
 import { useStore } from '@nanostores/react'
+import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
@@ -14,6 +16,7 @@ import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-
 import {
   $layoutTree,
   $narrowViewport,
+  $paneVisible,
   activateTreePane,
   closeTabPane
 } from '@/components/pane-shell/tree/store'
@@ -29,7 +32,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { SIMPLE_CHAT_CHIP_HOST_SLOT, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import {
+  publishSimpleChatChipHost,
+  SIMPLE_CHAT_CHIP_HOST_SLOT,
+  simpleChatChipHostId
+} from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
@@ -303,6 +310,12 @@ function simplePageTabChrome(zone: {
 function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
+  const hostId = simpleChatChipHostId(groupId)
+  // Stable, so React attaches it once per mount: the chip docks here for as long as the band is up.
+  const publishHost = useCallback(
+    (host: HTMLDivElement | null) => (host ? publishSimpleChatChipHost(hostId, host) : undefined),
+    [hostId]
+  )
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
@@ -313,7 +326,8 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
       <div
         className="portal-simple-chip-host [-webkit-app-region:no-drag]"
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
-        id={simpleChatChipHostId(groupId)}
+        id={hostId}
+        ref={publishHost}
       />
       <PortalChatsToggle variant="simple" />
       <PortalSimplePanelToggle />
@@ -542,12 +556,15 @@ export function PortalSidePanelToggle() {
   )
 }
 
-/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
+/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). It carries the
+ *  Terminal toggle the classic bottom bar had: the redesign's status bar leaves the terminal to the
+ *  side panel's `+` menu, and a phone gets neither the bar nor that menu (HADESK-665). */
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { right } = useSidebarEdges()
   const compact = useStore($widthClass) === 'compact'
+  const terminalOpen = useStore($paneVisible('terminal'))
   const hud = canUseHud()
 
   return (
@@ -571,6 +588,11 @@ function PortalViewMenu() {
           <Codicon name="layout-sidebar-right" />
           <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => toggleTerminalPane()}>
+          <Codicon name="terminal" />
+          <span className="flex-1">{t.sidebar.terminal}</span>
+          {terminalOpen && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}
         {!compact && (

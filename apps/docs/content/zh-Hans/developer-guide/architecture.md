@@ -91,24 +91,31 @@ hermes-agent/
 │   ├── callbacks.py          # 终端回调（clarify、sudo、approval）
 │   └── gateway.py            # hermes gateway 启动/停止
 │
-├── tools/                    # 工具实现（每个工具一个文件）
+├── tools/                    # 工具实现
 │   ├── registry.py           # 中央工具注册表
-│   ├── approval.py           # 危险命令检测
 │   ├── terminal_tool.py      # 终端编排
-│   ├── process_registry.py   # 后台进程管理
-│   ├── file_tools.py         # read_file、write_file、patch、search_files
+│   ├── builtin/files/        # read_file、write_file、patch、search_files（tool.py 及同级模块）
 │   ├── web_tools.py          # web_search、web_extract
-│   ├── browser_tool.py       # 10 个浏览器自动化工具
+│   ├── browser_use_cli.py    # browser_exec——基于 CDP 的 Python（browser-harness）
 │   ├── code_execution_tool.py # execute_code 沙箱
 │   ├── delegate_task_tool.py # delegate_task 工具（运行时位于 agent/subagents/）
-│   ├── mcp/                  # MCP 客户端（包）
-│   ├── credential_files.py   # 基于文件的凭据透传
-│   ├── env_passthrough.py    # 沙箱环境变量透传
-│   ├── ansi_strip.py         # ANSI 转义字符剥离
-│   └── environments/         # 终端后端（local、docker、ssh、modal、daytona、singularity）
+│   └── mcp/                  # MCP 客户端包（connection.py、manager.py、
+│                             #   runtime.py、transport.py、handlers.py 等）
+│
+├── approval/                 # 危险命令检测与审批关卡（gate.py）
+│
+├── terminal_backends/        # 终端后端：local、docker、ssh、modal、
+│                             #   managed_modal、daytona、vercel_sandbox；以及
+│                             #   process_registry.py（后台进程）、
+│                             #   credential_files.py、env_passthrough.py
+│
+├── browser/                  # 浏览器会话、Chromium 启动与 CDP supervisor
+│   ├── session.py            # 按任务的浏览器会话（及 session_*.py 同级模块）
+│   ├── launcher.py           # 本地 Chromium 启动、复用与孤儿进程回收
+│   └── supervisor.py         # 常驻 CDP supervisor（对话框、frame）
 │
 ├── gateway/                  # 消息平台 gateway
-│   ├── run.py                # GatewayRunner——消息分发（大文件）
+│   ├── run.py                # GatewayRunner facade——消息分发（及 run_*.py 同级模块）
 │   ├── session.py            # SessionStore——对话持久化
 │   ├── delivery.py           # 出站消息投递
 │   ├── pairing.py            # DM 配对授权
@@ -118,17 +125,25 @@ hermes-agent/
 │   └── platforms/            # 核心入站适配器：api_server、webhook、
 │                             #   msgraph_webhook
 │
-├── plugins/platforms/        # 随包平台插件：telegram、discord、slack、whatsapp、
-│                             #   whatsapp_cloud、signal、weixin、bluebubbles、
-│                             #   matrix、feishu 等（QQ Bot：默认安装的官方 `qqbot` 插件；元宝、钉钉：Hermes Labs 插件）
+├── plugins/platforms/        # 随包平台插件：telegram、discord、slack、
+│                             #   whatsapp、matrix、mattermost、email、sms、
+│                             #   irc、line、teams、google_chat、a2a、
+│                             #   buzz、ntfy、photon、raft、simplex、whatsapp_cloud、
+│                             #   signal、bluebubbles
+│                             #   （需单独安装的目录插件：
+│                             #    官方：feishu、weixin、homeassistant，以及
+│                             #    qqbot（默认安装）；
+│                             #    Hermes Labs：yuanbao、dingtalk、wecom）
+│
 ├── acp_adapter/              # ACP 服务器（VS Code / Zed / JetBrains）
 ├── cron/                     # 调度器（jobs.py、scheduler.py）
-├── plugins/memory/           # 记忆提供者插件
-├── plugins/context_engine/   # 上下文引擎插件
+├── plugins/memory/           # 记忆提供者发现（honcho、mem0、openviking
+│                             #   等提供者为目录插件）
+├── plugins/context_engine/   # 上下文引擎插件发现
 ├── skills/                   # 内置 skill（始终可用）
 ├── optional-skills/          # 官方可选 skill（需显式安装）
 ├── apps/docs/                # Fumadocs 文档应用
-└── tests/                    # Pytest 测试套件（3,000+ 个测试）
+└── tests/                    # Pytest 测试套件（约 70,000 个测试，约 9,400 个文件）
 ```
 
 ## 数据流
@@ -136,11 +151,12 @@ hermes-agent/
 ### CLI 会话
 
 ```text
-用户输入 → HermesCLI.process_input()
+用户输入 → HermesCLI.chat()
   → AIAgent.run_conversation()
-    → prompt_builder.build_system_prompt()
+    → system_prompt.build_system_prompt()
     → runtime_provider.resolve_runtime_provider()
-    → API 调用（chat_completions / codex_responses / anthropic_messages）
+    → API 调用（chat_completions / codex_responses / anthropic_messages /
+               bedrock_converse / codex_app_server）
     → tool_calls? → tools.calls.handle_function_call() → 循环
     → 最终响应 → 显示 → 保存至会话存储
 ```
@@ -148,7 +164,7 @@ hermes-agent/
 ### Gateway 消息
 
 ```text
-平台事件 → Adapter.on_message() → MessageEvent
+平台事件 → 适配器监听器 → MessageEvent → BasePlatformAdapter.handle_message()
   → GatewayRunner._handle_message()
     → 授权用户
     → 解析会话 key
@@ -187,7 +203,7 @@ hermes-agent/
 
 ### Agent 循环
 
-同步编排引擎（`run_agent.py` 中的 `AIAgent`）。负责 provider 选择、prompt 构建、工具执行、重试、回退、回调、压缩和持久化。支持三种 API 模式以适配不同 provider 后端。
+同步编排引擎（`AIAgent`，由 `run_agent.py` facade 导出；循环本身位于 `agent/conversation_loop.py` 和 `agent/turn_*.py`）。负责 provider 选择、prompt 构建、工具执行、重试、回退、回调、压缩和持久化。支持五种 API 模式以适配不同 provider 后端。
 
 → [Agent 循环内部机制](./agent-loop.md)
 
@@ -269,7 +285,7 @@ tools/*.py  （每个文件在导入时调用 registry.register()）
        ↑
 tools/schemas.py  （导入 tools/registry 并触发工具发现）
        ↑
-run_agent.py, cli.py, batch_runner.py, environments/
+run_agent.py, cli.py, batch_runner.py
 ```
 
 这条依赖链意味着工具注册发生在导入时，早于任何 agent 实例的创建。`discover_builtin_tools()` 导入 `tools/registry.py` 中 `_TOOL_MODULES` 列出的工具模块；如果某个注册了工具的文件不在该列表中，`just check` 会失败。

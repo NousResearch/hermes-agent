@@ -170,6 +170,7 @@ const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   bash: 'bash',
   c: 'c',
   cc: 'cpp',
+  cfg: 'ini',
   cjs: 'javascript',
   clj: 'clojure',
   cpp: 'cpp',

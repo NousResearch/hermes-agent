@@ -42,7 +42,7 @@
 /* A stage that scrolls reserves its scrollbar on both sides and gives that width back, so the column
    is the same with or without one. */
 :where(:root[data-shell='portal']) [data-page-surface] .page-stage[data-scrolls] {
-  --page-stage-scrollbar: var(--portal-page-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   overflow-y: auto;
   scrollbar-gutter: stable both-edges;

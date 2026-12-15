@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ 목표 일시정지: {goal}"
     no_resume: "재개할 목표가 없습니다."
     resumed: "▶ 목표 재개: {goal}\n바로 계속합니다 — 즉시 다음 단계를 진행하겠습니다."
+    round_budget: "다시 일시 중지되기 전까지 {turns}턴 더 진행합니다."
+    continue_range: "/goal continue: N은 1-{max}턴이어야 합니다."
     invalid: "잘못된 목표: {error}"
     set: "⊙ 목표 설정됨 ({budget}회 예산): {goal}\n목표가 완료되거나, 일시정지/삭제하거나, 예산이 소진될 때까지 계속 작업하겠습니다.\n제어: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add는 명시적으로 설정된 게이트웨이 관리자가 필요해요(DM은 allow_admin_from, 그룹은 group_allow_admin_from)."
@@ -310,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
     always_followup: "ℹ️ 이후 `/reload mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
+    always_save_failed: "⚠️ 이 설정을 저장할 수 없습니다. 다음에도 `/reload mcp`가 다시 확인을 요청합니다. 영구적으로 끄려면 config.yaml에서 `approvals.mcp_reload_confirm: false`로 설정하세요."
     confirm_prompt: "⚠️ **/reload mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
     header: "🔄 **MCP 서버가 재로드되었습니다**\n"
     reconnected: "♻️ 재연결됨: {names}"
@@ -318,6 +321,7 @@ gateway:
     none_connected: "연결된 MCP 서버가 없습니다."
     tools_available: "\n🔧 {servers}개 서버에서 {tools}개 도구 사용 가능"
     failed: "❌ MCP 재로드 실패: {error}"
+    not_connected: "⚠️ 연결되지 않음: {names}"
   reload_skills:
     header: "🔄 **스킬이 재로드되었습니다**\n"
     no_new: "새로운 스킬이 감지되지 않았습니다."
@@ -600,6 +604,7 @@ gateway:
   voice:
     enabled_voice_only: "음성 모드가 활성화되었습니다.\n음성 메시지를 보내시면 음성으로 답변하겠습니다.\n모든 메시지에 대해 음성으로 응답받으려면 /voice tts를 사용하세요."
     disabled_text: "음성 모드가 비활성화되었습니다. 텍스트로만 응답합니다."
+    reply_failed: "음성 답장 실패: {error}"
     tts_enabled: "자동 TTS가 활성화되었습니다.\n모든 응답에 음성 메시지가 포함됩니다."
     status_mode: "음성 모드: {label}"
     status_channel: "음성 채널: #{channel}"
@@ -621,6 +626,8 @@ gateway:
     channel_deps_missing: "음성 의존성이 없어요(PyNaCl / davey). 실행하세요: `{hint}`"
     channel_join_permissions: "음성 채널 참여에 실패했어요. 봇 권한(Connect + Speak)을 확인하세요."
     channel_joined: "음성 채널 **{name}**에 참여했어요.\n답변을 음성으로 말하고 사용자의 말을 들을게요. 연결을 끊으려면 /voice leave를 사용하세요."
+    channel_pipeline_supervisor: "음성 파이프라인: **실시간 감독 (grok)** — 즉시 답하고, 실제 작업은 Hermes에 맡겨요."
+    channel_pipeline_classic: "음성 파이프라인: **기존 음성 인식** (녹음 → STT → 에이전트 → TTS)."
     channel_not_joined: "음성 채널에 참여하고 있지 않아요."
     channel_left: "음성 채널에서 나갔어요."
     transcript_echo: "**[음성]** <@{user}>: {text}"
@@ -1221,6 +1228,7 @@ platform:
       ack_4: "잠깐만 기다려 주세요."
       ack_5: "바로 할게요."
       left_inactivity: "음성 채널에서 나갔어요 (비활성 시간 초과)."
+      realtime_lost: "*실시간 음성 연결이 끊겼어요 — 기존 음성 인식으로 전환할게요.*"
     security:
       unauthorized_slash_alert: "⚠️ 권한 없는 Discord 슬래시 명령 시도\n사용자: {user_name} ({user_id})\n채널: {chan_id} (길드 {guild_id})\n명령: {command_text}\n사유: {reason}"
     thread:
@@ -1495,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
     status-egress: "Docker 이그레스 프록시 상태 표시"
     help-pages: "모든 명령과 스킬 탐색 (페이지 단위)"
+    reload-mcp: "설정에서 MCP 서버 다시 불러오기"
+    reload-skills: "{home}/skills/를 다시 스캔해 새로 추가되거나 삭제된 스킬 반영"
   rewind:
     description: "이전 프롬프트로 되감아 편집 후 다시 보내거나, 그 지점에서 분기 (Esc Esc)"
   approve:
@@ -2167,6 +2177,8 @@ cli:
     redirected_turn: "↪ 현재 턴 방향 변경: '{preview}'"
     model_selection_failed: "✗ 모델 선택 실패: {error}"
     auto_attached_image: "📎 이미지 자동 첨부: {name}"
+    auto_attached_audio: "📎 오디오 자동 첨부됨: {name} ({duration})"
+    auto_attached_video: "📎 동영상 자동 첨부됨: {name} ({duration})"
     detected_file: "📄 파일 감지됨: {name}"
     images_attached_one: "📎 이미지 {count}개 첨부됨"
     images_attached_other: "📎 이미지 {count}개 첨부됨"
@@ -2249,6 +2261,31 @@ cli:
     label_recording: "  녹음:      {value}"
     label_record_key: "  녹음 키:   {shortcut}"
     label_requirements: "요구 사항:"
+    realtime:
+      enabled_suffix: " — 실시간 (grok)"
+      auto_listen_hint: "듣기가 자동으로 시작돼요 — 그냥 말하세요"
+      record_key_hint: "{shortcut} 키로 듣기 일시정지/재개"
+      start_failed: "실시간 음성을 시작하지 못했어요: {error}"
+      connecting: "실시간 음성(grok)에 연결하는 중..."
+      input_unavailable: "음성 입력을 사용할 수 없어요: {error}"
+      paused: "실시간 듣기를 일시정지했어요 — 재개하려면 {shortcut}."
+      idle_paused: "한동안 음성이 없어 실시간 듣기를 일시정지했어요 (재개하려면 {shortcut})."
+      unsaid: "말하지 못했어요 (일시정지 중에 음성 채팅이 끝났어요): {text}"
+      ready: "🎙 실시간 음성이 준비됐어요 — 그냥 말하세요."
+      ready_hint: "({shortcut} 키로 일시정지)"
+      reconnecting: "실시간 음성에 다시 연결하는 중…"
+      unavailable: "실시간 음성을 사용할 수 없어요 ({detail})."
+      configured_unavailable: "실시간 음성이 설정되어 있지만 사용할 수 없어요: {detail}"
+      approval_spoken: "Hermes가 터미널에서 승인을 기다리고 있어요."
+      status_line: "  실시간:    {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "연결됨"
+      state_connecting: "연결 중"
+      state_listening: "듣는 중"
+      state_paused: "일시정지됨"
+      state_failed: "실패 (기본 방식으로 대체 중)"
+      state_idle: "활성화됨 (실행 안 됨)"
+      brain_supervisor: "supervisor (grok이 대화하고 Hermes에게 자문)"
   render:
     response_transformed: "[스트리밍 후 응답이 변환됨]"
     banner_tagline: "{name} - AI 에이전트 프레임워크"
@@ -2304,6 +2341,7 @@ cli:
     process_goal_label: "백그라운드 프로세스"
     last_output: "최근: {detail}"
     starting: "시작 중"
+    running: "실행 중"
     exit_code: "종료 코드 {code}"
     verdict_killed: "강제 종료됨"
     verdict_lost: "유실됨"
@@ -2515,13 +2553,14 @@ cli:
     provider_setup_incomplete: "제공자 설정이 완료되지 않았어요. 다시 시도하려면 'hermes model'을 실행해 주세요."
     unknown_toolsets: "경고: 알 수 없는 도구 세트: {names}"
     stdin_unusable: "\n오류: stdin을 사용할 수 없어요 ({error}).\n특정 Python 설치(예: macOS의 uv 관리 cPython)에서 kqueue가 fd 0을\n등록할 수 없을 때 발생할 수 있어요.\npyenv나 Homebrew로 Python을 다시 설치한 뒤 다시 실행해 주세요: hermes setup"
-    warning: "경고: {warning}"
   chat:
     initializing_agent: "에이전트를 초기화하는 중..."
     context_refs: "[@ 컨텍스트: 참조 {count}개, 토큰 {tokens}개]"
     context_injection_refused: "컨텍스트 주입이 거부되었어요."
     skipped_unreadable_images: "⚠ 읽을 수 없는 이미지 경로 {count}개를 건너뛰었어요"
     attaching_images_natively: "📎 이미지 {count}개를 네이티브로 첨부해요 (모델이 비전을 지원함): {names}"
+    attaching_media_natively: "📎 첨부 {count}개를 네이티브로 전송 (모델이 오디오/동영상 지원): {names}"
+    media_sent_as_path: "⚠ {name}은(는) 파일 경로로 전송됨: {reason}"
     new_message_interrupting: "⚡ 새 메시지가 감지되어 중단하는 중..."
     unknown_error: "알 수 없는 오류"
     continuous_voice_stopped: "오류로 인해 연속 음성 모드가 중지되었어요."
@@ -3957,6 +3996,13 @@ tips:
     p11: "/ 를 입력해 명령을 둘러보거나 Ctrl+P로 팔레트를 여세요"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% 사용 ({remaining}% 남음)"
+    reset: "{time} 초기화"
+    shares: "모델별 사용 비율:"
+    unavailable: "사용량을 일시적으로 확인할 수 없습니다"
+
 plan_usage:
   level_free: "무료"
   basis_line: "1× = {model} 가격"

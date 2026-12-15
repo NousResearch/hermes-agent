@@ -1042,6 +1042,81 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def _grant_job(ref: str) -> Optional[dict[str, Any]]:
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        job = resolve_job_ref(ref)
+    except AmbiguousJobReference as exc:
+        print(color(f"Ambiguous job reference: {exc}", Colors.RED))
+        return None
+    if job is None:
+        print(color(f"Job not found: {ref}", Colors.RED))
+    return job
+
+
+def _print_grant_review(job: dict[str, Any]) -> list[dict[str, Any]]:
+    """Print *job*'s grants and the commands its runs were refused; returns the refused list."""
+    from cron import job_grants
+    review = job_grants.review(job)
+    print(color(f"Commands '{job.get('name', job['id'])}' ({job['id']}) may run unattended:", Colors.CYAN))
+    for grant in review["grants"]:
+        state = "" if grant["active"] else color("  (no longer applies: the job changed after it was allowed)",
+                                                 Colors.YELLOW)
+        print(f"  [{grant['id']}] {grant['command']}{state}")
+    if not review["grants"]:
+        print("  none beyond what approvals.cron_mode and command_allowlist already allow")
+    if review["refused"]:
+        print(color("Refused by the approval policy in its runs (not allowed):", Colors.YELLOW))
+        for n, entry in enumerate(review["refused"], 1):
+            print(f"  {n}. {entry['command']}\n     {entry.get('description', '')} (last refused {entry.get('at', '?')})")
+        print(f"  Allow one for this job only:  hermes cron grants {job['id']} --allow <number>")
+    if review["grants"]:
+        print(f"  Revoke:  hermes cron grants {job['id']} --revoke <id|all>")
+    return review["refused"]
+
+
+def cron_grants(args) -> int:
+    """``hermes cron grants <job> [--allow N] [--revoke ID|all]``: per-job unattended command grants."""
+    from cron import job_grants
+    job = _grant_job(args.job_id)
+    if job is None:
+        return 1
+    if args.revoke:
+        removed = job_grants.revoke(job["id"], None if args.revoke == "all" else args.revoke)
+        print(color(f"Revoked {removed} grant(s).", Colors.GREEN if removed else Colors.RED))
+        return 0 if removed else 1
+    if args.allow is None:
+        _print_grant_review(job)
+        return 0
+    refused = job_grants.review(job)["refused"]
+    if not 1 <= args.allow <= len(refused):
+        print(color(f"No refused command number {args.allow}; run `hermes cron grants {job['id']}`.", Colors.RED))
+        return 1
+    grant = job_grants.allow(job, refused[args.allow - 1])
+    print(color(f"Allowed [{grant['id']}] for this job's unattended runs: {grant['command']}", Colors.GREEN))
+    return 0
+
+
+def cron_rehearse(args) -> int:
+    """Run a job once now under its unattended approval policy, then offer each refused command."""
+    from cron import job_grants
+    job = _grant_job(args.job_id)
+    if job is None:
+        return 1
+    print(color(f"Rehearsing '{job.get('name', job['id'])}': one run now, under the same approval policy "
+                "as its scheduled runs. Nothing is approved during the run.", Colors.CYAN))
+    rc = _job_action("run", job["id"], "Rehearsed")
+    refused = _print_grant_review(job)
+    if not refused or not sys.stdin.isatty():
+        return rc
+    for entry in refused:
+        answer = input(f"Allow this job to run exactly `{entry['command']}` unattended? [y/N] ").strip().lower()
+        if answer in {"y", "yes"}:
+            grant = job_grants.allow(job, entry)
+            print(color(f"  Allowed [{grant['id']}].", Colors.GREEN))
+    return rc
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1057,6 +1132,8 @@ _CRON_SUBCOMMANDS = {
     "resume": lambda a: cron_resume(a),
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
+    "rehearse": lambda a: cron_rehearse(a),
+    "grants": lambda a: cron_grants(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]

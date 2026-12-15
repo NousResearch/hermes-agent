@@ -21,6 +21,7 @@ from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from cron import job_grants
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -879,26 +880,35 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
     if ctx.mode() != "deny":
         return None
+    # A cron job may run an exact command a person allowed for that job (cron/job_grants.py);
+    # every other refusal of a cron run is recorded there for them to review.
+    is_cron = ctx.name == "cron"
+    job_granted = is_cron and job_grants.covers(command)
 
-    def block(subject: str, noun: str = "dangerous commands",
+    def approved(key: str) -> bool:
+        return job_granted or _is_permanently_approved(key)
+
+    def block(keys: list[str], subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
+        if is_cron:
+            job_grants.note_refused(command, keys, subject)
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
 
-    pending = _unapproved_findings(command, _is_permanently_approved)
+    pending = _unapproved_findings(command, approved)
     if pending is not None:
         keys, description = pending
-        result = block(f"Command flagged as dangerous ({description})")
+        result = block(keys, f"Command flagged as dangerous ({description})")
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result
     # A person's own turn (attended, or -q) runs these unprompted; a turn Hermes started may not.
     if ctx.person_asked:
         return None
-    writes = [key for key in detect_remote_writes(command) if not _is_permanently_approved(key)]
+    writes = [key for key in detect_remote_writes(command) if not approved(key)]
     if not writes:
         return None
     description = "; ".join(writes)
-    return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
+    return block(writes, f"Command writes to a remote repository ({description})", noun="remote repository writes",
                  advice="Do not retry it by another route; leave the merge or push for the user and report "
                         "that it is waiting for them.")
 

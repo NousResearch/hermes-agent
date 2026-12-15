@@ -32,6 +32,9 @@ description: >-
   `outcome run`, `eval run` and `compress-experiment run` run commands you supply (and `taskkill`
   on Windows to stop a timed-out one) and can spend model quota; compress-experiment needs
   `--confirm-spend` for that, and none can set HERMES_YOLO_MODE.
+  The `hermes tokenscope` CLI reports cover every local profile by default. The optimise advice reads a few
+  allowlisted keys (compression thresholds, delegation depth, default model) from each reported profile's
+  config.yaml, read-only. The handoff file the agent writes is not added to `.git/info/exclude`.
 maintainer: bdaly3412
 tier: community
 category: tools

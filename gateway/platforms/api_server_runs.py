@@ -29,7 +29,8 @@ except ImportError:
     # would reset the already-imported ``web`` to None (500 on POST /v1/runs).
     RequestKey = None  # type: ignore[assignment,misc]
 
-from gateway.platforms import api_server_drain, room_runs
+from gateway.platforms import api_server_drain
+from gateway.platforms import room_runs
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
@@ -803,6 +804,7 @@ async def _admit_run_to_authority(
     return None
 
 
+# health: allow CC -- reject invalid room follow-ups before checking run capacity
 async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs — start an agent run, return run_id immediately."""
     _openai_error = _api_server._openai_error
@@ -860,11 +862,12 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
     user_message, room_error = await room_runs.prepare_followup_input(
         self, request, user_message, session_id=session_id, room_dispatch=room_dispatch, _openai_error=_openai_error)
+    if room_error is not None:
+        return room_error
     # Enforce concurrency only for a genuinely new run.
     limited = self._concurrency_limited_response()
-    refusal = room_error if room_error is not None else limited
-    if refusal is not None:
-        return refusal
+    if limited is not None:
+        return limited
     run_id = f"run_{uuid.uuid4().hex}"
     self._run_owners[run_id] = self._run_idempotency_scope(request)
     # Same precedence as /v1/responses: body session_id > response chain > X-Hermes-Session-Key

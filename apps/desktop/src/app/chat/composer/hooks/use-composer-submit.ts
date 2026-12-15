@@ -44,7 +44,8 @@ const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
 // A request another surface sends through the composer (the review pane's ship button, a reply's
 // Continue, a preview widget, a plugin) is not taken while the input is off, nor while the profile moves
 // to another backend (store/backend-transition.ts): sent or steered now it would run on the backend about
-// to go away, and nothing is queued across the change. Like a typed message, it is not sent later by itself.
+// to go away, and nothing is queued across the change. Like a typed message, it is not sent later by itself:
+// the request is left unclaimed, so its caller is told it was not taken and keeps it.
 const refusesExternalSubmit = (inputDisabled: boolean, backendTransition: BackendTransitionKind | null) =>
   inputDisabled || changesBackend(backendTransition)
 
@@ -269,79 +270,62 @@ export function useComposerSubmit({
     () =>
       onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
         if (
-          target === scope.target &&
-          surfaceId !== null &&
-          requestedSurfaceId === surfaceId &&
-          paneVisible &&
-          !sessionLoading &&
-          !refusesExternalSubmit(inputDisabled, backendTransition)
+          target !== scope.target ||
+          surfaceId === null ||
+          requestedSurfaceId !== surfaceId ||
+          !paneVisible ||
+          sessionLoading ||
+          refusesExternalSubmit(inputDisabled, backendTransition)
         ) {
-          const current = externalSubmitRef.current
-          const queueKey = activeQueueSessionKeyRef.current
+          return false
+        }
 
-          // External requests contain only text; the unsent draft and its attachments stay in the composer.
-          const enqueue = (key: string | null = queueKey, id?: string) =>
-            void enqueueQueuedPrompt(key, {
-              text,
-              attachments: [],
-              ...(id ? { id } : {}),
-              ...(displayKind ? { displayKind } : {})
-            })
+        const current = externalSubmitRef.current
+        const queueKey = activeQueueSessionKeyRef.current
 
-          // The chat's reply is paused for its automatic continuation (store/paused-replies.ts), which may
-          // already be running as a turn of its own. Like a typed message the request waits in the chat's
-          // queue and goes once the continuation has completed: not ahead of it (a send) and not into it
-          // (a steer). The store is asked as the request arrives; the pause can be newer than the last render.
-          if (isReplyPaused(queueKey, sessionId)) {
-            enqueue()
+        // External requests contain only text; the unsent draft and its attachments stay in the composer.
+        const enqueue = (key: string | null = queueKey, id?: string) =>
+          void enqueueQueuedPrompt(key, {
+            text,
+            attachments: [],
+            ...(id ? { id } : {}),
+            ...(displayKind ? { displayKind } : {})
+          })
 
-            return
-          }
+        // The chat's reply is paused for its automatic continuation (store/paused-replies.ts), which may
+        // already be running as a turn of its own. Like a typed message the request waits in the chat's
+        // queue and goes once the continuation has completed: not ahead of it (a send) and not into it
+        // (a steer). The store is asked as the request arrives; the pause can be newer than the last render.
+        if (isReplyPaused(queueKey, sessionId)) {
+          enqueue()
 
-          // A side question (`/btw`, `/bg`, e.g. one staged from highlighted transcript prose) runs
-          // beside the live turn: dispatched now even mid-reply, never steered into it or queued
-          // behind it, and the user's draft is not touched (a typed /btw does the same).
-          if (!current.busy || (!displayKind && isSideTaskSlashCommand(text))) {
-            // Explicitly no attachments: the send must not pick up the draft's files. A rejected
-            // visible request goes to the queue (sendable, editable), never over the user's draft:
-            // under its own submission id (a rejection can follow an uncertain delivery, and the
-            // owner dedupes by id) and in the scope the send landed in.
-            current.dispatchSubmit(
-              text,
-              [],
-              displayKind,
-              undefined,
-              displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
-            )
+          return true
+        }
 
-            return
-          }
+        // A side question (`/btw`, `/bg`, e.g. one staged from highlighted transcript prose) runs
+        // beside the live turn: dispatched now even mid-reply, never steered into it or queued
+        // behind it, and the user's draft is not touched (a typed /btw does the same).
+        if (!current.busy || (!displayKind && isSideTaskSlashCommand(text))) {
+          // Explicitly no attachments: the send must not pick up the draft's files. A rejected
+          // visible request goes to the queue (sendable, editable), never over the user's draft:
+          // under its own submission id (a rejection can follow an uncertain delivery, and the
+          // owner dedupes by id) and in the scope the send landed in.
+          current.dispatchSubmit(
+            text,
+            [],
+            displayKind,
+            undefined,
+            displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
+          )
 
-          // A hidden note never becomes a user turn: it rides session.steer into
-          // the model's next tool result, and keeps its kind if it has to queue.
-          if (displayKind) {
-            if (current.onSteerHidden) {
-              void Promise.resolve(current.onSteerHidden(text))
-                .then(accepted => {
-                  if (!accepted) {
-                    enqueue()
-                  }
-                })
-                .catch(() => enqueue())
-            } else {
-              enqueue()
-            }
+          return true
+        }
 
-            return
-          }
-
-          if (
-            current.onSteer &&
-            !hasBlockingPromptRequest(sessionId) &&
-            text.trim() &&
-            !SLASH_COMMAND_RE.test(text.trim())
-          ) {
-            void Promise.resolve(current.onSteer(text))
+        // A hidden note never becomes a user turn: it rides session.steer into
+        // the model's next tool result, and keeps its kind if it has to queue.
+        if (displayKind) {
+          if (current.onSteerHidden) {
+            void Promise.resolve(current.onSteerHidden(text))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()
@@ -351,7 +335,28 @@ export function useComposerSubmit({
           } else {
             enqueue()
           }
+
+          return true
         }
+
+        if (
+          current.onSteer &&
+          !hasBlockingPromptRequest(sessionId) &&
+          text.trim() &&
+          !SLASH_COMMAND_RE.test(text.trim())
+        ) {
+          void Promise.resolve(current.onSteer(text))
+            .then(accepted => {
+              if (!accepted) {
+                enqueue()
+              }
+            })
+            .catch(() => enqueue())
+        } else {
+          enqueue()
+        }
+
+        return true
       }),
     [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
   )

@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import {
   $stagedSideQuestions,
@@ -61,6 +62,8 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
       return
     }
 
+    // Cleared only once the composer took it; one refusing requests (its backend starting or
+    // stopping, input off) leaves the card and the typed question as they were.
     if (
       requestComposerSubmit(sideQuestionText(staged, question, attribution), {
         surfaceId: staged.surfaceId,
@@ -99,10 +102,10 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
         {staged.excerpt}
       </blockquote>
       <div className="flex items-center gap-1.5">
-        <input
+        <Input
           aria-label={copy.placeholder}
           autoFocus
-          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex-1"
           onChange={event => setQuestion(event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
@@ -119,6 +122,7 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
             }
           }}
           placeholder={copy.placeholder}
+          size="sm"
           value={question}
         />
         <Button data-slot="side-question-ask" disabled={!question.trim()} onClick={ask} size="sm" type="button">

@@ -93,6 +93,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  /** Set by the composer that took the request (sent, steered or queued it). */
+  claimed?: boolean
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -750,14 +752,19 @@ export const requestComposerSubmit = (
     return false
   }
 
-  dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
+  const detail: SubmitDetail = {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
     ...(displayKind ? { displayKind } : {})
-  })
+  }
 
-  return true
+  dispatchNow<SubmitDetail>(SUBMIT_EVENT, detail)
+
+  // True only when a composer took it: a visible surface that is refusing
+  // requests (input off, backend starting/stopping) or has no listener leaves
+  // the request unclaimed, so the caller keeps what it would have sent.
+  return detail.claimed === true
 }
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
@@ -787,8 +794,14 @@ subscribePreviewAnnotateHandoff(async request => {
   return { ok: true }
 })
 
-export const onComposerSubmitRequest = (handler: (detail: SubmitDetail) => void) =>
-  subscribe<SubmitDetail>(SUBMIT_EVENT, handler)
+/** `handler` returns whether it took the request; the first composer to take it
+ *  claims it, so no other one sends it again. */
+export const onComposerSubmitRequest = (handler: (detail: SubmitDetail) => boolean) =>
+  subscribe<SubmitDetail>(SUBMIT_EVENT, detail => {
+    if (!detail.claimed && handler(detail)) {
+      detail.claimed = true
+    }
+  })
 
 /** Toggle ONE composer's voice conversation — the `composer.voice` hotkey
  *  reaches the composer that owns voice. Defaults to the active

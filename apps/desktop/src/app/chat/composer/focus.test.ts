@@ -14,6 +14,7 @@ import {
   onComposerFocusRequest,
   onComposerInsertRequest,
   onComposerModelMenuRequest,
+  onComposerSubmitRequest,
   releaseActiveComposer,
   requestComposerDictation,
   requestComposerFocus,
@@ -21,6 +22,7 @@ import {
   requestComposerInsert,
   requestComposerInsertAcked,
   requestComposerSetDraft,
+  requestComposerSubmit,
   requestModelMenuToggle
 } from './focus'
 import { caretOffsetInEditor, placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
@@ -367,6 +369,27 @@ describe('requestModelMenuToggle', () => {
     // Settings/profiles routes: no [data-composer-target] anywhere.
     expect(requestModelMenuToggle()).toBe(false)
     expect(await collectModelMenuTargets()).toEqual([])
+  })
+})
+
+describe('requestComposerSubmit', () => {
+  it('is true only once a composer took the request, and only one composer takes it', () => {
+    mountSurface('main').dataset.composerSurfaceId = 'surface-1'
+
+    // A visible surface with no listener, or one refusing (backend starting/stopping), took nothing.
+    expect(requestComposerSubmit('/btw why?', { target: 'main' })).toBe(false)
+    const refusing = onComposerSubmitRequest(() => false)
+    expect(requestComposerSubmit('/btw why?', { target: 'main' })).toBe(false)
+
+    const taken: string[] = []
+    const first = onComposerSubmitRequest(({ text }) => taken.push(`first:${text}`) > 0)
+    const second = onComposerSubmitRequest(({ text }) => taken.push(`second:${text}`) > 0)
+
+    expect(requestComposerSubmit('/btw why?', { target: 'main' })).toBe(true)
+    expect(taken).toEqual(['first:/btw why?'])
+    refusing()
+    first()
+    second()
   })
 })
 

@@ -359,6 +359,10 @@ def _bootstrap_names(kind: str) -> frozenset:
         return frozenset()
 
 
+def deployment_published() -> bool:
+    return _BOOTSTRAPPED
+
+
 def _ensure_bootstrap_env() -> None:
     """Once per process, before the first selection: the deployment that selects, addresses and
     authenticates the backend comes from the process env, the launch home's ``.env`` and the
@@ -716,7 +720,14 @@ def deployment_env_names() -> frozenset:
     (``strip_launch_profile_env``). Such a child re-reads only its own profile's ``.env`` and would
     silently select the file backend, so these names are never residue. Credentials are not part
     of it: the child resolves its own, and fails closed without them."""
-    return get_config_backend().deployment_env_names()
+    from hermes_secret_port import routing
+    return get_config_backend().deployment_env_names() | routing.deployment_env_names()
+
+
+def require_profile_file_tooling(what: str) -> None:
+    from hermes_secret_port import routing
+    require_file_tooling(what)
+    routing.require_file_tooling(what)
 
 
 def supports_file_tooling() -> bool:

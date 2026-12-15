@@ -506,7 +506,8 @@ def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolate_hermes_home(_hermetic_environment):
     """Alias preserved for any test that yields this name explicitly."""
-    return
+    if routing := sys.modules.get("hermes_secret_port.routing"):
+        routing.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

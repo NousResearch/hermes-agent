@@ -1832,23 +1832,24 @@ def _provider_models_cache_path() -> Path:
 
 
 def _credential_fingerprint(provider: str) -> str:
-    """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
-
-    API-key providers include their configured values and credential-file mtimes. Codex uses the
-    stable principal selected by its read-only resolver: routine token and pool-state writes must
-    not discard an account-scoped catalog, while a real account switch must invalidate it.
-    """
+    """Fingerprint credentials and endpoints; Codex keys its catalog by stable principal, not token."""
     import hashlib
-
+    from hermes_constants import get_hermes_home
+    from hermes_secret_port.routing import routed_provider_for
+    direct_key = False
     parts: list[str] = []
     try:
-        from hermes_cli.auth import PROVIDER_REGISTRY
-        pcfg = PROVIDER_REGISTRY.get(provider)
+        from hermes_cli.auth import PROVIDER_REGISTRY, _declared_api_key
+        pcfg = PROVIDER_REGISTRY.get("openai-api" if provider == "openai" else provider)
         if pcfg is not None:
-            for ev in getattr(pcfg, "api_key_env_vars", ()) or ():
-                parts.append(f"{ev}={_provider_env(ev)}")
-            bev = getattr(pcfg, "base_url_env_var", "") or ""
-            if bev:
+            value, source = _declared_api_key(provider, pcfg, _provider_env)
+            if value:
+                direct_key = True
+                parts.append(f"{source}={value}")
+            # Dedicated probes read fixed names even when model.key_env or another key wins auth.
+            if provider in {"anthropic", "openai-api", "openai", "deepinfra", "ai-gateway", "ollama-cloud", "azure-foundry"}:
+                parts.extend(f"{k}={_provider_env(k)}" for k in pcfg.api_key_env_vars if k != source)
+            if bev := pcfg.base_url_env_var:
                 parts.append(f"{bev}={_provider_env(bev)}")
     except Exception:
         pass
@@ -1856,17 +1857,13 @@ def _credential_fingerprint(provider: str) -> str:
     from hermes_cli.models_process_fingerprint import process_catalog_identity
     process_profile, process_parts = process_catalog_identity(provider)
     parts += process_parts
-
-    # config.yaml's model.base_url changes the endpoint discovery probes (data-residency hosts)
-    # without touching any env var, so it must change the fingerprint too.
     if provider in ("openai", "openai-api"):
         try:
             parts.append(f"effective_base={_openai_discovery_base_url(provider)}")
         except Exception:
             pass
 
-    # Azure Foundry deployments are per-resource and the wizard writes only model.base_url, so a
-    # resource switch under the same key must not serve the previous resource's catalog (#27989).
+    # Foundry catalogs are per resource even when two resources share a key (#27989).
     if provider == "azure-foundry":
         try:
             from hermes_cli.runtime_provider import _config_base_url_for_provider
@@ -1877,6 +1874,7 @@ def _credential_fingerprint(provider: str) -> str:
     if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
         from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
         parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
+        parts.append(f"AZURE_ANTHROPIC_KEY={_provider_env('AZURE_ANTHROPIC_KEY')}")
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""
@@ -1888,8 +1886,11 @@ def _credential_fingerprint(provider: str) -> str:
             f"providers.ollama.api_key={provider_cfg.get('api_key', '')}",
             f"providers.ollama.key_env={key_env}",
         ]
+        direct_key |= bool(provider_cfg.get("api_key"))
         if key_env:
-            parts.append(f"{key_env}={_provider_env(str(key_env))}")
+            value = _provider_env(str(key_env))
+            direct_key |= bool(value)
+            parts.append(f"{key_env}={value}")
         parts += [
             f"model.provider={model_cfg.get('provider', '')}|model.base_url={model_cfg.get('base_url', '')}",
             "providers.ollama.extra_headers="
@@ -1914,12 +1915,11 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
     else:
-        try:
-            from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
-        except Exception:
-            pass
+        home = get_hermes_home()
+        if not direct_key and (store := routed_provider_for(home)):
+            parts.append(f"secret_view={home}:{store.view_version(home)}")
+        for rel in ("auth.json", "credentials.json"):
+            _mtime_part(rel, home / rel)
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
         for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
@@ -1927,8 +1927,7 @@ def _credential_fingerprint(provider: str) -> str:
             _mtime_part(path, path)
 
     blob = "|".join(parts).encode("utf-8", errors="replace")
-    # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's
-    # weak-sensitive-data-hashing rule flags sha256 over env vars named *API_KEY*/*TOKEN*.
+    # Fingerprint only; the digest is a cache key, not an authenticator.
     return hashlib.blake2b(blob, digest_size=8).hexdigest()
 
 

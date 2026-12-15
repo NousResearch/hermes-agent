@@ -36,6 +36,7 @@ from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
+from hermes_secret_port.routing import auth_view_version, routed_auth_loader, save_auth_store as _routed_auth_save
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
 from hermes_cli.auth_declared_providers import (
@@ -371,6 +372,15 @@ def _model_level_key_env(provider_id: str) -> str:
     return str(model_cfg.get("key_env") or model_cfg.get("api_key_env") or "").strip()
 
 
+def _declared_api_key(provider_id: str, pconfig: ProviderConfig, read: Callable[[str], Optional[str]]) -> tuple[str, str]:
+    """Desktop's model.key_env wins over canonical names. Skip unusable keys before pool fallback."""
+    pointer = _model_level_key_env(provider_id) if pconfig.auth_type == "api_key" else ""
+    for name in (pointer, *pconfig.api_key_env_vars):
+        if name and (value := _usable_declared_secret(provider_id, read(name), name)):
+            return value, name
+    return "", ""
+
+
 def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) -> tuple[str, str]:
     """Resolve an API-key provider's token and indicate where it came from."""
     profile = _credential_profile(provider_id)
@@ -382,22 +392,9 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
     # a stale shell export inherited from a parent process (Codex CLI, test runners, etc.).
     from hermes_cli.config import get_env_value_prefer_dotenv
 
-    # Desktop-saved credential pointer: the settings UI persists registry-provider keys as
-    # model.key_env → $HERMES_HOME/.env (e.g. HERMES_CUSTOM_LMSTUDIO_API_KEY) while keeping
-    # model.provider on the registry id, so the pointer must be honored here or the UI-saved
-    # key is silently ignored and lmstudio falls through to its no-auth placeholder (#106336).
-    key_env = _model_level_key_env(provider_id)
-    if key_env:
-        val = _usable_declared_secret(provider_id, get_env_value_prefer_dotenv(key_env), key_env)
-        if val:
-            return val, key_env
-
-    for env_var in pconfig.api_key_env_vars:
-        val = _usable_declared_secret(provider_id, get_env_value_prefer_dotenv(env_var), env_var)
-        if val:
-            # A provably malformed key (declared prefix mismatch) must not shadow a valid credential-pool
-            # entry (#93593). Warn and keep looking instead of returning it.
-            return val, env_var
+    key, source = _declared_api_key(provider_id, pconfig, get_env_value_prefer_dotenv)
+    if key:
+        return key, source
 
     # Fallback: credential pool (e.g. zai key stored via auth.json). Prefer the pool's own
     # selection (peek) but try the rest too so one malformed entry doesn't block a valid one.
@@ -504,16 +501,17 @@ def _global_auth_file_path() -> Optional[Path]:
 
 
 def _load_global_auth_store() -> dict[str, Any]:
-    """Load the global-root auth store (read-only fallback, mtime-memoised); ``{}`` when absent or
-    unreadable — a malformed global store must never break profile reads."""
+    """Read-only fallback, memoized by the store view and local bootstrap file together."""
     global _global_auth_store_cache
     global_path = _global_auth_file_path()
-    if global_path is None or not global_path.exists():
+    view = auth_view_version(global_path) if global_path else None
+    if global_path is None or (view is None and not global_path.exists()):
         _global_auth_store_cache = None
         return {}
     try:
-        cache_key: Optional[tuple[str, tuple[Any, ...]]] = (
-            str(global_path.resolve(strict=False)), file_cache_version(global_path))
+        file_version = file_cache_version(global_path) if global_path.exists() else None
+        stamp = ("view", view, file_version) if view is not None else file_version
+        cache_key = (str(global_path.resolve(strict=False)), stamp) if stamp is not None else None
     except Exception:
         cache_key = None
     cached = _global_auth_store_cache
@@ -717,6 +715,7 @@ def _empty_auth_store() -> dict[str, Any]:
     return {"version": AUTH_STORE_VERSION, "providers": {}}
 
 
+@routed_auth_loader
 def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     auth_file = auth_file or _auth_file_path()
     if not auth_file.exists():
@@ -724,8 +723,7 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     try:
         raw = json.loads(read_store_text(auth_file))  # rides out a Windows reader colliding with a save
     except OSError:
-        # Still unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this module
-        # read-modify-writes everywhere, so an empty store here would erase every credential. Fail loudly.
+        # Read-modify-write callers would overwrite every credential if a read failure returned {}.
         logger.warning(
             "auth: could not read %s, leaving the store on disk untouched "
             "rather than degrading to an empty one",
@@ -774,15 +772,13 @@ def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **du
 
 
 def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = None) -> Path:
-    """Atomically persist *auth_store* (0o600, parent tightened to 0o700) to the active store, or to
-    an explicit *target_path* (e.g. the global-root write-through for rotating xAI OAuth grants)."""
+    """Persist the active or explicit auth store; write only local records to the private file."""
     auth_file = target_path if target_path is not None else _auth_file_path()
-    auth_store["version"] = AUTH_STORE_VERSION
-    auth_store["updated_at"] = datetime.now(UTC).isoformat()
-    _save_private_json(auth_file, auth_store, fsync_dir=True)
+    auth_store.update(version=AUTH_STORE_VERSION, updated_at=datetime.now(UTC).isoformat())
+    local = _routed_auth_save(auth_file, auth_store)
+    _save_private_json(auth_file, auth_store if local is None else local, fsync_dir=True)
     if target_path is not None:
-        # A write-through to the global root must not be masked by the mtime memo: on coarse-mtime
-        # filesystems a read-after-write in the same tick would keep serving the pre-write store.
+        # A global write-through invalidates the read-only fallback even on coarse clocks.
         global _global_auth_store_cache
         _global_auth_store_cache = None
     return auth_file

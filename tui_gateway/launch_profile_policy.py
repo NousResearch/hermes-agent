@@ -256,12 +256,15 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     """
     from gateway.bridged_env import follow_bridged_env
     from hermes_cli.secret_snapshot import build_profile_secret_snapshot
-    scope = {k: v for k, v in _launch_env().items() if not is_global_env(k)}
-    # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
-    # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
+    from hermes_secret_port.routing import profile_snapshot, published_env_names
+    home = Path(launch_home)
+    # Never resurrect a revoked mirror from the frozen process environment.
+    published = published_env_names(home)
+    scope = {k: v for k, v in _launch_env().items() if not is_global_env(k) and k not in published}
     follow_bridged_env(scope)
-    return build_profile_secret_snapshot(Path(launch_home), process_home=process_home, template_env=template_env,
-                                         launch_env=scope).as_env()
+    with profile_snapshot(home):
+        return build_profile_secret_snapshot(home, process_home=process_home, template_env=template_env,
+                                             launch_env=scope).as_env()
 
 
 def follow_launch_bridged_env() -> None:
@@ -269,12 +272,14 @@ def follow_launch_bridged_env() -> None:
     mapping (built at the body's entry, before the reload) up to date, so the rest of this body reads
     the edited lists. The caller runs this only with the launch scope bound (``_owner_scope``) and its
     bridge not skipped, so the mapping is never another profile's."""
-    from agent.secret_scope import build_profile_secret_scope, current_secret_scope
+    from agent.secret_scope import LiveSecretScope, build_profile_secret_scope, current_secret_scope
     from gateway.bridged_env import follow_bridged_env
     from hermes_constants import get_hermes_home
 
     scope = current_secret_scope()
-    if isinstance(scope, dict):
+    if isinstance(scope, LiveSecretScope):
+        scope.refresh()
+    elif isinstance(scope, dict):
         follow_bridged_env(scope)
         scope.update(build_profile_secret_scope(get_hermes_home()))  # .env / sources still win, as at build
 

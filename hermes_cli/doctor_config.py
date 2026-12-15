@@ -169,12 +169,21 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import HERMES_HOME, PROJECT_ROOT, _DHH
     managed_scope_check()
     env_path = HERMES_HOME / '.env'
-    if env_path.exists():
-        check_ok(f"{_DHH}/.env file exists")
+    from hermes_secret_port.routing import routed_provider_for
+    store = routed_provider_for(HERMES_HOME)
+    if store is not None or env_path.exists():
+        if store is None:
+            check_ok(f"{_DHH}/.env file exists")
+        else:
+            check_ok(f"Secret store: {store.describe(HERMES_HOME)}")
+            for warning, hint, issue in store.doctor_warnings(HERMES_HOME):
+                check_warn(warning, hint)
+                f.issues.append(issue)
         if source := _config_credential_source(load_user_config_effective(HERMES_HOME / "config.yaml")):
             check_ok("API key or custom endpoint configured", f"({source})")
         else:
-            check_warn(f"No API key found in {_DHH}/.env, config.yaml or the credential pool")
+            source = "the secret store" if store else f"{_DHH}/.env"
+            check_warn(f"No API key found in {source}, config.yaml or the credential pool")
             f.issues.append("Run 'hermes setup' to configure API keys")
     elif (PROJECT_ROOT / '.env').exists():  # project root as fallback
         check_ok(".env file exists (in project directory)")

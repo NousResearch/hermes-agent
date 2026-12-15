@@ -192,6 +192,9 @@ class BoundSecrets(NamedTuple):
     mapping: Mapping[str, str]
     profile_home: str | None
 
+    def __repr__(self) -> str:
+        return f"BoundSecrets(mapping=<redacted>, profile_home={self.profile_home!r})"
+
 
 @dataclass(frozen=True)
 class ScopeState:

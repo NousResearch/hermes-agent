@@ -165,14 +165,20 @@ def _load_hermes_env() -> None:
         home = get_hermes_home()
     except Exception:
         return
-    from agent.secret_scope import current_secret_scope, is_multiplex_active
+    from agent.secret_scope import LiveSecretScope, current_secret_scope, is_multiplex_active
+    from hermes_secret_port.routing import env_file_exists
     scope = current_secret_scope() if is_multiplex_active() else None
-    if isinstance(scope, dict):
-        target: dict = scope
+    if scope is not None:
+        if not isinstance(scope, (dict, LiveSecretScope)):
+            from agent.secret_scope import current_secret_scope_home
+            from hermes_scope import BoundSecrets, push_state
+            scope = dict(scope)
+            push_state(secrets=BoundSecrets(scope, current_secret_scope_home()))
+        target = scope
     else:
         target = os.environ
         env_path = home / ".env"
-        if env_path.exists():
+        if env_file_exists(env_path):
             try:
                 from hermes_cli.env_loader import _load_dotenv_with_fallback
                 _load_dotenv_with_fallback(env_path, override=True)

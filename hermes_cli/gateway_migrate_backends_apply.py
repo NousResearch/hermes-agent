@@ -1605,6 +1605,10 @@ def _non_file_config_backend() -> Optional[str]:
     inherit ``HERMES_CONFIG_BACKEND``."""
     from hermes_cli.config_backend import _FILE_BACKEND, BACKEND_ENV, get_config_backend
     if (backend := get_config_backend()) is _FILE_BACKEND:
+        from hermes_secret_port.routing import selected_store_name, supports_file_tooling
+        if not supports_file_tooling():
+            return (f"HERMES_SECRET_STORE={selected_store_name()} keeps credentials outside .env. "
+                    "The migration can only back up and restore local files. Nothing changed.")
         return None
     return (f"{BACKEND_ENV}={backend.name} keeps the settings outside config.yaml, but the migration backs up, rolls "
             f"back and restores only config.yaml, so it needs the file config backend. Move this home by hand with "

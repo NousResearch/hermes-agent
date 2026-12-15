@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.runtime_cwd import process_cwd
+from agent.secret_scope import LiveSecretScope
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -445,6 +446,11 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     return env
 
 
+def _materialize_secret_scope(scope):
+    """Freeze a live view once before handing it to a child or expanding its keys."""
+    return scope.copy() if isinstance(scope, LiveSecretScope) else (scope or {})
+
+
 def build_subprocess_env(
     base: Mapping[str, str] | None = None, *, inherit_profile_home: bool = True,
     scrub_secrets: bool = True, extra: Mapping[str, str] | None = None,
@@ -468,7 +474,7 @@ def build_subprocess_env(
         if is_multiplex_active():
             # Single-profile: the scope IS os.environ, so overlaying it would only re-sanitize
             # values the child already inherits byte-identical.
-            env.update(current_secret_scope() or {})
+            env.update(_materialize_secret_scope(current_secret_scope()))
             # Administrator-managed values keep their precedence over the routed profile's own .env,
             # exactly as they do in the launch process (``_apply_managed_env`` applies them last).
             restore_managed_env(env)
@@ -549,7 +555,7 @@ def _profile_child_env(
                     "", "served_profile_child_env(inherit_credentials=True) called with no target home and "
                     "no profile secret scope bound while multiplexing is on; the child would inherit the "
                     "launch profile's credentials. Bind the profile scope (or pass target_home) at the spawn site.")
-        env.update((k, v) for k, v in (secrets or {}).items() if v is not None)
+        env.update((k, v) for k, v in _materialize_secret_scope(secrets).items() if v is not None)
         if not (routed if target else secrets is not None):
             _restore_bootstrap_tokens(env, os.environ if base is None else base)
     _carry_bridge_markers(env, base if base is not None else os.environ, own_profile=not routed)
@@ -943,7 +949,7 @@ def routed_terminal_base() -> dict:
         # context entitles them — the scope is the routed profile's ``.env``, never the
         # platform context ("never scope-resolved", as in ``_filter_secret_env``).
         base.update(
-            {k: v for k, v in (current_secret_scope() or {}).items()
+            {k: v for k, v in _materialize_secret_scope(current_secret_scope()).items()
              if not _is_terminal_first_party_env(k)})
         restore_managed_env(base)
     return base

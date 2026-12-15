@@ -1015,3 +1015,84 @@ def test_lazy_installs_turned_off_while_waiting_for_the_installer_lock_installs_
     assert any("allow_lazy_installs is off" in line and "`hermes -p work plugins install byterover`" in line
                for line in said), said
     assert not mig._failure_stamp(work, "byterover").exists()
+
+
+@pytest.mark.parametrize("meanwhile", ["lazy_installs_turned_off", "install_failed_elsewhere", "disabled"])
+@pytest.mark.parametrize("later", ["unchanged", "fixed"])
+def test_a_cron_start_whose_install_did_not_run_under_the_lock_leaves_the_attempt_to_the_next_start(
+        tmp_path, monkeypatch, meanwhile, later):
+    """A cron run that got as far as the installer lock and then installed nothing (lazy installs were
+    turned off, another start's install failed, or the provider was disabled, while it waited) must not
+    use up the one attempt per process: the next watched start in that gateway says why memory is off,
+    or installs once the owner turned it back on (or the failure backoff ran out)."""
+    from contextlib import contextmanager
+    from hermes_cli import default_plugins
+
+    allowed = "memory:\n  provider: byterover\nsecurity:\n  allow_lazy_installs: true\n"
+    (tmp_path / "config.yaml").write_text(allowed, encoding="utf-8")
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mig, "_attempted", set())
+    monkeypatch.setattr(mig, "_lock_busy", {})
+    monkeypatch.setattr(mig, "catalog_source", lambda n: n)
+    monkeypatch.setattr(mig, "provider_present", lambda n, home: (home / "plugins" / n).is_dir())
+    installs: list[str] = []
+    monkeypatch.setattr(mig, "_install_into", lambda home, **_kw: lambda n: installs.append(n) or (
+        home / "plugins" / n).mkdir(parents=True) or {"ok": True})
+    real = default_plugins.installer_lock
+
+    @contextmanager
+    def lock_after_a_change(wait):
+        with real(wait):
+            if meanwhile == "lazy_installs_turned_off":
+                (tmp_path / "config.yaml").write_text(allowed.replace("true", "false"), encoding="utf-8")
+            elif meanwhile == "disabled":
+                (tmp_path / "config.yaml").write_text(allowed + "plugins:\n  disabled:\n  - byterover\n",
+                                                      encoding="utf-8")
+            else:
+                mig._note_failure(tmp_path, "byterover")
+            yield
+
+    monkeypatch.setattr(default_plugins, "installer_lock", lock_after_a_change)
+    assert mig.recover_at_startup("byterover", say=None) is False
+    assert installs == []
+    monkeypatch.setattr(default_plugins, "installer_lock", real)
+    if later == "fixed":
+        (tmp_path / "config.yaml").write_text(allowed, encoding="utf-8")
+        mig._note_success(tmp_path, "byterover")
+    said: list[str] = []
+    assert mig.recover_at_startup("byterover", say=said.append) is (later == "fixed")
+    if later == "fixed":
+        assert installs == ["byterover"]
+    else:
+        assert installs == [] and len(said) == 1, said
+        expected = {"lazy_installs_turned_off": "allow_lazy_installs is off", "install_failed_elsewhere":
+                    "failed recently", "disabled": "plugins.disabled lists it"}[meanwhile]
+        assert expected in said[0]
+
+
+def test_a_watched_start_refused_under_the_lock_is_told_once_per_process(tmp_path, monkeypatch):
+    """A watched start keeps its one attempt when the install was refused under the lock: it was told
+    why, and the next message served by the same process does not repeat it."""
+    from contextlib import contextmanager
+    from hermes_cli import default_plugins
+
+    allowed = "memory:\n  provider: byterover\nsecurity:\n  allow_lazy_installs: true\n"
+    (tmp_path / "config.yaml").write_text(allowed, encoding="utf-8")
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mig, "_attempted", set())
+    monkeypatch.setattr(mig, "catalog_source", lambda n: n)
+    real = default_plugins.installer_lock
+
+    @contextmanager
+    def lock_after_turning_lazy_installs_off(wait):
+        with real(wait):
+            (tmp_path / "config.yaml").write_text(allowed.replace("true", "false"), encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(default_plugins, "installer_lock", lock_after_turning_lazy_installs_off)
+    said: list[str] = []
+    for _message in range(2):
+        assert mig.recover_at_startup("byterover", say=said.append) is False
+    assert len(said) == 1 and "allow_lazy_installs is off" in said[0]

@@ -553,4 +553,6 @@ def recover_at_startup(name: str, *, say: Optional[Callable[[str], None]] = None
         _attempted.discard(key)
     else:
         _lock_busy.pop(key, None)
+        if say is None and outcome in (_Outcome.NOT_WANTED, _Outcome.REFUSED, _Outcome.BACKED_OFF):
+            _attempted.discard(key)  # no install ran: a watched start in this process reports or retries it
     return outcome is _Outcome.PRESENT

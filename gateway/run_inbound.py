@@ -1400,6 +1400,14 @@ class GatewayInboundMixin(
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
                 return t("gateway.busy.draining_maintenance")
 
+        # The running check above is stale: idle-command dispatch and the topic-lobby read both
+        # await. A second Telegram message that passed the check in that window used to claim
+        # anyway, bump the run generation, and discard the first turn. The loser then failed the
+        # session lease and the chat got FAILED_TURN_NOTICE instead of an answer. Re-check with
+        # no await before the sentinel so the late message queues behind the turn already claimed.
+        if self._is_session_running(_quick_key):
+            return await self._hm_handle_running_session_message(event, source, _quick_key)
+
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
         # passes the "already running" guard and spins up a duplicate agent for the same session.

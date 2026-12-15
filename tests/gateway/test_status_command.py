@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.usage_pricing import CanonicalUsage
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import (
@@ -102,8 +103,8 @@ def _make_runner(session_entry: SessionEntry, *, platform: Platform = Platform.T
 @pytest.mark.asyncio
 async def test_status_command_reads_token_totals_from_session_db():
     """Regression test for #17158: /status must source token totals from the
-    SQLite store (where run_agent.py persists them) and sum all component
-    counts, not from SessionEntry (which the agent never writes)."""
+    SQLite store (where run_agent.py persists them), not from SessionEntry
+    (which the agent never writes), and count them as the live total does."""
     session_entry = SessionEntry(
         session_key=build_session_key(_make_source()),
         session_id="sess-1",
@@ -124,8 +125,10 @@ async def test_status_command_reads_token_totals_from_session_db():
 
     result = await runner._handle_message(_make_event("/status"))
 
-    # 1000 + 250 + 500 + 100 + 50 = 1,900
-    assert "**Lifetime tokens billed:** 1,900" in result
+    # The 50 reasoning tokens are already inside the 250 output tokens.
+    usage = CanonicalUsage(input_tokens=1000, output_tokens=250, cache_read_tokens=500,
+                           cache_write_tokens=100, reasoning_tokens=50)
+    assert f"**Lifetime tokens billed:** {usage.total_tokens:,}" in result
 
 
 @pytest.mark.asyncio

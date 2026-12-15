@@ -767,7 +767,7 @@ def _candidates_match(candidates: list, pattern: Any) -> bool:
     return any((_is_number(pattern) and _is_number(c) and c == pattern)
                or (type(c) is type(pattern) and c == pattern)
                or (isinstance(c, str) and c.strip().lower() == pattern_text)
-               or (_is_number(pattern) and isinstance(c, str) and _as_number(c) == pattern)
+               or (_is_number(pattern) and isinstance(c, str) and _spells_number(c, pattern))
                for c in candidates)
 
 
@@ -877,18 +877,19 @@ def _as_bool(value: Any) -> Optional[bool]:
     return None
 
 
-def _as_number(text: str) -> Optional[float]:
-    """The number a string spells, integers losslessly (a float would round 9007199254740993)."""
-    stripped = text.strip()
+def _spells_number(text: str, number: float) -> bool:
+    """Whether *text* spells *number*: exactly as a decimal (so neither "09007199254740993" nor
+    "9007199254740993e0" rounds onto a neighbouring large integer), or, for a float pattern, as the
+    same float (so ``0.1`` matches "0.1")."""
     try:
-        return int(stripped)
-    except ValueError:
-        pass
-    try:
-        number = float(stripped)
-    except ValueError:
-        return None
-    return number if math.isfinite(number) else None
+        spelled = Decimal(text.strip())
+    except InvalidOperation:
+        return False
+    if not spelled.is_finite():
+        return False
+    if isinstance(number, int):
+        return spelled == number
+    return spelled == Decimal(number) or float(spelled) == number
 
 
 @dataclass(frozen=True)

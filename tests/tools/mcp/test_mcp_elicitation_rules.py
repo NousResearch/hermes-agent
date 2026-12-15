@@ -375,7 +375,8 @@ def test_a_restrictive_anchored_object_glob_matches_a_nested_object(value) -> No
     assert (res.action, asked) == ("decline", [])
 
 
-@pytest.mark.parametrize("value", ["9007199254740993", "09007199254740993", " 9007199254740993 "])
+@pytest.mark.parametrize("value", ["9007199254740993", "09007199254740993", " 9007199254740993 ",
+                                   "9007199254740993.0", "9007199254740993e0"])
 def test_a_restrictive_rule_compares_large_integer_strings_losslessly(value) -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"id": 9007199254740993}, "action": "decline"},
@@ -384,6 +385,17 @@ def test_a_restrictive_rule_compares_large_integer_strings_losslessly(value) -> 
     assert _run(handler, call=("share_file", {"id": value}))[0].action == "decline"
     # near-miss: the neighbouring id, which a float would round onto the pattern, is not declined
     assert _run(handler, call=("share_file", {"id": "9007199254740992"}))[0].action == "accept"
+
+
+@pytest.mark.parametrize(("pattern", "value", "action"), [
+    (0.1, "0.1", "decline"), (0.1, "1e-1", "decline"), (0.1, "0.2", "accept"), (3, "Infinity", "accept"),
+], ids=["float", "float-exponent", "float-near-miss", "non-finite"])
+def test_a_restrictive_rule_compares_decimal_strings_with_float_patterns(pattern, value, action) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"days": pattern}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    assert _run(handler, call=("share_file", {"days": value}))[0].action == action
 
 
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:

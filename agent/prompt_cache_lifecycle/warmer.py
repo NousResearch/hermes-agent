@@ -371,6 +371,8 @@ class PromptCacheWarmer:
         whether it carries cache markers: an OpenAI-spec automatic cache bills a miss at the plain input
         rate (no write surcharge)."""
         agent = self.agent
+        if not getattr(agent, "_cache_warming_enabled", True):
+            return "keep-alives disabled by configuration"
         if getattr(agent, "_skip_prompt_cache_warming", False):
             return "the parent agent keeps this prefix warm"
         api_mode = getattr(agent, "api_mode", None)

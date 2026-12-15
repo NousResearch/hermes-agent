@@ -5,14 +5,14 @@ import asyncio
 import pytest
 
 from hermes_constants import get_hermes_home
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tui_gateway import mcp_oauth_sessions as sessions
 
 
 @pytest.fixture
 def flow():
     sessions._sessions.clear()
-    flow = DashboardOAuthFlow("chat-flow", "reports", None, str(get_hermes_home()), "")
+    flow = DashboardOAuthFlow("chat-flow", "reports", str(get_hermes_home()), "")
     asyncio.run(flow.publish_authorization_url("https://idp.example/authorize?state=fixture-state"))
     sessions.register_flow(flow)
     yield flow

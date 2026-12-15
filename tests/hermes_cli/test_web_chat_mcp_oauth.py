@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 
 from hermes_cli import web_server, web_server_mcp
 from hermes_constants import get_hermes_home
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tui_gateway import mcp_oauth_sessions as sessions
 
 
@@ -23,7 +23,7 @@ def client(monkeypatch):
 
 
 def _flow(flow_id="connector", state="fixture-state"):
-    flow = DashboardOAuthFlow(flow_id, "reports", None, str(get_hermes_home()), "")
+    flow = DashboardOAuthFlow(flow_id, "reports", str(get_hermes_home()), "")
     asyncio.run(flow.publish_authorization_url(f"https://idp.example/authorize?state={state}"))
     return flow
 

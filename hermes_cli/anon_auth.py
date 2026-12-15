@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -213,6 +214,19 @@ def free_inference_active(state: Any = None) -> bool:
     surface of the install runs on it. *state* defaults to the profile's."""
     state = current_nous_state() if state is None else state
     return is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
+
+
+def own_trial_active(profile_only: bool = False) -> bool:
+    """:func:`free_inference_active` for readiness checks. ``profile_only`` reads this profile's own
+    auth.json only: a named profile must not look ready on the default profile's trial
+    (``current_nous_state`` falls back to the root store)."""
+    if not profile_only:
+        return free_inference_active()
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+    try:
+        return free_inference_active(_provider_state_in(_load_auth_store(), "nous") or {})
+    except OSError:  # unreadable store: ``_load_auth_store`` already logged it
+        return False
 
 
 def trial_model() -> str:
@@ -448,13 +462,13 @@ def exchange_anon_jwt(
 def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) -> None:
     """Write a fresh exchange result into a guest state in place: an inference token (token, expiry,
     routing) into the state itself, a connectors-only one into ``connectors_token`` beside it."""
-    from hermes_cli.auth_nous import _validate_nous_inference_url_from_network
+    from hermes_cli.auth_nous import _nous_jwt_deadline, _validate_nous_inference_url_from_network
     access_token = exchanged["access_token"]
     claims = _decode_jwt_claims(access_token)
     now = datetime.now(UTC)
-    exp = claims.get("exp")
-    if isinstance(exp, (int, float)):
-        expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+    deadline = _nous_jwt_deadline(claims, now.isoformat())
+    if deadline is not None:
+        expires_at = datetime.fromtimestamp(deadline, tz=UTC)
     else:
         expires_at = now + timedelta(seconds=int(exchanged.get("expires_in") or 900))
     if is_connectors_only(access_token):
@@ -621,7 +635,9 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
        that differs from the profile's, the profile adopts it (a stale guest never outlives a
-       sibling profile's sign-in, and never overwrites it).
+       sibling profile's sign-in, and never overwrites it). A shared guest never replaces a
+       profile's account, signed in or awaiting re-login: the store keeps a guest beside an
+       account's renewals, and adopting it would drop the user to the free tier unannounced.
     2. Otherwise the profile's own identity stands.
     3. Nothing anywhere: mint, persisting the credential before exchanging it.
     """
@@ -637,7 +653,8 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
         profile_state = _load_provider_state(auth_store, "nous")
         with _nous_shared_store_lock(timeout_seconds=max(timeout_seconds, 5.0)):
             shared = _read_shared_nous_state()
-            if shared and _shared_identity_key(shared) != _shared_identity_key(profile_state):
+            account_kept = profile_state and not is_guest_state(profile_state) and is_guest_state(shared)
+            if shared and not account_kept and _shared_identity_key(shared) != _shared_identity_key(profile_state):
                 state = {k: v for k, v in shared.items() if k != _SHARED_RENEWAL_KEY}  # another account's tokens
                 _store_provider_state(auth_store, "nous", state, set_active=not is_guest_state(state))
                 _save_auth_store(auth_store)
@@ -782,7 +799,8 @@ def clear_dead_guest(reason: str, *, dead_token: Optional[str] = None) -> None:
 MODEL_SWITCH_HEADER = "x-nous-model-switch"
 # Fairshare refusal reasons the welcome tier can answer with (api ``FairshareRefusalReason``).
 WELCOME_REFUSAL_REASONS = frozenset(
-    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited"})
+    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited",
+     "free_trial_used"})
 # Reasons that mean "not on this tier, ever": no retry helps, only a sign-in or another provider.
 WELCOME_TIER_GATE_REASONS = frozenset({"model_not_free", "feature_not_free"})
 # Gateway messages (lowercased substrings) for a request on the wrong host or a dark tier.
@@ -808,7 +826,10 @@ _WELCOME_ROUTE_COPY = {
 }
 # The sign-in door, phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "To sign in: /login."
-_SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
+# Terminal commands name the failing profile: another terminal's bare `hermes` follows the sticky
+# profile, so setup there would leave this chat blocked.
+def _signin_terminal() -> str:
+    return f"To sign in: `hermes {profile_cli_selector()}auth upgrade`."
 _MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
 _MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
 # Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
@@ -845,7 +866,7 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
     ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
     a button beside the sentence (the desktop's error card)."""
-    signin = (_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else ""
+    signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""
     reason = str(refusal.get("reason") or "")
     alternates = refusal.get("alternates") or []
     serves = alternates[0] if alternates else GUEST_MODEL
@@ -863,10 +884,48 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     if reason == "admission_closed":
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
-    if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
+    if reason in ("rate_limited", "free_trial_used"):
+        card = FREE_TIER_RATE_LIMIT_CARD if reason == "rate_limited" else FREE_TRIAL_USED_COPY
+        provider = free_tier_provider_door() if door else ""
+        return " ".join(part for part in (card, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
+
+
+# --- The free tier's message countdown (api DOCS/anon-tier/trial.md) -------------------------------
+# While the gateway enforces the lifetime allowance, each admitted free-tier response carries
+# ``x-nous-free-messages-remaining`` (already counting that request). From 10 left one sticky notice
+# counts down in place; a Nous response without it (signed in, or not enforcing) clears it.
+
+FREE_MESSAGES_NOTICE_KEY = "free_tier.messages_left"
+FREE_TRIAL_USED_COPY = ("You've used all your free messages for chatting without signing in. "
+                        "Sign in to keep going, it's free.")
+# The countdown each session's viewer shows, so a rebuilt agent (sign-in replaces it) still clears it.
+_countdown_shown: dict[tuple[str, Any], str] = {}
+
+
+def note_free_messages(agent: Any, headers: Any) -> None:
+    """Show, update or clear the countdown notice from a Nous response's *headers*."""
+    raw = str(headers.get("x-nous-free-messages-remaining") or "").strip()
+    left = int(raw) if raw.isdigit() else None
+    if left is None or left > 10:
+        text = None
+    elif left == 0:
+        text = "That was your last free message. Sign in to keep going, it's free."
+    else:
+        text = f"{left} free message{'' if left == 1 else 's'} left before you need to sign in. Signing in is free."
+    if text is None and not _countdown_shown:
+        return
+    slot = (str(get_hermes_home()), getattr(agent, "session_id", None) or id(agent))
+    if text == _countdown_shown.get(slot):
+        return
+    if text is None:
+        del _countdown_shown[slot]
+        agent._emit_notice_clear(FREE_MESSAGES_NOTICE_KEY, scope="session")
+        return
+    from agent.credits_tracker import AgentNotice
+    _countdown_shown[slot] = text
+    agent._emit_notice(AgentNotice(text=text, level="info", kind="sticky",
+                                   key=FREE_MESSAGES_NOTICE_KEY, id=FREE_MESSAGES_NOTICE_KEY))
 
 
 def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Optional[str]:
@@ -893,7 +952,7 @@ def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Op
 def welcome_route_refusal_copy(kind: str, *, in_chat: bool = True, door: bool = True) -> str:
     template = _WELCOME_ROUTE_COPY.get(kind) or "Hermes couldn't reach the free model on this route."
     return template.format(
-        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else "",
+        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else "",
         model_hint=_MODEL_HINT_CHAT if in_chat else _MODEL_HINT_TERMINAL).rstrip()
 
 
@@ -1029,11 +1088,15 @@ def _account_state_from_token(
 ) -> dict[str, Any]:
     """The ``providers.nous`` shape for the signed-in account (same fields the device-code login writes)."""
     from hermes_cli.auth import PROVIDER_REGISTRY, _coerce_ttl_seconds, _optional_base_url, _tls_state_from_verify
-    from hermes_cli.auth_nous import _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, refresh_nous_oauth_from_state
+    from hermes_cli.auth_nous import (
+        _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, _validate_nous_inference_url_from_network,
+        nous_refresh_expires_at, refresh_nous_oauth_from_state)
     now = datetime.now(UTC)
     ttl = _coerce_ttl_seconds(token_data.get("expires_in", 0))
+    # The token response is network input and this URL receives the account bearer: same allowlist
+    # as the device-code login and refresh; a refused value falls back to the registry default.
     inference_url = (
-        _optional_base_url(token_data.get("inference_base_url"))
+        _validate_nous_inference_url_from_network(_optional_base_url(token_data.get("inference_base_url")))
         or PROVIDER_REGISTRY["nous"].inference_base_url.rstrip("/"))
     state = {
         "portal_base_url": portal_base_url, "inference_base_url": inference_url,
@@ -1041,6 +1104,9 @@ def _account_state_from_token(
         "token_type": token_data.get("token_type", "Bearer"),
         "access_token": token_data["access_token"], "refresh_token": token_data.get("refresh_token"),
         "obtained_at": now.isoformat(), "expires_at": _iso_after(now, ttl), "expires_in": ttl,
+        # A device-code approval starts a new grant: its own clock, never moved by a refresh (#135518).
+        "grant_obtained_at": now.isoformat(),
+        "refresh_expires_at": nous_refresh_expires_at(token_data, now),
         "tls": _tls_state_from_verify(verify), **_NOUS_EMPTY_AGENT_KEY_FIELDS}
     state = refresh_nous_oauth_from_state(state, timeout_seconds=timeout_seconds, force_refresh=False)
     state["auth_method"] = UPGRADED_AUTH_METHOD
@@ -1120,7 +1186,8 @@ from hermes_cli.anon_sign_in import (
     Code,
     Completed,
     FREE_TIER_RATE_LIMIT_CARD,
-    FREE_TIER_RATE_LIMIT_CHAT,
+    free_tier_provider_door,
+    free_tier_rate_limit_chat,
     Failed,
     LOGIN_BUSY_ELSEWHERE,
     LOGIN_COMMAND,
@@ -1142,6 +1209,7 @@ from hermes_cli.anon_sign_in import (
     Waiting,
     _default_persist_guard,
     format_wait_line,
+    holds_signed_in_account,
     run_sign_in,
 )
 from hermes_cli.anon_sign_in_cli import (

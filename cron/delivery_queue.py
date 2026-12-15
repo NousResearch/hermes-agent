@@ -17,7 +17,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from datetime import timedelta, timezone
+from datetime import timedelta, timezone, UTC
 from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
@@ -245,7 +245,7 @@ def stalled_pending(min_age_seconds: float = 900.0) -> list[dict]:
     if not path.exists():
         return []
     # Age is an instant, not a string: rows carry a DST-varying local offset.
-    cutoff = (_hermes_now().astimezone(timezone.utc)
+    cutoff = (_hermes_now().astimezone(UTC)
               - timedelta(seconds=min_age_seconds)).isoformat()
     try:
         conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=5)

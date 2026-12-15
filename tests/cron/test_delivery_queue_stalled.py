@@ -1,6 +1,6 @@
 """A pending delivery nobody ever claimed must be visible, not just green status."""
 
-from datetime import timedelta
+from datetime import timedelta, UTC
 
 
 def test_stalled_pending_reports_only_old_unclaimed_rows(tmp_path, monkeypatch):
@@ -55,7 +55,7 @@ def test_stalled_pending_orders_age_by_instant_across_offsets(tmp_path, monkeypa
     with queue._transaction() as conn:
         conn.execute("UPDATE deliveries SET created_at=?", (first.isoformat(),))
     assert [r["execution_id"] for r in queue.stalled_pending()] == ["fold"]
-    assert now.astimezone(timezone.utc) > first.astimezone(timezone.utc)
+    assert now.astimezone(UTC) > first.astimezone(UTC)
 
 
 def test_stalled_pending_finds_rows_under_a_home_with_query_characters(tmp_path, monkeypatch):

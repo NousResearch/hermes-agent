@@ -38,7 +38,7 @@ from agent.auxiliary_custom_credentials import (
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
-from agent.auxiliary_key_rotation import pool_retry_key, swap_retry_key
+from agent.auxiliary_key_rotation import _pool_runtime_api_key, pool_retry_key, swap_retry_key
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -1009,12 +1009,6 @@ def _peek_pool_entry(provider: str, pool: Any = None, model: Optional[str] = Non
     except Exception as exc:
         logger.debug("Auxiliary client: could not peek pool entry for %s: %s", provider, exc)
     return None
-
-
-def _pool_runtime_api_key(entry: Any) -> str:
-    # runtime_api_key handles provider-specific fallback (e.g. agent_key for nous); None entry → "".
-    key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-    return str(key or "").strip()
 
 
 def _pool_runtime_base_url(entry: Any, fallback: str = "") -> str:

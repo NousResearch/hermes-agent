@@ -65,9 +65,8 @@ def _retry_kwargs():
 def _retry_client_after_rotation():
     """Drive the ladder past the same-key backoff retry to the post-rotation retry; build its client."""
     ladder = aux._ladder_credential_rungs(_failure(MAIN_CLIENT), _route(), {"model": MODEL}, False)
-    step = next(ladder)
-    if step.kind == "wait":
-        step = ladder.send(None)
+    assert next(ladder).kind == "wait"  # the ladder backs off before the same-key retry of a plain 429
+    step = ladder.send(None)
     assert step.kind == "call"
     step = ladder.throw(_rate_limit())
     assert step.kind == "retry_same_provider"

@@ -11,6 +11,12 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
+def _pool_runtime_api_key(entry: Any) -> str:
+    # runtime_api_key handles provider-specific fallback (e.g. agent_key for nous); None entry → "".
+    key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
+    return str(key or "").strip()
+
+
 def rotate_runtime_main_api_key(old: Any, new: Any) -> None:
     """Swap a revoked main key for its replacement in the published runtime, IN PLACE.
 
@@ -30,14 +36,14 @@ def pool_retry_key(provider: str, failed_key: str = "", *, model: Optional[str] 
     Reads the pool the recovery just rotated (same custom-entry scope). Warns when it has no other key to
     offer: the retry then re-sends ``failed_key``.
     """
-    from agent.auxiliary_client import _normalize_aux_provider, _peek_pool_entry, _pool_runtime_api_key, load_pool
+    from agent.auxiliary_client import _normalize_aux_provider, _peek_pool_entry, load_pool
     from agent.custom_entry_pool import pool_for_aux_provider
 
     normalized = _normalize_aux_provider(provider)
     try:
         pool = pool_for_aux_provider(provider, normalized, load_pool, base_url)
-    except Exception as exc:
-        logger.debug("Auxiliary: could not load the %s pool for the retry key: %s", normalized, exc)
+    except Exception:  # best effort: without a key the retry keeps the one it carries
+        logger.debug("Auxiliary: could not load the %s pool for the retry key", normalized, exc_info=True)
         return ""
     key = _pool_runtime_api_key(_peek_pool_entry(normalized, pool, model)) if pool else ""
     if failed_key and (not key or key == failed_key):

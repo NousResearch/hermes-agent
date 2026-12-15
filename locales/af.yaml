@@ -1579,6 +1579,8 @@ slash:
     description: "Vra 'n newevraag oor die huidige gesprek sonder om dit te onderbreek"
   agents:
     description: "Wys aktiewe agente en lopende take"
+  role:
+    description: "Gee hierdie klets se subagente op een roete 'n tydelike opdrag"
   journey:
     description: "Open die leerreis-tydlyn"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
   reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+role_draft:
+  default_route: "die verstekroete"
+  usage: "Gebruik: /role <naam> [<param>=<waarde> ...] [toolsets=a,b] <instruksies>, of /role <naam> off. Name gebruik kleinletters, syfers, '-' en '_'."
+  no_session: "Nog geen kletssessie nie: stuur eers 'n boodskap en definieer dan die rol."
+  no_store: "Die sessiestoor is nie beskikbaar nie, dus is die rol nie gestoor nie."
+  unknown_param: "'{name}' is nie 'n parameter van hierdie klets se delegasie-agterkant nie (dit neem: {known})."
+  route_taken: "{route} gebruik reeds die tydelike rol '{name}'. Voer eers /role {name} off uit."
+  profile_route: "Tydelike rol '{name}' is aan 'n roete gekoppel wat as 'n ander agent (profiel) loop, wat sy eie instruksies behou. Koppel dit aan 'n ander roete."
+  no_shared_tools: "Tydelike rol '{name}' laat {toolsets} toe, waarvan hierdie roete niks toelaat nie."
+  none: "Geen tydelike rolle in hierdie klets nie. /role <naam> <instruksies> gee nuwe subagente op die verstekroete 'n opdrag."
+  row: "{ref} → {route} · gereedskap: {toolsets}"
+  route_tools: "die roete s'n"
+  saved: "{ref} gestoor vir {route}. Subagente wat hierdie klets van nou af op daardie roete begin, kry dit; lopende en voortgesette subagente behou hul opdrag."
+  removed: "Tydelike rol '{name}' verwyder."
+  not_found: "Geen tydelike rol '{name}' in hierdie klets nie."

@@ -1579,6 +1579,8 @@ slash:
     description: "Hacer una pregunta aparte sobre la conversación actual sin interrumpirla"
   agents:
     description: "Mostrar los agentes activos y las tareas en ejecución"
+  role:
+    description: "Da a los subagentes de este chat en una ruta un encargo temporal"
   journey:
     description: "Abrir la línea de tiempo del recorrido de aprendizaje"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` actúa sobre el adaptador de un gateway en ejecución: envíalo desde un chat de mensajería."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantáneas del estado y la configuración de Hermes\n/backup export [profile] [-o output.tar.gz] — exportar un perfil a un archivo compartible\n/backup import <archive.tar.gz> [--name <name>] — importar un archivo de perfil compartido como perfil nuevo"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recargar los servidores MCP\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
+role_draft:
+  default_route: "la ruta predeterminada"
+  usage: "Uso: /role <nombre> [<parámetro>=<valor> ...] [toolsets=a,b] <instrucciones>, o /role <nombre> off. Los nombres usan minúsculas, dígitos, '-' y '_'."
+  no_session: "Aún no hay sesión de chat: envía primero un mensaje y luego define el rol."
+  no_store: "El almacén de sesiones no está disponible, así que el rol no se guardó."
+  unknown_param: "'{name}' no es un parámetro del backend de delegación de este chat (acepta: {known})."
+  route_taken: "{route} ya usa el rol temporal '{name}'. Ejecuta primero /role {name} off."
+  profile_route: "El rol temporal '{name}' está vinculado a una ruta que se ejecuta como otro agente (perfil), que conserva sus propias instrucciones. Vincúlalo a otra ruta."
+  no_shared_tools: "El rol temporal '{name}' permite {toolsets}, y esta ruta no permite ninguno."
+  none: "No hay roles temporales en este chat. /role <nombre> <instrucciones> da un encargo a los nuevos subagentes de la ruta predeterminada."
+  row: "{ref} → {route} · herramientas: {toolsets}"
+  route_tools: "las de la ruta"
+  saved: "{ref} guardado para {route}. Los subagentes que este chat inicie en esa ruta a partir de ahora lo reciben; los que están en marcha o se continúan conservan su encargo."
+  removed: "Se eliminó el rol temporal '{name}'."
+  not_found: "No hay ningún rol temporal '{name}' en este chat."

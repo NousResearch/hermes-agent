@@ -1579,6 +1579,8 @@ slash:
     description: "Fai una domanda a margine sulla conversazione attuale senza interromperla"
   agents:
     description: "Mostra gli agenti attivi e le attività in esecuzione"
+  role:
+    description: "Dà ai subagenti di questa chat su una route un incarico temporaneo"
   journey:
     description: "Apri la timeline del percorso di apprendimento"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` agisce sull'adattatore di un gateway in esecuzione: invialo da una chat di messaggistica."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshot dello stato e della configurazione di Hermes\n/backup export [profile] [-o output.tar.gz] — esporta un profilo in un archivio condivisibile\n/backup import <archive.tar.gz> [--name <name>] — importa un archivio di profilo condiviso come nuovo profilo"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Ricarica i server MCP dalla configurazione\n/reload skills — Riesamina ~/.hermes/skills/ per trovare skill installate o rimosse di recente"
+role_draft:
+  default_route: "la route predefinita"
+  usage: "Uso: /role <nome> [<parametro>=<valore> ...] [toolsets=a,b] <istruzioni>, oppure /role <nome> off. I nomi usano lettere minuscole, cifre, '-' e '_'."
+  no_session: "Nessuna sessione di chat ancora: invia prima un messaggio, poi definisci il ruolo."
+  no_store: "L'archivio delle sessioni non è disponibile, quindi il ruolo non è stato salvato."
+  unknown_param: "'{name}' non è un parametro del backend di delega di questa chat (accetta: {known})."
+  route_taken: "{route} usa già il ruolo temporaneo '{name}'. Esegui prima /role {name} off."
+  profile_route: "Il ruolo temporaneo '{name}' è legato a una route che gira come un altro agente (profilo), che mantiene le proprie istruzioni. Legalo a un'altra route."
+  no_shared_tools: "Il ruolo temporaneo '{name}' consente {toolsets}, nessuno dei quali è consentito da questa route."
+  none: "Nessun ruolo temporaneo in questa chat. /role <nome> <istruzioni> dà un incarico ai nuovi subagenti della route predefinita."
+  row: "{ref} → {route} · strumenti: {toolsets}"
+  route_tools: "quelli della route"
+  saved: "{ref} salvato per {route}. I subagenti che questa chat avvia da ora su quella route lo ricevono; quelli in esecuzione o continuati mantengono il loro incarico."
+  removed: "Ruolo temporaneo '{name}' rimosso."
+  not_found: "Nessun ruolo temporaneo '{name}' in questa chat."

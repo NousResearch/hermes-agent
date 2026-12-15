@@ -1596,6 +1596,8 @@ slash:
     description: "Mellékes kérdés az aktuális beszélgetésről, megszakítás nélkül"
   agents:
     description: "Aktív ügynökök és futó feladatok megjelenítése"
+  role:
+    description: "Ideiglenes feladatleírást ad a beszélgetés egy útvonalán futó alügynököknek"
   journey:
     description: "A tanulási út időrendjének megnyitása"
   queue:
@@ -4043,3 +4045,18 @@ commands:
   platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
   backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
   reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+role_draft:
+  default_route: "az alapértelmezett útvonal"
+  usage: "Használat: /role <név> [<paraméter>=<érték> ...] [toolsets=a,b] <utasítások>, vagy /role <név> off. A nevek kisbetűket, számjegyeket, '-' és '_' jelet tartalmaznak."
+  no_session: "Még nincs beszélgetési munkamenet: először küldj egy üzenetet, aztán add meg a szerepet."
+  no_store: "A munkamenet-tár nem érhető el, ezért a szerep nem lett mentve."
+  unknown_param: "'{name}' nem paramétere a beszélgetés delegálási háttérrendszerének (ezeket fogadja: {known})."
+  route_taken: "{route} már a(z) '{name}' ideiglenes szerepet használja. Előbb futtasd: /role {name} off."
+  profile_route: "A(z) '{name}' ideiglenes szerep olyan útvonalhoz kötött, amely másik ügynökként (profil) fut, és megtartja saját utasításait. Kösd másik útvonalhoz."
+  no_shared_tools: "A(z) '{name}' ideiglenes szerep ezeket engedi: {toolsets}, de ez az útvonal egyiket sem."
+  none: "Ebben a beszélgetésben nincs ideiglenes szerep. A /role <név> <utasítások> feladatleírást ad az alapértelmezett útvonal új alügynökeinek."
+  row: "{ref} → {route} · eszközök: {toolsets}"
+  route_tools: "az útvonaléi"
+  saved: "{ref} mentve ehhez: {route}. A beszélgetés által mostantól ezen az útvonalon indított alügynökök megkapják; a futók és a folytatottak megtartják a sajátjukat."
+  removed: "A(z) '{name}' ideiglenes szerep eltávolítva."
+  not_found: "Nincs '{name}' nevű ideiglenes szerep ebben a beszélgetésben."

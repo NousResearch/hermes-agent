@@ -1579,6 +1579,8 @@ slash:
     description: "Fazer uma pergunta paralela sobre a conversa atual sem interrompê-la"
   agents:
     description: "Mostrar agentes ativos e tarefas em execução"
+  role:
+    description: "Dá aos subagentes deste chat numa rota uma instrução temporária"
   journey:
     description: "Abrir a linha do tempo da jornada de aprendizado"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` atua no adaptador de um gateway em execução: envie-o a partir de um chat de mensagens."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshots do estado e da configuração do Hermes\n/backup export [profile] [-o output.tar.gz] — exportar um perfil para um arquivo compartilhável\n/backup import <archive.tar.gz> [--name <name>] — importar um arquivo de perfil compartilhado como novo perfil"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recarregar os servidores MCP a partir da configuração\n/reload skills — Verificar novamente ~/.hermes/skills/ em busca de skills instaladas ou removidas"
+role_draft:
+  default_route: "a rota padrão"
+  usage: "Uso: /role <nome> [<parâmetro>=<valor> ...] [toolsets=a,b] <instruções>, ou /role <nome> off. Os nomes usam letras minúsculas, dígitos, '-' e '_'."
+  no_session: "Ainda não há sessão de chat: envie primeiro uma mensagem e depois defina o papel."
+  no_store: "O armazenamento de sessões não está disponível, então o papel não foi salvo."
+  unknown_param: "'{name}' não é um parâmetro do backend de delegação deste chat (ele aceita: {known})."
+  route_taken: "{route} já usa o papel temporário '{name}'. Execute primeiro /role {name} off."
+  profile_route: "O papel temporário '{name}' está ligado a uma rota que roda como outro agente (perfil), que mantém as próprias instruções. Ligue-o a outra rota."
+  no_shared_tools: "O papel temporário '{name}' permite {toolsets}, e esta rota não permite nenhum deles."
+  none: "Nenhum papel temporário neste chat. /role <nome> <instruções> dá uma instrução aos novos subagentes da rota padrão."
+  row: "{ref} → {route} · ferramentas: {toolsets}"
+  route_tools: "as da rota"
+  saved: "{ref} salvo para {route}. Os subagentes que este chat iniciar nessa rota a partir de agora o recebem; os em execução e os continuados mantêm a instrução que tinham."
+  removed: "Papel temporário '{name}' removido."
+  not_found: "Nenhum papel temporário '{name}' neste chat."

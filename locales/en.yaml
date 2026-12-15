@@ -1646,6 +1646,8 @@ slash:
     description: "Ask a side question about the current conversation without interrupting it"
   agents:
     description: "Show active agents and running tasks"
+  role:
+    description: "Give this chat's subagents on one route a temporary brief"
   journey:
     description: "Open the learning journey timeline"
   queue:
@@ -4138,3 +4140,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+role_draft:
+  default_route: "the default route"
+  usage: "Usage: /role <name> [<param>=<value> ...] [toolsets=a,b] <instructions>, or /role <name> off. Names use lowercase letters, digits, '-' and '_'."
+  no_session: "No chat session yet: send a message first, then define the role."
+  no_store: "The session store is unavailable, so the role was not saved."
+  unknown_param: "'{name}' is not a parameter of this chat's delegation backend (it takes: {known})."
+  route_taken: "{route} already uses the temporary role '{name}'. Run /role {name} off first."
+  profile_route: "Temporary role '{name}' is bound to a route that runs as another agent (profile), which keeps its own instructions. Bind it to another route."
+  no_shared_tools: "Temporary role '{name}' allows {toolsets}, none of which this route allows."
+  none: "No temporary roles in this chat. /role <name> <instructions> gives new subagents on the default route a brief."
+  row: "{ref} → {route} · tools: {toolsets}"
+  route_tools: "the route's"
+  saved: "Saved {ref} for {route}. Subagents this chat starts on that route from now on get it; running and continued ones keep their brief."
+  removed: "Removed the temporary role '{name}'."
+  not_found: "No temporary role '{name}' in this chat."

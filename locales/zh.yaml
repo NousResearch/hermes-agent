@@ -1579,6 +1579,8 @@ slash:
     description: "就当前对话顺带提问，不打断进行中的工作"
   agents:
     description: "显示活跃的代理与运行中的任务"
+  role:
+    description: "为本对话某一路由上的子代理设置临时指令"
   journey:
     description: "打开学习历程时间线"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+role_draft:
+  default_route: "默认路由"
+  usage: "用法：/role <名称> [<参数>=<值> ...] [toolsets=a,b] <指令>，或 /role <名称> off。名称使用小写字母、数字、'-' 和 '_'。"
+  no_session: "还没有对话会话：请先发送一条消息，再定义角色。"
+  no_store: "会话存储不可用，因此角色未保存。"
+  unknown_param: "'{name}' 不是本对话委派后端的参数（它接受：{known}）。"
+  route_taken: "{route} 已在使用临时角色 '{name}'。请先运行 /role {name} off。"
+  profile_route: "临时角色 '{name}' 绑定到一条以另一个代理（配置文件）运行的路由，该路由保留自己的指令。请把它绑定到其他路由。"
+  no_shared_tools: "临时角色 '{name}' 允许 {toolsets}，而此路由一个都不允许。"
+  none: "本对话没有临时角色。/role <名称> <指令> 为默认路由上的新子代理设置指令。"
+  row: "{ref} → {route} · 工具：{toolsets}"
+  route_tools: "路由自身的"
+  saved: "已为 {route} 保存 {ref}。本对话此后在该路由上启动的子代理会获得它；正在运行和继续执行的子代理保留原有指令。"
+  removed: "已移除临时角色 '{name}'。"
+  not_found: "本对话中没有临时角色 '{name}'。"

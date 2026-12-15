@@ -170,6 +170,12 @@ class CLICommandsSessionToolsMixin:
         _cp(f"  {_t('agents.agent_running') if agent_running else _t('agents.agent_idle')}")
 
     # ---- /journey, /paste, /copy, /image --------------------------------------------------
+    def _handle_role_command(self, cmd_original: str) -> None:
+        """``/role``: this chat's temporary subagent roles (agent/subagents/role_drafts.py)."""
+        from agent.subagents.role_drafts import dispatch_role_command
+        _cp(*(f"  {line}" for line in dispatch_role_command(
+            str(getattr(self, "session_id", "") or ""), _command_arg(cmd_original)).splitlines()))
+
     def _handle_journey_command(self, cmd_original: str) -> None:
         """Handle /journey — the learning timeline (see `hermes journey`). Read-only views render
         Rich color that patch_stdout would swallow, so capture with forced ANSI and re-emit via

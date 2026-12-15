@@ -626,3 +626,49 @@ def test_route_roles_compile_reviewed_files_and_never_escalate(tmp_path, monkeyp
             resolve_role("project:fact-checker", str(project))
     finally:
         manager.unload()
+
+
+def test_a_temporary_role_briefs_one_route_of_its_own_chat_until_the_chat_ends(tmp_path, monkeypatch, recorded):
+    """``/role`` binds a chat-scoped brief to one route: every fresh wave that chat launches on the route gets the
+    current revision (an edit is a new revision), a sibling route, another chat and a continue get nothing, a route
+    the backend does not offer is refused, the parent's tool definition never changes, and the role ends with the
+    chat's session."""
+    from agent.subagents.role_drafts import dispatch_role_command
+    from agent.subagents.routes import resolve_task_routes
+    from agent.subagents.config import _load_config
+    from hermes_cli.goals.manager import _get_session_db
+    from persistence.conversation.sessions import NewSession
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        db = _get_session_db()
+        for sid in ("chat-a", "chat-b"):
+            db.sessions.create(NewSession(session_id=sid, source="cli"))
+        definition = json.dumps(_definition(), sort_keys=True)
+        chat_a, chat_b = _parent("chat-a"), _parent("chat-b")
+
+        def wave(parent):
+            tasks = [{"goal": "check the notes", "option": "fast"}, {"goal": "check the notes", "option": "deep"}]
+            json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+            return recorded[-2], recorded[-1]
+
+        assert "not a parameter" in dispatch_role_command("chat-a", "checker colour=red Check.")
+        assert "draft:checker@r1" in dispatch_role_command("chat-a", "checker option=fast toolsets=file Two sources.")
+        for _ in range(2):  # waves 1 and 2
+            fast, deep = wave(chat_a)
+            assert fast["route_instructions"] == "Two sources." and fast["route_toolsets"] == ["file"]
+            assert deep["route_instructions"] is None and deep["route_toolsets"] is None
+        assert "draft:checker@r2" in dispatch_role_command("chat-a", "checker option=fast Three sources.")
+        fast, _ = wave(chat_a)  # wave 3 runs the new revision
+        assert fast["route_instructions"] == "Three sources." and fast["route_toolsets"] is None
+        routes, _ = resolve_task_routes([{"goal": "g", "option": "fast"}], _load_config(), chat_a, fresh=False)
+        assert routes[0].instructions is None  # a continue keeps the brief its transcript started with
+        assert wave(chat_b)[0]["route_instructions"] is None  # another chat
+        assert json.dumps(_definition(), sort_keys=True) == definition
+
+        db.sessions.end("chat-a", "new_session")
+        assert wave(chat_a)[0]["route_instructions"] is None
+        assert "draft:" not in dispatch_role_command("chat-a", "")
+    finally:
+        manager.unload()

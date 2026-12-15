@@ -1579,6 +1579,8 @@ slash:
     description: "Cuir ceist thaobhach faoin gcomhrá reatha gan cur isteach air"
   agents:
     description: "Taispeáin gníomhairí gníomhacha agus tascanna atá ag rith"
+  role:
+    description: "Tabhair treoir shealadach d'fho-ghníomhairí an chomhrá seo ar bhealach amháin"
   journey:
     description: "Oscail amlíne an aistir foghlama"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+role_draft:
+  default_route: "an bealach réamhshocraithe"
+  usage: "Úsáid: /role <ainm> [<paraiméadar>=<luach> ...] [toolsets=a,b] <treoracha>, nó /role <ainm> off. Úsáideann ainmneacha litreacha beaga, digití, '-' agus '_'."
+  no_session: "Níl seisiún comhrá ann fós: seol teachtaireacht ar dtús, ansin sainmhínigh an ról."
+  no_store: "Níl stór na seisiún ar fáil, mar sin níor sábháladh an ról."
+  unknown_param: "Ní paraiméadar d'inneall tarmligin an chomhrá seo é '{name}' (glacann sé le: {known})."
+  route_taken: "Úsáideann {route} an ról sealadach '{name}' cheana. Rith /role {name} off ar dtús."
+  profile_route: "Tá an ról sealadach '{name}' ceangailte le bealach a ritheann mar ghníomhaire eile (próifíl), a choinníonn a threoracha féin. Ceangail le bealach eile é."
+  no_shared_tools: "Ceadaíonn an ról sealadach '{name}' {toolsets}, agus ní cheadaíonn an bealach seo aon cheann acu."
+  none: "Níl aon róil shealadacha sa chomhrá seo. Tugann /role <ainm> <treoracha> treoir d'fho-ghníomhairí nua ar an mbealach réamhshocraithe."
+  row: "{ref} → {route} · uirlisí: {toolsets}"
+  route_tools: "cinn an bhealaigh"
+  saved: "Sábháladh {ref} do {route}. Faigheann fo-ghníomhairí a thosaíonn an comhrá seo ar an mbealach sin as seo amach é; coinníonn na cinn atá ag rith nó á leanúint a dtreoir."
+  removed: "Baineadh an ról sealadach '{name}'."
+  not_found: "Níl aon ról sealadach '{name}' sa chomhrá seo."

@@ -1296,7 +1296,7 @@ class GatewayBusySessionMixin:
         "approvals", "model", "personality", "suggestions", "save", "retry",
         "sethome", "compress", "usage", "billing", "insights", "reload",
         "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
-        "loop", "refine", "review", "voice", "curator",
+        "loop", "refine", "review", "voice", "curator", "role",
     )
 
     def _command_handler_table(self, names) -> dict[str, Any]:

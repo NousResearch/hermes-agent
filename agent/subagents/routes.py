@@ -44,15 +44,18 @@ class TaskRoute:
     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
     request: Optional[dict[str, Any]] = None
     # A route's standing instructions (appended to the child's system prompt) and its toolset cap (intersected
-    # with the parent's: narrowing only). Inspired by Muse Code's custom agent definitions (prompt + tools).
+    # with the parent's: narrowing only).
     instructions: Optional[str] = None
     toolsets: Optional[list[str]] = None
+    # The chat's temporary role revision folded into this route (agent/subagents/role_drafts.py), e.g. draft:x@r2.
+    role: Optional[str] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        if self.backend == "default" and not self.label:
+        if self.backend == "default" and not self.label and not self.role:
             return None
-        return {"backend": self.backend, **({"label": self.label} if self.label else {})}
+        return {"backend": self.backend, **({"label": self.label} if self.label else {}),
+                **({"role": self.role} if self.role else {})}
 
     def refused_entry(self, index: int) -> dict[str, Any]:
         """Result entry for a task this route refused: no child was built for it."""
@@ -357,11 +360,13 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
 
 
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
-                        ) -> tuple[list[TaskRoute], Optional[str]]:
+                        fresh: bool = True) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
     ``delegation.backend``), or ``([], error)`` when that backend cannot run (fails closed, never another backend).
     A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. Identical routes
-    resolve credentials once per call (the default backend resolves exactly once)."""
+    resolve credentials once per call (the default backend resolves exactly once). A ``fresh`` launch also folds in
+    the temporary role the chat bound to the route (``/role``); a continue keeps the brief it was built with."""
+    from agent.subagents.role_drafts import apply_draft, bound_draft
     from agent.delegation_backends import pinned_backend
     if pinned := pinned_backend(parent_agent):
         config = {**config, "backend": pinned}
@@ -378,6 +383,8 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
             task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
+            if fresh and (draft := bound_draft(parent_agent, request)) is not None:
+                task_route = apply_draft(task_route, draft)
             if task_route.toolsets:
                 from agent.subagents.toolsets import route_cap_error
                 if cap_error := route_cap_error(parent_agent, task_route.toolsets):

@@ -1579,6 +1579,8 @@ slash:
     description: "現在の会話を中断せずにサイド質問をする"
   agents:
     description: "アクティブなエージェントと実行中のタスクを表示"
+  role:
+    description: "このチャットの1つのルート上のサブエージェントに一時的な指示を与える"
   journey:
     description: "学習ジャーニーのタイムラインを開く"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+role_draft:
+  default_route: "既定のルート"
+  usage: "使い方: /role <名前> [<パラメーター>=<値> ...] [toolsets=a,b] <指示>、または /role <名前> off。名前には英小文字、数字、'-'、'_' を使います。"
+  no_session: "まだチャットセッションがありません。先にメッセージを送ってからロールを定義してください。"
+  no_store: "セッションストアを利用できないため、ロールは保存されませんでした。"
+  unknown_param: "'{name}' はこのチャットの委任バックエンドのパラメーターではありません(受け付けるもの: {known})。"
+  route_taken: "{route} はすでに一時ロール '{name}' を使っています。先に /role {name} off を実行してください。"
+  profile_route: "一時ロール '{name}' は別のエージェント(プロファイル)として動くルートに紐付いており、そのルートは独自の指示を保ちます。別のルートに紐付けてください。"
+  no_shared_tools: "一時ロール '{name}' は {toolsets} を許可しますが、このルートはそのどれも許可していません。"
+  none: "このチャットに一時ロールはありません。/role <名前> <指示> で既定ルートの新しいサブエージェントに指示を与えます。"
+  row: "{ref} → {route} · ツール: {toolsets}"
+  route_tools: "ルートのもの"
+  saved: "{route} 用に {ref} を保存しました。このチャットが今後そのルートで開始するサブエージェントに適用されます。実行中・継続中のものは元の指示を保ちます。"
+  removed: "一時ロール '{name}' を削除しました。"
+  not_found: "このチャットに一時ロール '{name}' はありません。"

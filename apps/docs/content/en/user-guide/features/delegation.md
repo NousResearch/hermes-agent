@@ -378,6 +378,21 @@ Roles come from two places:
 
 A role never chooses where or as whom a subagent runs. A role file that sets `model`, `provider`, `base_url`, `api_key`, `profile`, `reasoning_effort` or any key other than `name`, `description` and `toolsets` is refused (a repository cannot ask for a bigger model, a key or hooks). A name that exists in both places must be written `profile:<name>` or `project:<name>` on the route. A route that runs as an agent (`profile`) and names a role is refused. Every refusal applies to that task alone; its siblings still run. Roles are read when a subagent starts, so adding, approving or editing one never changes the running chat's prompt or tool list.
 
+#### Temporary roles for one chat (`/role`)
+
+For a specialist you need only in the current chat, `/role` writes the brief once instead of saving a file:
+
+```text
+/role checker option=checker toolsets=web,file Check every claim against two sources. Answer claim, verdict, URL.
+/role checker option=checker Check every claim against three sources.     # an edit: a new revision
+/role                                                                     # list this chat's temporary roles
+/role checker off                                                         # remove it
+```
+
+The `<param>=<value>` words pick the route the role applies to, using the parameters your delegation strategy offers (`option=checker` for a model-map option). With none, it applies to the default route, so every new subagent of the chat gets it. `toolsets=` narrows the route's tools like a role file; the role cannot pick a model, provider, key or agent, and a route that runs as an agent refuses it.
+
+Every subagent the chat starts on that route afterwards gets the current revision (`route.role` in its result says which, for example `draft:checker@r2`). A subagent already running, or one you continue later, keeps the brief it started with. Another chat never sees the role, the chat's own prompt and tools never change, and the role ends with the chat: after `/new` or once the session has ended, it no longer applies. Use a role file when the brief should outlive the chat or be shared.
+
 Roles keep a specialist's brief separate from everything that belongs to an agent: credentials, connectors, memory, sessions and `SOUL.md` stay with the agent (profile) running the chat. Two agents can share one repository's roles (for example two companies on one playbook) without sharing anything else; give each its own agent when the work needs its own keys, connectors, memory or history, and a role when it only needs its own instructions and tools.
 
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or agent name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).

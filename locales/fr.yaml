@@ -1819,6 +1819,8 @@ slash:
     description: "Poser une question annexe sur la conversation en cours sans l'interrompre"
   agents:
     description: "Afficher les agents actifs et les tâches en cours"
+  role:
+    description: "Donne aux sous-agents de ce chat sur une route une consigne temporaire"
   journey:
     description: "Ouvrir la chronologie du parcours d'apprentissage"
   queue:
@@ -4339,3 +4341,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` agit sur l'adaptateur d'une passerelle en cours d'exécution : envoyez-le depuis un chat de messagerie."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantanés de l'état et de la configuration de Hermes\n/backup export [profile] [-o output.tar.gz] — exporter un profil vers une archive partageable\n/backup import <archive.tar.gz> [--name <name>] — importer une archive de profil partagée comme nouveau profil"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Recharger les serveurs MCP depuis la configuration\n/reload skills — Réanalyser ~/.hermes/skills/ pour détecter les skills installées ou supprimées"
+role_draft:
+  default_route: "la route par défaut"
+  usage: "Utilisation : /role <nom> [<paramètre>=<valeur> ...] [toolsets=a,b] <instructions>, ou /role <nom> off. Les noms utilisent des minuscules, des chiffres, '-' et '_'."
+  no_session: "Pas encore de session de chat : envoyez d'abord un message, puis définissez le rôle."
+  no_store: "Le stockage des sessions est indisponible, le rôle n'a donc pas été enregistré."
+  unknown_param: "'{name}' n'est pas un paramètre du backend de délégation de ce chat (il accepte : {known})."
+  route_taken: "{route} utilise déjà le rôle temporaire '{name}'. Lancez d'abord /role {name} off."
+  profile_route: "Le rôle temporaire '{name}' est lié à une route qui s'exécute comme un autre agent (profil), qui garde ses propres instructions. Liez-le à une autre route."
+  no_shared_tools: "Le rôle temporaire '{name}' autorise {toolsets}, dont aucun n'est autorisé par cette route."
+  none: "Aucun rôle temporaire dans ce chat. /role <nom> <instructions> donne une consigne aux nouveaux sous-agents de la route par défaut."
+  row: "{ref} → {route} · outils : {toolsets}"
+  route_tools: "ceux de la route"
+  saved: "{ref} enregistré pour {route}. Les sous-agents que ce chat lance désormais sur cette route le reçoivent ; ceux en cours ou poursuivis gardent leur consigne."
+  removed: "Rôle temporaire '{name}' supprimé."
+  not_found: "Aucun rôle temporaire '{name}' dans ce chat."

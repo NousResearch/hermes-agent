@@ -1579,6 +1579,8 @@ slash:
     description: "Geçerli konuşmayı kesmeden onunla ilgili bir yan soru sor"
   agents:
     description: "Aktif ajanları ve çalışan görevleri göster"
+  role:
+    description: "Bu sohbetin bir rotadaki alt ajanlarına geçici bir görev tanımı verir"
   journey:
     description: "Öğrenme journey zaman çizelgesini aç"
   queue:
@@ -4026,3 +4028,18 @@ commands:
   platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
   backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+role_draft:
+  default_route: "varsayılan rota"
+  usage: "Kullanım: /role <ad> [<parametre>=<değer> ...] [toolsets=a,b] <talimatlar> veya /role <ad> off. Adlarda küçük harf, rakam, '-' ve '_' kullanılır."
+  no_session: "Henüz sohbet oturumu yok: önce bir mesaj gönderin, sonra rolü tanımlayın."
+  no_store: "Oturum deposu kullanılamıyor, bu yüzden rol kaydedilmedi."
+  unknown_param: "'{name}' bu sohbetin devretme arka ucunun bir parametresi değil (kabul ettikleri: {known})."
+  route_taken: "{route} zaten '{name}' geçici rolünü kullanıyor. Önce /role {name} off çalıştırın."
+  profile_route: "'{name}' geçici rolü, kendi talimatlarını koruyan başka bir ajan (profil) olarak çalışan bir rotaya bağlı. Başka bir rotaya bağlayın."
+  no_shared_tools: "'{name}' geçici rolü {toolsets} araçlarına izin veriyor, bu rota ise hiçbirine izin vermiyor."
+  none: "Bu sohbette geçici rol yok. /role <ad> <talimatlar> varsayılan rotadaki yeni alt ajanlara görev tanımı verir."
+  row: "{ref} → {route} · araçlar: {toolsets}"
+  route_tools: "rotanınkiler"
+  saved: "{ref}, {route} için kaydedildi. Bu sohbetin bundan sonra o rotada başlattığı alt ajanlar bunu alır; çalışan ve sürdürülenler kendi görev tanımlarını korur."
+  removed: "'{name}' geçici rolü kaldırıldı."
+  not_found: "Bu sohbette '{name}' adlı geçici rol yok."

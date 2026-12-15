@@ -599,6 +599,11 @@ terminal:
 #   # hybrid sidecar (browser.auto_local_for_private_urls) are not covered.
 #   # Cloud-metadata endpoints stay blocked even when true.
 #   allow_private_urls: false
+#   # Narrower: trust only these IPs/CIDR blocks. Every address a name resolves
+#   # to must match (checked again at connect). Loopback, link-local and
+#   # cloud-metadata addresses can never be listed.
+#   allowed_private_networks:
+#     - 192.168.1.20/32
 #   approval:
 #     transport: builtin        # Or an explicitly enabled plugin transport name
 #     transport_fallback: deny  # Set builtin to opt into fallback on transport failure

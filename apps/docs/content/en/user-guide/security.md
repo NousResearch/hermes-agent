@@ -923,6 +923,25 @@ The host-substring guard (which blocks lookalike Unicode domain tricks even when
 
 The [managed scope](./managed-scope.md) can pin this key (or the legacy `browser.allow_private_urls`). A pinned value decides this guard in either direction: `HERMES_ALLOW_PRIVATE_URLS` and the agent's own keys are read only when the managed scope pins neither. Cloud and CDP browsers also read `browser.allow_private_urls` as their own switch, so pin that key as well to hold them.
 
+#### Allowing specific private networks
+
+When the agent needs one internal server (a self-hosted skills index, a NAS, a tailnet), list its address instead of turning `allow_private_urls` on for the whole network:
+
+```yaml
+security:
+  allow_private_urls: false
+  allowed_private_networks:
+    - 192.168.1.20/32        # one LAN server
+    - 100.64.0.0/10          # a Tailscale tailnet (IPv4)
+    - fd7a:115c:a1e0::/48    # the same tailnet (IPv6)
+```
+
+Every other private destination stays blocked. Entries are IP addresses or CIDR blocks, never hostnames: each address a name resolves to must fall inside a listed block, or the request is refused. That check runs before the request and again when the TCP connection opens, so DNS rebinding cannot move an allowed name onto an unlisted address. The other side of that: any hostname that resolves only to listed addresses is allowed, including a public name an attacker points at one, so list only addresses whose every service you are willing to expose to the agent. A redirect is checked hop by hop against the same list. The web tools, cloud and CDP browsers (navigation and the raw-CDP guards), vision and media URL fetches, gateway media downloads, cron `monitor_url`, A2A push callbacks, and Skills Hub index and skill downloads all read the list. Hybrid browser routing is unchanged: with a cloud provider, a listed LAN host still opens in the local sidecar. Fetches that require public addresses (connector file transfers) ignore it.
+
+Some destinations can never be listed. Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) and unspecified addresses are refused, and an entry that overlaps any of them, including `0.0.0.0/0` and `::/0`, is ignored with a warning. Cloud-metadata endpoints stay blocked even when a listed block covers them (for example `100.100.100.200` under `100.64.0.0/10`). An IPv6 form that wraps an IPv4 address (`::ffff:a.b.c.d`, NAT64 `64:ff9b::a.b.c.d`) is matched by the IPv4 address it carries.
+
+`allow_private_urls: true` makes the list redundant. The [managed scope](./managed-scope.md) can set the list, and a managed list replaces the profile's. A managed pin of `allow_private_urls: false` closes private space to the profile: its own `allowed_private_networks` is then ignored, and only a list the managed scope sets itself applies. `HERMES_ALLOW_PRIVATE_URLS=false` does not disable the list.
+
 #### What `allow_private_urls` covers, and what it doesn't
 
 The setting guards the fetches Hermes makes or hands to a remote browser; it does

@@ -1705,10 +1705,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium
-        # CIDR blocks a local TUN proxy answers DNS with (Mihomo/Clash fake-ip, Surge enhanced).
-        # Answers inside these blocks are the proxy's sentinels, not internal hosts, so the guard
-        # dials them instead of rejecting them as private. Empty = normal private-address verdict.
+        # CIDR blocks a local TUN proxy answers DNS with (Mihomo/Clash fake-ip, Surge enhanced): its
+        # sentinels, not internal hosts, so they are dialed. Empty = normal private-address verdict.
         "fake_ip_ranges": [],
+        "allowed_private_networks": [],  # CIDRs trusted without allow_private_urls (every answer must match)
         "redact_secrets": True,
         "redact_phone_numbers": True,  # false: E.164 numbers shown in replies/chat only, never other secrets
         # Ack for unattended model overrides on a vendor-trains-on-prompts tier (startup still warns).

@@ -4,7 +4,9 @@
 names to private ranges); cloud metadata hostnames/IPs are **always** blocked. A local TUN proxy
 that answers DNS with a fake-ip block (Mihomo/Clash fake-ip, Surge enhanced) declares that block
 in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of looking private;
-the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
+the list is empty by default, so the sentinel stays blocked for everyone else. An operator who
+trusts a few internal hosts names them in ``security.allowed_private_networks`` (CIDR blocks matched
+against every resolved answer, never the hostname) instead of opening all of them. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
 re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
 bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
@@ -137,9 +139,19 @@ _FAKE_IP_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "::/128", "::1/128", "fc00::/7", "fe80::/10",  # unspecified, loopback, ULA, link-local
 ))
 
+# Address classes a ``security.allowed_private_networks`` entry can never open: the list names the
+# LAN, tailnet or ULA hosts an operator trusts, never Hermes' own loopback services or link-local
+# space (where the metadata floor lives). An overlapping entry (including 0.0.0.0/0 and ::/0) is
+# dropped with a warning instead.
+_ALLOWLIST_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/32", "127.0.0.0/8", "169.254.0.0/16",  # unspecified, loopback, link-local
+    "::/128", "::1/128", "fe80::/10",
+))
+
 # Global toggle cache (process lifetime; see _global_allow_private_urls).
 _allow_private_resolved, _cached_allow_private = False, False
 _fake_ip_resolved, _cached_fake_ip_ranges = False, ()
+_allowlist_resolved, _cached_allowed_private_networks = False, ()
 
 
 def _global_allow_private_urls() -> bool:
@@ -203,8 +215,9 @@ def _managed_allow_private_urls() -> Optional[bool]:
     return None
 
 
-def _policy_config() -> dict:
-    """config.yaml with managed scope laid on top, as ``load_config()`` lays it.
+def _policy_config(*, include_profile: bool = True) -> dict:
+    """config.yaml with managed scope laid on top, as ``load_config()`` lays it; with
+    ``include_profile=False``, the managed scope's own keys alone.
 
     ``read_raw_config()`` alone never sees ``/etc/hermes/config.yaml``, so an operator who pinned
     ``security.fake_ip_ranges`` or ``security.allow_private_urls`` there got the profile's own
@@ -215,14 +228,34 @@ def _policy_config() -> dict:
     # health: allow HX018 -- managed scope is laid over those policy keys as load_config() lays it
     from hermes_cli.managed_scope import apply_managed_overlay
 
-    return apply_managed_overlay(read_raw_config())
+    return apply_managed_overlay(read_raw_config() if include_profile else {})
 
 
 def _reset_allow_private_cache() -> None:
-    """Reset the cached toggle and the cached fake-ip ranges — only for tests."""
+    """Reset the cached toggle, fake-ip ranges and private-network allowlist — only for tests."""
     global _allow_private_resolved, _cached_allow_private, _fake_ip_resolved, _cached_fake_ip_ranges
-    _allow_private_resolved = _cached_allow_private = _fake_ip_resolved = False
-    _cached_fake_ip_ranges = ()
+    global _allowlist_resolved, _cached_allowed_private_networks
+    _allow_private_resolved = _cached_allow_private = _fake_ip_resolved = _allowlist_resolved = False
+    _cached_fake_ip_ranges = _cached_allowed_private_networks = ()
+
+
+def _parse_network_entries(raw: Any, key: str, undeclarable: tuple) -> tuple:
+    """CIDR entries of ``security.<key>`` (a string or a list), minus unparseable ones and ones
+    that overlap a network in *undeclarable*; each dropped entry is logged, none widens the guard."""
+    entries = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
+    networks = []
+    for entry in entries:
+        try:
+            net = ipaddress.ip_network(str(entry).strip(), strict=False)
+        except ValueError:
+            logger.warning("Ignoring unparseable security.%s entry: %r", key, entry)
+            continue
+        clash = next((r for r in undeclarable if r.version == net.version and net.overlaps(r)), None)
+        if clash is not None:
+            logger.warning("Ignoring security.%s entry %r: it overlaps %s, which stays blocked", key, entry, clash)
+            continue
+        networks.append(net)
+    return tuple(networks)
 
 
 def _resolve_fake_ip_ranges() -> tuple:
@@ -239,20 +272,7 @@ def _resolve_fake_ip_ranges() -> tuple:
         raw = block.get("fake_ip_ranges") if isinstance(block, dict) else None
     except Exception:
         return ()  # config unavailable (tests, early import) — keep the secure default
-    entries = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
-    networks = []
-    for entry in entries:
-        try:
-            net = ipaddress.ip_network(str(entry).strip(), strict=False)
-        except ValueError:
-            logger.warning("Ignoring unparseable security.fake_ip_ranges entry: %r", entry)
-            continue
-        clash = next((r for r in _FAKE_IP_UNDECLARABLE_NETWORKS if r.version == net.version and net.overlaps(r)), None)
-        if clash is not None:
-            logger.warning("Ignoring security.fake_ip_ranges entry %r: it overlaps %s, which stays blocked", entry, clash)
-            continue
-        networks.append(net)
-    return tuple(networks)
+    return _parse_network_entries(raw, "fake_ip_ranges", _FAKE_IP_UNDECLARABLE_NETWORKS)
 
 
 def _global_fake_ip_ranges() -> tuple:
@@ -264,6 +284,33 @@ def _global_fake_ip_ranges() -> tuple:
     if not _fake_ip_resolved:
         _fake_ip_resolved, _cached_fake_ip_ranges = True, _resolve_fake_ip_ranges()
     return _cached_fake_ip_ranges
+
+
+def _resolve_allowed_private_networks() -> tuple:
+    """CIDR blocks the operator trusts despite the private-address verdict
+    (``security.allowed_private_networks``), e.g. one LAN server, a NAS or a tailnet.
+
+    The narrow form of ``allow_private_urls``: each resolved answer must fall inside a listed block,
+    at pre-flight and again at connect, so a hostname is never trusted for what it resolves to. A
+    managed pin of ``allow_private_urls: false`` closes private space to the profile, so only a list
+    the managed scope sets itself applies then; otherwise a managed list replaces the profile's.
+    """
+    # Both reads are fail-open to {}; anything else that raises fails closed, because this list is
+    # consulted only for an answer that is already blocked as private.
+    block = _policy_config(include_profile=_managed_allow_private_urls() is not False).get("security", {})
+    raw = block.get("allowed_private_networks") if isinstance(block, dict) else None
+    return _parse_network_entries(raw, "allowed_private_networks", _ALLOWLIST_UNDECLARABLE_NETWORKS)
+
+
+def _global_allowed_private_networks() -> tuple:
+    """Process-lifetime cache with the same profile-scope bypass as ``_global_allow_private_urls``:
+    a multiplex gateway must not apply the first profile's list to later ones."""
+    global _allowlist_resolved, _cached_allowed_private_networks
+    if get_hermes_home_override() is not None:
+        return _resolve_allowed_private_networks()
+    if not _allowlist_resolved:
+        _allowlist_resolved, _cached_allowed_private_networks = True, _resolve_allowed_private_networks()
+    return _cached_allowed_private_networks
 
 
 def _normalize_hostname(host: Optional[str]) -> str:
@@ -457,6 +504,14 @@ def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     return any(addr in net for addr in readings for net in _global_fake_ip_ranges())
 
 
+def _is_allowed_private_network(ip: _IPAddress) -> bool:
+    """True when *ip* falls in a block listed in ``security.allowed_private_networks``. An IPv6
+    wrapper matches by the IPv4 it carries only, so an entry over a wrapper prefix (such as
+    ``64:ff9b::/96``) cannot excuse whatever address is embedded in it."""
+    embedded = _embedded_ipv4(ip)
+    return any(embedded in net for net in _global_allowed_private_networks())
+
+
 def _is_blocked_ip(ip: _IPAddress) -> bool:
     """Return True if the IP should be blocked for SSRF protection."""
     # IPv4-wrapped IPv6 (mapped ``::ffff:x.x.x.x`` or translated ``::ffff:0:x.x.x.x``) is
@@ -519,10 +574,12 @@ def _allows_private_ip_resolution(hostname: str, scheme: str) -> bool:
 
 def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool) -> Optional[str]:
     """Why a resolved answer must be rejected, or None if it may be dialed. The metadata floor
-    ignores ``allow_private``; ordinary private/internal classes are blocked only when it is False."""
+    ignores ``allow_private``; ordinary private/internal classes are blocked only when it is False
+    and the answer is neither a declared fake-ip sentinel nor inside an allowed private network."""
     if _is_always_blocked_ip(ip):
         return "cloud metadata address"
-    if not allow_private and _is_blocked_ip(ip) and not _is_declared_fake_ip(ip):
+    if (not allow_private and _is_blocked_ip(ip)
+            and not _is_declared_fake_ip(ip) and not _is_allowed_private_network(ip)):
         return "private/internal address"
     return None
 

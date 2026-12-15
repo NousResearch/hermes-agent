@@ -72,3 +72,38 @@ def test_merge_requires_a_choice_dedupes_folders_and_rolls_back(tmp_path):
         assert pdb.get_active_id(conn) == a
         with pytest.raises(ValueError):
             pdb.unmerge_project(conn, a)
+
+
+def test_undo_never_strands_another_merge_or_a_later_edit(tmp_path):
+    shared, other = str(tmp_path / "shared"), str(tmp_path / "other")
+    with pdb.connect_closing(tmp_path / "projects.db") as conn:
+        t = pdb.create_project(conn, name="Target")
+        a = pdb.create_project(conn, name="Alpha", folders=[shared], description="from alpha")
+        b = pdb.create_project(conn, name="Beta", folders=[shared], allow_duplicate_path=True)
+        c = pdb.create_project(conn, name="Gamma", folders=[other])
+        empty = _state(conn)
+
+        # A merge that gives a folderless target its first folder makes it primary, as add_folder does.
+        pdb.merge_projects(conn, a, t)
+        target = pdb.get_project(conn, t)
+        assert target.primary_path == shared and [f.is_primary for f in target.folders] == [True]
+
+        # B leans on the folder A's merge added: A cannot be undone first.
+        pdb.merge_projects(conn, b, t)
+        with pytest.raises(ValueError, match="beta"):
+            pdb.unmerge_project(conn, a)
+        assert [f.path for f in pdb.get_project(conn, t).folders] == [shared]
+
+        # A restored by hand still owes its undo: it cannot be merged elsewhere and lose it.
+        pdb.restore_project(conn, b)
+        with pytest.raises(ValueError, match="unmerge"):
+            pdb.merge_projects(conn, b, c)
+        pdb.archive_project(conn, b)
+
+        # An edit made after the merge survives the undo; untouched fields go back.
+        pdb.update_project(conn, t, description="edited later")
+        pdb.unmerge_project(conn, b)
+        pdb.unmerge_project(conn, a)
+        target = pdb.get_project(conn, t)
+        assert (target.description, target.folders, target.primary_path) == ("edited later", [], None)
+        assert [p for p in _state(conn) if p["id"] != t] == [p for p in empty if p["id"] != t]

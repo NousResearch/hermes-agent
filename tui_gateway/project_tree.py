@@ -602,7 +602,8 @@ _FILING_STOPWORDS = frozenset({
 
 
 def _filing_words(text: str) -> set[str]:
-    words = (unicodedata.normalize("NFKC", w).casefold() for w in _WORD_RE.findall(text or ""))
+    # Normalize before splitting: a decomposed accent is a combining mark the word pattern drops.
+    words = (w.casefold() for w in _WORD_RE.findall(unicodedata.normalize("NFKC", text or "")))
     return {w for w in words if len(w) >= 3 and w not in _FILING_STOPWORDS}
 
 
@@ -632,9 +633,11 @@ def filing_suggestions(
         if not sid or sid in filed or session.get("project_id") == "":
             continue
         words = _filing_words(session.get("title") or "")
+        # A dismissal names the row the user saw; compression later lists the chat under a new id.
+        ids = {sid, *(i for i in session.get("_lineage_ids") or () if isinstance(i, str))}
         scored = sorted(
             ((len(words & vocab[p["id"]]), p) for p in live
-             if (sid, p["id"]) not in dismissed and words & vocab[p["id"]]),
+             if not any((i, p["id"]) in dismissed for i in ids) and words & vocab[p["id"]]),
             key=lambda item: -item[0])[:limit]
         if scored:
             rows.append({

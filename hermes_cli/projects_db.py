@@ -576,11 +576,24 @@ def merge_projects(
         if missing:
             raise MergeChoiceRequired(missing)
         source, target = plan.source, plan.target
+        owed = _merge_record(conn, source.id)
+        if owed is not None:
+            # A merged project restored by hand still owes that merge's undo; a second record
+            # would replace it and strand what the first merge gave its target.
+            raise ValueError(
+                f"'{source.slug}' is still merged into '{_slug(conn, owed['target_id'])}'; "
+                f"run `hermes project unmerge {source.slug}` first")
         fields = dict(plan.inherited)
         fields.update({c.field: c.source_value for c in plan.conflicts if keep[c.field] == "source"})
         active_moved = get_active_id(conn) == source.id
+        # A folderless target's first folder becomes primary, as add_folder makes it.
+        primary = None
+        if not target.primary_path and plan.added_folders:
+            added = [f.path for f in plan.added_folders]
+            primary = source.primary_path if source.primary_path in added else added[0]
         snapshot = {
-            "target_fields": {name: getattr(target, name) for name in MERGE_FIELDS},
+            "target_fields": {name: getattr(target, name) for name in fields},
+            "applied_fields": fields,
             "added_folders": [f.path for f in plan.added_folders],
             "active_moved": active_moved,
         }
@@ -590,16 +603,39 @@ def merge_projects(
             "VALUES (?, ?, ?, 0, ?)",
             [(target.id, f.path, f.label, now) for f in plan.added_folders],
         )
+        if primary:
+            _set_primary_locked(conn, target.id, primary)
         for name, value in fields.items():
             conn.execute(f"UPDATE projects SET {name} = ? WHERE id = ?", (value, target.id))
         conn.execute("UPDATE projects SET archived = 1 WHERE id = ?", (source.id,))
         if active_moved:
             _upsert_meta_locked(conn, _ACTIVE_META_KEY, target.id)
         conn.execute(
-            "INSERT OR REPLACE INTO project_merges (source_id, target_id, merged_at, snapshot) VALUES (?, ?, ?, ?)",
+            "INSERT INTO project_merges (source_id, target_id, merged_at, snapshot) VALUES (?, ?, ?, ?)",
             (source.id, target.id, now, json.dumps(snapshot)),
         )
     return plan
+
+
+def _merge_record(conn: sqlite3.Connection, source_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT rowid, target_id, snapshot FROM project_merges WHERE source_id = ?", (source_id,)).fetchone()
+
+
+def _slug(conn: sqlite3.Connection, project_id: str) -> str:
+    row = conn.execute("SELECT slug FROM projects WHERE id = ?", (project_id,)).fetchone()
+    return row["slug"] if row else project_id
+
+
+def _undo_blocker(conn: sqlite3.Connection, record: sqlite3.Row) -> Optional[str]:
+    """The merge that must be undone before ``record``: a later merge into the same target (it may
+    rely on a folder or field this one added) or the target's own merge into another project."""
+    later = conn.execute(
+        "SELECT source_id FROM project_merges WHERE target_id = ? AND rowid > ? ORDER BY rowid DESC LIMIT 1",
+        (record["target_id"], record["rowid"])).fetchone()
+    if later is not None:
+        return later["source_id"]
+    return record["target_id"] if _merge_record(conn, record["target_id"]) is not None else None
 
 
 def list_merges(conn: sqlite3.Connection) -> list[dict]:
@@ -609,20 +645,26 @@ def list_merges(conn: sqlite3.Connection) -> list[dict]:
 
 
 def unmerge_project(conn: sqlite3.Connection, source_ref: str) -> Project:
-    """Undo ``merge_projects`` for an archived ``source``: drop the folders the merge gave the
-    target, restore the target's pre-merge fields, unarchive the source, and return it."""
+    """Undo ``merge_projects`` for ``source``: drop the folders the merge gave the target, put back
+    each target field the merge set unless it was edited since, unarchive the source, and return
+    it. Merges into one target undo newest first, so no other merge loses what it relied on."""
     with write_txn(conn):
         source = get_project(conn, str(source_ref or ""))
-        row = None if source is None else conn.execute(
-            "SELECT target_id, snapshot FROM project_merges WHERE source_id = ?", (source.id,)).fetchone()
+        row = None if source is None else _merge_record(conn, source.id)
         if source is None or row is None:
             raise ValueError(f"'{source_ref}' was not merged into another project")
+        blocker = _undo_blocker(conn, row)
+        if blocker is not None:
+            slug = _slug(conn, blocker)
+            raise ValueError(f"undo the later merge of '{slug}' first: hermes project unmerge {slug}")
         snapshot = json.loads(row["snapshot"])
         target_id = row["target_id"]
         for path in snapshot.get("added_folders") or []:
             conn.execute("DELETE FROM project_folders WHERE project_id = ? AND path = ?", (target_id, path))
+        applied = snapshot.get("applied_fields") or {}
+        current = conn.execute("SELECT * FROM projects WHERE id = ?", (target_id,)).fetchone()
         for name, value in (snapshot.get("target_fields") or {}).items():
-            if name in MERGE_FIELDS:
+            if name in MERGE_FIELDS and current is not None and current[name] == applied.get(name):
                 conn.execute(f"UPDATE projects SET {name} = ? WHERE id = ?", (value, target_id))
         primary = conn.execute("SELECT primary_path FROM projects WHERE id = ?", (target_id,)).fetchone()
         if primary and primary["primary_path"] in (snapshot.get("added_folders") or []):

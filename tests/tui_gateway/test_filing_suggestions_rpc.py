@@ -65,3 +65,19 @@ def test_filing_suggestions_are_title_only_flag_ties_and_remember_dismissals(tmp
     # The dismissal lives in the profile's projects store, not in the serving process.
     with pdb.connect_closing(home / "projects.db") as conn:
         assert pdb.filing_dismissals(conn) == {("release", agent_id)}
+
+
+def test_suggestions_follow_the_conversation_and_compare_accents_by_meaning(tmp_path):
+    from tui_gateway.project_tree import filing_suggestions
+
+    cafe = {"id": "p_cafe", "name": "Caf\u00e9 menu", "slug": "cafe-menu", "folders": []}
+    misc = str(tmp_path / "misc")
+    sessions = [
+        # Compressed after the dismissal: the listing names the continuation, the lineage keeps the old id.
+        {"id": "chat-2", "_lineage_ids": ["chat-1", "chat-2"], "title": "Caf\u00e9 menu prices", "cwd": misc,
+         "project_id": None, "started_at": 2},
+        # Decomposed accent (as macOS file names spell it) still names the same word.
+        {"id": "other", "title": "Cafe\u0301 opening hours", "cwd": misc, "project_id": None, "started_at": 1},
+    ]
+    rows = filing_suggestions([cafe], sessions, {("chat-1", "p_cafe")})
+    assert [(r["id"], [c["project_id"] for c in r["candidates"]]) for r in rows] == [("other", ["p_cafe"])]

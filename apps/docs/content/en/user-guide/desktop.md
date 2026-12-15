@@ -69,6 +69,13 @@ images, audio, video, archives or web pages. Format comes from the file's media 
 not its display name. Both filters are kept in the page address and start over when you switch to
 another machine or profile.
 
+A file row's **Attach to draft** button adds that file to the chat you are drafting in, next to
+whatever you already typed; nothing is sent until you send it. The file stays on the machine that
+made it and is attached as a reference that machine reads when you send. Only a draft on the same
+machine and profile can take it. If the file was changed after the chat that listed it, you are
+asked before the current version is attached, and if it changes again before you send, the send
+stops and asks you to attach it again.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while

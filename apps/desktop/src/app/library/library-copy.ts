@@ -51,6 +51,17 @@ export interface LibraryCopy {
   /** The document-format facet. */
   formatLabel: string
   formats: Record<ArtifactFormatFilter, string>
+  /** Attach to draft: a file row's action and what it says. */
+  attach: {
+    action: string
+    attached: (name: string) => string
+    otherOwner: (profile: string) => string
+    changedTitle: string
+    changedBody: (name: string) => string
+    confirm: string
+    failed: string
+    sendChanged: (names: string) => string
+  }
 }
 
 const en: LibraryCopy = {
@@ -107,6 +118,18 @@ const en: LibraryCopy = {
     archive: 'Archives',
     web: 'Web pages',
     other: 'Other'
+  },
+  attach: {
+    action: 'Attach to draft',
+    attached: name => `${name} is attached to your draft. Nothing is sent until you send it.`,
+    otherOwner: profile => `This file belongs to the ${profile} profile. Switch to it to attach the file.`,
+    changedTitle: 'This file has changed',
+    changedBody: name =>
+      `${name} may have changed since this chat. Attaching uses the file as it is now, not the version listed here.`,
+    confirm: 'Attach current version',
+    failed: 'Could not attach this file',
+    sendChanged: names =>
+      `${names} changed after you attached it. Remove it and attach it again to send the current version.`
   }
 }
 
@@ -169,6 +192,18 @@ const fr: LibraryCopy = {
     archive: 'Archives',
     web: 'Pages web',
     other: 'Autre'
+  },
+  attach: {
+    action: 'Joindre au brouillon',
+    attached: name => `${name} est joint à votre brouillon. Rien n'est envoyé avant que vous l'envoyiez.`,
+    otherOwner: profile => `Ce fichier appartient au profil ${profile}. Passez à ce profil pour le joindre.`,
+    changedTitle: 'Ce fichier a changé',
+    changedBody: name =>
+      `${name} a peut-être changé depuis cette conversation. La pièce jointe utilisera le fichier tel qu'il est maintenant, pas la version listée ici.`,
+    confirm: 'Joindre la version actuelle',
+    failed: 'Impossible de joindre ce fichier',
+    sendChanged: names =>
+      `${names} a changé après avoir été joint. Retirez-le et joignez-le à nouveau pour envoyer la version actuelle.`
   }
 }
 
@@ -231,6 +266,18 @@ const de: LibraryCopy = {
     archive: 'Archive',
     web: 'Webseiten',
     other: 'Sonstige'
+  },
+  attach: {
+    action: 'An Entwurf anhängen',
+    attached: name => `${name} ist an Ihren Entwurf angehängt. Nichts wird gesendet, bevor Sie es senden.`,
+    otherOwner: profile => `Diese Datei gehört zum Profil ${profile}. Wechseln Sie dorthin, um sie anzuhängen.`,
+    changedTitle: 'Diese Datei wurde geändert',
+    changedBody: name =>
+      `${name} wurde seit diesem Chat möglicherweise geändert. Angehängt wird die Datei in ihrem jetzigen Zustand, nicht die hier gelistete Version.`,
+    confirm: 'Aktuelle Version anhängen',
+    failed: 'Datei konnte nicht angehängt werden',
+    sendChanged: names =>
+      `${names} wurde nach dem Anhängen geändert. Entfernen Sie sie und hängen Sie sie erneut an, um die aktuelle Version zu senden.`
   }
 }
 
@@ -293,6 +340,18 @@ const es: LibraryCopy = {
     archive: 'Archivos comprimidos',
     web: 'Páginas web',
     other: 'Otros'
+  },
+  attach: {
+    action: 'Adjuntar al borrador',
+    attached: name => `${name} está adjunto a tu borrador. No se envía nada hasta que lo envíes.`,
+    otherOwner: profile => `Este archivo pertenece al perfil ${profile}. Cambia a ese perfil para adjuntarlo.`,
+    changedTitle: 'Este archivo ha cambiado',
+    changedBody: name =>
+      `${name} puede haber cambiado desde este chat. Se adjuntará el archivo tal como está ahora, no la versión listada aquí.`,
+    confirm: 'Adjuntar versión actual',
+    failed: 'No se pudo adjuntar este archivo',
+    sendChanged: names =>
+      `${names} cambió después de adjuntarlo. Quítalo y vuelve a adjuntarlo para enviar la versión actual.`
   }
 }
 
@@ -349,6 +408,18 @@ const ja: LibraryCopy = {
     archive: 'アーカイブ',
     web: 'ウェブページ',
     other: 'その他'
+  },
+  attach: {
+    action: '下書きに添付',
+    attached: name => `${name} を下書きに添付しました。送信するまで何も送られません。`,
+    otherOwner: profile =>
+      `このファイルはプロファイル ${profile} のものです。添付するにはそのプロファイルに切り替えてください。`,
+    changedTitle: 'このファイルは変更されています',
+    changedBody: name =>
+      `${name} はこのチャットの後に変更された可能性があります。ここに表示されている版ではなく、現在のファイルが添付されます。`,
+    confirm: '現在の版を添付',
+    failed: 'このファイルを添付できませんでした',
+    sendChanged: names => `${names} は添付後に変更されました。現在の版を送るには、削除してから添付し直してください。`
   }
 }
 
@@ -405,6 +476,16 @@ const zh: LibraryCopy = {
     archive: '压缩包',
     web: '网页',
     other: '其他'
+  },
+  attach: {
+    action: '附加到草稿',
+    attached: name => `${name} 已附加到草稿。在你发送之前不会发送任何内容。`,
+    otherOwner: profile => `此文件属于配置文件 ${profile}。请切换到该配置文件后再附加。`,
+    changedTitle: '此文件已更改',
+    changedBody: name => `${name} 可能在此聊天之后已更改。附加的是文件的当前版本，而不是此处列出的版本。`,
+    confirm: '附加当前版本',
+    failed: '无法附加此文件',
+    sendChanged: names => `${names} 在附加后已更改。请移除并重新附加以发送当前版本。`
   }
 }
 
@@ -461,6 +542,16 @@ const zhHant: LibraryCopy = {
     archive: '壓縮檔',
     web: '網頁',
     other: '其他'
+  },
+  attach: {
+    action: '附加到草稿',
+    attached: name => `${name} 已附加到草稿。在你傳送之前不會傳送任何內容。`,
+    otherOwner: profile => `此檔案屬於設定檔 ${profile}。請切換到該設定檔後再附加。`,
+    changedTitle: '此檔案已變更',
+    changedBody: name => `${name} 可能在此聊天之後已變更。附加的是檔案的目前版本，而不是此處列出的版本。`,
+    confirm: '附加目前版本',
+    failed: '無法附加此檔案',
+    sendChanged: names => `${names} 在附加後已變更。請移除並重新附加以傳送目前版本。`
   }
 }
 
@@ -522,6 +613,18 @@ const ru: LibraryCopy = {
     archive: 'Архивы',
     web: 'Веб-страницы',
     other: 'Другое'
+  },
+  attach: {
+    action: 'Прикрепить к черновику',
+    attached: name => `${name} прикреплён к черновику. Ничего не отправится, пока вы не отправите сообщение.`,
+    otherOwner: profile => `Этот файл принадлежит профилю ${profile}. Переключитесь на него, чтобы прикрепить файл.`,
+    changedTitle: 'Файл изменился',
+    changedBody: name =>
+      `${name} мог измениться после этого чата. Будет прикреплён файл в текущем виде, а не версия из списка.`,
+    confirm: 'Прикрепить текущую версию',
+    failed: 'Не удалось прикрепить файл',
+    sendChanged: names =>
+      `${names} изменился после прикрепления. Удалите его и прикрепите снова, чтобы отправить текущую версию.`
   }
 }
 
@@ -578,6 +681,16 @@ const ar: LibraryCopy = {
     archive: 'أرشيفات',
     web: 'صفحات ويب',
     other: 'أخرى'
+  },
+  attach: {
+    action: 'إرفاق بالمسودة',
+    attached: name => `تم إرفاق ${name} بمسودتك. لن يُرسل شيء حتى ترسلها.`,
+    otherOwner: profile => `هذا الملف يخص الملف الشخصي ${profile}. انتقل إليه لإرفاق الملف.`,
+    changedTitle: 'تغيّر هذا الملف',
+    changedBody: name => `ربما تغيّر ${name} منذ هذه المحادثة. سيُرفق الملف بحالته الحالية وليس النسخة المدرجة هنا.`,
+    confirm: 'إرفاق النسخة الحالية',
+    failed: 'تعذّر إرفاق هذا الملف',
+    sendChanged: names => `تغيّر ${names} بعد إرفاقه. أزله وأرفقه مجددًا لإرسال النسخة الحالية.`
   }
 }
 

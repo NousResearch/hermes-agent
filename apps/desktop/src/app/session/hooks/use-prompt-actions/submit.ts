@@ -1,6 +1,7 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -568,6 +569,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         transportRaw = frozen.transportText
+
+        // A Library file attached to this draft must still be the revision the user picked. Awaited
+        // only when one is present, so every other send still leaves in the Enter task.
+        if (attachments.some(a => a.libraryRevision) && !(await libraryRevisionsCurrent(attachments))) {
+          return false
+        }
 
         if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
           bubbleOverride = frozen.displayText

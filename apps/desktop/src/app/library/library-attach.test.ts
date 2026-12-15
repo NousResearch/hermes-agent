@@ -1,0 +1,106 @@
+/** @vitest-environment jsdom */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
+import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { $connection, $selectedStoredSessionId } from '@/store/session'
+
+const stat = vi.hoisted(() => vi.fn())
+const confirmInScope = vi.hoisted(() => vi.fn())
+const owners = vi.hoisted(() => new Map<string, { connectionId?: string; profile: string }>())
+
+vi.mock('@/lib/desktop-fs', () => ({ desktopFsGatewayApi: stat }))
+vi.mock('@/store/confirm', () => ({ confirmInScope }))
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  ambientOwnerConnectionId: () => 'local',
+  sessionFileOwnerScope: (id: string) => owners.get(id) ?? null
+}))
+
+const { attachLibraryItemToDraft, libraryRevisionsCurrent } = await import('./library-attach')
+
+const YESTERDAY = Date.UTC(2026, 11, 14, 12)
+
+const sheet: ArtifactRecord = {
+  href: 'file:///work/q4.xlsx',
+  id: 'a1',
+  kind: 'file',
+  label: 'q4.xlsx',
+  origin: 'generated',
+  profile: 'default',
+  sessionId: 'older-chat',
+  sessionTitle: 'Q4 numbers',
+  timestamp: YESTERDAY,
+  value: '/work/q4.xlsx'
+}
+
+const chat = (profile: string, connectionId = 'local'): IndexedChat =>
+  ({
+    connectionId,
+    key: 'k',
+    lastActive: YESTERDAY,
+    marker: null,
+    profile,
+    sessionId: 'older-chat',
+    title: 'Q4'
+  }) as IndexedChat
+
+describe('Attach to draft from the Library', () => {
+  beforeEach(() => {
+    stat.mockReset()
+    confirmInScope.mockReset()
+    owners.clear()
+    owners.set('draft-chat', { profile: 'default' })
+    $connection.set({ profile: 'default' } as never)
+    $selectedStoredSessionId.set('draft-chat')
+    stashSessionDraft('draft-chat', 'compare with last quarter', [])
+  })
+
+  it('keeps the unsent text, refuses another profile, and asks before attaching a changed file', async () => {
+    // Another profile's file never reaches this draft, and its gateway is never asked.
+    expect(await attachLibraryItemToDraft(sheet, chat('work'))).toBe(false)
+    expect(stat).not.toHaveBeenCalled()
+
+    // The path now holds a revision written after yesterday's chat: declining leaves the draft as it was.
+    stat.mockResolvedValue({ mtimeMs: YESTERDAY + 3_600_000, stamp: 'today' })
+    confirmInScope.mockResolvedValue(false)
+    expect(await attachLibraryItemToDraft(sheet, chat('default'))).toBe(false)
+    expect(confirmInScope).toHaveBeenCalledTimes(1)
+    expect(takeSessionDraft('draft-chat').attachments).toEqual([])
+
+    // The unchanged revision attaches as a reference chip pinned to its stamp, beside the text.
+    stat.mockResolvedValue({ mtimeMs: YESTERDAY - 60_000, stamp: 'yesterday' })
+    expect(await attachLibraryItemToDraft(sheet, chat('default'))).toBe(true)
+    expect(confirmInScope).toHaveBeenCalledTimes(1)
+    expect(stat).toHaveBeenLastCalledWith('stat', '/work/q4.xlsx', {
+      owner: { connectionId: 'local', profile: 'default' },
+      sessionId: 'older-chat'
+    })
+
+    const draft = takeSessionDraft('draft-chat')
+    expect(draft.text).toBe('compare with last quarter')
+    expect(draft.attachments).toHaveLength(1)
+    expect(draft.attachments[0]).toMatchObject({
+      kind: 'file',
+      libraryRevision: { stamp: 'yesterday' },
+      refText: '@file:/work/q4.xlsx'
+    })
+    // No local path: the send never reads or uploads this machine's copy.
+    expect(draft.attachments[0]?.path).toBeUndefined()
+  })
+
+  it('stops the send when the file changed after it was attached', async () => {
+    stat.mockResolvedValue({ mtimeMs: YESTERDAY - 60_000, stamp: 'yesterday' })
+    await attachLibraryItemToDraft(sheet, chat('default'))
+    const { attachments } = takeSessionDraft('draft-chat')
+
+    expect(await libraryRevisionsCurrent(attachments)).toBe(true)
+
+    stat.mockResolvedValue({ mtimeMs: Date.now(), stamp: 'rewritten' })
+    expect(await libraryRevisionsCurrent(attachments)).toBe(false)
+
+    stat.mockRejectedValue(new Error('gone'))
+    expect(await libraryRevisionsCurrent(attachments)).toBe(false)
+  })
+})

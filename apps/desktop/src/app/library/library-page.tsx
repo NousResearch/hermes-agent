@@ -43,6 +43,7 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import { attachLibraryItemToDraft } from './library-attach'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
@@ -136,12 +137,14 @@ interface LibraryBodyProps {
   onOpenImage: (item: ArtifactRecord) => void
   onOpenItem: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  onAttach: (item: ArtifactRecord) => void
 }
 
 /** The stage under the header: All's two strips, the Images grid, or the Files / Links table. */
 function LibraryBody({
   chats,
   images,
+  onAttach,
   onOpenChat,
   onOpenImage,
   onOpenItem,
@@ -154,7 +157,14 @@ function LibraryBody({
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
+    <ItemTable
+      chats={chats}
+      filter={filter}
+      items={items}
+      onAttach={onAttach}
+      onOpen={onOpenItem}
+      onOpenChat={onOpenChat}
+    />
   )
 
   if (tab === 'all') {
@@ -371,6 +381,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const download = useCallback((item: ArtifactRecord) => void downloadItem(item, chatOfItem(chats, item)), [chats])
 
+  const attach = useCallback(
+    (item: ArtifactRecord) => void attachLibraryItemToDraft(item, chatOfItem(chats, item)),
+    [chats]
+  )
+
   const openFileExternal = useCallback(
     (item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)),
     [chats]
@@ -470,6 +485,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     <LibraryBody
       chats={chats}
       images={images}
+      onAttach={attach}
       onOpenChat={openChat}
       onOpenImage={openPreview}
       onOpenItem={openItem}

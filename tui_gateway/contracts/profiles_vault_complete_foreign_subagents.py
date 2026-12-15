@@ -479,6 +479,7 @@ class VaultItem(Result):
     identifier_type: str | None = None
     has_otp: bool | None = None
     allowed_origins: list[str] | None = None
+    revision: int | None = None
     backend: str
 
 
@@ -591,9 +592,11 @@ class VaultUpdateParams(ProfileParams):
     """A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the
     saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field
     (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result
-    carries only the id."""
+    carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to
+    reject outdated edits (5195)."""
 
     id: str | None = None
+    expected_revision: int | None = None
     label: str | None = None
     origin: str | None = None
     secret: dict[str, JsonValue] | None = None

@@ -981,7 +981,7 @@ export async function requestGatewayForProfile<T>(
 
     const routedParams = route.scopeProfile ? { ...params, profile: route.key } : withExplicitOwner(params, route.key)
 
-    // Preserve two-argument calls when neither deadline nor signal is supplied.
+    // Preserve the two-argument call shape for requests without a deadline.
     const result = await (timeoutMs === undefined && signal === undefined
       ? route.gateway.request<T>(method, routedParams)
       : route.gateway.request<T>(method, routedParams, timeoutMs, signal))

@@ -90,7 +90,7 @@ vi.mock('../data/rpc', async importOriginal => {
 
 vi.mock('../data/queries', () => ({
   // Two packages on this agent refer to the app: one declares it, one only names its tools.
-  useAppUsers: (_scope: unknown, _slug: string, enabled: boolean) =>
+  useAppUsers: (_scope: unknown, _app: unknown, enabled: boolean) =>
     enabled
       ? [
           { name: 'mail-digest', uncertain: false },

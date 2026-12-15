@@ -13,7 +13,14 @@ import { $gatewayState } from '@/store/session'
 
 import { hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
-import type { HostedConnectorInput, HostedPhase, LocalServerInput, ToolInput, ToolsEditorStatus } from '../types'
+import type {
+  ConnectorCardModel,
+  HostedConnectorInput,
+  HostedPhase,
+  LocalServerInput,
+  ToolInput,
+  ToolsEditorStatus
+} from '../types'
 
 import {
   type ConnectorPolicyView,
@@ -206,12 +213,19 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
-/** The agent's installed packages that refer to the app *slug* (declared users first), read fresh
- *  each time *enabled* turns on; `undefined` until the list answers or when it cannot be read, so a
- *  confirmation never claims "no package uses it" from a failed read. */
-export function useAppUsers(scope: ProfileScope, slug: string, enabled: boolean): ImpactName[] | undefined {
+/** The agent's installed packages that refer to a hosted *app* (declared users first), read fresh
+ *  each time *enabled* turns on; `undefined` for a local server, until the list answers, or when it
+ *  cannot be read, so a confirmation never claims "no package uses it" from a failed read. */
+export function useAppUsers(
+  scope: ProfileScope,
+  app: Pick<ConnectorCardModel, 'residency' | 'slug'>,
+  enabled: boolean
+): ImpactName[] | undefined {
+  const hosted = app.residency === 'hosted'
+  const { slug } = app
+
   const packages = useQuery({
-    enabled,
+    enabled: enabled && hosted,
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => (await listInstalledPackages(scope)).plugins ?? [],
     queryKey: installedPackagesQueryKey(scope),
@@ -219,7 +233,10 @@ export function useAppUsers(scope: ProfileScope, slug: string, enabled: boolean)
     staleTime: 0
   })
 
-  return useMemo(() => (packages.data ? packagesUsingApp(packages.data, slug) : undefined), [packages.data, slug])
+  return useMemo(
+    () => (hosted && packages.data ? packagesUsingApp(packages.data, slug) : undefined),
+    [hosted, packages.data, slug]
+  )
 }
 
 export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {

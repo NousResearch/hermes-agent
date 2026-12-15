@@ -141,7 +141,7 @@ export function ConnectionSheet({
   const [banner, setBanner] = useState<SheetBannerState | null>(null)
   const [busy, setBusy] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
-  const appUsers = useAppUsers(profile, card.slug, disconnectOpen && card.residency === 'hosted')
+  const appUsers = useAppUsers(profile, card, disconnectOpen)
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
 

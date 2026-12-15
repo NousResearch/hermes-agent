@@ -74,7 +74,7 @@ def check_create(fmt, workdir):
         return {"ok": False, "missing": [module]}
     try:
         ok = FIXTURES[fmt](workdir / f"fixture.{fmt}")
-    except Exception as exc:  # report, never crash the preflight
+    except (ImportError, OSError, ValueError, KeyError, AttributeError) as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     return {"ok": bool(ok)}
 

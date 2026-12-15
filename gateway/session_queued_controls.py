@@ -16,7 +16,7 @@ from dataclasses import asdict
 from functools import partial
 
 from gateway.session_persistence import authority_persistence
-from persistence.authority.admissions import QueuedReplacement, steer_replayed
+from persistence.authority.admissions import QueuedReplacement, steer_replayed, SteerTransfers
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -121,7 +121,7 @@ async def _queued(connection, ref, admission_id):
     return receipt, admission_row(authority_persistence(connection.authority).admissions.get(admission_id=admission_id))
 
 
-def steer_transfers(authority, session_id, generation):
+def steer_transfers(authority, session_id, generation) -> SteerTransfers | None:
     """``{admission_id: delivered}`` handed to this claim; the caller holds the stream lock. Read by
     the claim's settlement after its execution returned, when no transfer can still be delivered.
     The agent settles each one by its ticket (the admission id), never by its text: one no drain of

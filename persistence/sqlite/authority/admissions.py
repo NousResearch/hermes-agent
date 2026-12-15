@@ -21,6 +21,8 @@ from persistence.authority.admissions import (
     ClaimedAdmission,
     QueuedFold,
     QueuedReplacement,
+    SteerEvidence,
+    SteerTransfers,
     TranscriptRewrite,
     TurnBoundary,
     UnheldMedia,
@@ -105,7 +107,7 @@ class SQLiteAdmissionRepository:
 
     def settle(self, *, epoch: int, admission_id: str, generation: int,
                outcome: Literal["completed", "interrupted", "rejected", "failed"],
-               result: Mapping[str, Any] | None = None, transfers: Mapping[str, bool] | None = None,
+               result: Mapping[str, Any] | None = None, transfers: SteerTransfers | None = None,
                boundary: TurnBoundary | None = None) -> AdmissionRecord:
         with refused():
             return _record(store.settle_session_input(
@@ -137,7 +139,7 @@ class SQLiteAdmissionRepository:
                                             generation=generation)
 
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int,
-                     transfers: Mapping[str, bool] | None = None) -> Literal["unknown", "terminal"]:
+                     transfers: SteerTransfers | None = None) -> Literal["unknown", "terminal"]:
         with refused():
             return owner._mark_unknown(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                        generation=generation, transfers=transfers)
@@ -231,7 +233,7 @@ class SQLiteAdmissionRepository:
         with refused():
             return store.read_session_wait(self._store.holder(), admission_id=admission_id)
 
-    def steer_evidence(self, *, admission_id: str) -> str | None:
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
         with refused():
             return store.steer_evidence(self._store.holder(), admission_id=admission_id)
 

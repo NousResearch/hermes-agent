@@ -41,6 +41,7 @@ import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
   $previewServerRestart,
+  $previewTabs,
   commitBrowserTabLocation,
   failPreviewServerRestart,
   noteBrowserPage,
@@ -369,8 +370,14 @@ function previewPartitionForTab(sessionId: null | string | undefined, tabId?: nu
 }
 
 /** The tab owner's connection and profile, for work done on the tab's behalf (comment dictation).
- *  Same profile resolution as the cookie jar above; a null half is filled from the ambient scope. */
+ *  Prefer the tab stamp over a session id which can exist on more than one connection. */
 function previewOwnerForTab(sessionId: null | string | undefined, tabId?: null | string) {
+  const connectionId = tabId && $previewTabs.get().find(tab => tab.id === tabId)?.connectionId?.trim()
+
+  if (connectionId) {
+    return { connectionId, profile: previewTabOwnerProfile(tabId) }
+  }
+
   const sid = currentSessionId(sessionId)
 
   return {

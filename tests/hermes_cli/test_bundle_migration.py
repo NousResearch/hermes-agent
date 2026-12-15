@@ -636,8 +636,33 @@ def test_windows_base64_cmd_launcher_is_detected_and_removed(
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_desktop_switch_keeps_path_only_command_in_new_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    (root / ".git" / "info" / "exclude").write_text("venv/\n", encoding="utf-8")
+    command = root / "venv" / "bin" / "hermes"
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\necho source\n", encoding="utf-8")
+    command.chmod(0o755)
+    (fake_home / ".bashrc").write_text(f'export PATH="{command.parent}:$PATH"\n', encoding="utf-8")
+
+    def fresh_shell() -> str:
+        return subprocess.check_output(
+            ["/bin/bash", "--noprofile", "--norc", "-c", 'source "$HOME/.bashrc"; hermes'],
+            env={"HOME": str(fake_home), "PATH": str(fake_home / "empty")}, text=True, timeout=10,
+        ).strip()
+
+    assert fresh_shell() == "source"
+    result = migrate_from_source(hermes_home=home, source_root=root, delete_checkout=False, require_compatible=True)
+    assert result.status == "switched_only"
+    assert fresh_shell() == "source"
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("desktop", [True, False])
 def test_switch_only_retains_node_and_user_tools_in_shell_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: bool,
 ) -> None:
     fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
     root = home / "hermes-agent"
@@ -649,13 +674,17 @@ def test_switch_only_retains_node_and_user_tools_in_shell_paths(
     node = "$HOME/.hermes/node/bin"
     bashrc.write_text(f'export PATH="{tools}:{root}/venv/bin:{node}:$PATH"\n', encoding="utf-8")
     fish.write_text(f'fish_add_path {node} {root}/.hermes/bin {tools}\n', encoding="utf-8")
+    original = bashrc.read_bytes(), fish.read_bytes()
 
     result = migrate_from_source(
-        hermes_home=home, source_root=root, delete_checkout=False, require_compatible=True,
+        hermes_home=home, source_root=root, delete_checkout=False, require_compatible=desktop,
     )
     assert result.status == "switched_only"
-    assert bashrc.read_text(encoding="utf-8") == f'export PATH="{tools}:{node}:$PATH"\n'
-    assert fish.read_text(encoding="utf-8") == f"fish_add_path {node} {tools}\n"
+    if desktop:
+        assert (bashrc.read_bytes(), fish.read_bytes()) == original
+    else:
+        assert bashrc.read_text(encoding="utf-8") == f'export PATH="{tools}:{node}:$PATH"\n'
+        assert fish.read_text(encoding="utf-8") == f"fish_add_path {node} {tools}\n"
 
 
 def test_shell_path_cleanup_preserves_sibling_dirs_and_unrelated_hermes_agent_names(

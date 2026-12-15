@@ -128,9 +128,25 @@ async def test_delete_empty_under_a_gateway_is_run_by_the_owner(owned):
 @pytest.mark.asyncio
 async def test_prune_under_a_gateway_is_run_by_the_owner(owned):
     result = await routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None))
-    assert result == {'ok': True, 'removed': 2, 'skipped_open': 0}
+    assert result == {'ok': True, 'removed': 2, 'skipped_open': 0, 'incomplete': False}
     assert session_row(owned.handle, 'old') is None and session_row(owned.handle, 'picked') is None
     assert session_row(owned.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
+async def test_partial_prune_status_survives_gateway_rpc_and_http(owned, monkeypatch):
+    from persistence.housekeeping.maintenance import PruneResult
+
+    monkeypatch.setattr(
+        owned.handle.maintenance,
+        'prune_sessions',
+        lambda **_kwargs: PruneResult(count=200, deleted_ids=tuple(f's-{i}' for i in range(200)), incomplete=True),
+    )
+
+    result = await routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None))
+
+    assert result == {'ok': True, 'removed': 200, 'skipped_open': 0, 'incomplete': True}
+    assert owned.retired == [f's-{i}' for i in range(200)]
 
 
 @pytest.mark.asyncio

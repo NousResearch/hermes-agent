@@ -503,7 +503,7 @@ export const api = {
     source?: string,
     profile = getManagementProfile(),
   ) =>
-    fetchJSON<{ ok: boolean; removed: number; skipped_open: number }>(
+    fetchJSON<{ ok: boolean; removed: number; skipped_open: number; incomplete?: boolean }>(
       "/api/sessions/prune",
       {
         method: "POST",

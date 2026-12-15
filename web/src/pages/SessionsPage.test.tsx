@@ -193,6 +193,77 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
   });
 });
 
+describe("partial session prune", () => {
+  it("closes the prune dialog after a complete prune", async () => {
+    apiMocks.pruneSessions.mockResolvedValue({ removed: 201, skipped_open: 0 });
+    await renderSessionsPage([
+      { id: "prune-row", profile: "default", source: "cli", model: null, title: "Old", started_at: 1,
+        ended_at: 2, last_active: 1, is_active: false, message_count: 1, tool_call_count: 0,
+        input_tokens: 0, output_tokens: 0, preview: "old" },
+    ]);
+
+    const open = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Prune old sessions",
+    );
+    await act(async () => click(open ?? null));
+    await waitFor(() => document.body.textContent?.includes("Older than (days)") === true);
+
+    const prune = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Prune",
+    );
+    await act(async () => click(prune ?? null));
+    await waitFor(() => apiMocks.pruneSessions.mock.calls.length === 1);
+
+    await waitFor(() => document.body.textContent?.includes("Older than (days)") === false);
+    const toast = document.body.querySelector('[role="status"]');
+    expect(toast?.textContent).toBe("Pruned 201 sessions");
+    expect(toast?.className).toContain("text-success");
+    expect(apiMocks.getSessions.mock.calls.length).toBeGreaterThan(2);
+    expect(apiMocks.getSessionStats.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("keeps the prune dialog open so the user can retry", async () => {
+    apiMocks.pruneSessions
+      .mockResolvedValueOnce({ removed: 200, skipped_open: 0, incomplete: true })
+      .mockResolvedValueOnce({ removed: 1, skipped_open: 0 });
+    await renderSessionsPage([
+      { id: "prune-row", profile: "default", source: "cli", model: null, title: "Old", started_at: 1,
+        ended_at: 2, last_active: 1, is_active: false, message_count: 1, tool_call_count: 0,
+        input_tokens: 0, output_tokens: 0, preview: "old" },
+    ]);
+
+    const open = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Prune old sessions",
+    );
+    await act(async () => click(open ?? null));
+    await waitFor(() => document.body.textContent?.includes("Older than (days)") === true);
+
+    const pruneButton = () => Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Prune",
+    );
+    const sessionListCalls = apiMocks.getSessions.mock.calls.length;
+    const statsCalls = apiMocks.getSessionStats.mock.calls.length;
+    await act(async () => click(pruneButton() ?? null));
+    await waitFor(() => apiMocks.pruneSessions.mock.calls.length === 1);
+    await waitFor(() => pruneButton()?.disabled === false);
+
+    expect(document.body.textContent).toContain("Prune old sessions");
+    expect(document.body.textContent).toContain("Older than (days)");
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe(
+      "Pruned 200 sessions, but pruning did not finish. Retry to remove the remaining sessions.",
+    );
+    expect(document.body.querySelector('[role="status"]')?.className).toContain("text-destructive");
+    expect(document.body.querySelector('[role="status"]')?.className).not.toContain("text-success");
+    await waitFor(() => apiMocks.getSessions.mock.calls.length > sessionListCalls);
+    await waitFor(() => apiMocks.getSessionStats.mock.calls.length > statsCalls);
+
+    await act(async () => click(pruneButton() ?? null));
+    await waitFor(() => apiMocks.pruneSessions.mock.calls.length === 2);
+    await waitFor(() => document.body.textContent?.includes("Older than (days)") === false);
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Pruned 1 session");
+  });
+});
+
 describe("structured reasoning rendering (#59957)", () => {
   const reasoningSession = () => {
     apiMocks.getSessionMessages.mockResolvedValue({

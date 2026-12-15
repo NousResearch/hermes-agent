@@ -11,7 +11,7 @@ export const deRedesign: RedesignOverlay = {
     collectedReliability:
       'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Maschinen welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
     collectedMilestones:
-      'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Routinen',
+      'Einrichtung: welche Schritte abgeschlossen sind, Wahl zwischen gehostet und lokal, Anmeldeergebnis, erste Antwort, Anbieterverbindungen, wie viele Skills, Plugins und Routinen',
     sending:
       'Wenn Sie teilen, sendet Hermes Statistiken einmal täglich mit einer zufälligen ID für diesen Agenten an Nous. Abgesehen von einem einmaligen Hinweis, dass Hermes installiert wurde, werden Statistiken von vor Ihrer Zustimmung nie gesendet. Sie können das jederzeit in den Einstellungen ändern.',
     sendDesc:

@@ -9,7 +9,7 @@ export const zhHantRedesign: RedesignOverlay = {
   sharedMetrics: {
     collectedReliability:
       '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的機器數量、它們的登入與啟動方式以及連線是否成功',
-    collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
+    collectedMilestones: '設定：完成了哪些步驟、託管或本機的選擇、登入結果、首次回覆、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     sending:
       '如果你選擇分享，Hermes 每天傳送一次統計資料給 Nous，並附帶此智慧體的隨機 ID。除了一則 Hermes 已安裝的一次性記錄之外，你同意之前的統計資料永遠不會被傳送。你可以隨時在設定中變更。',

@@ -18,7 +18,7 @@ export const frRedesign: RedesignOverlay = {
       'Hermes peut compter la façon dont vous l’utilisez : durée des discussions, modèles et outils utilisés, et moments où quelque chose échoue. Il n’enregistre jamais vos messages, fichiers, chemins ni textes d’erreur.',
     collectedActivity: 'Discussions : durée, résultat, type d’erreur, temps actif par jour',
     collectedMilestones:
-      'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et routines'
+      'Configuration : étapes terminées, choix hébergé ou local, résultat de la connexion, première réponse, connexions aux fournisseurs, nombre de skills, plugins et routines'
   },
   firstRun: {
     intro: {

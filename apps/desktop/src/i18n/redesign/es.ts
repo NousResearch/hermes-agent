@@ -18,7 +18,7 @@ export const esRedesign: RedesignOverlay = {
       'Hermes puede contar cómo lo usas: duración de los chats, qué modelos y herramientas se ejecutan y cuándo algo falla. Nunca registra tus mensajes, archivos, rutas ni textos de error.',
     collectedActivity: 'Chats: duración, resultado, tipo de error, tiempo activo por día',
     collectedMilestones:
-      'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y rutinas'
+      'Configuración: qué pasos se completaron, elección entre alojado o local, resultado del inicio de sesión, primera respuesta, conexiones con proveedores, cuántos skills, plugins y rutinas'
   },
   connectorsPage: {
     dialog: {

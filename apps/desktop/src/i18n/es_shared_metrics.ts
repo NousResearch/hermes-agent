@@ -8,7 +8,7 @@ export const esSharedMetrics = {
   collectedModels: 'Modelos: cuáles, totales de tokens',
   collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados',
   collectedMilestones:
-    'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',
+    'Configuración: qué pasos se completaron, elección entre alojado o local, resultado del inicio de sesión, primera respuesta, conexiones con proveedores, cuántos skills, plugins y tareas',
   collectedReliability:
     'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería, cuántos gateways de cada tipo conectas, cómo inician sesión y arrancan, y si la conexión funciona',
   collectedUsage:

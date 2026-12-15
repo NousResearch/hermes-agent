@@ -394,6 +394,8 @@ interface Prep {
 
 /** Everything one engine instance owns. Held in a mutable record so the passes below stay small. */
 interface WingState {
+  columns: WingColumn[]
+  particleColumn: WingColumn
   S: WingBreezeSettings
   src: RGBAImage
   // source prep (per source image)
@@ -619,18 +621,21 @@ function rigAt(ws: WingState, t: number): Rig {
   return { R1, R12: mul(R1, R2), P, J: [ex, P[1], 0], tw, e: (ex - P[0]) / (ws.cw - P[0] || 1) }
 }
 
-/** rest point (x, y) in cells -> out = [X, Y, shade] in cells */
-function deform(ws: WingState, r: Rig, x: number, y: number, out: number[]): number[] {
+interface WingColumn {
+  ca: number
+  sa: number
+  b: number
+  shade: number
+}
+
+const emptyColumn = (): WingColumn => ({ ca: 0, sa: 0, b: 0, shade: 0 })
+
+// Span, twist and the surface normal depend only on the column at a given
+// time. Share them across rows without changing the order of accumulation.
+function wingColumn(ws: WingState, r: Rig, x: number, column: WingColumn): WingColumn {
   const P = r.P, R1 = r.R1, R12 = r.R12, span = Math.max(0, Math.min(1, (x - P[0]) / (ws.cw - P[0] || 1)))
   const a = r.tw * span, ca = Math.cos(a), sa = Math.sin(a)
-  const ry = y - P[1], y1 = ry * ca, z1 = ry * sa                               // feather twist about the span line
-  const dx = x - P[0]
-  const p1x = R1[0] * dx + R1[1] * y1 + R1[2] * z1, p1y = R1[3] * dx + R1[4] * y1 + R1[5] * z1, p1z = R1[6] * dx + R1[7] * y1 + R1[8] * z1
-  const qx0 = x - r.J[0]
-  const qx = R12[0] * qx0 + R12[1] * y1 + R12[2] * z1, qy = R12[3] * qx0 + R12[4] * y1 + R12[5] * z1, qz = R12[6] * qx0 + R12[7] * y1 + R12[8] * z1
-  const jx0 = r.J[0] - P[0], jx = R1[0] * jx0, jy = R1[3] * jx0, jz = R1[6] * jx0
   const band = 0.12, b = sstep((span - (r.e - band)) / (2 * band))
-  const X = P[0] + p1x + (jx + qx - p1x) * b, Y = P[1] + p1y + (jy + qy - p1y) * b, Z = p1z + (jz + qz - p1z) * b
   const nax = R1[1] * sa - R1[2] * ca, nay = R1[4] * sa - R1[5] * ca, naz = R1[7] * sa - R1[8] * ca
   const nbx = R12[1] * sa - R12[2] * ca, nby = R12[4] * sa - R12[5] * ca, nbz = R12[7] * sa - R12[8] * ca
   let nx = nax + (nbx - nax) * b, ny = nay + (nby - nay) * b, nz = naz + (nbz - naz) * b
@@ -640,8 +645,26 @@ function deform(ws: WingState, r: Rig, x: number, y: number, out: number[]): num
   if (nz > 0) { nx = -nx; ny = -ny; nz = -nz; back = 0.8 }
   const lam = Math.max(0, nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]), lam0 = -LIGHT[2]
   const sh = (back * (0.3 + 0.85 * lam)) / (0.3 + 0.85 * lam0)
+  column.ca = ca
+  column.sa = sa
+  column.b = b
+  column.shade = 1 + (sh - 1) * ws.S.flap.lighting
+  return column
+}
+
+/** rest point (x, y) in cells -> out = [X, Y, shade] in cells */
+function deform(ws: WingState, r: Rig, x: number, y: number, out: number[], column = wingColumn(ws, r, x, ws.particleColumn)): number[] {
+  const P = r.P, R1 = r.R1, R12 = r.R12
+  const { ca, sa, b } = column
+  const ry = y - P[1], y1 = ry * ca, z1 = ry * sa                               // feather twist about the span line
+  const dx = x - P[0]
+  const p1x = R1[0] * dx + R1[1] * y1 + R1[2] * z1, p1y = R1[3] * dx + R1[4] * y1 + R1[5] * z1, p1z = R1[6] * dx + R1[7] * y1 + R1[8] * z1
+  const qx0 = x - r.J[0]
+  const qx = R12[0] * qx0 + R12[1] * y1 + R12[2] * z1, qy = R12[3] * qx0 + R12[4] * y1 + R12[5] * z1, qz = R12[6] * qx0 + R12[7] * y1 + R12[8] * z1
+  const jx0 = r.J[0] - P[0], jx = R1[0] * jx0, jy = R1[3] * jx0, jz = R1[6] * jx0
+  const X = P[0] + p1x + (jx + qx - p1x) * b, Y = P[1] + p1y + (jy + qy - p1y) * b, Z = p1z + (jz + qz - p1z) * b
   const f = ws.S.flap.cameraDistance * ws.cw, k = f / (f + Z), cx = ws.cw / 2, cy = ws.ch / 2
-  out[0] = cx + (X - cx) * k; out[1] = cy + (Y - cy) * k; out[2] = 1 + (sh - 1) * ws.S.flap.lighting
+  out[0] = cx + (X - cx) * k; out[1] = cy + (Y - cy) * k; out[2] = column.shade
   return out
 }
 
@@ -652,16 +675,31 @@ function fillRect(ws: WingState, b: Uint32Array, x: number, y: number, s: number
   for (let yy = y0; yy < y1; yy++) { const row = yy * W; for (let xx = x0; xx < x1; xx++) {b[row + xx] = col} }
 }
 
-function renderFlapWing(ws: WingState, t: number, b: Uint32Array, ink: number): void {
-  const s = dotSize(ws), CW = Math.ceil(ws.S.width / s), CH = Math.ceil(ws.S.height / s)
+interface FlapGrid {
+  s: number
+  CW: number
+  CH: number
+  ocx: number
+  ocy: number
+}
+
+function renderFlapWing(ws: WingState, t: number, b: Uint32Array, ink: number, grid: FlapGrid): void {
+  const { s, CW, CH, ocx, ocy } = grid
   if (ws.accValue.length !== CW * CH) { ws.accValue = new Float32Array(CW * CH); ws.accWeight = new Float32Array(CW * CH) }
-  const [ox, oy] = layout(ws), ocx = ox / s, ocy = oy / s
   const r = rigAt(ws, t), w2 = ws.cw * 2, h2 = ws.ch * 2, o = [0, 0, 0]
+  // Recompute for the current rig, reusing just the storage. A shed particle
+  // has its own historical rig and must never use the current frame's columns.
+  if (ws.columns.length !== w2) {
+    ws.columns = Array.from({ length: w2 }, emptyColumn)
+  }
+  for (let x = 0; x < w2; x++) {
+    wingColumn(ws, r, (x + 0.5) / 2, ws.columns[x])
+  }
   let cx0 = CW, cx1 = 0, cy0 = CH, cy1 = 0
   for (let yy = 0; yy < h2; yy++) {for (let xx = 0; xx < w2; xx++) {
     let v = ws.lev2[yy * w2 + xx]
     if (ws.gone[(yy >> 1) * ws.cw + (xx >> 1)]) {v = 0}
-    deform(ws, r, (xx + 0.5) / 2, (yy + 0.5) / 2, o)
+    deform(ws, r, (xx + 0.5) / 2, (yy + 0.5) / 2, o, ws.columns[xx])
     const fx = ocx + o[0] - 0.5, fy = ocy + o[1] - 0.5, ix = Math.floor(fx), iy = Math.floor(fy), ux = fx - ix, uy = fy - iy
     if (ix < 0 || iy < 0 || ix >= CW - 1 || iy >= CH - 1) {continue}
     const val = v * o[2], q = iy * CW + ix
@@ -781,7 +819,11 @@ function renderFrame(ws: WingState, tIn: number, out?: Uint32Array, opts?: { res
       : pack(ink[0], ink[1], ink[2], Math.round(a * 255))
   }
   const flap = ws.S.flap.enabled && !(opts && opts.restPose), bursts = ws.S.emission.mode !== 'continuous'
-  if (flap) {renderFlapWing(ws, t, buffer, INK)}
+  if (flap) {
+    renderFlapWing(ws, t, buffer, INK, {
+      s, CW: Math.ceil(W / s), CH: Math.ceil(H / s), ocx: ox / s, ocy: oy / s,
+    })
+  }
   const ctx: FrameContext = {
     t, T, dot: s, ox, oy, flap, bursts,
     fling: ws.S.emission.fling, drag: Math.max(0.01, ws.S.emission.flingDragSec),
@@ -796,6 +838,7 @@ function renderFrame(ws: WingState, tIn: number, out?: Uint32Array, opts?: { res
 export function createWingBreeze(source: RGBAImage, initial: DeepPartial<WingBreezeSettings> = {}): WingBreeze {
   const ws: WingState = {
     S: withDefaults(initial),
+    columns: [], particleColumn: emptyColumn(),
     src: source,
     pre: null,
     cw: 0, ch: 0, n: 0,

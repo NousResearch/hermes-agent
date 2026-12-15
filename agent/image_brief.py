@@ -49,8 +49,13 @@ def _validate(data: Any) -> dict[str, Any]:
         if key in data and not isinstance(data[key], str):
             raise BriefUnreadable(f"{key} is not a string")
     confirmed = data.get("confirmed")
-    if confirmed is not None and not (isinstance(confirmed, dict)
-                                      and all(isinstance(v, str) for v in confirmed.values())):
+    # Plugins may leave model/size empty for provider defaults. Legacy pins predate provider_id.
+    if "confirmed" in data and not (
+        isinstance(confirmed, dict) and "size" in confirmed and "model" in confirmed
+        and all(isinstance(v, str) for v in confirmed.values())
+        and all(confirmed.get(k, "").strip() for k in ("provider", "shape"))
+        and confirmed.get("provider_id", "legacy").strip()
+    ):
         raise BriefUnreadable("confirmed is not a target")
     return data
 

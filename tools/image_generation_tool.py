@@ -7,6 +7,7 @@ keys. Clarity upscaling is strictly per-call opt-in: default-on degraded text/CJ
 """
 
 import json
+from functools import cache
 import logging
 import os
 import datetime
@@ -849,10 +850,17 @@ def _handle_image_generate(args, **kw):
     if confine_error is not None:
         return confine_error
     # One routing decision and one brief snapshot: the guard checks exactly the route that runs.
-    route = _resolve_image_route()
-    pinned, brief_block, aspect_ratio = _brief_gate(route, aspect_ratio, edit=bool(image_url or reference_image_urls))
-    if brief_block is not None:  # confirmed brief, backend changed since: no paid call until reconfirmed
+    # Resolving some routes consults an authenticated catalog. Do it lazily, after
+    # reading the brief, and reuse that same route for the dispatch below.
+    resolve = cache(_resolve_image_route)
+    pinned, brief_block = image_brief.generation_decision(lambda: _route_shapes(resolve()))
+    if brief_block is not None:
         return tool_error(brief_block)
+    route = resolve()
+    aspect_ratio = (pinned or {}).get("shape") or aspect_ratio
+    if pinned and route.kind == "fal" and not _fal_matches_pin(route, pinned, edit=bool(image_url or reference_image_urls)):
+        return tool_error("This image request cannot use the confirmed size. Nothing was generated. "
+                          "Review the model and input with the user before trying again.")
     # Order matters: explicit plugin provider, then the model-driven managed gateways (Krea /
     # Portal — only under the "nous"/unset selection, so BYO/direct FAL stays untouched), then FAL.
     sources = dict(image_url=image_url, reference_image_urls=reference_image_urls,
@@ -876,23 +884,14 @@ def _handle_image_generate(args, **kw):
     return _postprocess_image_generate_result(raw, task_id=task_id)
 
 
-def _brief_gate(route: "_ImageRoute", aspect_ratio: str, *, edit: bool) -> tuple:
-    """``(pinned, refusal, aspect_ratio)`` from ONE read of the profile's image brief.
-
-    A confirmed brief must still match ``route`` (backend, provider id, model, shape, size); on a
-    match the call renders the confirmed shape whatever ``aspect_ratio`` the model passed. Without a
-    brief the backend's capabilities are never read."""
-    pinned, refusal = image_brief.generation_decision(lambda: _route_shapes(route))
-    shape = (pinned or {}).get("shape") or aspect_ratio
-    if pinned and route.kind == "fal":
-        # Validate the native payload, not just the catalog's text-to-image shape table.
-        meta = FAL_MODELS[route.model]
-        size_key = _SIZE_KEY_BY_STYLE.get(meta["size_style"])
-        payload = _build_payload(route.model, "", shape, None, None, image_urls=[""] if edit else None)
-        if (edit and not meta.get("edit_endpoint")) or not size_key or str(payload.get(size_key)) != pinned["size"]:
-            refusal = ("This image request cannot use the confirmed size. Nothing was generated. "
-                       "Review the model and input with the user before trying again.")
-    return pinned, refusal, shape
+def _fal_matches_pin(route: "_ImageRoute", pinned: dict, *, edit: bool) -> bool:
+    """Check the actual edit or generation payload against the confirmed native size."""
+    meta = FAL_MODELS[route.model]
+    size_key = _SIZE_KEY_BY_STYLE.get(meta["size_style"])
+    if not size_key or (edit and not meta.get("edit_endpoint")):
+        return False
+    payload = _build_payload(route.model, "", pinned["shape"], None, None, image_urls=[""] if edit else None)
+    return str(payload.get(size_key)) == pinned["size"]
 
 
 def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[str, Any]) -> str:

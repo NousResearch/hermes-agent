@@ -166,7 +166,8 @@ def test_separate_processes_never_lose_or_tear_a_save(tmp_path):
         "image_brief.json", "image_brief.json.lock"]
 
 
-@pytest.mark.parametrize("damage", ["{not json", "[]", '{"confirmed": "yes"}'])
+@pytest.mark.parametrize("damage", ["{not json", "[]", '{"confirmed": "yes"}',
+                                    '{"confirmed": null}', '{"confirmed": {}}', '{"confirmed": {"provider": "p"}}'])
 def test_damaged_brief_blocks_generation_until_cleared(monkeypatch, tmp_path, damage):
     from hermes_cli import cli_commands_session_tools as mod
     from tools import image_generation_tool as ig
@@ -175,7 +176,10 @@ def test_damaged_brief_blocks_generation_until_cleared(monkeypatch, tmp_path, da
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mod, "_cp", lambda line: printed.append(str(line)))
     monkeypatch.setattr(ig, "image_generate_tool", lambda *a, **k: pytest.fail("damaged brief must block"))
+    monkeypatch.setattr(ig, "_resolve_image_route", lambda: pytest.fail("route lookup before brief validation"))
     (tmp_path / "image_brief.json").write_text(damage, encoding="utf-8")
+    with pytest.raises(image_brief.BriefUnreadable):
+        image_brief.load_brief()
 
     refused = json.loads(ig._handle_image_generate({"prompt": "p", "aspect_ratio": "square"}))
     assert "/image brief clear" in refused["error"]

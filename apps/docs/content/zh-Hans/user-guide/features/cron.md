@@ -6,7 +6,7 @@ description: "用自然语言调度自动化任务，通过单一 cron 工具管
 
 # 定时任务（Cron）
 
-使用自然语言或 cron 表达式调度自动运行的任务。Hermes 通过单一 `cronjob` 工具暴露 cron 管理能力，采用动作式操作，而非分散的 schedule/list/remove 工具。
+使用自然语言或 cron 表达式调度自动运行的任务。Hermes 通过单一 `cronjob_manage` 工具暴露 cron 管理能力，采用动作式操作，而非分散的 schedule/list/remove 工具。
 
 ## Cron 当前能做什么
 
@@ -20,7 +20,7 @@ Cron 任务可以：
 - 以**无 agent 模式**运行——按计划执行脚本，其 stdout 原样投递，零 LLM 参与（参见下方[无 agent 模式](#no-agent-mode-script-only-jobs)章节）
 - 由**外部事件触发**——设置了 `cron_job` 的 webhook 路由会在事情发生的那一刻（PR 收到反馈、服务发出告警）立即触发任务，而不是等待下一次定时 tick。参见[事件触发的 Cron 任务](../messaging/webhooks.mdx#event-triggered-cron-jobs)。
 
-所有这些功能均可通过 `cronjob` 工具由 Hermes 自身使用，因此你可以用自然语言创建、暂停、编辑和删除任务——无需 CLI。
+所有这些功能均可通过 `cronjob_manage` 工具由 Hermes 自身使用，因此你可以用自然语言创建、暂停、编辑和删除任务——无需 CLI。
 
 :::warning
 Cron 运行的会话不能递归创建更多 cron 任务。Hermes 在 cron 执行内部禁用了 cron 管理工具，以防止失控的调度循环。
@@ -56,7 +56,7 @@ hermes cron create "every 1h" "Use both skills and combine the result" \
 Every morning at 9am, check Hacker News for AI news and send me a summary on Telegram.
 ```
 
-Hermes 会在内部使用统一的 `cronjob` 工具。
+Hermes 会在内部使用统一的 `cronjob_manage` 工具。
 
 ## 附带 skill 的 cron 任务
 
@@ -65,9 +65,9 @@ Cron 任务可以在运行 prompt（提示词）之前加载一个或多个 skil
 ### 单个 skill
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
-    skill="blogwatcher",
+    skills=["blogwatcher"],
     prompt="Check the configured feeds and summarize anything new.",
     schedule="0 9 * * *",
     name="Morning feeds",
@@ -79,7 +79,7 @@ cronjob(
 Skill 按顺序加载。Prompt 作为任务指令叠加在这些 skill 之上。
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     skills=["blogwatcher", "maps"],
     prompt="Look for new local events and interesting nearby places, then combine them into one short brief.",
@@ -102,8 +102,8 @@ hermes cron create "0 9 * * *" \
 ```
 
 ```python
-# 在聊天中，通过 cronjob 工具
-cronjob(
+# 在聊天中，通过 cronjob_manage 工具
+cronjob_manage(
     action="create",
     schedule="0 9 * * *",
     workdir="/home/me/projects/acme",
@@ -330,7 +330,7 @@ cron:
 就变成一段你可以回复进去的对话——agent 会把简报保留在上下文中，而不会反问
 「Task #2 是什么？」。
 
-选择性启用，**默认关闭**。可在配置中全局启用，或通过 `cronjob` 工具的
+选择性启用，**默认关闭**。可在配置中全局启用，或通过 `cronjob_manage` 工具的
 `attach_to_session` 按任务启用（会覆盖该任务的全局设置）：
 
 ```yaml
@@ -444,7 +444,7 @@ hermes cron create "every 5m" \
 
 ### Agent 为你设置这些
 
-`cronjob` 工具的 schema 直接向 Hermes 暴露了 `no_agent`，因此你可以在聊天中描述一个看门狗，让 agent 来配置它：
+`cronjob_manage` 工具的 schema 直接向 Hermes 暴露了 `no_agent`，因此你可以在聊天中描述一个看门狗，让 agent 来配置它：
 
 ```text
 Ping me on Telegram if RAM is over 85%, every 5 minutes.
@@ -453,7 +453,7 @@ Ping me on Telegram if RAM is over 85%, every 5 minutes.
 Hermes 会通过 `write_file` 将检查脚本写入 `~/.hermes/scripts/`，然后调用：
 
 ```python
-cronjob(action="create", schedule="every 5m",
+cronjob_manage(action="create", schedule="every 5m",
         script="memory-watchdog.sh", no_agent=True,
         deliver="telegram", name="memory-watchdog")
 ```
@@ -468,7 +468,7 @@ Cron 任务在隔离的会话中运行，不保留之前运行的记忆。但有
 
 ```python
 # 任务 1：收集原始数据
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Fetch the top 10 AI/ML stories from Hacker News. Save them to ~/.hermes/data/briefs/raw.md in markdown format with title, URL, and score.",
     schedule="0 7 * * *",
@@ -476,8 +476,8 @@ cronjob(
 )
 
 # 任务 2：分类——接收任务 1 的输出作为上下文
-# 从 cronjob(action="list") 获取任务 1 的 ID
-cronjob(
+# 从 cronjob_manage(action="list") 获取任务 1 的 ID
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/raw.md. Score each story 1–10 for engagement potential and novelty. Output the top 5 to ~/.hermes/data/briefs/ranked.md.",
     schedule="30 7 * * *",
@@ -486,7 +486,7 @@ cronjob(
 )
 
 # 任务 3：发布——接收任务 2 的输出作为上下文
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/ranked.md. Write 3 tweet drafts (hook + body + hashtags). Deliver to telegram:7976161601.",
     schedule="0 8 * * *",
@@ -573,7 +573,7 @@ every 1d     → 每天
 可以覆盖：
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     prompt="...",
     schedule="every 2h",
@@ -586,13 +586,14 @@ cronjob(
 面向 agent 的 API 是单一工具：
 
 ```python
-cronjob(action="create", ...)
-cronjob(action="list")
-cronjob(action="update", job_id="...")
-cronjob(action="pause", job_id="...")
-cronjob(action="resume", job_id="...")
-cronjob(action="run", job_id="...")
-cronjob(action="remove", job_id="...")
+cronjob_manage(action="create", ...)
+cronjob_manage(action="list")
+cronjob_manage(action="update", job_id="...")
+cronjob_manage(action="pause", job_id="...")
+cronjob_manage(action="resume", job_id="...")
+cronjob_manage(action="run", job_id="...")
+cronjob_manage(action="cancel", job_id="...")
+cronjob_manage(action="remove", job_id="...")
 ```
 
 对于 `update`，传入 `skills=[]` 可删除所有已附加的 skill。
@@ -610,7 +611,7 @@ hermes tools
 通过 `cronjob.create`（或通过 `cronjob.update` 对现有任务）上的 `enabled_toolsets` 字段可进行更精细的单任务控制：
 
 ```text
-cronjob(action="create", name="weekly-news-summary",
+cronjob_manage(action="create", name="weekly-news-summary",
         schedule="every sunday 9am",
         enabled_toolsets=["web", "file"],      # 仅 web + file，无 terminal/browser 等
         prompt="Summarize this week's AI news: ...")
@@ -665,7 +666,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="process-feed",
+cronjob_manage(action="create", name="process-feed",
         schedule="every 30m",
         script="feed-changed.sh",
         prompt="A new ~/data/feed.json has landed. Summarize what changed.")
@@ -685,7 +686,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="nightly-analysis",
+cronjob_manage(action="create", name="nightly-analysis",
         schedule="0 9 * * *",
         script="flag-ready.sh",
         prompt="Run the nightly analysis over today's batch.")
@@ -708,7 +709,7 @@ else:
 ```
 
 ```text
-cronjob(action="create", name="summarize-new-msgs",
+cronjob_manage(action="create", name="summarize-new-msgs",
         schedule="every 2h",
         script="new-rows.py",
         prompt="Summarize the new messages from the last 2 hours.")
@@ -727,7 +728,7 @@ Hermes 自身的 `~/.hermes/state.db` 是内部 schema，会在版本间变更�
 Cron 任务可以通过在 `context_from` 中列出其他任务的名称（或 ID）来消费这些任务最近一次成功运行的输出：
 
 ```text
-cronjob(action="create", name="daily-digest",
+cronjob_manage(action="create", name="daily-digest",
         schedule="every day 7am",
         context_from=["ai-news-fetch", "github-prs-fetch"],
         prompt="Write the daily digest using the outputs above.")

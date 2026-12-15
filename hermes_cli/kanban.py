@@ -19,6 +19,7 @@ from typing import Optional
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_self_claim as kbsc
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
@@ -211,7 +212,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
-    "gc",
+    "gc", "claim-next", "pool",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -744,6 +745,37 @@ def _cmd_claim(args: argparse.Namespace) -> int:
         workspace = kbw.resolve_workspace(task)
         kbw.set_workspace_path(conn, task.id, str(workspace))
     print(f"Claimed {task.id}\nWorkspace: {workspace}")
+    return 0
+
+
+def _cmd_claim_next(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    with kbc.connect_closing(board=board) as conn:
+        outcome = kbsc.claim_next(conn, args.profile, board=board, ttl_seconds=args.ttl)
+        if outcome.task is None:
+            return _err(f"{args.profile} claimed nothing on board {board}: {outcome.reason}")
+        workspace = kbw.resolve_workspace(outcome.task, board=board)
+        kbw.set_workspace_path(conn, outcome.task.id, str(workspace))
+    print(f"Claimed {outcome.task.id} as {args.profile} ({outcome.task.title})\nWorkspace: {workspace}")
+    return 0
+
+
+def _cmd_pool(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    if args.pool_action in ("add", "rm"):
+        if not args.profile:
+            return _err(f"kanban pool {args.pool_action}: a profile name is required", 2)
+        if args.pool_action == "add":
+            kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill)
+        else:
+            kbsc.remove_pool_member(board, args.profile)
+    pool = kbsc.read_pool(board)
+    if not pool:
+        print(f"Board {board}: self-claim off (no pool)")
+        return 0
+    print(f"Board {board} self-claim pool:")
+    for name, caps in sorted(pool.items()):
+        print(f"  {name}  models={','.join(caps['models']) or '-'}  skills={','.join(caps['skills']) or '-'}")
     return 0
 
 
@@ -1353,6 +1385,7 @@ _HANDLERS = {
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
+    "claim-next": _cmd_claim_next, "pool": _cmd_pool,
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,

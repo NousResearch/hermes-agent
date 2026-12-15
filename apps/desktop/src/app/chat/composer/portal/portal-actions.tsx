@@ -1,15 +1,20 @@
+import { useStore } from '@nanostores/react'
+import { useMemo } from 'react'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { AudioLines, iconSize, Layers3, Square } from '@/lib/icons'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
+import { touchTapClickHandlers } from '../touch-text-entry'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -55,6 +60,9 @@ export function PortalPrimaryActions({
   const c = t.composer
   // Mint the live engine's session grant while the user reaches for Talk.
   const prewarmVoice = useVoiceLivePrewarm(!disabled && !busy)
+  // iPhone Safari drops the click of a first tap on Talk (#169453): a touch host clicks from touchend.
+  const touchPointer = useStore($touchPointer)
+  const talkTap = useMemo(() => (touchPointer ? touchTapClickHandlers() : undefined), [touchPointer])
 
   return (
     <>
@@ -134,6 +142,7 @@ export function PortalPrimaryActions({
           placement="control"
         >
           <Button
+            {...talkTap}
             aria-label={c.talkToHermes}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-talk')}
             disabled={disabled}

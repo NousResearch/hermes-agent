@@ -76,6 +76,40 @@ _OP_ERROR_RULES = (
     (ErrorKind.NETWORK, ("network", "connection", "resolve host", "dns")),
 )
 
+# Transient transport failures: the credential was never the problem, the 1Password
+# service was unreachable or mid-deploy ("failed to request.DoUnencrypted", "failed to
+# auth.LookupAuth", "Network:"). A real bad credential says "failed to parseToken" /
+# "Validation:" instead, so it is deliberately NOT in this list.
+_OP_TRANSIENT_MARKERS = (
+    "failed to request.dounencrypted",
+    "failed to auth.lookupauth",
+    "network:",
+    "connection refused",
+    "connection reset",
+    "eof",
+    "timeout",
+    "timed out",
+    "temporarily unavailable",
+    "service unavailable",
+)
+
+# How long ONE PULL may keep retrying transient failures. The whole-source wall clock
+# is 120s (DEFAULT_FETCH_TIMEOUT_SECONDS), so this leaves room for the first attempt
+# and the final reporting. Observed incidents failed all eight refs inside ONE SECOND
+# — a burst, not a slow trickle — so a short window catches the real pattern.
+_OP_PULL_RETRY_BUDGET_SECONDS = 45.0
+_OP_READ_RETRY_BACKOFF_SECONDS = 2.0
+
+
+def _is_transient_op_error(message: str) -> bool:
+    """True when an ``op read`` failure is a transport blip worth retrying.
+
+    A genuine credential rejection ("failed to parseToken", "Validation:") is NOT
+    transient: retrying it just burns the startup budget before failing the same way.
+    """
+    lowered = message.lower()
+    return any(marker in lowered for marker in _OP_TRANSIENT_MARKERS)
+
 
 def _classify_op_error(message: str) -> ErrorKind:
     return classify_cli_error(message, _OP_ERROR_RULES)
@@ -137,8 +171,8 @@ def _op_child_env(token_value: str) -> dict[str, str]:
     return build_minimal_provider_env(source_env, allow_env=_OP_ENV_ALLOWLIST, extra_env=extra)
 
 
-def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: str = "") -> str:
-    """Resolve one ``op://`` reference; raises ``RuntimeError`` on any failure, including
+def _run_op_read_once(op: Path, reference: str, *, account: str = "", token_value: str = "") -> str:
+    """One `op read` attempt; raises ``RuntimeError`` on any failure, including
     an exit-0 empty value (applying it would clobber a good credential with ``""``)."""
     cmd: list[str] = [str(op), "read"]
     if account:
@@ -159,6 +193,21 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
     if not value.strip():
         raise RuntimeError(f"op read returned an empty value for {reference!r}")
     return value
+
+
+def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: str = "") -> str:
+    """Resolve one ``op://`` reference; raises ``RuntimeError`` on any failure, including
+    an exit-0 empty value (applying it would clobber a good credential with ``""``)."""
+    return _run_op_read_once(op, reference, account=account, token_value=token_value)
+
+
+def _is_transient_pull_failure(warnings: list[str]) -> bool:
+    """True when a pull failed for a TRANSPORT reason (retryable), not a bad credential.
+
+    A rejected credential ("failed to parseToken", "Validation:") is permanent: the
+    retry would fail identically, so it must not consume the retry budget.
+    """
+    return any(_is_transient_op_error(w) for w in warnings)
 
 
 def fetch_onepassword_secrets(
@@ -191,14 +240,54 @@ def fetch_onepassword_secrets(
                            "(https://developer.1password.com/docs/cli/get-started/) or set "
                            "secrets.onepassword.binary_path to its absolute location.")
 
-    secrets: dict[str, str] = {}
-    read_errors = 0
-    for name in sorted(valid):
-        try:
-            secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
-        except RuntimeError as exc:
-            warnings.append(str(exc))
-            read_errors += 1
+    # Pull-level retry. 1Password's service occasionally fails a burst of requests
+    # while the credential is perfectly valid ("Network: (failed to request.DoUnencrypted)").
+    # Observed incidents failed all eight refs inside ONE SECOND, so the failure is
+    # CORRELATED: retrying the whole pull is both cheaper and more effective than
+    # retrying each ref, and a single burst costs one pull, not eight.
+    #
+    # A pull that resolves NOTHING is reported as a failure by this source, so the
+    # caller does not treat an outage as an empty success — but reporting is not
+    # repair, and a restart is still needed unless the pull self-heals. This retry is
+    # what makes it self-heal.
+    #
+    # The retry window is bounded so it cannot eat the source's own 120s wall clock
+    # (DEFAULT_FETCH_TIMEOUT_SECONDS), which would turn a retry into a TIMEOUT verdict.
+    deadline = time.monotonic() + _OP_PULL_RETRY_BUDGET_SECONDS
+    attempt = 0
+    while True:
+        attempt += 1
+        secrets: dict[str, str] = {}
+        read_errors = 0
+        attempt_warnings: list[str] = []
+        for name in sorted(valid):
+            try:
+                secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
+            except RuntimeError as exc:
+                attempt_warnings.append(str(exc))
+                read_errors += 1
+
+        if not read_errors:
+            break
+        # Retry only a TRANSPORT failure. A rejected credential is permanent, and a
+        # partial success is still usable, so neither consumes the retry budget.
+        transport_failure = _is_transient_pull_failure(attempt_warnings)
+        if not transport_failure or read_errors < len(valid):
+            warnings.extend(attempt_warnings)
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            warnings.extend(attempt_warnings)
+            logger.warning(
+                "1Password pull failed transiently and the %.0fs retry budget is exhausted "
+                "(%d attempt(s)); continuing without secrets", _OP_PULL_RETRY_BUDGET_SECONDS, attempt,
+            )
+            break
+        logger.warning(
+            "1Password pull failed transiently (attempt %d): %s — retrying in %.1fs",
+            attempt, _scrub(attempt_warnings[0])[:160], min(_OP_READ_RETRY_BACKOFF_SECONDS, remaining),
+        )
+        time.sleep(min(_OP_READ_RETRY_BACKOFF_SECONDS, max(remaining, 0.0)))
 
     if use_cache and not read_errors and secrets:
         _STORE.store(cache_key, CachedFetch(secrets=dict(secrets), fetched_at=time.time()),

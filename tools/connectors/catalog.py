@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from hermes_cli.observability.shared_metrics_install_origin import install_origin
+from hermes_cli.observability.shared_metrics.install_origin import install_origin
 from hermes_cli.plugin_install_phase import InstallPhase
 from hermes_constants import get_hermes_home, profile_name_for_home
 from tools.connectors.contract import Actor, SettleReason, TargetState

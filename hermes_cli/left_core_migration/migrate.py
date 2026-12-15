@@ -394,7 +394,7 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
     the download ran) is placed but left off (``kept_disabled``): only the user's own enable lifts it."""
     def _install(name: str, discard: Optional[Path] = None,
                  on_step: Optional[Callable[[object], None]] = None) -> dict:
-        from hermes_cli.observability.shared_metrics_install_origin import install_origin
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)

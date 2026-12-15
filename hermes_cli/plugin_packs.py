@@ -361,7 +361,7 @@ def install_pack_plugins(
     )
     from hermes_cli.plugins_admission import AdmissionRefused
     from hermes_cli.plugins_cmd_catalog import raise_if_removed
-    from hermes_cli.observability.shared_metrics_install_origin import install_origin
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
     from hermes_cli.plugins_cmd_install import recorded_install
     results: list[PackInstallResult] = []
 

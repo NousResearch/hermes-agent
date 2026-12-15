@@ -25,8 +25,8 @@ from . import shared_metrics_efficiency as eff
 from . import shared_metrics_engagement as engagement_
 from . import shared_metrics_fields as fields_
 from . import shared_metrics_model as model_
-from . import shared_metrics_route as route_
-from . import shared_metrics_tasks as tasks_
+from .shared_metrics import route as route_
+from .shared_metrics import tasks as tasks_
 from .shared_metrics_contract import MODEL_CALL_SCOPE, SUBSCRIBER_NAME, TASK_SCOPE
 from .shared_metrics_subscriber import SharedMetricsSubscriber
 

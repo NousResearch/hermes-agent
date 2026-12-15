@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_fields as fields
-from hermes_cli.observability.shared_metrics_install_origin import install_origin
+from hermes_cli.observability.shared_metrics.install_origin import install_origin
 
 
 def _row(**kw) -> dict[str, str]:

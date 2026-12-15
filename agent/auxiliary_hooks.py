@@ -208,7 +208,7 @@ def _note_attempt_route(base_url: str) -> None:
     attempt's class (after retries and fallback) is the one its route row reports. Class only."""
     try:
         from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT
-        from hermes_cli.observability.shared_metrics_route import provider_kind, route_class
+        from hermes_cli.observability.shared_metrics.route import provider_kind, route_class
 
         context = _RELAY_AUX_CALL_CONTEXT.get()
         if context is not None:

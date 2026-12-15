@@ -664,7 +664,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
     store = SharedMetricsStore(root / "metrics.sqlite3", root / "outbox")
     tomorrow = datetime.now(UTC) + timedelta(days=1)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: tomorrow,
     )
     assert len(store.create_and_export_package_if_due()) == 1
@@ -2459,7 +2459,7 @@ def test_failed_flush_keeps_daily_export_open_for_later_task(
 ):
     current_time = datetime(2026, 7, 28, 9, tzinfo=UTC)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: current_time,
     )
     original_flush = direct_runtime.subscribers.flush
@@ -2528,7 +2528,7 @@ def _finish_desktop_task(session_id: str, task_id: str) -> None:
 def parked_flush(direct_runtime, monkeypatch):
     """A flush that blocks like the real barrier does while another session's tool runs."""
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: datetime(2026, 7, 28, 9, tzinfo=UTC),
     )
     state = SimpleNamespace(attempts=0, entered=threading.Event(), release=threading.Event())

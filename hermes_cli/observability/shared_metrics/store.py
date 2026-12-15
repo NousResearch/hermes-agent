@@ -19,7 +19,7 @@ from hermes_cli.sqlite_util import add_column_if_missing, write_txn
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
-from .shared_metrics_contract import (
+from ..shared_metrics_contract import (
     CLIENT_ACTIVE_METRIC,
     COUNTER_METRICS,
     FEATURE_ADOPTION_METRIC,
@@ -30,8 +30,8 @@ from .shared_metrics_contract import (
     client_resource_is_valid,
     counter_dimensions_are_valid,
 )
-from .shared_metrics_delivery import DELIVERY_METRIC, CounterWrite, bound_deferred_writes, delivery_dimensions
-from .shared_metrics_drift import conform_counter_dimensions, counter_dimensions_shape_is_known
+from .delivery import DELIVERY_METRIC, CounterWrite, bound_deferred_writes, delivery_dimensions
+from ..shared_metrics_drift import conform_counter_dimensions, counter_dimensions_shape_is_known
 
 
 _PACKAGE_SCHEMA_VERSION = "hermes.shared_metrics.v4"
@@ -910,7 +910,7 @@ class SharedMetricsStore:
         """Record ``expired`` for each package retention removes while it was still owed to the
         service: never sent, never refused, and inside a send-consent window (a package the user
         never agreed to send is not a delivery failure)."""
-        from .shared_metrics_sender import CONSENT_GATE_SQL
+        from ..shared_metrics_sender import CONSENT_GATE_SQL
 
         placeholders = ",".join("?" for _ in package_ids)
         rows = connection.execute(

@@ -43,7 +43,6 @@ APPLIED_STATE_PREFIX = "task_ledger_applied:"
 
 _SCANNED_HOMES: set[str] = set()
 _SCANNED_LOCK = threading.Lock()
-_SCAN_CURSOR: dict[str, int] = {}
 #: One reporting pass at a time per process: a runtime's background pass and a process-start pass
 #: never race on the same claims (the second sees the first's settled result).
 _PASS_LOCK = threading.Lock()
@@ -125,7 +124,7 @@ class TaskLedger:
 def interrupted_counts(record: Any) -> list[tuple[dict[str, str], int]]:
     """``(dimensions, open task count)`` per surface/entrypoint a dead ledger left open: totals, never
     one row per task, so a large ledger loses nothing."""
-    from .shared_metrics_contract import EXECUTION_SURFACES, TASK_ENTRYPOINTS
+    from ..shared_metrics_contract import EXECUTION_SURFACES, TASK_ENTRYPOINTS
 
     totals: Counter[tuple[str, str]] = Counter()
     opened = record.get("open") if isinstance(record, dict) else None
@@ -188,7 +187,7 @@ def apply_ledger_in_store(
     return True
 
 
-def _scan_window(directory: Path, home_key: str) -> list[Path]:
+def _scan_window(directory: Path) -> list[Path]:
     """Every other process's ledger, rotated past the last pass's window and capped, so files of
     long-lived owners at the front of the listing cannot keep dead ledgers after them unread."""
     own = f"{os.getpid()}.json"
@@ -198,16 +197,25 @@ def _scan_window(directory: Path, home_key: str) -> list[Path]:
     )
     if len(names) <= MAX_FILES_INSPECTED_PER_START:
         return names
-    start = _SCAN_CURSOR.get(home_key, 0) % len(names)
+    # A profile normally scans once per process, so an in-memory cursor never advances
+    # across starts. Persist only an offset inside the directory purged on opt-out.
+    cursor = directory / ".scan-offset"
+    try:
+        start = int(cursor.read_text(encoding="ascii")) % len(names)
+    except (OSError, ValueError):
+        start = 0
     window = (names[start:] + names[:start])[:MAX_FILES_INSPECTED_PER_START]
-    _SCAN_CURSOR[home_key] = start + len(window)
+    try:
+        cursor.write_text(str(start + len(window)), encoding="ascii")
+    except OSError:
+        logger.debug("Could not advance task ledger scan", exc_info=True)
     return window
 
 
 def report_dead_task_ledgers(home: Path) -> None:
     """Count the open tasks of every ledger whose owner is provably dead (caller binds ``home``)."""
-    from .relay_shared_metrics import record_task_reconciliation_saved
-    from .shared_metrics_process import _claim, settle_claim
+    from ..relay_shared_metrics import record_task_reconciliation_saved
+    from ..shared_metrics_process import _claim, settle_claim
 
     try:
         with _PASS_LOCK:
@@ -221,7 +229,7 @@ def _report_pass(home: Path, record_saved: Any, claim: Any, settle: Any) -> None
     if not directory.is_dir():
         return
     applied = 0
-    for path in _scan_window(directory, str(Path(home))):
+    for path in _scan_window(directory):
         if applied >= MAX_LEDGERS_PER_START:
             break
         try:
@@ -250,13 +258,10 @@ def report_dead_task_ledgers_once(home: str | Path) -> None:
             if key in _SCANNED_HOMES:
                 return
             _SCANNED_HOMES.add(key)
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from agent.runtime_scope import bind_profile_scope
 
-        token = set_hermes_home_override(Path(home))
-        try:
+        with bind_profile_scope(home, hydrate_secrets=False):
             report_dead_task_ledgers(Path(home))
-        finally:
-            reset_hermes_home_override(token)
     except Exception:
         logger.debug("Dead task ledgers not scanned", exc_info=True)
 
@@ -265,12 +270,11 @@ def start_ledger_recovery(home: str | Path) -> None:
     """Off-thread ``report_dead_task_ledgers_once``: a runtime's construction never waits on it."""
     if str(Path(home)) in _SCANNED_HOMES:
         return
-    threading.Thread(
-        target=report_dead_task_ledgers_once, args=(home,), name="hermes-task-ledger-recovery", daemon=True,
-    ).start()
+    from agent.memory_provider import spawn_context_thread
+
+    spawn_context_thread(report_dead_task_ledgers_once, args=(home,), name="hermes-task-ledger-recovery").start()
 
 
 def _reset_for_tests() -> None:
     with _SCANNED_LOCK:
         _SCANNED_HOMES.clear()
-    _SCAN_CURSOR.clear()

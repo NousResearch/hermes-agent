@@ -11,9 +11,9 @@ import sys
 
 from hermes_cli import lifecycle
 from hermes_cli.observability import relay_shared_metrics, shared_metrics_process
-from hermes_cli.observability import shared_metrics_tasks as tasks
+from hermes_cli.observability.shared_metrics import tasks
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
-from hermes_cli.observability.shared_metrics_tasks import ledger_dir, report_dead_task_ledgers
+from hermes_cli.observability.shared_metrics.tasks import ledger_dir, report_dead_task_ledgers
 from tests.hermes_cli.test_shared_metrics_task_lifecycle import _rows
 
 pytest_plugins = ["tests.hermes_cli.test_shared_metrics_task_lifecycle"]
@@ -198,7 +198,8 @@ def test_live_owner_files_cannot_starve_dead_ledgers(real_relay, monkeypatch):
         (directory / name).write_text(json.dumps(live))
     dead = _write_dead(real_relay, {"api|api": 1}, name="9.json")
     for _ in range(4):
-        report_dead_task_ledgers(real_relay)
+        tasks._reset_for_tests()  # simulate a new process, with no in-memory scan cursor
+        tasks.report_dead_task_ledgers_once(real_relay)
     assert _rows(real_relay, _METRIC) == [(_API, 1)] and not dead.exists()
     assert all((directory / n).exists() for n in ("1.json", "2.json", "3.json"))
 

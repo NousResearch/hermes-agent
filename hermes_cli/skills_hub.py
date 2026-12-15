@@ -855,7 +855,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     """
     from contextlib import ExitStack
 
-    from hermes_cli.observability.shared_metrics_install_origin import install_origin
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import hub_install_lock
 

@@ -14,7 +14,7 @@ from . import shared_metrics_contract as contract
 from .shared_metrics_contract import (
     MODEL_IDENTIFIER_MAX_LENGTH, PROVIDER_IDENTIFIER_MAX_LENGTH, _bucket, _metric_identifier, _norm,
 )
-from .shared_metrics_route import ROUTE_CLASSES, model_error_class
+from .shared_metrics.route import ROUTE_CLASSES, model_error_class
 from .shared_metrics_signals import user_created_skill
 
 _MINUTE_MS = 60_000
@@ -216,9 +216,9 @@ def extension_install_fields(
 
 def extension_install_origin(origin: Any) -> str:
     """Who asked for the install: the caller's *origin*, else the enclosing
-    ``shared_metrics_install_origin.install_origin`` block's, else ``unknown``."""
+    ``shared_metrics.install_origin.install_origin`` block's, else ``unknown``."""
     if origin is None:
-        from hermes_cli.observability.shared_metrics_install_origin import current_install_origin
+        from hermes_cli.observability.shared_metrics.install_origin import current_install_origin
         origin = current_install_origin()
     value = _norm(origin)
     return value if value in contract.EXTENSION_INSTALL_ORIGINS else "unknown"

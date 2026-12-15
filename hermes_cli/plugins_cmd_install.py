@@ -790,7 +790,7 @@ def cmd_install(
     from pm.workspace import enabled_plugin_dirs
 
     was_active = {path.resolve() for path in enabled_plugin_dirs()}
-    from hermes_cli.observability.shared_metrics_install_origin import install_origin
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
 
     try:
         with install_origin("user"):  # `hermes plugins install` (or setup's import step): a person asked
@@ -1083,7 +1083,7 @@ def dashboard_install_plugin(
     entry, identifier, warnings, error = _resolve_source(identifier, catalog_name)
     if error is not None:
         return error
-    from hermes_cli.observability.shared_metrics_install_origin import install_origin
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
 
     # A click (dashboard, Desktop, TUI) is a user's install; an unattended one is named by its caller.
     with nullcontext() if unattended else install_origin("user"):

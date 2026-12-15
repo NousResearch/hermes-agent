@@ -77,7 +77,7 @@ def provider_kind(raw_provider: Any, base_url: Any, exported_provider: str) -> s
     if exported_provider != "custom":
         return "shipped"
     try:
-        from .shared_metrics_catalog import custom_provider_aliases, user_named_model_providers
+        from ..shared_metrics_catalog import custom_provider_aliases, user_named_model_providers
 
         if raw in custom_provider_aliases() or raw in user_named_model_providers():
             return "local" if raw != "custom" and not raw.startswith("custom:") else "custom"
@@ -88,8 +88,8 @@ def provider_kind(raw_provider: Any, base_url: Any, exported_provider: str) -> s
 
 def model_call_fields(kwargs: dict[str, Any]) -> dict[str, str]:
     """Return the terminal model identity and provider route known to Hermes."""
-    from .shared_metrics_catalog import model_metric_name, provider_metric_name
-    from .shared_metrics_contract import MODEL_IDENTIFIER_MAX_LENGTH
+    from ..shared_metrics_catalog import model_metric_name, provider_metric_name
+    from ..shared_metrics_contract import MODEL_IDENTIFIER_MAX_LENGTH
 
     provider = provider_metric_name(kwargs.get("provider"))
     if provider_kind(kwargs.get("provider"), kwargs.get("base_url"), provider) in {"local", "custom"}:
@@ -113,7 +113,7 @@ def call_route(event: dict[str, Any]) -> dict[str, str]:
 
 def attempt_fields(route: dict[str, str], *, call_role: str, outcome: str, error_class: str) -> dict[str, str]:
     """One physical attempt's bounded row: its own route, never the call's final route."""
-    from . import shared_metrics_contract as contract
+    from .. import shared_metrics_contract as contract
 
     kind, rc = route.get("provider_kind") or "", route.get("route_class") or ""
     if outcome == "failed" and error_class == "none":
@@ -131,7 +131,7 @@ def attempt_fields(route: dict[str, str], *, call_role: str, outcome: str, error
 
 def model_error_class(kwargs: dict[str, Any]) -> str:
     """The classifier's FailoverReason for one failed provider attempt."""
-    from . import shared_metrics_contract as contract
+    from .. import shared_metrics_contract as contract
 
     reason = kwargs.get("reason")
     reason = reason.strip().lower() if isinstance(reason, str) else ""

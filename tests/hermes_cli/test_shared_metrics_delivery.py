@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from hermes_cli.observability import shared_metrics as sm
+from hermes_cli.observability.shared_metrics import store as sm
 from hermes_cli.observability.shared_metrics_sender import (
     MAX_SEND_ATTEMPTS, SharedMetricsSender, _Response, reconcile_send_consent,
 )

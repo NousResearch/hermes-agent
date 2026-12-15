@@ -53,6 +53,8 @@ const COMPARED_FIELDS = [
   'interrupted',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
+  // Starts a work-fold stretch, so the answer before it stays out of the fold.
+  'afterHiddenPrompt',
   // Not painted, but the view's copy can seed session state again (resume
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
@@ -174,8 +176,8 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // copy because resume seeds session state from it; `continued` is set once, at
 // the continuation's start, so a resume waiting meanwhile must keep it;
 // `voiceAside` can reach a row only on a later refresh, and voice speech reads
-// it to keep the unheard answer before that row.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside'] as const
+// it to keep the unheard answer before that row; `afterHiddenPrompt` moves the work fold.
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 'afterHiddenPrompt'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||

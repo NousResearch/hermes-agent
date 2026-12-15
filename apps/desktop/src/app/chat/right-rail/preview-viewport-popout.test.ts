@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $sessionStates } from '@/store/session-states'
 
 import { requestPopoutPreviewAct } from './preview-popout-bridge'
-import { forgetPopoutViewport, notePopoutViewport } from './preview-viewport-popout'
+import { forgetPopoutViewport, notePopoutViewport, popoutTurnMark } from './preview-viewport-popout'
 
 vi.mock('./preview-popout-bridge', () => ({ requestPopoutPreviewAct: vi.fn(async () => ({ success: true })) }))
 
@@ -32,6 +32,20 @@ describe('a popped-out Browser sized by a turn', () => {
     notePopoutViewport(owner)
     expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
     expect(requestPopoutPreviewAct).toHaveBeenCalledWith({ kind: 'viewport', reset: true }, owner)
+  })
+
+  it('is reset at once when its turn was stopped and the same chat already started the next one', () => {
+    $sessionStates.set({ 'rt-1': { busy: true } } as never)
+    const mark = popoutTurnMark(owner)
+    $sessionStates.set({ 'rt-1': { busy: false } } as never)
+    $sessionStates.set({ 'rt-1': { busy: true } } as never)
+
+    notePopoutViewport(owner, mark)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledWith({ kind: 'viewport', reset: true }, owner)
+
+    $sessionStates.set({ 'rt-1': { busy: false } } as never)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
   })
 
   it('is left alone after the agent reset it itself', () => {

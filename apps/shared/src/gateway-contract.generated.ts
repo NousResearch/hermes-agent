@@ -4805,7 +4805,7 @@ export interface PluginToolsetRow {
   description: string
   default_platforms?: string[] | null
 }
-/** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
+/** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. ``toggle``/``install`` with ``enable`` take ``approve_prerequisites`` (the ``approval`` of the plan the client showed: its required plugins are enabled with it); ``toggle`` off and ``remove`` take ``confirm_dependents`` once the user saw the plugins that require this one. */
 export interface PluginsManageParams {
   profile?: string | null
   action?: PluginsAction
@@ -4822,6 +4822,8 @@ export interface PluginsManageParams {
   accept_capabilities?: boolean | null
   values?: Record<string, unknown> | null
   names?: string[] | null
+  approve_prerequisites?: string | null
+  confirm_dependents?: boolean | null
 }
 export type PluginsAction = 'list' | 'toggle' | 'install' | 'inspect' | 'install_desktop' | 'remove_desktop' | 'update' | 'remove' | 'settings' | 'onboarding' | 'presence' | 'update_all' | 'auto_update' | 'check'
 export interface PluginCapabilityConsent {
@@ -4875,6 +4877,10 @@ export interface PluginsManageResult {
   check_results?: PluginCheckRow[] | null
   auto_apply?: boolean | null
   check_hours?: number | null
+  prerequisites_required?: boolean | null
+  prerequisites?: PluginPrerequisitePlan | null
+  prerequisites_enabled?: string[] | null
+  dependents?: string[] | null
 }
 /** ``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance. */
 export interface AgentPluginRow {
@@ -5002,6 +5008,25 @@ export interface PluginCheckRow {
   needs_fixing?: string | null
   min_hermes?: string | null
   reason?: string
+}
+/** ``hermes_cli.plugin_prerequisites.plan_payload``: what enabling ``root`` in ``profile_home`` also enables or installs. ``approval`` is echoed back as ``approve_prerequisites`` to apply exactly this plan; ``problems`` (a cycle, a lookalike package, a missing plugin) refuse it. */
+export interface PluginPrerequisitePlan {
+  root: string
+  profile_home: string
+  approval: string
+  steps: PluginPrerequisiteStep[]
+  optional: string[]
+  problems: string[]
+}
+/** One plugin a plugin requires that is not on yet: ``action`` ``enable`` (installed) or ``install`` (from the Hermes catalog at ``pin``), where it comes from and what it adds. */
+export interface PluginPrerequisiteStep {
+  id: string
+  action: string
+  key: string
+  source: string
+  adds: string
+  required_by: string
+  pin: string
 }
 export interface PluginCatalogLookupParams {
   profile?: string | null

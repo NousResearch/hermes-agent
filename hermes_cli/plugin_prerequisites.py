@@ -2,27 +2,29 @@
 
 The graph is read from the INSTALLED trees (the exact revision the user selected), never from catalog
 metadata, so a catalog refresh cannot change what an installed plugin needs. A required id is
-satisfied only by the plugin that owns that identity: its directory/key, or a catalog install
-record naming it. Another package that merely declares the same manifest ``name:`` from an unreviewed
-source is a conflict, never a substitute, and a missing prerequisite is fetched only from the Hermes
-catalog entry of that exact name. A cycle, or a graph past :data:`MAX_PLUGINS`, refuses before anything
-is enabled. ``optional: true`` entries are reported, never installed or enabled for the user.
+satisfied only by the plugin that owns that identity: its directory, its path-derived key
+(``team/beta``), a bundled/entry-point name, or a catalog install record naming it. Another package
+that merely declares the same manifest ``name:`` from an unreviewed source is a conflict, never a
+substitute, and a missing prerequisite is fetched only from the Hermes catalog entry of that exact
+name, at the pin the user approved. Whether a prerequisite is already on follows the loader's own
+status rules (:func:`hermes_cli.plugins_cmd._plugin_status`). A cycle, a required plugin that cannot be
+found, or a graph past :data:`MAX_PLUGINS` refuses before anything is enabled; so does a pending
+prerequisite nobody approved. ``optional: true`` entries are reported, never installed or enabled.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 MAX_PLUGINS = 16  # the bound on one resolution: deeper/wider graphs are refused, not truncated
 _USER_SOURCES = frozenset({"user", "git"})  # _discover_all_plugins labels for ~/.hermes/plugins
-_MAX_ROUNDS = 4   # placing catalog prerequisites reveals their own requirements; re-plan at most this often
 
 
 class Action(Enum):
-    READY = "ready"      # installed and enabled
-    ENABLE = "enable"    # installed, not enabled
+    READY = "ready"      # installed and on, by the loader's rules
+    ENABLE = "enable"    # installed, not on
     INSTALL = "install"  # not installed; the Hermes catalog has an entry of this exact name
 
 
@@ -34,6 +36,12 @@ class Prerequisite:
     source: str          # where the code comes from, as shown to the user
     grants: str          # what enabling it adds (declared capabilities / catalog capability summary)
     required_by: str
+    pin: str = ""        # INSTALL: the reviewed catalog commit that will be installed, nothing else
+    catalog_entry: Any = field(default=None, compare=False, repr=False)
+
+    @property
+    def token(self) -> str:
+        return f"{self.action.value}:{self.key}@{self.pin}" if self.pin else f"{self.action.value}:{self.key}"
 
 
 @dataclass(frozen=True)
@@ -41,12 +49,16 @@ class PrerequisitePlan:
     root: str
     steps: tuple[Prerequisite, ...] = ()   # dependencies first
     optional: tuple[str, ...] = ()          # optional prerequisites that are not active
-    missing: tuple[str, ...] = ()           # required, not installed, not in the catalog (advisory)
-    problems: tuple[str, ...] = ()          # refusals: cycle, substitution, size bound
+    problems: tuple[str, ...] = ()          # refusals: cycle, substitution, missing, size bound
 
     @property
     def pending(self) -> tuple[Prerequisite, ...]:
         return tuple(s for s in self.steps if s.action is not Action.READY)
+
+    @property
+    def approval(self) -> str:
+        """What a client echoes back to apply exactly this plan (keys + catalog pins); empty when nothing is pending."""
+        return " ".join(sorted(s.token for s in self.pending))
 
 
 class PrerequisitesRefused(Exception):
@@ -60,10 +72,15 @@ def _pc():
 
 def required_entries(plugin_dir: Any) -> list[dict[str, Any]]:
     """Normalized ``requires_plugins`` of the installed tree at *plugin_dir* (empty when unreadable)."""
-    from hermes_cli.plugins_manifest import _dependency_entry
     if not plugin_dir or not Path(str(plugin_dir)).is_dir():
         return []
-    raw = _pc()._read_manifest(Path(str(plugin_dir))).get("requires_plugins")  # {} when unreadable
+    return manifest_requirements(_pc()._read_manifest(Path(str(plugin_dir))))  # {} when unreadable
+
+
+def manifest_requirements(manifest: Any) -> list[dict[str, Any]]:
+    """Normalized ``requires_plugins`` entries of a manifest mapping."""
+    from hermes_cli.plugins_manifest import _dependency_entry
+    raw = manifest.get("requires_plugins") if isinstance(manifest, dict) else None
     return [dep for item in (raw if isinstance(raw, list) else []) if (dep := _dependency_entry(item))]
 
 
@@ -76,11 +93,14 @@ def _catalog_name(entry: tuple) -> Optional[str]:
 
 def _owns_identity(dep_id: str, entry: tuple) -> bool:
     """Identities nobody but Hermes or the user chose: a bundled/entry-point key, an installed plugin's
-    directory, a catalog install record. A user plugin's key is its manifest ``name:``, which any
-    package can declare, so it does not count here."""
+    directory or path-derived key (``team/beta`` under ``plugins/team/``), a catalog install record. A
+    flat user plugin's key is its manifest ``name:``, which any package can declare, so it does not count."""
     if entry[3] not in _USER_SOURCES:
         return dep_id in {entry[5], entry[5].split("/")[-1]}
-    return bool(entry[4]) and Path(str(entry[4])).name == dep_id or _catalog_name(entry) == dep_id
+    if not entry[4]:
+        return False
+    return (Path(str(entry[4])).name == dep_id or ("/" in entry[5] and entry[5] == dep_id)
+            or _catalog_name(entry) == dep_id)
 
 
 def match_installed(dep_id: str, entries: list) -> tuple[Optional[tuple], Optional[tuple]]:
@@ -96,9 +116,24 @@ def match_installed(dep_id: str, entries: list) -> tuple[Optional[tuple], Option
     return None, (claims[0] if claims else None)
 
 
-def _is_enabled(entry: tuple, entries: list, enabled: set, disabled: set) -> bool:
-    aliases = _pc()._plugin_aliases(entry[5], entries)
-    return bool(aliases & enabled) and not aliases & disabled
+@dataclass(frozen=True)
+class _Status:
+    """One read of the selection, judged by the loader's status rules for every discovered plugin."""
+    entries: list
+    enabled: frozenset
+    disabled: frozenset
+    active: frozenset
+
+    @classmethod
+    def read(cls) -> _Status:
+        pc = _pc()
+        return cls(pc._discover_all_plugins(), frozenset(pc._get_enabled_set()), frozenset(pc._get_disabled_set()),
+                   frozenset(pc._category_active_names()))
+
+    def on(self, entry: tuple) -> bool:
+        from hermes_cli.plugins_cmd_listing import _entry_status
+        keys = {e[5] for e in self.entries}
+        return _entry_status(entry, set(self.enabled), set(self.disabled), set(self.active), keys) == "enabled"
 
 
 def _installed_source(entry: tuple) -> str:
@@ -121,13 +156,10 @@ def _installed_grants(entry: tuple) -> str:
 class _Walk:
     """One depth-first resolution; collects steps in dependency order."""
 
-    def __init__(self, entries: list, catalog_lookup: Callable[[str], Any]):
-        pc = _pc()
-        self.entries, self.lookup = entries, catalog_lookup
-        self.enabled, self.disabled = pc._get_enabled_set(), pc._get_disabled_set()
+    def __init__(self, status: _Status, catalog_lookup: Callable[[str], Any]):
+        self.status, self.lookup = status, catalog_lookup
         self.steps: dict[str, Prerequisite] = {}
         self.optional: list[str] = []
-        self.missing: list[str] = []
         self.problems: list[str] = []
 
     def visit(self, key: str, plugin_dir: Any, path: tuple[str, ...]) -> None:
@@ -138,9 +170,9 @@ class _Walk:
 
     def _resolve(self, dep: dict, parent: str, path: tuple[str, ...]) -> None:
         dep_id = dep["id"]
-        owner, impostor = match_installed(dep_id, self.entries)
+        owner, impostor = match_installed(dep_id, self.status.entries)
         if dep.get("optional"):
-            if owner is None or not _is_enabled(owner, self.entries, self.enabled, self.disabled):
+            if owner is None or not self.status.on(owner):
                 self.optional.append(dep_id)
             return
         if owner is not None:
@@ -152,9 +184,10 @@ class _Walk:
         elif (entry := self.lookup(dep_id)) is not None:
             self._add(Prerequisite(dep_id, Action.INSTALL, entry.name,
                                    f"Hermes catalog [{entry.tier}] pinned @ {entry.sha[:8]}",
-                                   _catalog_grants(entry), parent))
-        elif dep_id not in self.missing:
-            self.missing.append(dep_id)
+                                   _catalog_grants(entry), parent, pin=entry.sha, catalog_entry=entry))
+        else:
+            self.problems.append(f"'{parent}' requires '{dep_id}', which is not installed and is not in the Hermes "
+                                 f"catalog. Install it yourself if you trust its source, then try again.")
 
     def _installed(self, dep_id: str, owner: tuple, parent: str, path: tuple[str, ...]) -> None:
         key = owner[5]
@@ -162,18 +195,18 @@ class _Walk:
             return  # a self-dependency is ignored, as the loader does
         if key in path:
             cycle = " -> ".join((*path[path.index(key):], key))
-            self.problems.append(f"Plugin requirements form a cycle ({cycle}); nothing was enabled.")
+            self.problems.append(f"Plugin requirements form a cycle ({cycle}).")
             return
         if key in self.steps:
             return
-        action = Action.READY if _is_enabled(owner, self.entries, self.enabled, self.disabled) else Action.ENABLE
+        action = Action.READY if self.status.on(owner) else Action.ENABLE
         self.visit(key, owner[4], (*path, key))
         self._add(Prerequisite(dep_id, action, key, _installed_source(owner),
                                _installed_grants(owner) if action is Action.ENABLE else "", parent))
 
     def _add(self, step: Prerequisite) -> None:
         if len(self.steps) >= MAX_PLUGINS:
-            self.problems.append(f"Plugin requirements reach more than {MAX_PLUGINS} plugins; nothing was enabled.")
+            self.problems.append(f"Plugin requirements reach more than {MAX_PLUGINS} plugins.")
             return
         self.steps.setdefault(step.key, step)
 
@@ -193,15 +226,27 @@ def _live_catalog_entry(name: str) -> Any:
 
 def plan_prerequisites(root: str, *, catalog_lookup: Optional[Callable[[str], Any]] = None) -> PrerequisitePlan:
     """The prerequisite plan for installed plugin *root* (a key, manifest or catalog name)."""
-    pc = _pc()
-    entries = pc._discover_all_plugins()
-    root_entry = pc._find_plugin_entry(root)
+    root_entry = _pc()._find_plugin_entry(root)
     if root_entry is None:
         return PrerequisitePlan(root)
-    walk = _Walk(entries, catalog_lookup or _live_catalog_entry)
+    walk = _Walk(_Status.read(), catalog_lookup or _live_catalog_entry)
     walk.visit(root_entry[5], root_entry[4], (root_entry[5],))
-    return PrerequisitePlan(root_entry[5], tuple(walk.steps.values()), tuple(dict.fromkeys(walk.optional)),
-                            tuple(walk.missing), tuple(dict.fromkeys(walk.problems)))
+    problems = tuple(dict.fromkeys(walk.problems))
+    return PrerequisitePlan(root_entry[5], () if problems else tuple(walk.steps.values()),
+                            tuple(dict.fromkeys(walk.optional)), problems)
+
+
+def refusal(plan: PrerequisitePlan) -> str:
+    return " ".join(plan.problems) + " Nothing was enabled."
+
+
+def plan_payload(plan: PrerequisitePlan) -> dict[str, Any]:
+    """The plan as the dashboard/Desktop wire carries it (``PluginPrerequisitePlan``)."""
+    from hermes_constants import display_hermes_home
+    return {"root": plan.root, "profile_home": display_hermes_home(), "approval": plan.approval,
+            "steps": [{"id": s.id, "action": s.action.value, "key": s.key, "source": s.source, "adds": s.grants,
+                       "required_by": s.required_by, "pin": s.pin} for s in plan.pending],
+            "optional": list(plan.optional), "problems": list(plan.problems)}
 
 
 def render_plan(console, plan: PrerequisitePlan) -> None:
@@ -219,54 +264,63 @@ def render_plan(console, plan: PrerequisitePlan) -> None:
             console.print(f"      source: {escape(step.source)}")
             if step.grants:
                 console.print(f"      adds: {escape(step.grants)}")
-    for dep_id in plan.missing:
-        console.print(f"[yellow]Missing prerequisite:[/yellow] '{escape(dep_id)}' is not installed and is "
-                      "not in the Hermes catalog. Install it yourself if you trust its source.")
     for dep_id in plan.optional:
         console.print(f"[dim]Optional: '{escape(dep_id)}' is not enabled; it is never enabled for you.[/dim]")
 
 
 def _place_catalog_prerequisites(console, steps: tuple[Prerequisite, ...]) -> None:
-    """Install each catalog prerequisite at its reviewed pin WITHOUT enabling it (the existing transactional
-    catalog install: clone, scan, publish). Enablement happens later, all at once, or not at all."""
+    """Install each catalog prerequisite at the pin the user approved WITHOUT enabling it (the existing
+    transactional catalog install: clone, scan, publish), then ask the usual package-setup questions
+    (Node sidecar, Python deps) an install asks. Enablement happens later, all at once, or not at all."""
     from hermes_cli import plugins_cmd_catalog as catalog
-    from hermes_cli.plugins_cmd_install import interactive_scan_decision
+    from hermes_cli.plugins_cmd_install import _install_plugin_python_deps, interactive_scan_decision, recorded_install
     for step in steps:
-        entry = catalog.get_live_catalog_entry(step.key)
-        if entry is None:
-            raise PrerequisitesRefused(f"'{step.key}' left the Hermes catalog; nothing was enabled.")
         console.print(f"[dim]Installing prerequisite {step.key} from the Hermes catalog…[/dim]")
+        entry = step.catalog_entry
         try:
-            catalog.install_catalog_entry(entry, force=False,
-                                          scan_decision_cb=interactive_scan_decision(console, "Install"))
+            target, manifest, _name = recorded_install(
+                lambda: catalog.install_catalog_entry(entry, force=False, inspected_sha=step.pin,
+                                                      scan_decision_cb=interactive_scan_decision(console, "Install")),
+                catalog_name=entry.name, identifier=entry.name)
         except _pc().PluginOperationError as exc:
             raise PrerequisitesRefused(f"Could not install prerequisite '{step.key}': {exc}. "
                                        "Nothing was enabled.") from exc
+        ok, reason = _install_plugin_python_deps(manifest, target, console)
+        if not ok:
+            raise PrerequisitesRefused(f"Prerequisite '{step.key}' was installed but not set up ({reason}). "
+                                       "Nothing was enabled.")
 
 
 def settle_prerequisites(console, root: str, *, interactive: bool,
                          catalog_lookup: Optional[Callable[[str], Any]] = None,
-                         ask: Optional[Callable[[str], bool]] = None) -> tuple[str, ...]:
+                         ask: Optional[Callable[[str], bool]] = None, preapproved: str = "") -> tuple[str, ...]:
     """Keys to enable together with *root*, after the user approved them. Raises
-    :class:`PrerequisitesRefused` on a cycle, substitution, size bound or a declined approval, before
-    anything is enabled. Non-interactive callers keep the advisory behaviour: the plan prints and the
-    root is enabled alone, because installing or enabling other code needs a person's yes."""
+    :class:`PrerequisitesRefused` on a cycle, substitution, missing requirement, size bound, a declined
+    approval, or pending prerequisites with nobody to approve them (*interactive* False), all before
+    anything is enabled. Placing catalog prerequisites reveals their own requirements, so the plan is
+    re-read after each placement and approved again only for what is new; every placement adds a plugin,
+    so :data:`MAX_PLUGINS` bounds the rounds, and the completed graph is checked before returning.
+    *preapproved* is the :attr:`PrerequisitePlan.approval` of a plan the caller already showed and the user
+    accepted (``plugins install``'s single "Enable now?" question): that exact plan is not asked again."""
     ask = ask or (lambda prompt: _pc()._ask_yes(prompt))
     approved: set[str] = set()
     plan = plan_prerequisites(root, catalog_lookup=catalog_lookup)
-    for _ in range(_MAX_ROUNDS):
+    for _ in range(MAX_PLUGINS + 1):
         if plan.problems:
-            raise PrerequisitesRefused(" ".join(plan.problems))
+            raise PrerequisitesRefused(refusal(plan))
         new = [s for s in plan.pending if s.key not in approved]
         if not new:
             break
-        render_plan(console, plan)
-        if not interactive:
-            console.print("[yellow]Prerequisites were not changed (non-interactive). Run "
-                          f"`hermes plugins enable {plan.root}` in a terminal to review and apply them.[/yellow]")
-            return ()
-        if not ask(f"  Enable '{plan.root}' with the prerequisites above? [y/N]: "):
-            raise PrerequisitesRefused("Prerequisites declined; nothing was enabled.")
+        if preapproved and plan.approval == preapproved:
+            preapproved = ""
+        else:
+            render_plan(console, plan)
+            if not interactive:
+                raise PrerequisitesRefused(f"'{plan.root}' needs the plugins above and nobody is here to approve "
+                                           f"them. Run `hermes plugins enable {plan.root}` in a terminal. Nothing was "
+                                           "enabled.")
+            if not ask(f"  Enable '{plan.root}' with the prerequisites above? [y/N]: "):
+                raise PrerequisitesRefused("Prerequisites declined; nothing was enabled.")
         approved.update(s.key for s in plan.pending)
         installs = tuple(s for s in new if s.action is Action.INSTALL)
         if not installs:
@@ -274,23 +328,21 @@ def settle_prerequisites(console, root: str, *, interactive: bool,
         _place_catalog_prerequisites(console, installs)
         plan = plan_prerequisites(root, catalog_lookup=catalog_lookup)
     else:
-        raise PrerequisitesRefused("Plugin requirements did not settle; nothing was enabled.")
+        raise PrerequisitesRefused(f"Plugin requirements reach more than {MAX_PLUGINS} plugins. Nothing was enabled.")
     if not plan.pending:
-        render_plan(console, plan)  # missing / optional notes only
+        render_plan(console, plan)  # optional notes only
     return tuple(s.key for s in plan.pending if s.action is Action.ENABLE)
 
 
 def enabled_dependents(key: str) -> list[str]:
-    """Enabled plugins whose installed tree requires *key* (optional requirements excluded)."""
-    pc = _pc()
-    entries = pc._discover_all_plugins()
-    enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()
+    """Plugins that are on (by the loader's rules) whose installed tree requires *key* (optional excluded)."""
+    status = _Status.read()
     out = []
-    for entry in entries:
-        if entry[5] == key or not _is_enabled(entry, entries, enabled, disabled):
+    for entry in status.entries:
+        if entry[5] == key or not status.on(entry):
             continue
         for dep in required_entries(entry[4]):
-            owner = match_installed(dep["id"], entries)[0]
+            owner = match_installed(dep["id"], status.entries)[0]
             if not dep.get("optional") and owner is not None and owner[5] == key:
                 out.append(entry[5])
                 break
@@ -299,18 +351,108 @@ def enabled_dependents(key: str) -> list[str]:
 
 def confirm_dependents(console, key: str, verb: str, *, interactive: bool,
                        ask: Optional[Callable[[str], bool]] = None) -> bool:
-    """Name the enabled plugins that require *key* before the command *verb* (``disable``/``remove``)
-    runs; False = cancelled.
-    Non-interactive callers are warned and proceed, as before."""
+    """Name the plugins that are on and require *key* before the command *verb* (``disable``/``remove``)
+    runs; False = cancelled. Without a terminal nobody can confirm, so it refuses."""
+    from rich.markup import escape
     dependents = enabled_dependents(key)
     if not dependents:
         return True
-    console.print(f"[yellow]'{key}' is required by enabled plugin(s): {', '.join(dependents)}.[/yellow] "
+    console.print(f"[yellow]'{escape(key)}' is required by enabled plugin(s): {escape(', '.join(dependents))}.[/yellow] "
                   f"If you {verb} it, they run without it.")
     if not interactive:
-        return True
+        console.print(f"[dim]Not changed (non-interactive). Run `hermes plugins {verb} {escape(key)}` in a terminal "
+                      "to confirm, or disable the plugins above first.[/dim]")
+        return False
     ask = ask or (lambda prompt: _pc()._ask_yes(prompt))
     if ask(f"  {verb.capitalize()} '{key}' anyway? [y/N]: "):
         return True
     console.print("[dim]Cancelled; nothing changed.[/dim]")
     return False
+
+
+def dashboard_prerequisites(root: str, approval: Optional[str]) -> tuple[tuple[str, ...], Optional[dict[str, Any]]]:
+    """The Desktop/dashboard half of :func:`settle_prerequisites`: ``(keys to enable with root, None)`` or
+    ``((), refusal result)``. Pending prerequisites apply only when *approval* equals the plan the client
+    showed (:attr:`PrerequisitePlan.approval`); catalog prerequisites install at exactly the approved pin,
+    through the same non-interactive install the catalog card uses (its scan, its package setup at the
+    combined enable's admission), and a plan that grows after placing them comes back for approval again."""
+    from hermes_cli.plugins_cmd_install import dashboard_install_plugin
+    plan = plan_prerequisites(root)
+    for _ in range(MAX_PLUGINS + 1):
+        if plan.problems:
+            return (), {"ok": False, "error": refusal(plan), "prerequisites": plan_payload(plan)}
+        if not plan.pending:
+            return (), None
+        if not approval or approval != plan.approval:
+            return (), {"ok": False, "prerequisites_required": True, "prerequisites": plan_payload(plan),
+                        "error": f"'{plan.root}' needs other plugins; review them before it is enabled."}
+        installs = [s for s in plan.pending if s.action is Action.INSTALL]
+        if not installs:
+            return tuple(s.key for s in plan.pending), None
+        for step in installs:
+            placed = dashboard_install_plugin("", force=False, enable=False, catalog_name=step.key,
+                                              inspected_sha=step.pin)
+            if not placed.get("ok"):
+                return (), {"ok": False, "error": f"Could not install prerequisite '{step.key}': "
+                                                  f"{placed.get('error')}. Nothing was enabled."}
+        # What the user approved, now that the placed prerequisites only need enabling.
+        approval = " ".join(sorted(f"enable:{s.key}" if s.action is Action.INSTALL else s.token
+                                   for s in plan.pending))
+        plan = plan_prerequisites(root)
+    return (), {"ok": False, "error": f"Plugin requirements reach more than {MAX_PLUGINS} plugins. Nothing was enabled."}
+
+
+def dashboard_dependents_refusal(key: str, verb: str, confirmed: bool) -> Optional[dict[str, Any]]:
+    """The refusal a Desktop/dashboard disable or remove returns until the user confirmed the dependents."""
+    dependents = [] if confirmed else enabled_dependents(key)
+    if not dependents:
+        return None
+    return {"ok": False, "dependents": dependents, "name": key,
+            "error": f"'{key}' is required by enabled plugin(s): {', '.join(dependents)}. If you {verb} it, they run "
+                     "without it."}
+
+
+def requirement_states(ids: list[str]) -> list[str]:
+    """``id (state)`` for each required id, as the loader would find it today."""
+    status = _Status.read()
+
+    def state(dep_id: str) -> str:
+        owner, impostor = match_installed(dep_id, status.entries)
+        if owner is None:
+            return "only a lookalike from an unreviewed source" if impostor else "not installed"
+        return "enabled" if status.on(owner) else "installed, off"
+    return [f"{dep_id} ({state(dep_id)})" for dep_id in ids]
+
+
+def requirements_gate(name: str, target: Path, confirm: Callable[[list[str]], bool]):
+    """The update preflight that compares the INSTALLED tree's required plugins with the staged
+    candidate's, before publication: ``confirm(added)`` decides on plugins the new revision needs that
+    the installed one did not; a no raises ``RepinConsentRequired`` with the installed revision untouched,
+    so the running version keeps working."""
+    from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
+    installed = {dep["id"] for dep in required_entries(target) if not dep.get("optional")}
+
+    def gate(manifest: dict, _tree: Path) -> None:
+        added = sorted({dep["id"] for dep in manifest_requirements(manifest) if not dep.get("optional")} - installed)
+        if added and not confirm(added):
+            raise RepinConsentRequired(name, "", {"requires_plugins": added})
+    return gate
+
+
+def confirm_new_requirements(console, name: str, *, interactive: bool,
+                             ask: Optional[Callable[[str], bool]] = None) -> Callable[[list[str]], bool]:
+    """The terminal half of :func:`requirements_gate`: name what the update would need and ask."""
+    from rich.markup import escape
+
+    def confirm(added: list[str]) -> bool:
+        console.print(f"\n  [yellow]The update of [bold]{escape(name)}[/bold] requires plugins the installed "
+                      "version does not:[/yellow]")
+        for line in requirement_states(added):
+            console.print(f"    {escape(line)}")
+        if not interactive:
+            console.print("  [yellow]Non-interactive session: update NOT applied; the installed version keeps "
+                          "running. Re-run `hermes plugins update` in a terminal to review it.[/yellow]")
+            return False
+        console.print(f"  [dim]After updating, run `hermes plugins enable {escape(name)}` to set them up.[/dim]")
+        return (ask or (lambda prompt: _pc()._ask_yes(prompt)))("  Apply this update? [y/N]: ")
+    return confirm

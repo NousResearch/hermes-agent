@@ -31132,6 +31132,100 @@
         "title": "PluginLiveSkill",
         "type": "object"
       },
+      "PluginPrerequisitePlan": {
+        "additionalProperties": false,
+        "description": "``hermes_cli.plugin_prerequisites.plan_payload``: what enabling ``root`` in ``profile_home`` also\nenables or installs. ``approval`` is echoed back as ``approve_prerequisites`` to apply exactly this plan;\n``problems`` (a cycle, a lookalike package, a missing plugin) refuse it.",
+        "properties": {
+          "root": {
+            "title": "Root",
+            "type": "string"
+          },
+          "profile_home": {
+            "title": "Profile Home",
+            "type": "string"
+          },
+          "approval": {
+            "title": "Approval",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PluginPrerequisiteStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "optional": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Optional",
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "required": [
+          "root",
+          "profile_home",
+          "approval",
+          "steps",
+          "optional",
+          "problems"
+        ],
+        "title": "PluginPrerequisitePlan",
+        "type": "object"
+      },
+      "PluginPrerequisiteStep": {
+        "additionalProperties": false,
+        "description": "One plugin a plugin requires that is not on yet: ``action`` ``enable`` (installed) or ``install``\n(from the Hermes catalog at ``pin``), where it comes from and what it adds.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "adds": {
+            "title": "Adds",
+            "type": "string"
+          },
+          "required_by": {
+            "title": "Required By",
+            "type": "string"
+          },
+          "pin": {
+            "title": "Pin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "key",
+          "source",
+          "adds",
+          "required_by",
+          "pin"
+        ],
+        "title": "PluginPrerequisiteStep",
+        "type": "object"
+      },
       "PluginRequestParams": {
         "additionalProperties": false,
         "description": "``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own\ndesktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask\nits own half); ``payload`` is the plugin's own JSON.",
@@ -31570,7 +31664,7 @@
       },
       "PluginsManageParams": {
         "additionalProperties": false,
-        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
+        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.\n``toggle``/``install`` with ``enable`` take ``approve_prerequisites`` (the ``approval`` of the plan the\nclient showed: its required plugins are enabled with it); ``toggle`` off and ``remove`` take\n``confirm_dependents`` once the user saw the plugins that require this one.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -31746,6 +31840,30 @@
             ],
             "default": null,
             "title": "Names"
+          },
+          "approve_prerequisites": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approve Prerequisites"
+          },
+          "confirm_dependents": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Confirm Dependents"
           }
         },
         "title": "PluginsManageParams",
@@ -32339,6 +32457,59 @@
             ],
             "default": null,
             "title": "Check Hours"
+          },
+          "prerequisites_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prerequisites Required"
+          },
+          "prerequisites": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginPrerequisitePlan"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "prerequisites_enabled": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prerequisites Enabled"
+          },
+          "dependents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dependents"
           }
         },
         "title": "PluginsManageResult",

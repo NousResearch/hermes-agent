@@ -1724,7 +1724,13 @@ def _plugins_toggle(rid, params):
         return _err(rid, 4019, "plugins.toggle requires a 'key' or 'name'")
     _ensure_plugin_activation_listener()
     toggle = _tools_mod("hermes_cli.plugins_cmd").dashboard_set_agent_plugin_enabled
-    result = toggle(ident, enabled=bool(params.get("enable")))
+    result = toggle(ident, enabled=bool(params.get("enable")),
+                    approve_prerequisites=str(params.get("approve_prerequisites") or "") or None,
+                    confirm_dependents=bool(params.get("confirm_dependents")))
+    if result.get("prerequisites_required") or result.get("dependents"):
+        # Nothing changed: the client shows the plan (or the plugins that need this one) and retries.
+        keys = ("ok", "name", "error", "prerequisites_required", "prerequisites", "dependents")
+        return _ok(rid, {k: result[k] for k in keys if k in result})
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "toggle failed")
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
@@ -1734,7 +1740,9 @@ def _plugins_toggle(rid, params):
         "ok": True, "unchanged": bool(result.get("unchanged")),
         "restart_required": bool(result.get("restart_required")),
         "gateway_reloaded": bool(result.get("gateway_reloaded")), "activation": result.get("activation"),
-        "name": key, "plugin": row}, key))
+        "name": key, "plugin": row,
+        **({"prerequisites_enabled": result["prerequisites_enabled"]} if result.get("prerequisites_enabled") else {})},
+        key))
 
 
 def _refusal_data(result: dict) -> dict | None:
@@ -1757,7 +1765,8 @@ def _plugins_install(rid, params):
     result = _tools_mod("hermes_cli.plugins_cmd").dashboard_install_plugin(
         ident, force=bool(params.get("force")), enable=params.get("enable", True), catalog_name=catalog_name or None,
         ref=str(params.get("ref") or "").strip() or None, capability_consent=params.get("capability_consent"),
-        inspected_sha=str(params.get("inspected_sha") or "").strip() or None)
+        inspected_sha=str(params.get("inspected_sha") or "").strip() or None,
+        approve_prerequisites=str(params.get("approve_prerequisites") or "") or None)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "install failed", data=_refusal_data(result))
     return _ok(rid, _with_activation(result, str(result.get("plugin_name") or "")) if result.get("enabled") else result)
@@ -1834,8 +1843,11 @@ def _plugins_remove(rid, params):
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.remove requires a 'name'")
-    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(name)
-    return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "remove failed")
+    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(
+        name, confirm_dependents=bool(params.get("confirm_dependents")))
+    if result.get("ok") or result.get("dependents"):  # dependents: nothing removed until the user confirms
+        return _ok(rid, result)
+    return _err(rid, 5026, result.get("error") or "remove failed")
 
 
 def _plugins_settings(rid, params):

@@ -817,10 +817,19 @@ def cmd_install(
     # context engines and skills, and a hook's docstring may name MemoryProvider.
     from plugins.memory import _defines_memory_provider
     is_memory_provider = _defines_memory_provider(target)
+    shown_plan = ""
     if should_enable is None and not already_active and not is_default_on_provider:
+        question = f"  Enable '{installed_name}' now? [y/N]: "
+        if not is_memory_provider and _pc()._is_tty():
+            # One question for the plugin and what it requires: the plan is shown before it, not after a yes.
+            from hermes_cli.plugin_prerequisites import plan_prerequisites, render_plan
+            plan = plan_prerequisites(installed_name)
+            if plan.pending and not plan.problems:
+                render_plan(console, plan)
+                question, shown_plan = (f"  Enable '{installed_name}' with the prerequisites above now? [y/N]: ",
+                                        plan.approval)
         should_enable = _pc()._is_tty() and _pc()._ask_yes(
-            f"  Use '{installed_name}' as the memory provider now? [y/N]: " if is_memory_provider
-            else f"  Enable '{installed_name}' now? [y/N]: ")
+            f"  Use '{installed_name}' as the memory provider now? [y/N]: " if is_memory_provider else question)
     deps_ok, deps_reason = (True, None)
     if should_enable and not active_after:
         deps_ok, deps_reason = _install_plugin_python_deps(installed_manifest, target, console,
@@ -854,7 +863,7 @@ def cmd_install(
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)
     elif should_enable:
-        activate = _enable_after_install(console, installed_name)
+        activate = _enable_after_install(console, installed_name, preapproved=shown_plan)
     else:
         console.print(_not_enabled_notice(target, installed_name))
 
@@ -875,7 +884,7 @@ def cmd_install(
     console.print()
 
 
-def _enable_after_install(console, installed_name: str) -> bool:
+def _enable_after_install(console, installed_name: str, *, preapproved: str = "") -> bool:
     """Enable a freshly installed plugin together with the prerequisites the user approves; True once
     enabled. A refusal (prerequisites or PM admission) leaves it installed but disabled."""
     from rich.markup import escape
@@ -884,7 +893,8 @@ def _enable_after_install(console, installed_name: str) -> bool:
     from hermes_cli.plugins_admission import AdmissionRefused
 
     try:
-        prerequisites = settle_prerequisites(console, installed_name, interactive=_pc()._is_tty())
+        prerequisites = settle_prerequisites(console, installed_name, interactive=_pc()._is_tty(),
+                                             preapproved=preapproved)
         _pc()._set_plugin_enabled(installed_name, enable=True, console=console, with_keys=prerequisites)
     except PrerequisitesRefused as exc:
         console.print(f"[red]✗[/red] Cannot enable [bold]{escape(installed_name)}[/bold]: {escape(str(exc))}")
@@ -1041,7 +1051,7 @@ _ENABLE_RACE_ATTEMPTS = 3
 
 
 def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None], *,
-                   unless_disabled: bool) -> dict:
+                   unless_disabled: bool, with_keys: tuple[str, ...] = ()) -> dict:
     """``{"enabled": bool}`` (False: *unless_disabled* and ``plugins.disabled`` names it when the enable
     writes), else the refusal result (``"ok": False``). Enabling admits the plugin, and admission resolves
     its Python dependencies."""
@@ -1056,7 +1066,8 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         # races it is reported.
         for attempt in range(_ENABLE_RACE_ATTEMPTS):
             try:
-                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
+                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled,
+                                                    with_keys=with_keys)
                 break
             except SelectionRaced:
                 if attempt == _ENABLE_RACE_ATTEMPTS - 1:
@@ -1072,7 +1083,7 @@ def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
-    unattended: bool = False, capability_consent: Optional[dict] = None,
+    unattended: bool = False, capability_consent: Optional[dict] = None, approve_prerequisites: Optional[str] = None,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1085,7 +1096,9 @@ def dashboard_install_plugin(
     is the commit an install dialog reviewed: a custom source whose branch moved since, or a catalog entry
     re-pinned since, is refused. *unattended* (an automatic install nobody asked for) never lifts a
     ``plugins.disabled`` entry, one written while the download ran included: the plugin is placed but
-    left off (``"enabled": False, "kept_disabled": True``)."""
+    left off (``"enabled": False, "kept_disabled": True``). A plugin whose required plugins are not on is
+    placed but left off with ``prerequisites_required`` + ``prerequisites`` (the plan) until the caller
+    echoes that plan's ``approval`` in *approve_prerequisites* (here or on the toggle)."""
     if assume_deps_consent is None:
         assume_deps_consent = enable and not force
     step = on_step or (lambda _phase: None)
@@ -1104,7 +1117,8 @@ def dashboard_install_plugin(
     from hermes_cli.plugins_auto_update import plugin_update_lock
     with plugin_update_lock(target) if capability_consent is not None else nullcontext():
         return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
-                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+                                         enable=enable, unattended=unattended, capability_consent=capability_consent,
+                                         approve_prerequisites=approve_prerequisites)
 
 
 def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
@@ -1129,7 +1143,8 @@ def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
 
 
 def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
-                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+                              unattended: bool, capability_consent: Optional[dict],
+                              approve_prerequisites: Optional[str] = None) -> dict[str, Any]:
     """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
     if capability_consent is not None:
@@ -1156,8 +1171,21 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
         except (OSError, ValueError):
             needs_python_sync = True
     kept_disabled = False
+    prerequisites: tuple[str, ...] = ()
+    plan_result: dict[str, Any] = {}
     if enable:
-        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended)
+        # Required plugins are enabled with it only once the user approved exactly this plan; until
+        # then the plugin is placed but left off and the result carries the plan to show.
+        from hermes_cli.plugin_prerequisites import dashboard_prerequisites
+        prerequisites, refused = dashboard_prerequisites(installed_name, approve_prerequisites)
+        if refused is not None and not refused.get("prerequisites_required"):
+            return {**refused, "plugin_name": installed_name, "enabled": False}
+        if refused is not None:
+            enable = False
+            plan_result = {"prerequisites_required": True, "prerequisites": refused["prerequisites"]}
+    if enable:
+        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended,
+                                 with_keys=prerequisites)
         if outcome.get("ok") is False:
             return outcome
         kept_disabled, enable = not outcome["enabled"], outcome["enabled"]
@@ -1167,9 +1195,12 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     from hermes_cli.plugins_activation import activate_plugin_now
     if enable:
         step(InstallPhase.loading_tools)
+    for each in prerequisites if enable else ():  # dependencies first, as the loader orders them
+        activate_plugin_now(each)
     activated = activate_plugin_now(installed_name) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}
     return {
+        **plan_result, **({"prerequisites_enabled": list(prerequisites)} if enable and prerequisites else {}),
         "ok": True, "plugin_name": installed_name, "warnings": warnings,
         "python_dependencies": deps,
         "missing_env": [s["name"] for s in _pc()._missing_env_specs(installed_manifest)],

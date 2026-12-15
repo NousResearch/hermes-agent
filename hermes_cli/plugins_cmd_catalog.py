@@ -607,12 +607,15 @@ class RepinResult(NamedTuple):
 # new manifest adds (``desktop`` = a Desktop half appeared). Compared as sets — removals are not consent events.
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
-                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
+                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for",
+                   "requires_plugins": "plugins it now requires"}
 
 
 def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
-    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half."""
+    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half,
+    and the plugins it requires."""
     from hermes_cli.plugin_oauth import oauth_surface
+    from hermes_cli.plugin_prerequisites import manifest_requirements
     from hermes_cli.plugins_cmd import _declared_capabilities_from_manifest
     manifest = manifest or {}
 
@@ -629,6 +632,8 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
+        # Required (not optional) plugins: an update that needs a plugin the installed revision did not.
+        "requires_plugins": {dep["id"] for dep in manifest_requirements(manifest) if not dep.get("optional")},
     }
 
 
@@ -657,7 +662,10 @@ def surface_delta(old: dict[str, set], new: dict[str, set]) -> dict[str, list[st
 
 
 def surface_delta_lines(delta: dict[str, list[str]]) -> list[str]:
-    return [f"{_SURFACE_LABELS[k]}: {', '.join(v)}" for k, v in delta.items()]
+    """One line per widened surface; newly required plugins say whether this profile has them on."""
+    from hermes_cli.plugin_prerequisites import requirement_states
+    return [f"{_SURFACE_LABELS[k]}: {', '.join(requirement_states(v) if k == 'requires_plugins' else v)}"
+            for k, v in delta.items()]
 
 
 class RepinConsentRequired(Exception):

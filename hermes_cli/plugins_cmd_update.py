@@ -116,6 +116,9 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     sidecar = catalog.catalog_install_record(target)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
         return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
+    if surface_gate is None:  # unattended updates refuse any widening, new required plugins included
+        from hermes_cli.plugin_prerequisites import confirm_new_requirements, requirements_gate
+        surface_gate = requirements_gate(name, target, confirm_new_requirements(console, name, interactive=interactive))
     output = _pull_plugin_update(
         target,
         lambda rec: (
@@ -394,7 +397,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
                 f"run `hermes plugins install {rec.get('source', '<source>')} --force "
                 "--ref <40-character commit SHA>` to move it."),
             lambda: f"Plugin '{name}' is not a git checkout; cannot pull updates.",
-            force=force, surface_gate=surface_gate)
+            force=force, surface_gate=surface_gate or _requirements_consent_gate(name, target, accept_capabilities))
     except catalog.RepinConsentRequired as exc:
         return {"ok": False, "consent_required": True, "error": str(exc), "name": exc.name, "sha": exc.sha,
                 "delta": exc.delta, "delta_lines": catalog.surface_delta_lines(exc.delta)}
@@ -406,6 +409,13 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
     unchanged = "Already up to date" in msg
     activated = {} if unchanged else activate_plugin_now(target.name)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, **activated}
+
+
+def _requirements_consent_gate(name: str, target: Path, accepted: bool):
+    """A Desktop/dashboard git update whose new revision requires plugins the installed one did not
+    answers ``consent_required`` with that delta until the user accepted it (``accept_capabilities``)."""
+    from hermes_cli.plugin_prerequisites import requirements_gate
+    return requirements_gate(name, target, lambda _added: accepted)
 
 
 def _clear_plugin_bytecode(target: Path) -> int:

@@ -1,6 +1,8 @@
 import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { runtimeTranslations } from '@/i18n'
+import { type PrerequisiteReplyFields, withPrerequisiteAnswers } from '@/store/agent-plugin-prerequisites'
 import {
   agentPluginToggleDispatch,
   clearAgentPluginPendingRestart,
@@ -126,6 +128,8 @@ export interface AgentPluginToggleResult {
   restartRequired: boolean
   /** This reply marked the plugin pending restart (a stale reply that predates a teardown does not). */
   restartPending: boolean
+  /** The user said no to the plugins it requires (or that require it): nothing changed. */
+  cancelled?: boolean
   unchanged?: boolean
   gatewayReloaded?: boolean
   missingDependencies?: string[]
@@ -233,7 +237,7 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
   return inflight
 }
 
-interface ToggleReply {
+interface ToggleReply extends PrerequisiteReplyFields {
   ok?: boolean
   unchanged?: boolean
   restart_required?: boolean | null
@@ -265,17 +269,16 @@ export async function toggleAgentPlugin(
   const sent = agentPluginToggleDispatch(request.ownerKey, scope)
 
   try {
-    const result = await request<ToggleReply>(
-      'plugins.manage',
-      withProfile(
-        {
-          action: 'toggle',
-          key,
-          enable
-        },
-        profile
-      )
+    // Its required plugins (turning on) or the plugins that require it (turning off) are confirmed first.
+    const name = $agentPlugins.get().find(row => row.key === key)?.name ?? key
+
+    const result = await withPrerequisiteAnswers(name, enable ? 'enable' : 'disable', answers =>
+      request<ToggleReply>('plugins.manage', withProfile({ action: 'toggle', key, enable, ...answers }, profile))
     )
+
+    if (result === undefined) {
+      return { ok: false, restartRequired: false, restartPending: false, cancelled: true }
+    }
 
     if (!result?.ok) {
       throw new Error(failMessage)
@@ -315,8 +318,8 @@ export async function toggleAgentPlugin(
 
     const refreshed = result.plugin
 
-    // Patch only a list loaded for the profile this toggle targeted.
-    if (refreshed && $agentPluginsProfile.get() === scope) {
+    // Patch only a list loaded for the profile this toggle targeted; prerequisites changed other rows too.
+    if (refreshed && $agentPluginsProfile.get() === scope && !result.prerequisites_enabled?.length) {
       const snapshot = normalizeAgentPluginRow(refreshed)
 
       $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
@@ -390,7 +393,7 @@ const NO_LIVE: AgentPluginLiveNow = { mcpServers: [], skills: [] }
 // giving normal installs time to return their authoritative result.
 const PLUGIN_INSTALL_REQUEST_TIMEOUT_MS = 120_000
 
-interface InstallReply {
+interface InstallReply extends PrerequisiteReplyFields {
   ok?: boolean
   plugin_name?: string
   warnings?: string[]
@@ -479,6 +482,11 @@ export async function installAgentPlugin(
       return { ok: false, error: result?.error || 'Install failed', live: NO_LIVE, nextChat: false }
     }
 
+    if (result.prerequisites_required && result.prerequisites && result.plugin_name) {
+      // Placed but left off: it is turned on only together with the plugins it requires, once approved.
+      return await enableAfterPrerequisites(request, result, opts.profile)
+    }
+
     const liveSkills = result.activation?.live_now?.skills ?? []
 
     return {
@@ -508,6 +516,49 @@ export async function installAgentPlugin(
       nextChat: false
     }
   }
+}
+
+/** The install placed a plugin whose required plugins are off: ask, then turn them all on in one toggle.
+ *  A no keeps it installed and off, and says so. */
+async function enableAfterPrerequisites(
+  request: GatewayRequest,
+  installed: InstallReply,
+  profile?: null | string
+): Promise<AgentPluginInstallResult> {
+  const key = installed.plugin_name ?? ''
+  let first: InstallReply | undefined = installed
+
+  const reply = await withPrerequisiteAnswers(key, 'enable', answers => {
+    const shown = first
+
+    first = undefined
+
+    // The install's own reply is the first question; answers go to the toggle.
+    return shown
+      ? Promise.resolve(shown)
+      : request<InstallReply>(
+          'plugins.manage',
+          withProfile({ action: 'toggle', key, enable: true, ...answers }, profile),
+          PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
+        )
+  })
+
+  const base = {
+    ok: true,
+    pluginName: key,
+    warnings: installed.warnings,
+    missingEnv: installed.missing_env,
+    live: NO_LIVE,
+    nextChat: false
+  }
+
+  if (!reply?.ok) {
+    notifyError(new Error(reply?.error ?? runtimeTranslations().skills.plugins.prerequisitesLeftOff(key)), key)
+
+    return { ...base, enabled: false }
+  }
+
+  return { ...base, enabled: true }
 }
 
 /** What a repository holds, the shape native Desktop's `probePluginRepo` answers. `unavailable`: the
@@ -854,7 +905,17 @@ export async function removeAgentPlugin(
   const removedKey = removed?.key ?? name
 
   try {
-    const result = await request<{ ok?: boolean }>('plugins.manage', withProfile({ action: 'remove', name }, profile))
+    // Plugins that are on and require this one are named first; a no removes nothing.
+    const result = await withPrerequisiteAnswers(removed?.name ?? name, 'remove', answers =>
+      request<{ ok?: boolean } & PrerequisiteReplyFields>(
+        'plugins.manage',
+        withProfile({ action: 'remove', name, ...answers }, profile)
+      )
+    )
+
+    if (result === undefined) {
+      return false
+    }
 
     if (!result?.ok) {
       throw new Error(failMessage)

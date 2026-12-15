@@ -887,7 +887,9 @@ def cmd_disable(name: str) -> None:
     if key is None:
         _fail(console, _unknown_plugin_message(name))
     from hermes_cli.plugin_prerequisites import confirm_dependents
-    if not confirm_dependents(console, key, "disable", interactive=_is_tty()):
+    if not confirm_dependents(console, key, "disable", interactive=(interactive := _is_tty())):
+        if not interactive:
+            raise SystemExit(1)  # nobody confirmed: a script sees the refusal
         return
     toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
     if not _activate_key(key, enable=False, console=console):
@@ -1133,19 +1135,32 @@ def _toggle_plugin_toolset(name: str, *, enable: bool, toolset_key: Optional[str
         save_config(config)
 
 
-def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str, Any]:
+def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, approve_prerequisites: Optional[str] = None,
+                                       confirm_dependents: bool = False) -> dict[str, Any]:
     """Enable or disable a plugin in ``config.yaml`` (runtime allow/deny lists). *name* may be the
     canonical key, the manifest name or a unique bare leaf; the canonical key is what gets written
     (the loader never matches a bare leaf, and a stale key in ``disabled`` outranks a manifest-name
-    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off)."""
+    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off).
+    An enable whose required plugins are off answers ``ok: false`` + ``prerequisites`` (the plan) until
+    the caller echoes that plan's ``approval`` in *approve_prerequisites*; then they are enabled in the
+    same admission. A disable of a plugin others require answers ``ok: false`` + ``dependents`` until
+    *confirm_dependents*."""
     key = _resolve_plugin_key(name)
     if key is None:
         return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
+    from hermes_cli.plugin_prerequisites import dashboard_dependents_refusal, dashboard_prerequisites
     from hermes_cli.plugins_admission import AdmissionRefused
 
+    prerequisites: tuple[str, ...] = ()
+    if enabled:
+        prerequisites, refused = dashboard_prerequisites(key, approve_prerequisites)
+    else:
+        refused = dashboard_dependents_refusal(key, "disable", confirm_dependents)
+    if refused is not None:
+        return {**refused, "name": key, "unchanged": True, "restart_required": False}
     toolset_key = None if enabled else _saved_list_toolset_key(key)
     try:
-        changed = _activate_key(key, enable=enabled)
+        changed = _activate_key(key, enable=enabled, with_keys=prerequisites)
     except (AdmissionRefused, PluginOperationError) as exc:
         return {
             "ok": False,
@@ -1158,10 +1173,14 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str,
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
         # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
         from hermes_cli.plugins_activation import activate_plugin_now
-        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key)}
+        for each in prerequisites:  # dependencies first, as the loader orders them
+            activate_plugin_now(each)
+        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key),
+                  **({"prerequisites_enabled": list(prerequisites)} if prerequisites else {})}
         # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
         # while the plugin was off held a placeholder and the toolset was never re-added.
-        _toggle_plugin_toolset(key, enable=True)
+        for each in (*prerequisites, key):
+            _toggle_plugin_toolset(each, enable=True)
         return result
     if changed:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)

@@ -110,8 +110,10 @@ def cmd_remove(name: str) -> None:
     plugins_dir = _pc()._plugins_dir()
     target = _pc()._require_installed_plugin(name, plugins_dir, console)
     from hermes_cli.plugin_prerequisites import confirm_dependents
-    entry = next((e for e in _pc()._discover_all_plugins() if e[4] and Path(str(e[4])) == target), None)
-    if not confirm_dependents(console, entry[5] if entry else target.name, "remove", interactive=_pc()._is_tty()):
+    interactive = _pc()._is_tty()
+    if not confirm_dependents(console, _installed_key(target), "remove", interactive=interactive):
+        if not interactive:
+            raise SystemExit(1)  # nobody confirmed: a script sees the refusal
         return
     try:
         result = _remove_user_plugin(plugins_dir, name, target)
@@ -165,14 +167,23 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
-def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
-    """Delete a plugin tree under ``~/.hermes/plugins/`` only."""
+def _installed_key(target: Path) -> str:
+    entry = next((e for e in _pc()._discover_all_plugins() if e[4] and Path(str(e[4])) == target), None)
+    return entry[5] if entry else target.name
+
+
+def dashboard_remove_user_plugin(name: str, *, confirm_dependents: bool = False) -> dict[str, Any]:
+    """Delete a plugin tree under ``~/.hermes/plugins/`` only. While plugins that are on require it, the
+    result is ``ok: false`` + ``dependents`` and nothing is removed until the caller confirms."""
     plugins_dir = _pc()._plugins_dir()
     if any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in _pc()._discover_all_plugins()):
         return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     target = _pc()._user_installed_plugin_dir(name)
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
+    from hermes_cli.plugin_prerequisites import dashboard_dependents_refusal
+    if (refused := dashboard_dependents_refusal(_installed_key(target), "remove", confirm_dependents)) is not None:
+        return refused
     try:
         return _remove_user_plugin(plugins_dir, name, target)
     except (OSError, _pc().PluginOperationError) as exc:

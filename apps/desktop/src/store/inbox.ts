@@ -110,9 +110,10 @@ interface ScopeState {
   scope: string
   /** Runs already seen FINISHED in this scope. Null = no baseline yet. */
   settled: null | Set<string>
-  /** session_id -> the unread value we wrote and, once the backend accepted it, its read revision: a
-   *  list page at or past that revision retires it (a newer mark-unread elsewhere then shows). */
-  pendingWrites: Map<string, { revision?: number; unread: boolean }>
+  /** session_id -> the unread value we wrote and, once the backend accepted it (`accepted`), its read
+   *  revision: a list page at or past that revision retires it (a newer mark-unread elsewhere then
+   *  shows). An accepted write no list shows (an unlisted result) waits here but is no longer in flight. */
+  pendingWrites: Map<string, { accepted?: boolean; revision?: number; unread: boolean }>
   /** session_id -> the review the backend answered and no list page has shown yet. */
   pendingReviews: Map<string, Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>>
   /** session_ids whose read receipt this window armed: a later selection with no open behind it (a
@@ -461,6 +462,13 @@ export function refreshInbox(): Promise<void> {
   return inFlight
 }
 
+/** A read write sent and not yet answered: a reopen meanwhile would send a duplicate. */
+function writeInFlight(sessionId: string): boolean {
+  const pending = state.pendingWrites.get(sessionId)
+
+  return pending !== undefined && !pending.accepted
+}
+
 function paintUnread(sessionId: string, unread: boolean): boolean {
   const items = $inboxItems.get()
   const index = items.findIndex(item => item.session_id === sessionId)
@@ -480,9 +488,11 @@ function acceptReadReceipt(sessionId: string, read: boolean, response: InboxRead
   if (!pending || pending.unread !== !read) {
     return
   }
-  if (typeof response?.read_revision === 'number') {
-    state.pendingWrites.set(sessionId, { ...pending, revision: response.read_revision })
-  }
+  state.pendingWrites.set(sessionId, {
+    ...pending,
+    accepted: true,
+    ...(typeof response?.read_revision === 'number' ? { revision: response.read_revision } : {})
+  })
   if (response?.applied === true && !response.unread && chats.length) {
     paintSessionsReadAccepted(chats)
   }
@@ -660,12 +670,13 @@ export function markInboxItemReadOnceDisplayed(
       }
     },
     {
-      // Selected again after this receipt fired: a new open, so a result still unread (the receipt
-      // failed or was refused for a newer mark-unread) takes a fresh receipt at its current revision.
+      // Opened again while this receipt waits or after it fired: a new open, so a result still unread
+      // (marked unread meanwhile, or the receipt failed or was refused) takes a fresh receipt at its
+      // current revision, replacing a waiting one. A reconnect's selection is no open: never here.
       onReopen: () => {
         const row = $inboxItems.get().find(entry => entry.session_id === sessionId)
 
-        if (currentScope().scope !== opened || state.pendingWrites.has(sessionId)) {
+        if (currentScope().scope !== opened || writeInFlight(sessionId)) {
           return
         }
 
@@ -717,7 +728,7 @@ function armReceiptOnSelection(storedId: string, aliases: string[], explicit: bo
 
   if (!row.unread && row.read_revision === undefined && unreadChatRows(aliases).length) {
     fallback()
-  } else if (wantsReceipt(row, aliases) && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
+  } else if (wantsReceipt(row, aliases) && !writeInFlight(id) && (explicit || !state.receiptsArmed.has(id))) {
     markInboxItemReadOnceDisplayed(id, error => notifyError(error, translateNow('inbox.markReadFailed')))
   }
 

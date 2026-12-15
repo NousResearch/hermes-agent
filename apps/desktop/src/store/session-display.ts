@@ -96,9 +96,10 @@ function hasVersionedReceipt(storedId: string): boolean {
   return lineageAliases(storedId, $sessions.get()).some(alias => versionedReceipts.has(alias))
 }
 
-// Stored ids whose versioned receipt already fired and is held only while the chat stays focused: a
-// later deliberate open of the same chat is a new open, so it asks the receipt's owner for a fresh
-// versioned receipt (a failed or refused one is retried) instead of the sidebar's unversioned clear.
+// Stored ids with a versioned receipt a later deliberate open of the same chat replaces: one waiting
+// for the transcript (once its selection landed) or one that fired and is held while the chat stays
+// focused. The owner arms a fresh versioned receipt at the revision current now (a failed or refused
+// one is retried), never the sidebar's unversioned clear; replacing a waiter keeps one write per open.
 const reopeners = new Map<string, () => void>()
 
 function reopenVersionedReceipt(storedId: string): boolean {
@@ -217,6 +218,16 @@ export function whenSessionDisplayed(
   // A versioned receipt holds the sidebar's clear off while it waits and, once written, while the chat
   // stays focused (a selection announced after it fired must not clear unversioned either).
   const release = versioned ? holdVersionedReceipt(storedId) : null
+  // Only a deliberate open after this one's selection landed: the click that armed it is not a reopen.
+  const reopenWaiting = () => {
+    if (armed && !done) {
+      onReopen?.()
+    }
+  }
+
+  if (release && onReopen) {
+    reopeners.set(storedId, reopenWaiting)
+  }
 
   // Judged a microtask later: a resume selects the chat a beat before it drops the previous
   // chat's runtime, and that beat must not read as this chat being on screen.
@@ -282,6 +293,10 @@ export function whenSessionDisplayed(
         }
       })
     } else if (release) {
+      if (reopeners.get(storedId) === reopenWaiting) {
+        reopeners.delete(storedId)
+      }
+
       // A same-tick sidebar check still sees the hold.
       setTimeout(release, 0)
     }

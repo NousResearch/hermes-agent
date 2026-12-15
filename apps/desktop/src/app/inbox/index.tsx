@@ -40,8 +40,6 @@ import { CRON_ROUTE } from '../routes'
 
 import { openInboxItem } from './open-inbox-alert'
 
-export { inboxRun } from './open-inbox-alert'
-
 type InboxViewProps = React.ComponentProps<'section'>
 
 function useMinuteClock(): number {

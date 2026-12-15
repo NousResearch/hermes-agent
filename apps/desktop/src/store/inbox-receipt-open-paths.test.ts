@@ -213,6 +213,50 @@ describe('an Inbox result opened by a route keeps its versioned read receipt (PR
     expect(wire.setUnread).not.toHaveBeenCalled()
   })
 
+  it('a deliberate reopen while the transcript loads replaces the waiting receipt; one write, no duplicates (review 4930667455)', async () => {
+    noteUserSessionOpen('a') // the first click: armed at revision 1
+    setSelectedStoredSessionId('a')
+    focused().set('a') // selected; the transcript is still loading
+    await settle()
+
+    // The phone marks it unread again (revision 2) while loading; a reconnect re-selects it on its own.
+    wire.backend = { read_revision: 2, unread: true }
+    await refreshInbox()
+    setSelectedStoredSessionId('a')
+    await settle()
+
+    noteUserSessionOpen('a') // the user clicks the row again before it loads
+    await settle()
+    publishSessionState('rt-1', createClientSessionState('a'))
+    $activeSessionId.set('rt-1')
+    await settle()
+    expect(wire.reads).toEqual([{ read: true, read_revision: 2, session_id: 'a' }])
+    expect(wire.backend.unread).toBe(false)
+
+    noteUserSessionOpen('a') // clicking it again once read writes nothing more
+    await settle()
+    expect(wire.reads).toHaveLength(1)
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
+  it('an accepted receipt for an unlisted result never blocks a later deliberate reopen (review 4930667476)', async () => {
+    $sessions.set([{ id: 'a', unread: true } as never, { id: 'c', source: 'cron', unread: true } as never])
+    setSelectedStoredSessionId('c')
+    focused().set('c')
+    publishSessionState('rt-c', createClientSessionState('c'))
+    $activeSessionId.set('rt-c')
+    await settle()
+    expect(wire.older).toEqual({ read_revision: 5, unread: false }) // accepted; no list ever shows `c`
+
+    wire.older = { read_revision: 6, unread: true } // the phone marks it unread again
+    await refreshInbox()
+    noteUserSessionOpen('c') // reopened from the sidebar while it stays on screen
+    await settle()
+    expect(wire.reads.at(-1)).toEqual({ read: true, read_revision: 6, session_id: 'c' })
+    expect(wire.older).toEqual({ read_revision: 7, unread: false })
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
   it('uses the alert lookup revision even when a newer page arrives before display', async () => {
     const { openInboxItem } = await import('@/app/inbox/open-inbox-alert')
     const item = { ...$inboxItems.get()[0], session_id: 'c', read_revision: 4 }

@@ -1220,6 +1220,13 @@ class AuthorityConnection:
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
         out = asdict(receipt)
+        if (receipt.status, receipt.outcome) == ('terminal', 'interrupted'):
+            # A queued correction steered into a turn that then ended: what its delivery reached, so a
+            # client that lost the acknowledgement reconciles before offering a resend (EDGE-031).
+            evidence = await asyncio.to_thread(authority_persistence(self.authority).admissions.steer_evidence,
+                                               admission_id=receipt.admission_id)
+            if evidence is not None:
+                out['steer_evidence'] = evidence
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same

@@ -18,6 +18,7 @@ from typing import Any, Generator, Mapping, Optional
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.managed_scope import load_managed_config
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
 from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
@@ -164,8 +165,6 @@ def managed_tool_exclusions(server_name: str) -> tuple[str, ...]:
     ``plugins.mcp_tools.<name>.exclude``). The managed overlay deep-merges leaf by leaf, so a user ``include``
     list sits beside a pinned ``exclude`` and, include winning, would re-enable it: callers AND this in.
     """
-    from hermes_cli.managed_scope import load_managed_config
-
     managed = load_managed_config()
     plugins = managed.get("plugins")
     servers = managed.get("mcp_servers")

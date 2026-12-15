@@ -87,6 +87,7 @@ impl OpenAiCompatibleProvider {
         body: &Value,
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
+        auth_after_rotation: bool,
     ) -> Result<ChatResponse, ProviderError> {
         let timing = ApiAttemptTiming::new(
             &self.name,
@@ -96,6 +97,19 @@ impl OpenAiCompatibleProvider {
         let result = self
             .send_once_inner(model, body, credential, stream_tx, &timing)
             .await;
+        match &result {
+            Ok(_) => timing.record_refusal_if_present(),
+            Err(error) => {
+                if auth_after_rotation && provider_status(error) == Some(StatusCode::UNAUTHORIZED) {
+                    timing.failure_as(
+                        error,
+                        crate::diagnostics::ProviderFailureClass::AuthPermanent,
+                    );
+                } else {
+                    timing.failure(error);
+                }
+            }
+        }
         drop(timing);
         result
     }
@@ -121,6 +135,9 @@ impl OpenAiCompatibleProvider {
         timing.headers();
         let status = response.status();
         if !status.is_success() {
+            if matches!(status.as_u16(), 429 | 503 | 529) {
+                timing.advertised_reset(response.headers());
+            }
             let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
                 retry_after_delay(response.headers())
             } else {
@@ -152,7 +169,7 @@ impl OpenAiCompatibleProvider {
                     .and_then(Value::as_str)
                     == Some("content_filter")
             {
-                timing.first_output(FirstOutputKind::Refusal);
+                timing.refusal_finish("refusal");
             }
             parsed
         }
@@ -179,6 +196,7 @@ impl OpenAiCompatibleProvider {
                     &body,
                     credential.as_deref().map(String::as_str),
                     stream_tx.clone(),
+                    immediate_401_retry_used,
                 )
                 .await;
             let Err(error) = result else {
@@ -378,11 +396,19 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
             accumulate_tool_call(&mut pending, position as u64, call);
         }
     }
-    let finish_reason = value
-        .pointer("/choices/0/finish_reason")
+    let finish_reason = if message
+        .get("refusal")
         .and_then(Value::as_str)
-        .unwrap_or("stop")
-        .to_owned();
+        .is_some_and(|text| !text.is_empty())
+    {
+        "refusal".to_owned()
+    } else {
+        value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("stop")
+            .to_owned()
+    };
     let model = value
         .get("model")
         .and_then(Value::as_str)
@@ -507,14 +533,14 @@ async fn parse_stream(
             {
                 timing.first_output(FirstOutputKind::Text);
                 content.push_str(text);
-                emit_chunk(stream_tx.as_ref(), text, None, false).await;
+                emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
             }
             if delta
                 .get("refusal")
                 .and_then(Value::as_str)
                 .is_some_and(|text| !text.is_empty())
             {
-                timing.first_output(FirstOutputKind::Refusal);
+                timing.refusal_finish("refusal");
             }
             let reasoning_delta = delta
                 .get("reasoning_content")
@@ -525,7 +551,7 @@ async fn parse_stream(
             {
                 timing.first_output(FirstOutputKind::Reasoning);
                 reasoning.push_str(text);
-                emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
+                emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false).await;
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 if calls.iter().any(tool_call_delta_has_output) {
@@ -564,7 +590,7 @@ async fn parse_stream(
         }
     }
 
-    emit_chunk(stream_tx.as_ref(), "", None, true).await;
+    emit_chunk(stream_tx.as_ref(), timing, "", None, true).await;
     let reasoning_opt = if reasoning.is_empty() {
         None
     } else {
@@ -573,7 +599,7 @@ async fn parse_stream(
     Ok(ChatResponse {
         message: Message::assistant(content, reasoning_opt, finish_tool_calls(pending)),
         usage,
-        finish_reason: "stop".to_owned(),
+        finish_reason: timing.refusal_reason().unwrap_or_else(|| "stop".to_owned()),
         model: default_model.to_owned(),
     })
 }
@@ -624,6 +650,7 @@ fn finish_tool_calls(pending: BTreeMap<u64, PendingToolCall>) -> Vec<ToolCall> {
 
 async fn emit_chunk(
     sender: Option<&ChunkSender>,
+    timing: &ApiAttemptTiming,
     delta: &str,
     reasoning: Option<&str>,
     done: bool,
@@ -642,7 +669,7 @@ async fn emit_chunk(
         if done {
             let _ = sender
                 .send(StreamChunk::Done {
-                    finish_reason: "stop".to_owned(),
+                    finish_reason: timing.refusal_reason().unwrap_or_else(|| "stop".to_owned()),
                 })
                 .await;
         }

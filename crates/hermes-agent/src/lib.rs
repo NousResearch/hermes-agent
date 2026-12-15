@@ -10,6 +10,7 @@ pub mod compressor;
 pub mod delegate;
 pub mod engine;
 pub mod interceptor;
+pub mod observer;
 pub mod prompt;
 pub mod trajectory;
 
@@ -24,6 +25,7 @@ pub use interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, DenyAllApprovalHandler,
     NoopToolInterceptor, ToolInterceptor,
 };
+pub use observer::{NoopTurnObserver, TurnEndInfo, TurnObserver, TurnStartInfo};
 pub use prompt::{DEFAULT_SKILL_INDEX_LIMIT, build_system_prompt, render_system_prompt};
 pub use trajectory::{TrajectoryTurn, TrajectoryWriter};
 

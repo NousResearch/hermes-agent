@@ -78,6 +78,7 @@ impl AnthropicProvider {
         body: &Value,
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
+        auth_after_rotation: bool,
     ) -> Result<ChatResponse, ProviderError> {
         let timing = ApiAttemptTiming::new(
             "anthropic",
@@ -87,6 +88,19 @@ impl AnthropicProvider {
         let result = self
             .send_once_inner(model, body, credential, stream_tx, &timing)
             .await;
+        match &result {
+            Ok(_) => timing.record_refusal_if_present(),
+            Err(error) => {
+                if auth_after_rotation && provider_status(error) == Some(StatusCode::UNAUTHORIZED) {
+                    timing.failure_as(
+                        error,
+                        crate::diagnostics::ProviderFailureClass::AuthPermanent,
+                    );
+                } else {
+                    timing.failure(error);
+                }
+            }
+        }
         drop(timing);
         result
     }
@@ -116,6 +130,9 @@ impl AnthropicProvider {
         timing.headers();
         let status = response.status();
         if !status.is_success() {
+            if matches!(status.as_u16(), 429 | 503 | 529) {
+                timing.advertised_reset(response.headers());
+            }
             let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
                 retry_after_delay(response.headers())
             } else {
@@ -163,6 +180,7 @@ impl AnthropicProvider {
                     &body,
                     credential.as_deref().map(String::as_str),
                     stream_tx.clone(),
+                    immediate_401_retry_used,
                 )
                 .await;
             let Err(error) = result else {
@@ -730,7 +748,9 @@ async fn parse_stream(
     Ok(ChatResponse {
         message: Message::assistant(content, reasoning_opt, tool_calls),
         usage,
-        finish_reason: "end_turn".to_owned(),
+        finish_reason: timing
+            .refusal_reason()
+            .unwrap_or_else(|| "end_turn".to_owned()),
         model: default_model.to_owned(),
     })
 }
@@ -778,7 +798,9 @@ async fn emit_chunk(
         if done {
             let _ = sender
                 .send(StreamChunk::Done {
-                    finish_reason: "end_turn".to_owned(),
+                    finish_reason: timing
+                        .refusal_reason()
+                        .unwrap_or_else(|| "end_turn".to_owned()),
                 })
                 .await;
         }

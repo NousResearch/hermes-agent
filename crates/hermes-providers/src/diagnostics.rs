@@ -4,7 +4,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::types::ChatResponse;
+use crate::failure::advertised_reset_at;
+pub use crate::failure::{
+    ProviderFailureClass, ProviderFailureVerdict, ProviderTurnTracker, RouteAttemptTally,
+    TurnFailureFields, current_provider_turn, scope_provider_turn, scope_without_provider_turn,
+};
+use crate::router::ProviderRoute;
+use crate::types::{ChatResponse, ProviderError};
 
 const TURN_PHASE_COUNT: usize = 12;
 
@@ -277,12 +283,12 @@ where
     ACTIVE_TURN_TRACE.scope(Some(trace), future).await
 }
 
-/// Exclude delegated child work from any enclosing turn trace.
+/// Exclude delegated child work from any enclosing turn trace and provider tally.
 pub async fn scope_without_turn_trace<F>(future: F) -> F::Output
 where
     F: Future,
 {
-    ACTIVE_TURN_TRACE.scope(None, future).await
+    scope_without_provider_turn(ACTIVE_TURN_TRACE.scope(None, future)).await
 }
 
 /// Return the current non-delegated turn trace, if one is active.
@@ -297,6 +303,9 @@ struct ApiAttemptState {
     first_chunk: Option<Instant>,
     first_output: Option<Instant>,
     kind: Option<FirstOutputKind>,
+    refusal_reason: Option<String>,
+    failure_resets_at: Option<u64>,
+    failure_recorded: bool,
     logged: bool,
 }
 
@@ -309,11 +318,12 @@ struct ApiTimingSnapshot {
     kind: FirstOutputKind,
 }
 
-/// One owned HTTP-attempt clock. The handle is never cloned between attempts.
+/// One owned HTTP-attempt clock and its logical provider route.
 pub(crate) struct ApiAttemptTiming {
     provider: String,
     model: String,
     streaming: bool,
+    route: ProviderRoute,
     state: Arc<Mutex<ApiAttemptState>>,
     turn: Option<(Weak<Mutex<TurnTraceState>>, u64)>,
 }
@@ -341,12 +351,16 @@ impl ApiAttemptTiming {
             provider: provider.to_owned(),
             model: model.to_owned(),
             streaming,
+            route: ProviderRoute::new(provider, model),
             state: Arc::new(Mutex::new(ApiAttemptState {
                 request_sent,
                 headers: None,
                 first_chunk: None,
                 first_output: None,
                 kind: None,
+                refusal_reason: None,
+                failure_resets_at: None,
+                failure_recorded: false,
                 logged: false,
             })),
             turn,
@@ -405,10 +419,62 @@ impl ApiAttemptTiming {
         }
     }
 
-    pub(crate) fn refusal_finish(&self, reason: &str) {
-        if is_refusal_finish(reason) {
-            self.first_output(FirstOutputKind::Refusal);
+    pub(crate) fn advertised_reset(&self, headers: &reqwest::header::HeaderMap) {
+        self.state().failure_resets_at = advertised_reset_at(headers);
+    }
+
+    pub(crate) fn failure(&self, error: &ProviderError) {
+        self.failure_as(error, ProviderFailureClass::from_provider_error(error));
+    }
+
+    pub(crate) fn failure_as(&self, error: &ProviderError, class: ProviderFailureClass) {
+        let advertised = {
+            let mut state = self.state();
+            if state.failure_recorded {
+                return;
+            }
+            state.failure_recorded = true;
+            state.failure_resets_at
+        };
+        if let Some(tracker) = current_provider_turn() {
+            if let Some(resets_at) = advertised {
+                tracker.record_failure(&self.route, class, Some(resets_at));
+            } else {
+                tracker.record_failure_with_retry_after(&self.route, class, error.retry_after());
+            }
         }
+    }
+
+    pub(crate) fn refusal_finish(&self, reason: &str) {
+        if !is_refusal_finish(reason) {
+            return;
+        }
+        {
+            let mut state = self.state();
+            if state.refusal_reason.is_none() {
+                state.refusal_reason = Some(reason.to_owned());
+            }
+        }
+        self.first_output(FirstOutputKind::Refusal);
+    }
+
+    pub(crate) fn record_refusal_if_present(&self) {
+        let should_record = {
+            let mut state = self.state();
+            if state.refusal_reason.is_some() && !state.failure_recorded {
+                state.failure_recorded = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_record && let Some(tracker) = current_provider_turn() {
+            tracker.record_failure(&self.route, ProviderFailureClass::ContentPolicy, None);
+        }
+    }
+
+    pub(crate) fn refusal_reason(&self) -> Option<String> {
+        self.state().refusal_reason.clone()
     }
 
     pub(crate) fn response_output(&self, response: &ChatResponse) {
@@ -572,8 +638,9 @@ fn as_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-/// Refusal stop reasons shared by OpenAI-compatible and Anthropic wires.
-pub(crate) fn is_refusal_finish(reason: &str) -> bool {
+/// Return whether a provider stop reason is an HTTP 200 safety refusal.
+#[must_use]
+pub fn is_refusal_finish(reason: &str) -> bool {
     matches!(
         reason,
         "refusal" | "content_filter" | "content_filtered" | "guardrail_intervened"

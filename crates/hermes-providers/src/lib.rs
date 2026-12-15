@@ -11,6 +11,7 @@ pub mod anthropic;
 pub mod catalog;
 pub mod credential_reload;
 pub mod diagnostics;
+pub mod failure;
 pub mod openai;
 pub mod pool;
 pub mod router;
@@ -19,12 +20,16 @@ pub mod types;
 pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelCatalog, ModelInfo};
 pub use credential_reload::{CredentialReload, FileCredentialReload, SecretStoreCredentialReload};
+pub use failure::{
+    ProviderFailureClass, ProviderFailureVerdict, ProviderTurnTracker, RouteAttemptTally,
+    TurnFailureFields,
+};
 pub use openai::OpenAiCompatibleProvider;
 pub use pool::{
     CredentialPool, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
     is_retryable_status,
 };
-pub use router::{AuxiliaryTask, ProviderRouter};
+pub use router::{AuxiliaryTask, ProviderRoute, ProviderRouter};
 pub use types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider, ProviderError, StreamChunk,
     ToolDefinition,

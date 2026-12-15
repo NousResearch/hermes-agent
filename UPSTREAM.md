@@ -2,9 +2,26 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466`
+Pinned commit: `cc16d4a15dfe11c4dede2ab9fa057df11de0acb1`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `cc16d4a15d`
+
+The table accounts for all eight non-merge commits in `528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466..cc16d4a15dfe11c4dede2ab9fa057df11de0acb1`: six lifecycle/failure-accounting commits are ported, while the contributor email map and documentation-only change are not applicable to this workspace.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `2906d8f3f6c3e39a3fa4645f2a149dc736a05409` | Ported | `hermes-agent` adds synchronous `TurnObserver` callbacks and `AIAgent::{with_turn_observer, add_turn_observer}`. `run_turn_scoped` owns an RAII observation guard: every emitted start has exactly one end on completion, errors, preflight/early exits, cancellation, and future drop. Observer panics are caught and logged without replacing the result. |
+| `43984fadf53b470aaec59787ca1442985eb01206` | Ported | The turn wrapper gives a correlated terminal provider failure priority over generic `exception`, `early_return`, or drop wording when constructing `TurnEndInfo::exit_reason`. The four failure fields remain independent of the pre-existing `AgentEvent` serde contract. |
+| `6b8876faa8e25b1a36c36fa0ecc57c8549d561e6` | N/A | Adds one upstream contributor email mapping. There is no corresponding contributor identity map in this pure-Rust workspace. |
+| `c8cca09636f92315072ddda95b71a7e4be23785e` | Ported | `hermes-providers` adds the closed `ProviderFailureClass`, `ProviderFailureVerdict`, and optional `TurnFailureFields`. The strings retain upstream spellings, including `content_policy_blocked` and `format_error`; transport and protocol failures have their requested closed Rust classes. Turn ends expose only class, retry verdict, optional reset epoch, and attempt count—never provider response/error text. Success/recovery, cancellation, and local failures leave every field `None`. |
+| `eec10c843ca70d85952fe8f8255b3fec2752f1c2` | N/A | Documentation-only update to upstream's Python hook guides. Their docs application and guide pages are absent here; the public Rust contracts are documented on the new types and recorded in this ledger. |
+| `71826e27011507adecaff081786f40fc7f187a2f` | Ported | `AIAgent::complete` correlates the actual terminal provider result with the latest typed verdict, rather than trusting a retry-budget counter or stamping attempts at unrelated outer call sites. This includes custom `LlmProvider` errors without changing the trait signature. |
+| `4bd3a49946673ce3b5795b73951fd60eed500e96` | Ported | `RouteAttemptTally` and a task-local `ProviderTurnTracker` count failed logical requests per `(turn, route visit)`, independently of per-completion retry budgets. Provider/model route changes and new turns restart the count; root and auxiliary/delegated scopes are isolated. |
+| `76dec0289f85b6104b45f8f8ef461d454c14aec0` | Ported | OpenAI-compatible and Anthropic JSON/SSE transports use the same `record_failure` method for HTTP errors and HTTP 200 safety refusals. A preceding 429 and a following refusal therefore count twice on one route, while repeated streaming refusal frames count once. Normalized responses and terminal stream chunks retain the refusal reason. |
+
+`Retry-After` reset epochs are captured when the failure arrives and are not capped by the separate retry-sleep policy. Delegated child turns receive fresh trackers and observer scopes, so their attempts cannot alter the parent's tally. Refusal-only OpenAI messages with a structured `message.refusal` and `finish_reason: "stop"` are normalized as refusals too. No `AgentEvent` variant or serialized field changed, and no Cargo manifest or lockfile change was needed.
 
 ## Synchronization through `528e9ea003`
 

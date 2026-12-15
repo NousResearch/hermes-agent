@@ -15,8 +15,11 @@ use hermes_core::{
     ToolCall, truncate_head_tail,
 };
 use hermes_providers::diagnostics::{
-    TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace, scope_without_turn_trace,
+    ProviderFailureClass, ProviderTurnTracker, TurnTrace, TurnTraceGuard, current_provider_turn,
+    current_turn_trace, is_refusal_finish, scope_provider_turn, scope_turn_trace,
+    scope_without_turn_trace,
 };
+use hermes_providers::router::ProviderRoute;
 use hermes_providers::types::{
     ChatRequest, ChatResponse, LlmProvider, MockProvider, StreamChunk, ToolDefinition,
 };
@@ -36,6 +39,7 @@ use crate::delegate::SubagentSpec;
 use crate::interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, ToolInterceptor,
 };
+use crate::observer::{ActiveTurnObservation, TurnExit, TurnObserver};
 use crate::prompt;
 use crate::trajectory::TrajectoryWriter;
 
@@ -104,6 +108,8 @@ pub struct AgentInner {
     curator: Mutex<LearningCurator>,
     /// Ordered tool interceptors run before and after tool execution.
     interceptors: Vec<Arc<dyn ToolInterceptor>>,
+    /// Turn observers snapshotted at the start of each balanced lifecycle.
+    turn_observers: RwLock<Vec<Arc<dyn TurnObserver>>>,
     /// Live event broadcaster for CLI, TUI, and gateway subscribers.
     events: broadcast::Sender<AgentEvent>,
     /// Per-session live event subscribers for multi-session transports.
@@ -203,6 +209,7 @@ impl AIAgent {
                 session_approved_tools: Mutex::new(HashMap::new()),
                 curator: Mutex::new(curator),
                 interceptors,
+                turn_observers: RwLock::new(Vec::new()),
                 events,
                 session_events: Mutex::new(HashMap::new()),
                 steer_queue: Mutex::new(HashMap::new()),
@@ -405,6 +412,28 @@ impl AIAgent {
         self.steer_session(session_id, instruction);
     }
 
+    /// Register an observer for balanced start/end notifications on subsequent turns.
+    pub fn add_turn_observer(&self, observer: Arc<dyn TurnObserver>) {
+        match self.turn_observers.write() {
+            Ok(mut observers) => observers.push(observer),
+            Err(poisoned) => poisoned.into_inner().push(observer),
+        }
+    }
+
+    /// Builder-style variant of [`AIAgent::add_turn_observer`].
+    #[must_use]
+    pub fn with_turn_observer(self, observer: Arc<dyn TurnObserver>) -> Self {
+        self.add_turn_observer(observer);
+        self
+    }
+
+    fn turn_observer_snapshot(&self) -> Vec<Arc<dyn TurnObserver>> {
+        match self.turn_observers.read() {
+            Ok(observers) => observers.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     /// Subscribe to live [`AgentEvent`] updates for this agent.
     pub fn subscribe(&self) -> broadcast::Receiver<AgentEvent> {
         self.events.subscribe()
@@ -579,6 +608,49 @@ impl AIAgent {
         max_delegation_depth: usize,
         trace: Option<TurnTrace>,
     ) -> HermesResult<TurnOutcome> {
+        let provider_turn = ProviderTurnTracker::new();
+        scope_provider_turn(
+            provider_turn.clone(),
+            Box::pin(self.run_turn_observed(
+                session_id,
+                user_input,
+                cancel,
+                max_iterations,
+                delegation_depth,
+                max_delegation_depth,
+                trace,
+                provider_turn,
+            )),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_turn_observed(
+        &self,
+        session_id: &SessionId,
+        user_input: &str,
+        cancel: watch::Receiver<bool>,
+        max_iterations: usize,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        trace: Option<TurnTrace>,
+        provider_turn: ProviderTurnTracker,
+    ) -> HermesResult<TurnOutcome> {
+        let turn_observers = self.turn_observer_snapshot();
+        let turn_number = if turn_observers.is_empty() {
+            1
+        } else {
+            self.store.load_messages(session_id).map_or(1, |messages| {
+                messages
+                    .iter()
+                    .filter(|message| message.role == Role::User)
+                    .count()
+                    .saturating_add(1)
+            })
+        };
+        let mut observation =
+            ActiveTurnObservation::start(session_id.clone(), turn_number, turn_observers);
         if let Some(trace) = &trace {
             trace.worker_start();
             trace.agent_ready();
@@ -603,6 +675,11 @@ impl AIAgent {
                     error: message,
                 },
             );
+        }
+        match &result {
+            Ok(_) => observation.finish(TurnExit::Completed),
+            Err(HermesError::Cancelled(_)) => observation.finish(TurnExit::Interrupted),
+            Err(_) => observation.finish(TurnExit::Failed(provider_turn.terminal_failure())),
         }
         result
     }
@@ -1172,12 +1249,51 @@ impl AIAgent {
             }
         });
 
+        let provider_turn = current_provider_turn();
+        let failure_revision = provider_turn
+            .as_ref()
+            .map_or(0, ProviderTurnTracker::failure_revision);
+        if let Some(tracker) = &provider_turn {
+            tracker.set_terminal_failure(None);
+        }
         let result = self
             .provider
             .complete_with_cancellation(&request, Some(sender), cancel)
             .await;
         if let Err(error) = forwarder.await {
             tracing::warn!(%error, "stream forwarding task failed");
+        }
+
+        let route = ProviderRoute::new(self.provider.name(), request.model.clone());
+        if matches!(&result, Ok(response) if is_refusal_finish(&response.finish_reason)) {
+            if let Some(tracker) = &provider_turn {
+                if tracker.failure_revision() == failure_revision
+                    || tracker.latest_failure().is_none_or(|verdict| {
+                        verdict.failure_class != ProviderFailureClass::ContentPolicy
+                    })
+                {
+                    tracker.record_failure(&route, ProviderFailureClass::ContentPolicy, None);
+                }
+                let failure = tracker.latest_failure();
+                tracker.set_terminal_failure(failure);
+            }
+            return Err(HermesError::Provider(
+                "provider returned an HTTP 200 safety/content-policy refusal".to_owned(),
+            ));
+        }
+        if let Err(error) = &result
+            && let Some(failure_class) = ProviderFailureClass::from_agent_error(error)
+            && let Some(tracker) = &provider_turn
+        {
+            if tracker.failure_revision() == failure_revision
+                || tracker.latest_failure().is_none_or(|verdict| {
+                    !recorded_class_matches_terminal_error(verdict.failure_class, failure_class)
+                })
+            {
+                tracker.record_failure(&route, failure_class, None);
+            }
+            let failure = tracker.latest_failure();
+            tracker.set_terminal_failure(failure);
         }
         result
     }
@@ -1550,4 +1666,20 @@ fn escape_regex_literal(input: &str) -> String {
         escaped.push(character);
     }
     escaped
+}
+
+/// Whether a failure class already recorded by a transport matches or refines the
+/// fallback class inferred from the public [`HermesError`].
+fn recorded_class_matches_terminal_error(
+    recorded: ProviderFailureClass,
+    terminal: ProviderFailureClass,
+) -> bool {
+    recorded == terminal
+        || (recorded == ProviderFailureClass::AuthPermanent
+            && terminal == ProviderFailureClass::Auth)
+        || (terminal == ProviderFailureClass::Unknown
+            && matches!(
+                recorded,
+                ProviderFailureClass::Transport | ProviderFailureClass::Protocol
+            ))
 }

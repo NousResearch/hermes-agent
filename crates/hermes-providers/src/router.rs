@@ -12,6 +12,38 @@ use crate::openai::OpenAiCompatibleProvider;
 use crate::pool::{CredentialPool, RetryConfig};
 use crate::types::LlmProvider;
 
+/// Privacy-safe logical route identity used by turn attempt accounting.
+///
+/// Only the configured provider and model labels participate. Credentials,
+/// response text, and endpoint URLs never form part of this identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProviderRoute {
+    provider: String,
+    model: String,
+}
+
+impl ProviderRoute {
+    /// Construct one logical provider/model route.
+    pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+
+    /// Return the provider label.
+    #[must_use]
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    /// Return the model label.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
 /// Side tasks that may use a smaller or otherwise specialised model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AuxiliaryTask {
@@ -153,6 +185,11 @@ impl ProviderRouter {
     /// Return the static model and pricing catalog.
     pub fn catalog(&self) -> &ModelCatalog {
         &self.catalog
+    }
+
+    /// Return the primary logical provider/model route.
+    pub fn primary_route(&self) -> ProviderRoute {
+        ProviderRoute::new(self.provider.clone(), self.model.clone())
     }
 
     /// Resolve a side task to `(provider, model)`, applying explicit overrides first.

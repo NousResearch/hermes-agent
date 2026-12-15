@@ -226,6 +226,7 @@ impl LlmProvider for MockProvider {
         timing.headers();
         timing.first_chunk();
         timing.response_output(&response);
+        timing.record_refusal_if_present();
         drop(timing);
 
         if let Some(tx) = stream_tx {

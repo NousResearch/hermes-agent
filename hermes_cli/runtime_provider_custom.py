@@ -733,12 +733,22 @@ def owned_config_url_credential(
     return _owning_entry_credential(rp, base_url)
 
 
-def declared_endpoint_key(base_url: str, config: dict[str, Any]) -> str:
+def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str:
     """Read only the exact endpoint owner's static declaration; never mint or infer a key."""
-    match = custom_entry_for_endpoint(base_url, config=config)
-    if not match:
+    from hermes_cli.config_providers import _entries_for_route
+    from hermes_cli.providers import _is_static_canonical
+
+    # Bare inference may choose a first match. Automatic reads need a unique owner.
+    matches = list(_entries_for_route(base_url, None, config))
+    if len(matches) != 1:
         return ""
-    name, entry = match
+    entry = matches[0]
+    name = _clean(entry.get("name"))
+    # A retained chat, not the mutable default, names the adapter. A named
+    # built-in declaration may not be used as another adapter's mirror.
+    owner = normalize_provider(_clean(entry.get("provider_key")) or name, overlay_profiles=[])
+    if _is_static_canonical(owner) and owner != provider:
+        return ""
     if _clean(entry.get("key_cmd")) or _clean(entry.get("base_url")).rstrip("/") != base_url:
         return ""
     return _entry_credential(_rp(), entry, name)

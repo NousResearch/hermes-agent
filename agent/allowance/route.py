@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -69,13 +70,38 @@ def _declared_mirror(provider: str, url: str, token: str) -> bool:
     from hermes_cli.runtime_provider_custom import declared_endpoint_key
 
     config = ConfigStore.active().read(readonly=True, backup=False)
-    model = config.get("model") or {}
-    if not isinstance(model, dict) or model.get("provider") != provider:
-        return False
     candidates = [url]
     if provider == "openai-codex":
         candidates.append(url.removesuffix("/codex") if url.endswith("/codex") else url + "/codex")
-    return any(declared_endpoint_key(candidate, config) == token for candidate in candidates)
+    return any(declared_endpoint_key(provider, candidate, config) == token for candidate in candidates)
+
+
+def _pool_grant(provider: str, endpoint: str, token: str, row: dict) -> bool:
+    """Check the persisted binding, not a route override or a stale env-token copy."""
+    source = str(row.get("source") or "")
+    base = row.get("base_url")
+    if endpoint_id(provider, base) != endpoint:
+        return False
+    if source == "manual" or source.startswith("manual:"):
+        return row.get("access_token") == token
+    # Resolver-seeded grants are native only. Neither a missing URL nor a custom
+    # destination proves that a restored automatic row is safe to replay.
+    if endpoint or not str(base or "").strip():
+        return False
+    if provider == "openai-codex":
+        return (source == "device_code" and row.get("auth_type") == "oauth"
+                and row.get("access_token") == token)
+    if provider != "openrouter" or row.get("auth_type") != "api_key":
+        return False
+    if not re.fullmatch(r"env:OPENROUTER_API_KEY(?:_(?:[2-9]|[1-9][0-9]+))?", source):
+        return False
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.runtime_provider import has_usable_secret
+    from hermes_cli.runtime_provider_backends import openrouter_usage_route
+
+    # The seeder always records the native URL, even under a mirror override.
+    return (has_usable_secret(token) and get_env_prefer_dotenv(source.removeprefix("env:")) == token
+            and not endpoint_id(provider, openrouter_usage_route()[1]))
 
 
 def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
@@ -89,8 +115,7 @@ def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
             return False
         endpoint = endpoint_id(provider, url)
         rows = read_credential_pool().get(provider, [])
-        if any(row.get("access_token") == token and endpoint_id(provider, row.get("base_url")) == endpoint
-               and str(row.get("source") or "").startswith("manual") for row in rows):
+        if any(_pool_grant(provider, endpoint, token, row) for row in rows):
             return True
         return _declared_mirror(provider, url, token) if endpoint else _native_grant(provider, token)
     except Exception:  # health: allow BLE001 -- no usable declaration means no automatic request

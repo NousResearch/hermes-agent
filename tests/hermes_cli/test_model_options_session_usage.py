@@ -260,3 +260,111 @@ def test_declared_mirror_key_is_bound_only_to_its_endpoint(calls, tmp_path, monk
     assert not row(A, MIRROR)
     join()
     assert not calls
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_restored_codex_pool_uses_resolver_seeded_native_grant(calls, tmp_path, monkeypatch, multi):
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    slug = "openai-codex"
+    tokens = {"access_token": "offline-codex-A", "refresh_token": "offline-refresh-A"}
+    auth = home / "auth.json"
+    auth.write_text(json.dumps({"providers": {slug: {"tokens": tokens}}}))
+    (home / "config.yaml").write_text(json.dumps({"model": {"provider": slug, "default": "gpt-5"}}))
+    runtime = resolve_runtime_provider(requested=slug, target_model="gpt-5")
+    entries = read_credential_pool(slug)
+    assert len(entries) == 1 and entries[0]["source"] == "device_code"
+    if multi:
+        entries.append(dict(entries[0], id="manual", label="manual", source="manual:device_code", priority=1,
+                            access_token="offline-codex-B", refresh_token="offline-refresh-B"))
+    auth.write_text(json.dumps({"credential_pool": {slug: entries}}))
+
+    def get(url, headers, **kwargs):
+        who = headers["Authorization"][-1]
+        calls.append((url, who))
+        return {"rate_limit": {"primary_window": {"used_percent": 90 if who == "A" else 42,
+                                                 "limit_window_seconds": 18000}}}
+
+    monkeypatch.setattr(account_usage, "_get_json", get)
+    assert runtime["base_url"] == DEFAULT_CODEX_BASE_URL
+    assert not row(runtime["api_key"], MIRROR, slug)
+    assert not row("unknown", DEFAULT_CODEX_BASE_URL, slug)
+    join()
+    assert not calls
+    row(runtime["api_key"], runtime["base_url"], slug)
+    join()
+    usage = row(runtime["api_key"], runtime["base_url"], slug)
+    if multi:
+        assert "windows" not in usage
+        assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == [42, 90]
+    else:
+        assert usage["windows"][0]["used_percent"] == 90
+    assert sorted(calls) == [("https://chatgpt.com/backend-api/wham/usage", label) for label in ("AB" if multi else "A")]
+
+
+def test_numbered_openrouter_pool_rechecks_its_declared_secret(calls, monkeypatch):
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("OPENROUTER_API_KEY", A)
+    monkeypatch.setenv("OPENROUTER_API_KEY_2", B)
+    resolve_runtime_provider(requested="openrouter", target_model="openai/gpt-4o")
+    entries = read_credential_pool("openrouter")
+    assert {entry["source"] for entry in entries} == {"env:OPENROUTER_API_KEY", "env:OPENROUTER_API_KEY_2"}
+    assert not row(B, MIRROR)
+    join()
+    assert not calls
+    row(B, NATIVE)
+    join()
+    usage = row(B, NATIVE)
+    assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
+    calls.clear()
+    monkeypatch.setenv("OPENROUTER_BASE_URL", MIRROR)
+    assert not row(B, NATIVE)
+    join()
+    assert not calls
+    monkeypatch.delenv("OPENROUTER_BASE_URL")
+    monkeypatch.delenv("OPENROUTER_API_KEY_2")
+    assert not row(B, NATIVE)
+    join()
+    assert not calls
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
+def test_retained_mirror_uses_its_declaration_not_the_new_default(calls, tmp_path, provider):
+    from agent.allowance.route import destination_bound
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    cfg = {"model": {"provider": "anthropic"}, "providers": {provider: {"base_url": MIRROR, "api_key": B}}}
+    (home / "config.yaml").write_text(json.dumps(cfg))
+    assert destination_bound(provider, MIRROR, B)
+    assert not destination_bound(provider, MIRROR, A)
+    assert not destination_bound(provider, MIRROR + "/other", B)
+    other = "openrouter" if provider == "openai-codex" else "openai-codex"
+    assert not destination_bound(other, MIRROR, B)
+    cfg["providers"][other] = {"base_url": MIRROR, "api_key": A}
+    (home / "config.yaml").write_text(json.dumps(cfg))
+    assert not destination_bound(provider, MIRROR, B)
+
+
+@pytest.mark.parametrize("override", [
+    {"base_url": ""}, {"base_url": MIRROR}, {"source": "unknown"}, {"auth_type": "api_key"},
+])
+def test_unproven_automatic_row_does_not_authorize_either_destination(calls, tmp_path, override):
+    from agent.allowance.route import destination_bound
+    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    entry = {"id": "one", "source": "device_code", "access_token": B, "auth_type": "oauth",
+             "base_url": DEFAULT_CODEX_BASE_URL, **override}
+    slug = "openai-codex"
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {slug: [entry]}}))
+    assert not destination_bound(slug, DEFAULT_CODEX_BASE_URL, B)
+    assert not destination_bound(slug, MIRROR, B)

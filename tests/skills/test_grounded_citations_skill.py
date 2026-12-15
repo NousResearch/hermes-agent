@@ -596,6 +596,25 @@ def test_worker_annotations_use_report_ids_but_quotes_stay_verbatim(sources_mod,
     assert data["sources"][1]["class"]["reason"] == "published by [2]"
 
 
+def test_worker_resolution_advances_open_claim_but_not_parent_decision(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    lane = [*report, "--worker", "w"]
+    sources_mod.main([*report, "add", "https://other.example"])
+    sources_mod.main([*lane, "add", "https://a.example", "https://b.example"])
+    sources_mod.main([*lane, "claim", "Actual price", "--accounts", "1,2", "--reason", "different prices"])
+    path = sources_mod.resolve_ledger_path(report=str(tmp_path))
+    sources_mod.main([*report, "merge"])
+    assert sources_mod.load_ledger(path)["claims"][0]["status"] == "unresolved"
+    sources_mod.main([*lane, "resolve", "C1", "--by", "2", "--reason", "confirmed by [2]"])
+    sources_mod.main([*report, "merge"])
+    claim, = sources_mod.load_ledger(path)["claims"]
+    assert (claim["status"], claim.get("resolved_by"), claim.get("resolution")) == ("resolved", 3, "confirmed by [3]")
+    sources_mod.main([*report, "resolve", "C1", "--by", "2", "--reason", "later correction"])
+    sources_mod.main([*report, "merge"])
+    claim, = sources_mod.load_ledger(path)["claims"]
+    assert claim["resolved_by"] == 2 and claim["resolution"] == "later correction"
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

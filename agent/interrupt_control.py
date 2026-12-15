@@ -197,10 +197,24 @@ def _steer_fates(agent) -> dict:
     return vars(agent).setdefault("_steer_ticket_fates", {})
 
 
-def steer_drain_calls(agent) -> dict:
-    """``{ticket: api_call_count}`` at the drain that handed a ticketed steer to the turn; the model first
-    sees it in call ``count + 1``. Kept with ``_steer_fates`` and settled with it."""
-    return vars(agent).setdefault("_steer_ticket_drained_at", {})
+_SENT, _ANSWERED = "sent", "answered"
+
+
+def _steer_evidence(agent) -> dict:
+    """``{ticket: "sent" | "answered"}`` for each ticketed steer a drain handed to the turn: ``sent`` at the
+    drain, ``answered`` once a model response came back (``note_model_response``). Drains and responses
+    both run on the turn loop thread, so a response noted after a drain is from a request carrying it.
+    Kept with ``_steer_fates`` and settled with it."""
+    return vars(agent).setdefault("_steer_ticket_evidence", {})
+
+
+def note_model_response(agent) -> None:
+    """The response boundary: a model response returned, so every steer sent so far was read."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        evidence = _steer_evidence(agent)
+        for ticket, state in evidence.items():
+            if state == _SENT:
+                evidence[ticket] = _ANSWERED
 
 
 def requeue_drained_steer(agent, steer_text: str) -> None:
@@ -212,7 +226,7 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
             parts = [SteerPart(None, steer_text)]
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
-            steer_drain_calls(agent).pop(part.ticket, None)
+            _steer_evidence(agent).pop(part.ticket, None)
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
@@ -548,12 +562,10 @@ class InterruptControlMixin:
             text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
             parts = _steer_parts(self)
             _set_steer_parts(self, [])
-            drained_at = steer_drain_calls(self)
             for part in parts:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
-                    # The API call index when the model was first handed it (turn_liveness reconciles).
-                    drained_at[part.ticket] = getattr(self, "_api_call_count", 0) or 0
+                    _steer_evidence(self)[part.ticket] = _SENT  # answered at the next model response
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
 
@@ -567,6 +579,14 @@ class InterruptControlMixin:
         leftover = [part for part in parts if part.ticket is None]
         self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
         return "\n".join(part.text for part in leftover) or None
+
+    def steer_evidence(self, ticket) -> Optional[str]:
+        """What a drained ticketed steer reached: ``consumed`` (a model response came back after it was
+        sent), ``needs_confirmation`` (sent, no response yet); None while buffered or unknown. Read by the
+        settlement before ``withdraw_steer`` drops it."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            state = _steer_evidence(self).get(ticket)
+        return {_ANSWERED: "consumed", _SENT: "needs_confirmation"}.get(state)
 
     def withdraw_steer(self, ticket) -> bool:
         """Settle one ``steer(text, ticket=...)`` by identity (the gateway's transfer of a queued prompt):
@@ -590,7 +610,7 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             kept = [part for part in parts if part.ticket != ticket]
             consumed = _steer_fates(self).pop(ticket, True)
-            steer_drain_calls(self).pop(ticket, None)
+            _steer_evidence(self).pop(ticket, None)
             if len(kept) == len(parts):
                 return consumed is False
             _set_steer_parts(self, kept)

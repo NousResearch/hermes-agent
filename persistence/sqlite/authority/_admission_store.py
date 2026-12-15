@@ -44,6 +44,7 @@ from ._runtime import (
     replacement_binding,
     retry_terminal_admission,
     settle_steer_transfers,
+    steer_evidence_key,
     terminal_admission,
 )
 
@@ -150,6 +151,13 @@ def get_session_admission(holder, *, admission_id: str) -> dict | None:
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT * FROM session_admissions WHERE admission_id=?', (admission_id,)).fetchone()
         return _row(row if row is not None else terminal_admission(conn, admission_id))
+
+
+def steer_evidence(holder, *, admission_id: str) -> str | None:
+    """The delivery evidence an interrupted transfer settled with (``settle_steer_transfers``)."""
+    with holder._read_ctx() as conn:
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (steer_evidence_key(admission_id),)).fetchone()
+    return json.loads(saved[0]) if saved is not None else None
 
 
 def find_session_admission(holder, *, principal_id: str, session_id: str, request_id: str) -> dict | None:

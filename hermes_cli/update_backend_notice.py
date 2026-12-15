@@ -85,6 +85,24 @@ def plan_command(home: Path) -> str:
     return f"{hermes_command(str(home), powershell=os.name == 'nt')} {PLAN_ARGS}"
 
 
+def _chats_relayed_to_gateway(home: Path) -> bool:
+    """Does a backend of *home* pass its chats to the gateway? Answered by the relay's own switch
+    (``sessions_mode``, ``dashboard.sessions``) over *home*'s config, so an unset value is the relay's
+    default. Only reads: ``load_config`` prepares the home and keeps a backup, so the file goes through
+    the loader that adds the same layers without either. A config that cannot be read cleanly (unreadable,
+    unparseable, a root that is not a mapping, no config backend) keeps the wording for a backend that
+    runs its own chats. Never raises."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.web_server_session_relay import GATEWAY, sessions_mode
+    try:
+        config = load_user_config_effective(Path(home) / "config.yaml", fail_closed=True, backup=False)
+        return sessions_mode(lambda: config) == GATEWAY
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the notice must never stop an update
+        logger.debug("Old backend notice: dashboard.sessions of %s could not be read", home, exc_info=True)
+        return False
+
+
 def old_backend_notice(home: Path | None = None) -> str | None:
     """The paragraph, or None when no old backend serves *home* (the active home by default) or a plugin
     runs its profile elsewhere."""
@@ -99,8 +117,13 @@ def old_backend_notice(home: Path | None = None) -> str | None:
         return None
     what = "; ".join(_describe(item) for item in found)
     noun = "an old Hermes backend" if len(found) == 1 else f"{len(found)} old Hermes backends"
-    return (f"Found {noun} for this profile: {what}. Phones and browsers connected to it use a second copy "
-            "of Hermes that runs its own chats, apart from the gateway. Moving it to the gateway makes its "
+    if _chats_relayed_to_gateway(home):
+        chats = ("Chats from phones and browsers connected to it already run in the gateway: this old backend "
+                 "only passes them through, so moving it mainly changes which address serves what.")
+    else:
+        chats = ("Phones and browsers connected to it use a second copy "
+                 "of Hermes that runs its own chats, apart from the gateway.")
+    return (f"Found {noun} for this profile: {what}. {chats} Moving it to the gateway makes its "
             "address serve the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages are "
             "not served at that address. The dry run lists what changes. To see what moving it to the gateway "
             f"would do (this changes nothing): {plan_command(home)}")

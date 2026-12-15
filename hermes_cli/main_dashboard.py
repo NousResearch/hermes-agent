@@ -230,19 +230,29 @@ def _restart_managed_dashboard_service(reason: str, unit: str = _DASHBOARD_SYSTE
     return True
 
 
-def _pid_unified_cgroup_entries(pid: int):
-    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+def _pid_cgroup_text(pid: int) -> str:
+    """``/proc/<pid>/cgroup``; empty when unreadable."""
     try:
         cgroup_path = Path(f"/proc/{pid}/cgroup")
-        if not cgroup_path.is_file():
-            return
-        text = cgroup_path.read_text(encoding="utf-8-sig", errors="replace")
-    except (OSError, PermissionError):
-        return
-    for line in text.splitlines():
+        return cgroup_path.read_text(encoding="utf-8-sig", errors="replace") if cgroup_path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _pid_unified_cgroup_entries(pid: int):
+    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+    for line in _pid_cgroup_text(pid).splitlines():
         parts = line.strip().split("::", 1)
         if len(parts) == 2:
             yield parts[1]
+
+
+def _pid_systemd_cgroup_entries(pid: int):
+    """The unified (``0::``) cgroup paths, then the v1 ``name=systemd`` one: systemd names units alike in both."""
+    yield from _pid_unified_cgroup_entries(pid)
+    for line in _pid_cgroup_text(pid).splitlines():
+        if ":name=systemd:" in line:
+            yield line.strip().split(":", 2)[2]
 
 
 def _get_systemd_service_for_pid(pid: int) -> str | None:
@@ -255,27 +265,24 @@ def _get_systemd_service_for_pid(pid: int) -> str | None:
     restarts an unrelated service and leaves the dashboard down. None when the PID isn't part of
     a service, ownership can't be proved, the file is unreadable, or off Linux.
     """
-    for cg_path in _pid_unified_cgroup_entries(pid):
-        if cg_path.endswith(".service"):
-            svc_name = cg_path.rsplit("/", 1)[-1]
-            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid):
-                return svc_name
-    return None
+    owner = _systemd_owner_for_pid(pid)
+    return owner[0] if owner else None
 
 
-def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int) -> bool:
-    """True when *svc_name*'s live ``MainPID`` is *pid* (read-only ``systemctl show``)."""
+def _unit_main_pid_manager(svc_name: str, cgroup_path: str, pid: int) -> str | None:
+    """``system`` / ``user``: the manager whose *svc_name* has live ``MainPID`` *pid*; both are asked when
+    the cgroup path names neither (a custom ``Slice=``). None when neither does."""
     scope = _extract_scope_from_cgroup(cgroup_path)
-    scopes = {"user": [["--user"]], "system": [[]]}.get(scope or "", [[], ["--user"]])
-    for scope_args in scopes:
+    for manager in [scope] if scope else ["system", "user"]:
+        scope_args = ["--user"] if manager == "user" else []
         try:
             result = _run_probe(
                 ["systemctl", *scope_args, "show", svc_name, "--property=MainPID", "--value"], timeout=10)
         except _SYSTEMCTL_ERRORS:
             continue
         if result.returncode == 0 and (result.stdout or "").strip() == str(pid):
-            return True
-    return False
+            return manager
+    return None
 
 
 def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
@@ -288,18 +295,20 @@ def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
 
 
 def _get_pid_cgroup_path(pid: int) -> str | None:
-    """The unified (``0::``) cgroup path from ``/proc/<pid>/cgroup``, or None."""
-    return next(_pid_unified_cgroup_entries(pid), None)
+    """The systemd cgroup path from ``/proc/<pid>/cgroup`` (unified, else v1 ``name=systemd``), or None. A root
+    ``/`` is skipped: a hybrid host's unused unified line, while ``name=systemd`` names the unit."""
+    return next((path for path in _pid_systemd_cgroup_entries(pid) if path.strip("/")), None)
 
 
 def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:
-    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*; ``None`` when no unit
-    provably owns it (see :func:`_get_systemd_service_for_pid`). Scope is ``user``/``system`` or
-    ``None`` when the cgroup path does not say."""
-    unit = _get_systemd_service_for_pid(pid)
-    if unit is None:
-        return None
-    return unit, _extract_scope_from_cgroup(_get_pid_cgroup_path(pid) or "")
+    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*, scope being the manager
+    (``user``/``system``) that said so; ``None`` when no unit provably owns it (see
+    :func:`_get_systemd_service_for_pid`)."""
+    for cg_path in _pid_systemd_cgroup_entries(pid):
+        svc_name = cg_path.rsplit("/", 1)[-1] if cg_path.endswith(".service") else ""
+        if svc_name and (manager := _unit_main_pid_manager(svc_name, cg_path, pid)):
+            return svc_name, manager
+    return None
 
 
 def _systemd_restart_commands(unit: str, scope: str | None) -> list[str]:
@@ -1119,16 +1128,52 @@ def _attach_to_host_backend(args, headless_backend: bool) -> None:
     wanted = getattr(args, "open_profile", "") or profile
     from hermes_cli.url_utils import format_url_host
 
-    url = f"http://{format_url_host(hr.dial_host(record))}:{record.port}/?profile={wanted}"
+    origin = f"http://{format_url_host(hr.dial_host(record))}:{record.port}"
+    url = f"{origin}/?profile={wanted}"
 
     kind = "backend" if headless_backend else "dashboard"
     print(f"Hermes {kind} already running on this host: PID {record.pid}, port {record.port}.")
     print(f"  Managing profile '{wanted}': {url}")
-    if not headless_backend and not args.no_open:
-        with contextlib.suppress(Exception):
-            import webbrowser
-            webbrowser.open(url)
+    if not headless_backend:
+        _open_attached_dashboard(record, origin, url, wanted, no_open=args.no_open)
     sys.exit(0)
+
+
+def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_open: bool) -> None:
+    """Open the running dashboard: an unauthenticated one serves no credential in its pages, so this
+    user's process mints a one-use link with the token the owner wrote user-only beside its host
+    record. A dashboard behind sign-in (no link to mint) opens at its address."""
+    from gateway import host_rendezvous as hr
+    from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS, launch_link
+    from hermes_cli.web_server_lifecycle import _terminal_stdout
+    from hermes_cli.webapp_launcher import _open, _open_privately
+    from hermes_constants import get_hermes_home
+
+    link = None
+    with contextlib.suppress(Exception):
+        import httpx
+        token = hr.read_token(record.role)
+        answer = httpx.post(f"{origin}/api/webapp/window-ticket", headers={"X-Hermes-Session-Token": token},
+                            timeout=5.0, trust_env=False) if token else None
+        if answer is not None and answer.status_code == 200:
+            link = launch_link(origin, answer.json()["ticket"], f"?profile={profile}")
+    if link is None:
+        if not no_open:
+            _open(url)
+        return
+    # Nothing checks who spends this ticket, so it never crosses a browser launcher's argv.
+    if not no_open and _open_privately(get_hermes_home(), link):
+        print("  Opened it in your browser.")
+        print("  If no browser opened, run `hermes dashboard --no-open` for a link.")
+        return
+    out = _terminal_stdout()  # the real stdout when it is an open terminal; logs and pipes never get a link
+    with contextlib.suppress(OSError, ValueError):  # optional output never aborts the reattach
+        if out is None:
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
+            return
+        print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
+              "run `hermes dashboard` again for a new one):", file=out)
+        print(f"  {link}", file=out)
 
 
 def _route_named_profile_dashboard(

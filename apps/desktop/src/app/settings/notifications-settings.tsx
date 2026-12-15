@@ -218,7 +218,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
       />
       <ListRow
         action={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             <Select
               onValueChange={value => {
                 const variantId = Number.parseInt(value, 10)
@@ -229,7 +229,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
               }}
               value={String(completionSoundVariantId)}
             >
-              <SelectTrigger className={cn('min-w-56', CONTROL_TEXT)}>
+              <SelectTrigger className={cn('w-48 shrink-0', CONTROL_TEXT)}>
                 <SelectValue />
               </SelectTrigger>
 
@@ -243,7 +243,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
             </Select>
 
             <Button
-              className="gap-1.5"
+              className="shrink-0 gap-1.5"
               onClick={() => {
                 previewCompletionSound()
                 triggerHaptic('crisp')
@@ -255,7 +255,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
               <Play className="size-3.5" />
               {copy.completionSoundPreview}
             </Button>
-          </>
+          </div>
         }
         description={copy.completionSoundDesc}
         id={settingElementId(SETTING_IDS.notifications.completionSound)}

@@ -99,7 +99,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.delegate_task_tool",
     "tools.discord_tool",
     "tools.drive_preview_tool",
-    "tools.file_tools",
+    "tools.builtin.files.tool",
     "tools.focus_pane_tool",
     "tools.image_generation_tool",
     "tools.kanban_tools",
@@ -134,7 +134,7 @@ def discover_builtin_tools() -> list[str]:
         # Toolset filtering happens AFTER import. Keep the troubleshooting worker's
         # import graph closed over reviewed core tools, not plugin-backed wrappers.
         # Core approval/redaction stay intact.
-        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_manage_tool"]
+        module_names = ["tools.builtin.files.tool", "tools.terminal_tool", "tools.process_manage_tool"]
         for module_name in module_names:
             importlib.import_module(module_name)
         return module_names

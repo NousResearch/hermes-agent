@@ -25,6 +25,7 @@ import {
 
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
+import { PersistentUsageHeading } from '@/components/provider-usage-heading'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
@@ -41,12 +42,18 @@ import {
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
+import { hasPersistentUsage, usePickerUsage } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
-import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  compareCatalogProviders,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from '@/lib/model-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
@@ -219,7 +226,7 @@ interface ModelCatalogMenuProps {
   /** Owner-routed RPC for catalog reads. Preferred over `gateway.request` so
    *  a tile's menu queries the session owner's backend, not chrome's. */
   request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  /** Render the virtual `moa` provider's presets as a selectable section.
+  /** List the virtual `moa` provider (MoA presets) as a provider group.
    *  Off for override surfaces, where a MoA preset isn't a worker model. */
   includeMoa?: boolean
   /** Registry source owning this catalog. Profile/session names are not unique
@@ -275,6 +282,59 @@ function useDownloadRows(owner: LocalModelsOwner, localModelsEnabled: boolean) {
  * can never drift apart.
  */
 // health: allow CC -- usage-window plans: section headings and the limit line in the existing list render; this component was over target on main
+/** A provider group's collapsible heading. A provider that declared a persistent pooled
+ *  allowance gets its usage chip beside the heading (a separate menu item); every other provider
+ *  keeps the status chip inside it, unchanged. */
+function CatalogGroupHeading({
+  collapsed,
+  onToggle,
+  provider,
+  search
+}: {
+  collapsed: boolean
+  onToggle: () => void
+  provider: ModelOptionProvider
+  search: string
+}) {
+  const persistent = hasPersistentUsage(provider)
+
+  const heading = (
+    <DropdownMenuItem
+      className={cn(
+        catalogGroupLabel,
+        'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
+      )}
+      data-model-picker-heading="true"
+      onSelect={event => {
+        event.preventDefault()
+        onToggle()
+      }}
+      textValue=""
+    >
+      <span className="truncate">
+        <HighlightMatches foldSeparators query={search} text={providerDisplayName(provider.name)} />
+      </span>
+      <DisclosureCaret
+        className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
+        open={!collapsed}
+        size="0.625rem"
+      />
+      {!persistent && <ProviderStatusChip className="ml-auto mr-0.5" provider={provider} />}
+    </DropdownMenuItem>
+  )
+
+  if (!persistent) {
+    return heading
+  }
+
+  return (
+    <div className="flex items-center gap-1 pr-2">
+      {heading}
+      <PersistentUsageHeading menu provider={provider} />
+    </div>
+  )
+}
+
 export function ModelCatalogMenu({
   controller,
   footer,
@@ -345,16 +405,10 @@ export function ModelCatalogMenu({
 
   const error = queryErrorMessage(modelOptions.error)
 
-  const providers = modelOptions.data?.providers
+  const providers = usePickerUsage(modelOptions.data?.providers, { gateway, ownerConnectionId, profile, request, sessionId })
 
-  // The catalog carries MoA presets as a virtual `moa` provider row. Keep it
-  // out of the main groups so presets never show up twice.
-  const moaPresets = useMemo(
-    () => (includeMoa ? (providers?.find(p => p.slug.toLowerCase() === 'moa')?.models ?? []) : []),
-    [providers, includeMoa]
-  )
-
-  const pickerProviders = usePickerProviders({ customModels, localModelsShown, providers })
+  // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
+  const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
   const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
 
   const current = controller.current
@@ -420,18 +474,10 @@ export function ModelCatalogMenu({
     [displayedProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, portal, filterState]
   )
 
-  // Presets are searchable rows like everything else — an unfiltered preset
-  // sitting under zero model matches would otherwise become the "first match"
-  // Enter commits.
-  const shownMoaPresets = useMemo(
-    () => (q ? moaPresets.filter(preset => foldIncludes(`moa ${preset}`, q)) : moaPresets),
-    [moaPresets, q]
-  )
-
   const hideCatalog = slugEntry && !search
 
   // The scrolling catalog list only mounts when it has rows; otherwise a
-  // section below it (MoA, custom slug) would sit under two separators.
+  // section below it (custom slug) would sit under two separators.
   // Favorites count: a catalog whose every curated family is starred has
   // groups but no group rows, and the section must still paint.
   const hasList = !hideCatalog && (groups.length > 0 || shownDownloads.length > 0 || favoriteRows.length > 0)
@@ -442,19 +488,11 @@ export function ModelCatalogMenu({
   // the query still matches catalog rows the section stays out of the way
   // unless the user asked for it via "Add custom model…".
   const customSlug =
-    slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
+    slugEntry || !hasList ? customModelCandidate(search, pickerProviders) : null
 
   const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
-
-  const selectMoaPreset = async (preset: string) => {
-    if ((await controller.select(preset, 'moa')) === false) {
-      return
-    }
-
-    closeMenu()
-  }
 
   const selectCustom = async (slug: string, provider: ModelOptionProvider) => {
     if (!(await selectFamily({ fastId: null, id: slug }, provider))) {
@@ -467,11 +505,10 @@ export function ModelCatalogMenu({
 
   // ── Keyboard selection (cmdk semantics on a Radix menu) ───────────────────
   // One flat list mirroring EXACTLY what's rendered (Favorites section,
-  // collapse, filter, presets), so the selection can never sit on a hidden row.
+  // collapse, filter), so the selection can never sit on a hidden row.
   type KbRow =
     | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
     | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
-    | { key: string; kind: 'moa'; preset: string }
 
   const kbRows = useMemo<KbRow[]>(
     () => [
@@ -491,7 +528,6 @@ export function ModelCatalogMenu({
               provider: group.provider
             }))
       ),
-      ...shownMoaPresets.map((preset): KbRow => ({ key: `moa:${preset}`, kind: 'moa', preset })),
       ...(customSlug
         ? customProviders.map((provider): KbRow => ({
             key: `custom:${provider.slug}`,
@@ -501,32 +537,26 @@ export function ModelCatalogMenu({
           }))
         : [])
     ],
-    [favoriteRows, groups, collapsedProviders, search, shownMoaPresets, customSlug, customProviders]
+    [favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
   )
 
   useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
 
-  // The row the arrows (or a Shift+Enter star) last put the highlight on,
-  // held by KEY: a starred row moves into or out of Favorites, and the
-  // highlight follows it rather than staying on the old index.
   const [kbOverride, setKbOverride] = useState<null | string>(null)
-  // Searchable DropdownMenu rows already cancel Radix's hover-to-focus while
-  // the search owns focus (#53980). Keep rows hit-testable so the first
-  // deliberate click works even before the pointer has moved (#123040).
+
+  // A refresh can reorder matches before the first arrow press. Never let Enter pick a replacement.
+  if (q && kbOverride === null && kbRows.length > 0) {
+    setKbOverride(kbRows[0].key)
+  }
 
   const rowIsCurrent = (row: KbRow) =>
-    row.kind === 'moa'
-      ? current.provider === 'moa' && row.preset === current.model
-      : row.kind === 'custom'
-        ? false
-        : catalogProviderMatches(row.provider, current.provider) &&
-          familyModelIds(row.family).includes(current.model)
+    row.kind === 'family' &&
+    catalogProviderMatches(row.provider, current.provider) &&
+    familyModelIds(row.family).includes(current.model)
 
-  const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
-
-  const overrideIndex = kbOverride === null ? -1 : kbRows.findIndex(row => row.key === kbOverride)
-  const kbIndex = overrideIndex >= 0 ? overrideIndex : autoIndex
-  const kbActiveKey = kbIndex >= 0 ? kbRows[kbIndex].key : null
+  const overrideIndex = kbRows.findIndex(row => row.key === kbOverride)
+  const kbIndex = q || overrideIndex >= 0 ? overrideIndex : kbRows.findIndex(rowIsCurrent)
+  const kbActiveKey = kbRows[kbIndex]?.key
 
   const stepKb = (delta: -1 | 1) => {
     if (kbRows.length === 0) {
@@ -542,12 +572,6 @@ export function ModelCatalogMenu({
     const row = kbIndex >= 0 ? kbRows[kbIndex] : undefined
 
     if (!row) {
-      return
-    }
-
-    if (row.kind === 'moa') {
-      void selectMoaPreset(row.preset)
-
       return
     }
 
@@ -613,7 +637,7 @@ export function ModelCatalogMenu({
     trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }))
 
     // Highlight also lands on rows that are plain items rather than submenu
-    // triggers (the MoA presets), which swallow the key; an open can also be
+    // triggers (rows with nothing to tweak), which swallow the key; an open can also be
     // interrupted. Either way, don't strand focus on a row where typing no
     // longer reaches the search field.
     requestAnimationFrame(() => {
@@ -669,8 +693,9 @@ export function ModelCatalogMenu({
     if (followKb) {
       listRef.current?.querySelector('[data-kb-active]')?.scrollIntoView({ block: 'nearest' })
     }
-  }, [followKb, kbActiveKey])
+  }, [followKb, kbActiveKey, kbIndex])
 
+  // Search owns focus. Rows must accept a click before the first pointer move (#53980, #123040).
   const kbRowProps = (key: string) => {
     const active = kbActiveKey === key
 
@@ -755,7 +780,6 @@ export function ModelCatalogMenu({
         </DropdownMenuItem>
       ) : groups.length === 0 &&
         favoriteRows.length === 0 &&
-        moaPresets.length === 0 &&
         shownDownloads.length === 0 &&
         !customSlug ? (
         <DropdownMenuItem className={dropdownMenuRow} disabled>
@@ -802,28 +826,12 @@ export function ModelCatalogMenu({
 
             return (
               <DropdownMenuGroup className="py-0.5" key={slug}>
-                <DropdownMenuItem
-                  className={cn(
-                    catalogGroupLabel,
-                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
-                  )}
-                  data-model-picker-heading="true"
-                  onSelect={event => {
-                    event.preventDefault()
-                    toggleCollapsedProvider(slug)
-                  }}
-                  textValue=""
-                >
-                  <span className="truncate">
-                    <HighlightMatches foldSeparators query={search} text={providerDisplayName(group.provider.name)} />
-                  </span>
-                  <DisclosureCaret
-                    className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
-                    open={!collapsed}
-                    size="0.625rem"
-                  />
-                  <ProviderStatusChip className="ml-auto mr-0.5" provider={group.provider} />
-                </DropdownMenuItem>
+                <CatalogGroupHeading
+                  collapsed={collapsed}
+                  onToggle={() => toggleCollapsedProvider(slug)}
+                  provider={group.provider}
+                  search={search}
+                />
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
@@ -871,35 +879,9 @@ export function ModelCatalogMenu({
         </div>
       ) : null}
 
-      {!hideCatalog && shownMoaPresets.length > 0 ? (
-        <div>
-          {hasList ? <DropdownMenuSeparator className="mx-0" /> : null}
-          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">MoA presets</DropdownMenuLabel>
-          {shownMoaPresets.map(preset => {
-            const isCurrentMoa = current.provider === 'moa' && current.model === preset
-
-            return (
-              <DropdownMenuItem
-                key={`moa:${preset}`}
-                onSelect={event => {
-                  event.preventDefault()
-                  void selectMoaPreset(preset)
-                }}
-                {...kbRowProps(`moa:${preset}`)}
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  MoA: <HighlightMatches foldSeparators query={search} text={preset} />
-                </span>
-                {isCurrentMoa ? <Codicon className="ml-auto text-foreground" name="check" size="0.75rem" /> : null}
-              </DropdownMenuItem>
-            )
-          })}
-        </div>
-      ) : null}
-
       {customSlug && customProviders.length > 0 ? (
         <div>
-          {hasList || shownMoaPresets.length > 0 ? <DropdownMenuSeparator className="mx-0" /> : null}
+          {hasList ? <DropdownMenuSeparator className="mx-0" /> : null}
           <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">{copyPicker.customModel}</DropdownMenuLabel>
           {customProviders.map(provider => (
             <DropdownMenuItem
@@ -910,9 +892,9 @@ export function ModelCatalogMenu({
               }}
               {...kbRowProps(`custom:${provider.slug}`)}
             >
-              <span className="min-w-0 flex-1 truncate">
-                {customSlug}
-                <span className="text-(--ui-text-tertiary)"> {providerDisplayName(provider.name)}</span>
+              {/* Wraps rather than truncates: the provider at the end is what tells the rows apart. */}
+              <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                {copyPicker.customModelUse(customSlug, providerDisplayName(provider.name))}
               </span>
             </DropdownMenuItem>
           ))}
@@ -961,7 +943,7 @@ function resolveFavoriteRows(
     const favorites = new Set(keys)
 
     return providers.flatMap(provider =>
-      collapseModelFamilies(provider.models ?? [])
+      collapseModelFamilies(provider)
         .filter(family => favorites.has(favoriteModelKey(provider.slug, family.id)))
         .map(family => ({ family, provider }))
     )
@@ -970,7 +952,7 @@ function resolveFavoriteRows(
   const byKey = new Map<string, FavoriteRow>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of collapseModelFamilies(provider)) {
       byKey.set(favoriteModelKey(provider.slug, family.id), { family, provider })
     }
   }
@@ -1414,7 +1396,7 @@ function groupModels(
   const groups: ProviderGroup[] = []
 
   for (const provider of providers) {
-    let allFamilies = collapseModelFamilies(provider.models ?? [])
+    let allFamilies = collapseModelFamilies(provider)
 
     // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
     // Codex choices the backend omitted. The composer still shows the current model.
@@ -1472,9 +1454,9 @@ function groupModels(
     }
   }
 
-  // Stable, logical group order: alphabetical by provider name. (The backend
-  // floats the current provider first, which would reshuffle on every switch.)
-  groups.sort((a, b) => a.provider.name.localeCompare(b.provider.name))
+  // Stable group order: Nous first, then alphabetical. (The backend floats the
+  // current provider first, which would reshuffle on every switch.)
+  groups.sort((a, b) => compareCatalogProviders(a.provider, b.provider))
 
   return groups
 }

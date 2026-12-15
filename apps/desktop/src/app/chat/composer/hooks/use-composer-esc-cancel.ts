@@ -46,7 +46,7 @@ export function useComposerEscCancel({
 
     // Only the focused composer cancels — otherwise every mounted busy tile
     // stops at once (and the winner would be mount-order arbitrary).
-    if (getActiveComposer() !== target) {
+    if (getActiveComposer('escape') !== target) {
       return
     }
 

@@ -213,7 +213,7 @@ _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\
 
 def is_valid_env_name(name: str) -> bool:
     """True when ``name`` is a legal environment-variable name."""
-    return bool(name) and bool(_ENV_NAME_RE.match(name))
+    return bool(name) and bool(_ENV_NAME_RE.fullmatch(name))
 
 
 def scrub_ansi(text: str) -> str:

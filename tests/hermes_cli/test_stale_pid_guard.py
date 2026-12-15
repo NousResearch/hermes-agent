@@ -260,6 +260,23 @@ class TestHermesHomeForPid:
                             lambda pid: {"HERMES_HOME": str(root / "profiles" / "ops")})
         assert dashboard_procs._hermes_home_for_pid(1) == str(root / "profiles" / "ops")
 
+    def test_profile_home_spelled_with_dotdot_is_the_home_itself(self, monkeypatch, tmp_path):
+        """Mirror ``_apply_profile_override``: <root>/profiles/x/../w is the profile w, so the root's
+        sticky active_profile does not relabel the process."""
+        root = tmp_path / "deployment"
+        for name in ("x", "w", "coder"):
+            (root / "profiles" / name).mkdir(parents=True)
+            (root / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "active_profile").write_text("coder", encoding="utf-8")
+        spelled = f"{root}/profiles/x/../w"
+        monkeypatch.setattr(dashboard_procs, "_pid_environ",
+                            lambda pid: {"HOME": str(tmp_path), "HERMES_HOME": spelled})
+        from hermes_cli import main_dashboard
+        monkeypatch.setattr(main_dashboard, "_dashboard_cmdline_for_pid", lambda pid: ["hermes", "serve"])
+
+        assert dashboard_procs._hermes_home_for_pid(1) == spelled
+
     def test_unreadable_env_is_none_and_spared(self, monkeypatch):
         monkeypatch.setattr(dashboard_procs, "_pid_environ", lambda pid: None)
         assert dashboard_procs._hermes_home_for_pid(7) is None

@@ -13,8 +13,12 @@ const focusedSessionWorkspaceScope = vi.fn<() => { workspaceMode: 'bots' | 'sess
 const openSessionInNewWindow = vi.fn()
 const canOpenSessionWindow = vi.fn(() => true)
 const workspaceIsPageGet = vi.fn(() => false)
+const noteSessionVisit = vi.fn()
+const focusedSession = { id: null as null | string }
 
 vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
+vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
+vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))
 
 vi.mock('@/store/session-states', () => ({
   focusedSessionNeedsRoute: (focused: 'main' | 'tile' | null, workspaceIsPage: boolean) =>
@@ -87,14 +91,31 @@ describe('openSession', () => {
     $activeSessionId.set(null)
     $selectedStoredSessionId.set(null)
     $sessionResumeRequest.set(null)
+    noteSessionVisit.mockReset()
+    focusedSession.id = null
   })
 
-  it('in-place focuses an existing tile and does not navigate', () => {
+  it('in-place focuses an existing tile and records that visit', () => {
     focusOpenSession.mockReturnValue('tile')
+    focusedSession.id = 's0'
     openSession('s1', navigate)
     expect(focusOpenSession).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
     expect(navigate).not.toHaveBeenCalled()
     expect(openSessionTile).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: 's0',
+      focused: 'tile'
+    })
+  })
+
+  it('passes the chat it was working in, so a re-select can be ignored as a visit', () => {
+    focusOpenSession.mockReturnValue('tile')
+    focusedSession.id = 's1'
+    openSession('s1', navigate)
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: 's1',
+      focused: 'tile'
+    })
   })
 
   it('in-place focuses main when already selected and not on a page', () => {
@@ -110,10 +131,15 @@ describe('openSession', () => {
     expect(navigate).toHaveBeenCalledWith('/c/s1')
   })
 
-  it('in-place routes when the session is not on screen', () => {
+  it('in-place routes when the session is not on screen, leaving the route entry as the visit', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate)
     expect(navigate).toHaveBeenCalledWith('/c/s1')
+    // The visit helper declines a non-tab focus; the router entry IS the visit.
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: null,
+      focused: null
+    })
   })
 
   it('in-place fronts main when a Bot-scoped open targets the chat main already holds', () => {
@@ -156,11 +182,15 @@ describe('openSession', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('tab opens a stacked session tile when not on screen', () => {
+  it('tab opens a stacked session tile and records that visit', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'tab')
     expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
     expect(navigate).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: null,
+      focused: 'tile'
+    })
   })
 
   it('threads an exact Bot owner into a new session tile', () => {

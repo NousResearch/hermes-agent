@@ -1,7 +1,7 @@
 ---
 name: 1password
 description: Set up op CLI, sign in, and read or inject secrets.
-version: 1.1.0
+version: 1.2.0
 author: arceus77-7, enhanced by Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -19,12 +19,15 @@ Use this skill when the user wants secrets managed through 1Password instead of 
 
 - 1Password account
 - 1Password CLI (`op`) installed
-- One of: desktop app integration or a Connect server for `op` in the Hermes terminal
-- `tmux` available for stable authenticated sessions during Hermes terminal calls (desktop app flow only)
+- For `op` in the Hermes terminal: desktop app integration (you approve access in the app)
+- `tmux` available for stable authenticated sessions during Hermes terminal calls
 
-Hermes never passes `OP_SERVICE_ACCOUNT_TOKEN` to the terminal or `execute_code`, even when it is in
-`.env` or `terminal.env_passthrough`: it unlocks every secret the service account can read. A service
-account is still the right way to feed provider keys to Hermes itself (`hermes secrets onepassword setup`).
+Commands the model runs (terminal, `execute_code`, MCP servers) do not inherit 1Password credentials:
+not `OP_SERVICE_ACCOUNT_TOKEN`, not the Connect settings (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`) and not
+the `op signin` session variables (`OP_SESSION`, `OP_SESSION_<account>`), even when they are in `.env`,
+the environment Hermes was started from, or `terminal.env_passthrough`. A token or session reads
+whatever its account is granted. Hermes' own 1Password lookups (`op://` references for its provider
+keys, `hermes secrets onepassword setup`) keep them; to run `op` with them yourself, use your own shell.
 
 ## When to Use
 
@@ -35,6 +38,12 @@ account is still the right way to feed provider keys to Hermes itself (`hermes s
 - Run commands with secret env vars via `op run`
 
 ## Authentication Methods
+
+### Desktop App Integration (the Hermes terminal)
+
+1. Enable in 1Password desktop app: Settings → Developer → Integrate with 1Password CLI
+2. Ensure app is unlocked
+3. Run `op signin` and approve the prompt in the app; it asks again once that approval expires
 
 ### Service Account (Hermes's own secret resolution, or your own shell)
 
@@ -48,13 +57,10 @@ export OP_SERVICE_ACCOUNT_TOKEN="your-token-here"
 op whoami  # verify — should show Type: SERVICE_ACCOUNT
 ```
 
-### Desktop App Integration (interactive)
+### Connect Server (self-hosted; your own shell)
 
-1. Enable in 1Password desktop app: Settings → Developer → Integrate with 1Password CLI
-2. Ensure app is unlocked
-3. Run `op signin` and approve the biometric prompt
-
-### Connect Server (self-hosted)
+Like the service-account token, the Connect settings are not passed to the Hermes terminal. Set them
+in your own shell, outside Hermes:
 
 ```bash
 export OP_CONNECT_HOST="http://localhost:8080"
@@ -89,8 +95,8 @@ op --version
 Hermes terminal commands are non-interactive by default and can lose auth context between calls.
 For reliable `op` use with desktop app integration, run sign-in and secret operations inside a dedicated tmux session.
 
-Note: a service-account token is never available here (see Requirements), so headless `op` use from the
-Hermes terminal needs a Connect server instead.
+Note: session variables from an `op signin` run before Hermes started, a service-account token and
+the Connect settings are never available here (see Requirements). Sign in inside the tmux session.
 
 ```bash
 SOCKET_DIR="${TMPDIR:-${HERMES_HOME:-$HOME/.hermes}/cache/scratch}/hermes-tmux-sockets"
@@ -148,12 +154,12 @@ op run -- sh -c '[ -n "$DB_PASSWORD" ] && echo "DB_PASSWORD is set" || echo "DB_
 - Never print raw secrets back to user unless they explicitly request the value.
 - Prefer `op run` / `op inject` instead of writing secrets into files.
 - If command fails with "account is not signed in", run `op signin` again in the same tmux session.
-- If desktop app integration is unavailable (headless/CI), use a Connect server from the Hermes terminal; a service-account token only works in the user's own shell or for Hermes's own `op://` resolution.
+- If desktop app integration is unavailable (headless/CI), `op` cannot run from the Hermes terminal: run it in the user's own shell (service account or Connect), or let Hermes resolve `op://` references itself.
 
 ## CI / Headless note
 
-For non-interactive use outside Hermes, authenticate with `OP_SERVICE_ACCOUNT_TOKEN` and avoid interactive
-`op signin`. Service accounts require CLI v2.18.0+. Inside the Hermes terminal, use a Connect server.
+For non-interactive use outside Hermes, authenticate with `OP_SERVICE_ACCOUNT_TOKEN` or a Connect server and
+avoid interactive `op signin`. Service accounts require CLI v2.18.0+. Neither reaches the Hermes terminal.
 
 ## References
 

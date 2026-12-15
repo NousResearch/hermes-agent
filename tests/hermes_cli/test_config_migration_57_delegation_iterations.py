@@ -13,7 +13,7 @@ import pytest
 
 
 def _run(home, value):
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     home.mkdir()
     (home / "config.yaml").write_text(
@@ -44,7 +44,7 @@ def test_the_example_config_shape_migrates_to_a_loadable_file_keeping_its_commen
     """#164823: in the shipped example ``max_iterations: 250`` was the only live key of a
     ``delegation:`` block full of commented-out options. Dropping it left a bare ``{}`` at column 0
     under those comments and the next start ran on defaults, ignoring the whole config.yaml."""
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     home = tmp_path / "example"
     home.mkdir()

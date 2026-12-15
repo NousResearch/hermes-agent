@@ -9,6 +9,7 @@ import time
 import pytest
 
 from browser import sensitive_pages as sp
+from browser.session_lifecycle import cleanup_browser
 
 LOGIN = sp.SensitiveFrame(url="http://shop.test/login", kinds=("sign-in",))
 CARD = sp.SensitiveFrame(url="http://pay.test/card", kinds=("payment",))
@@ -73,6 +74,11 @@ def test_withheld_view_leaves_nothing_and_handback_unlocks_only_that_page(tmp_pa
     shield.append("accept")
     result, ran, _, _ = _exec(tmp_path, [sp.ShieldVerdict(sensitive=[LOGIN]), sp.ShieldVerdict(sensitive=[LOGIN])])
     assert ran and "SECRET-ON-PAGE" in result["proc"].stdout
+
+    # Closing the task's browser ends the handback: the same sign-in page is withheld again.
+    cleanup_browser("t")
+    assert sp._approved("t") == set()
+    sp.hand_back("t", [LOGIN])
 
     # A different protected page (a payment frame) is still withheld: the handback named only the login.
     shield.append("decline")

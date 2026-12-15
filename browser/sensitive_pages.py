@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from agent.i18n import t
+from agent.memory_provider import spawn_context_thread
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,7 @@ class ShieldWatch:
     def __init__(self, ws_url: str) -> None:
         self.ws_url = ws_url
         self._loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self._loop.run_forever, name="sensitive-page-shield", daemon=True)
+        self._thread = spawn_context_thread(self._loop.run_forever, name="sensitive-page-shield")
         self._ws: Any = None
         self._next_id = 1
         self._pending: dict[int, asyncio.Future] = {}

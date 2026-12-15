@@ -8,7 +8,11 @@ into the WebSocket as binary frames with backpressure both ways, and runs the cl
 only from the viewer that currently holds the lease. noVNC's ``viewOnly`` is UX; this is the gate.
 
 A lease change closes the evicted viewer's socket with 4000 ``control-taken`` so its UI drops back to
-Watch mode and reconnects. A viewer a browser tab asked for signs out with that tab: ``hermes webapp
+Watch mode and reconnects. While a human holds control only that viewer sees the screen: any other
+viewer (a second device, the evicted holder re-attaching) is closed with 4000 ``human-has-control``
+before a framebuffer byte reaches it — the person in control may be typing a 2FA code or a card
+number, the same reason ``display.thumbnail`` returns nothing then. Its UI shows who holds control
+from ``display.status`` and re-attaches when the lease moves. A viewer a browser tab asked for signs out with that tab: ``hermes webapp
 --sign-out`` closes it with 4401, and its ticket opens nothing afterwards.
 
 Design notes. The ticket rides in the query string on purpose: noVNC's Websock owns the socket and
@@ -36,6 +40,8 @@ router = APIRouter()
 _ACTIVITY_STAMP_S = 60.0
 _READ_CHUNK = 64 * 1024
 _CLOSE_CONTROL_TAKEN = 4000
+_CONTROL_TAKEN = "control-taken"
+_HUMAN_HAS_CONTROL = "human-has-control"
 _CLEAN_CLOSE = frozenset({1000, 1001})
 _CLOSE_DESKTOP_GONE = 4001
 _CLOSE_BAD_TICKET = 4401
@@ -57,6 +63,12 @@ def _should_evict(held: dict, lease, viewer_id: str) -> bool:
         held["ever"] = True
         return False
     return bool(held["ever"])
+
+
+def _withheld_from(lease, viewer_id: str) -> bool:
+    """A human holds the screen and it is not this viewer: no framebuffer may reach it."""
+    from bots.desktop import lease as _lease
+    return lease.holder == _lease.HUMAN and lease.viewer_id != viewer_id
 
 
 def _consume_display_ticket(ws: WebSocket) -> Optional[dict]:
@@ -154,6 +166,10 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
+    if _withheld_from(_lease.get(profile_key=profile_home), viewer_id):
+        # Before the RFB socket opens: not even the server banner. Closing here releases nothing.
+        await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=_HUMAN_HAS_CONTROL)
+        return
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
     except OSError as exc:
@@ -162,30 +178,47 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         return
 
     loop = asyncio.get_running_loop()
-    evicted = asyncio.Event()
+    # Set with the close reason when this viewer must go: evicted holder, or a human took the screen.
+    cut: dict[str, str] = {}
+    control_moved = asyncio.Event()
     held = {"ever": _lease.viewer_may_send_input(viewer_id, profile_key=profile_home)}
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
-    allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
+    # The same cache answers "may this viewer still see the screen?" before every frame is sent.
+    allowed: dict[str, Any] = {"input": held["ever"], "withheld": False, "at": loop.time()}
+
+    def _cut_off(reason: str) -> None:
+        cut.setdefault("reason", reason)
+        control_moved.set()
 
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
             lease = _lease.get(profile_key=profile_home)
         allowed["input"] = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
+        allowed["withheld"] = _withheld_from(lease, viewer_id)
         allowed["at"] = loop.time()
 
-    def _may_send_input() -> bool:
+    def _fresh(key: str) -> bool:
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
             _refresh_allowed()
-        return bool(allowed["input"])
+        return bool(allowed[key])
+
+    def _may_send_input() -> bool:
+        return _fresh("input")
+
+    def _on_lease_here(lease) -> None:
+        evict = _should_evict(held, lease, viewer_id)
+        _refresh_allowed(lease)
+        if evict:
+            _cut_off(_CONTROL_TAKEN)
+        elif allowed["withheld"]:
+            _cut_off(_HUMAN_HAS_CONTROL)
 
     def _on_lease(key: str, lease) -> None:
         if key != profile_key:
             return
-        loop.call_soon_threadsafe(_refresh_allowed, lease)
-        if _should_evict(held, lease, viewer_id):
-            loop.call_soon_threadsafe(evicted.set)
+        loop.call_soon_threadsafe(_on_lease_here, lease)
     unsubscribe = _lease.on_change(_on_lease)
 
     rfb_filter = RfbClientFilter(_may_send_input)
@@ -208,6 +241,11 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         while True:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
+                return
+            # A takeover made by another process (CLI, a second gateway client) reaches no callback here:
+            # the file re-read catches it before the next frame goes out.
+            if control_moved.is_set() or _fresh("withheld"):
+                _cut_off(_HUMAN_HAS_CONTROL)
                 return
             _stamp_activity()
             await ws.send_bytes(chunk)  # awaiting the send is the backpressure toward Xvnc
@@ -233,12 +271,11 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 writer.write(allowed)
                 await writer.drain()  # backpressure toward the browser
 
-    async def watch_eviction() -> None:
-        await evicted.wait()
-        await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
+    async def watch_control() -> None:
+        await control_moved.wait()
 
     tasks = [asyncio.create_task(rfb_to_ws()), asyncio.create_task(ws_to_rfb()),
-             asyncio.create_task(watch_eviction())]
+             asyncio.create_task(watch_control())]
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in pending:
@@ -265,6 +302,9 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         if viewer_closed.is_set() and _lease.viewer_may_send_input(viewer_id, profile_key=profile_home):
             _lease.release(viewer_id, profile_key=profile_home)
         try:
-            await ws.close()
-        except Exception:  # already closed by the peer or by an eviction
+            if cut:
+                await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=cut["reason"])
+            else:
+                await ws.close()
+        except Exception:  # already closed by the peer
             pass

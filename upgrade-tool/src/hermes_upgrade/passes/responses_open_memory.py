@@ -106,6 +106,18 @@ def usable_config(home: HomeView, target: str, machine: Machine):
         return config.NOT_REPRODUCIBLE
 
 
+def sqlite_provider(home: HomeView, target: str, machine: Machine) -> bool:
+    # v0.23.3:R:180-185 first binds the persistence reader (v0.23.2:R:188 still opens SQLite directly).
+    if target not in RELEASES[RELEASES.index("0.23.3"):]:
+        return True
+    settings = usable_config(home, target, machine)
+    provider = config.lookup(settings, "persistence.provider", default="sqlite")
+    if provider is config.UNRESOLVED or provider is config.NOT_REPRODUCIBLE:
+        return False
+    # v0.23.3:persistence_assembly.py:162-169 treats a falsey provider as absent.
+    return not provider or provider == "sqlite"
+
+
 def api_dependency_available(target: str, home: HomeView, machine: Machine) -> bool | None:
     # The target interpreter must import `from aiohttp import web`. Even where
     # core requires aiohttp on Python >=3.14, the target can run on older Python.
@@ -214,6 +226,10 @@ def prefer_wal(home: HomeView, machine: Machine, target: str) -> bool:
     return not mount.startswith(("nfs", "cifs", "smb", "9p", "virtiofs", "fuse.virtiofs"))
 
 
+class InvalidResponseIdentity(Exception):
+    """The tagged string operations rejected a stored ID."""
+
+
 def terminal(home: HomeView, ids: list[str]) -> set[str]:
     # v0.22.1 gateway/platforms/api_server_response_store.py:151-172.
     if not ids or not home.store_exists("state.db"):
@@ -232,11 +248,15 @@ def terminal(home: HomeView, ids: list[str]) -> set[str]:
                     batch,
                 )
             )
+            try:
+                tombstones = [PREFIX + aid for aid in batch]
+            except TypeError as exc:
+                raise InvalidResponseIdentity from exc
             result.update(
                 r[0][len(PREFIX) :]
                 for r in db.execute(
                     f"SELECT key FROM state_meta WHERE key IN ({marks})",
-                    [PREFIX + aid for aid in batch],
+                    tombstones,
                 )
             )
     except sqlite3.Error, OSError:

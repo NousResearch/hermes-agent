@@ -1,4 +1,5 @@
 import sqlite3
+import stat
 from contextlib import closing
 from unittest.mock import Mock
 
@@ -25,7 +26,7 @@ def execute(root, target):
 
 
 @pytest.mark.parametrize('target', ['0.21.6', '0.23.1', '1.0.2'])
-def test_only_proven_exported_duplicates_are_compacted(tmp_path, target):
+def test_export_prune_unit_is_not_split(tmp_path, target):
     path = tmp_path / DATUM
     outbox = path.parent / 'outbox'
     outbox.mkdir(parents=True)
@@ -45,13 +46,14 @@ def test_only_proven_exported_duplicates_are_compacted(tmp_path, target):
     for package in ('sent', 'rejected', 'pending', 'unexported'):
         (outbox / f'{package}.json').write_text('{ "n": 1 }')
     (outbox / 'different.json').write_text('{"n":2}')
-    skipped, owed = execute(tmp_path, target)
-    assert not skipped
-    assert len(owed) == 1 and owed[0].kind == 'damaged'
-    with closing(sqlite3.connect(path)) as db:
-        rows = db.execute('SELECT package_id,payload_json,extra FROM package_outbox').fetchall()
-        assert [key for key, body, _ in rows if body == ''] == ['sent', 'rejected']
-        assert {extra for _, _, extra in rows} == {'keep'}
-    before = path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
-    assert [entry.kind for entry in execute(tmp_path, target)[1]] == ['damaged']
-    assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == before
+    path.with_name(path.name + '-shm').write_bytes(b'companion')
+
+    def image():
+        return {p.relative_to(path.parent): (p.read_bytes(), p.stat().st_ino,
+                stat.S_IMODE(p.stat().st_mode), p.stat().st_mtime_ns)
+                for p in path.parent.rglob('*') if p.is_file()}
+
+    before = image()
+    for _ in range(2):
+        assert execute(tmp_path, target) == (True, ())
+        assert image() == before

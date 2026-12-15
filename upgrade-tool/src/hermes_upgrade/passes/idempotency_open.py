@@ -22,6 +22,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.idempotency_open_memory import MODE_SUFFIXES, Memory, needs_mode, schema_pending
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.passes.responses_open_memory import api_startup, gateway_launch_selected
 from hermes_upgrade.routines.runs_idempotency_schema import ROUTINE, VARIANTS
 
@@ -75,3 +76,4 @@ _GROUP = Group(
 BINDING = Binding(open_work, writes=writes, save=save, groups={
     target: (_GROUP,) for target in RELEASES[RELEASES.index("0.21.0"):]
 })
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

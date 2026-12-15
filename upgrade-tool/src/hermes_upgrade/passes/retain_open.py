@@ -16,6 +16,7 @@ from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, NoticePredicate, PassState
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.passes.retain_open_memory import Memory, pending_replay
 from hermes_upgrade.routines.retaindb_queue_schema import ROUTINE, VARIANTS
 
@@ -49,3 +50,4 @@ BINDING = Binding(open_work, writes=writes, save=save, groups=dict.fromkeys(
     RELEASES[1:RELEASES.index("0.23.6")], (_GROUP,),
 ))
 NOTICES = {"other-stores-retaindb-replay": NoticePredicate(entries=pending_replay)}
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

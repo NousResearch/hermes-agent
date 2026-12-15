@@ -10,6 +10,52 @@ from test_responses_open import _launch, execute
 from hermes_upgrade.passes.machine import Machine
 
 
+@pytest.mark.parametrize('case', ['c04', 'c21', 'c23', 'c34', 'c48'])
+def test_constructor_retention_review_cases(tmp_path, monkeypatch, case):
+    path = tmp_path / 'response_store.db'
+    path.touch()
+    assert execute(tmp_path, '0.22.1', dependency=None) == (False, ())
+    count = 101 if case in {'c04', 'c48'} else 0
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany('INSERT INTO responses VALUES (?,?,?)', [(str(i), '{}', i) for i in range(count)])
+        if case in {'c23', 'c34', 'c21'}:
+            keys = ('one', 'two') if case == 'c23' else ('one',)
+            db.executemany('INSERT INTO response_keys(request_key,fingerprint,created_at,response_id) '
+                           'VALUES (?,?,?,?)', [(k, '', 1, 'kept') for k in keys])
+            db.executemany('INSERT INTO response_admissions VALUES (?,?)', [(k, 'common') for k in keys])
+        if case == 'c23':
+            db.executemany('INSERT INTO response_keys(request_key,fingerprint,created_at,settled_at) '
+                           'VALUES (?,?,?,?)', [(str(i), '', i, 50) for i in range(999)])
+        if case == 'c48':
+            db.execute("INSERT INTO response_output_order VALUES ('orphan','item',0)")
+            db.execute("INSERT INTO response_admissions VALUES ('orphan','missing')")
+    if case in {'c21', 'c23', 'c34'}:
+        with closing(sqlite3.connect(tmp_path / 'state.db')) as db, db:
+            db.execute('CREATE TABLE session_admissions(admission_id TEXT,status TEXT)')
+            db.execute("INSERT INTO session_admissions VALUES ('common','terminal')")
+            if case != 'c34':
+                db.execute('CREATE TABLE state_meta(key TEXT PRIMARY KEY)')
+    expected = tmp_path / 'oracle.db'
+    shutil.copyfile(path, expected)
+    samples = iter((100, 200))
+    machine = replace(Machine.current(), now=lambda: datetime.fromtimestamp(next(samples), UTC))
+    monkeypatch.setattr(Machine, 'current', classmethod(lambda cls: machine))
+    with closing(sqlite3.connect(expected)) as db, db:
+        # With one terminal ID, the tagged dict selects the last matching key on each read.
+        for stamp in (None, 200):
+            if case in {'c21', 'c23'}:
+                pending = dict(db.execute('SELECT a.admission_id,k.request_key FROM response_keys k '
+                                          'JOIN response_admissions a ON k.request_key=a.request_key '
+                                          'WHERE k.settled_at IS NULL'))
+                if 'common' in pending:
+                    db.execute('UPDATE response_keys SET settled_at=COALESCE(?,created_at) '
+                               'WHERE request_key=?',
+                               (stamp, pending['common']))
+        oracle(db)
+    assert execute(tmp_path, '0.22.1', dependency=None) == (case == 'c34', ())
+    assert contents(path) == contents(expected)
+
+
 # v0.22.1 gateway/platforms/api_server_response_store.py:182-212, stock bounds.
 def oracle(db):
     count = db.execute('SELECT COUNT(*) FROM responses').fetchone()[0]

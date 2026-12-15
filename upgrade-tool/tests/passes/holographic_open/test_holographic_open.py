@@ -52,11 +52,13 @@ def test_configured_existing_store(tmp_path, target):
     assert image(path) == before
 
 
-def test_declaration_fault_preserves_preimage(tmp_path):
+def test_declaration_fault_preserves_committed_prefix(tmp_path):
     path = tmp_path / 'memory_store.db'
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
         db.execute('CREATE TABLE facts(fact_id INTEGER PRIMARY KEY, content TEXT, tags TEXT)')
-    before = image(path)
     _, owed = execute(tmp_path, '0.21.6')
     assert len(owed) == 1 and owed[0].kind == 'damaged'
-    assert image(path) == before
+    with closing(sqlite3.connect(path)) as db:
+        names = {name for (name,) in db.execute('SELECT name FROM sqlite_master')}
+    assert {'facts', 'entities', 'fact_entities'} <= names
+    assert 'idx_facts_trust' not in names

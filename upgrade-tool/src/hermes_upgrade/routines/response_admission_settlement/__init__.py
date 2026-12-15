@@ -3,7 +3,12 @@ import sqlite3
 
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Variant
-from hermes_upgrade.passes.responses_open_memory import State, constructor_pending, terminal
+from hermes_upgrade.passes.responses_open_memory import (
+    InvalidResponseIdentity,
+    State,
+    constructor_pending,
+    terminal,
+)
 
 ROUTINE = "response-admission-settlement"
 _PENDING = (
@@ -23,34 +28,48 @@ def pending(db: sqlite3.Connection, state: State) -> bool:
     if not constructor_pending(state):
         return False
     try:
-        return (sqlitex.has_column(db, "response_keys", "settled_at")
-                and sqlitex.table_exists(db, "response_admissions") and bool(_settlement(db, state)))
-    except sqlite3.Error:
+        return ("settled_at" in {name.lower() for name in sqlitex.columns(db, "response_keys")}
+                and {"request_key", "admission_id"} <= {
+                    name.lower() for name in sqlitex.columns(db, "response_admissions")
+                } and bool(_settlement(db, state)))
+    except (sqlite3.Error, InvalidResponseIdentity):
         return True
 
 
-# Copied from hermes-agent v0.22.1 gateway/platforms/api_server_response_identity.py:12-15; changes: none.
+# Copied from hermes-agent v0.22.1 gateway/platforms/api_server_response_identity.py:12-15; changes: error.
 def _id(key: str) -> str:
-    return "resp_" + hashlib.sha256(key.encode()).hexdigest()[:28]
+    try:
+        raw = key.encode()
+    except (AttributeError, UnicodeEncodeError) as exc:
+        raise InvalidResponseIdentity from exc
+    return "resp_" + hashlib.sha256(raw).hexdigest()[:28]
 
 
 # Copied from hermes-agent v1.0.2 gateway/platforms/api_server_response_store.py:195-199; changes: seams.
 def settle(db: sqlite3.Connection, state: State, at: float | None = None) -> None:
-    db.executemany(
-        "UPDATE response_keys SET settled_at=COALESCE(?, created_at), "
-        "response_id=COALESCE(response_id, ?) WHERE request_key=? AND settled_at IS NULL",
-        [(at, _id(key), key) for key in _settlement(db, state)],
-    )
+    try:
+        keys = _settlement(db, state)
+    except (sqlite3.Error, InvalidResponseIdentity):
+        state.stop(ROUTINE, f"{state.key}: could not read canonical admission identities.")
+    try:
+        values = [(at, _id(key), key) for key in keys]
+    except InvalidResponseIdentity:
+        state.stop(ROUTINE, f"{state.key}: could not encode a request identity.")
+    try:
+        db.executemany(
+            "UPDATE response_keys SET settled_at=COALESCE(?, created_at), "
+            "response_id=COALESCE(response_id, ?) WHERE request_key=? AND settled_at IS NULL",
+            values,
+        )
+    except sqlite3.Error:
+        state.stop(ROUTINE, f"{state.key}: could not write canonical admission identities.")
 
 
 # Original: preserve the first canonical read within the engine's atomic group.
 def run(db: sqlite3.Connection, state: State) -> None:
     if not state.extra.active or state.extra.mode_only:
         return
-    try:
-        settle(db, state)
-    except sqlite3.Error, TypeError, UnicodeError:
-        state.stop(ROUTINE, "Response admission settlement failed.")
+    settle(db, state)
 
 
 VARIANTS = (Variant(ROUTINE, "0.22.1", pending, run=run),)

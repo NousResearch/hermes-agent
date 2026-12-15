@@ -53,13 +53,12 @@ def test_declaration_only(tmp_path, target):
         assert image(path) == before
 
 
-def test_name_collision_keeps_preimage(tmp_path):
+def test_tolerated_view_keeps_preimage(tmp_path):
     path = tmp_path / DATUM
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
         db.execute('CREATE VIEW pending AS SELECT 1')
     before = image(path)
-    _, owed = execute(tmp_path, '0.23.5')
-    assert len(owed) == 1 and owed[0].kind == 'damaged'
+    assert execute(tmp_path, '0.23.5') == (True, ())
     assert image(path) == before
 
 

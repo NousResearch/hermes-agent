@@ -65,13 +65,17 @@ def pending(db: sqlite3.Connection, state: State) -> bool:
 
 # Original: reproduce the tagged declared opener, without applying live application writes.
 def run(db: sqlite3.Connection, state: State) -> None:
-    try:
-        for statement in _DDL:
+    for statement, name in zip(_DDL, ('projects', 'project_folders', *_INDEXES, 'project_meta',
+                                     'discovered_repos'), strict=True):
+        try:
             db.execute(statement)
-        for column in _COLUMNS:
+        except sqlite3.Error:
+            state.stop(ROUTINE, f"projects.db: could not declare {name}.")
+    for column in _COLUMNS:
+        try:
             sqlitex.add_column_if_missing(db, _TABLE, column)
-    except sqlite3.Error:
-        state.stop(ROUTINE, "Could not initialize projects.db; previous rows kept.")
+        except sqlite3.Error:
+            state.stop(ROUTINE, f"projects.db: could not declare projects.{column.split()[0]}.")
 
 
 VARIANTS = (Variant(ROUTINE, '0.20.0', pending, run=run),)

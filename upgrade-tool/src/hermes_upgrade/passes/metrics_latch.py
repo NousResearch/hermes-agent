@@ -21,6 +21,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.metrics_latch_memory import Memory
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.routines.metrics_daily_latch_keys import ROUTINE, VARIANTS
 
 __all__ = ["BINDING", "VARIANTS"]
@@ -47,3 +48,4 @@ _GROUP = Group(ROUTINE, ROUTINE, "autocommit", "v1.0.0:hermes_cli/observability/
 BINDING = Binding(
     open_work, writes=writes, groups=dict.fromkeys(RELEASES[RELEASES.index("1.0.0"):], (_GROUP,)),
 )
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

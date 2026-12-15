@@ -16,6 +16,7 @@ from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.passes.responses_open_memory import (
     IDENTITIES,
     Memory,
@@ -24,6 +25,7 @@ from hermes_upgrade.passes.responses_open_memory import (
     gateway_launch_selected,
     known_owner,
     prefer_wal,
+    sqlite_provider,
 )
 from hermes_upgrade.routines.response_admission_settlement import VARIANTS as ADMISSION_VARIANTS
 from hermes_upgrade.routines.response_constructor_retention import ROUTINE as RETENTION
@@ -41,6 +43,10 @@ VARIANTS = (*SCHEMA_VARIANTS, *REPLAY_VARIANTS, *ADMISSION_VARIANTS, *RETENTION_
 @contextmanager
 def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
+    if not sqlite_provider(home, ctx.target, machine):
+        with closing(sqlite3.connect(":memory:")) as scratch:
+            yield scratch, Memory(False, False, False)
+        return
     existing = home.store_exists(key)
     durable = ctx.target in IDENTITIES
     if existing and durable and not known_owner(home, key, machine):
@@ -121,3 +127,4 @@ BINDING = Binding(
     save=save,
     groups={target: (_DDL, _SETTLE) if target in IDENTITIES else (_OLD,) for target in RELEASES[1:]},
 )
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

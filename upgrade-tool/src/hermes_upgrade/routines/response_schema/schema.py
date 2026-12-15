@@ -50,14 +50,14 @@ def pending(db: sqlite3.Connection, state: State) -> bool:
     try:
         if state.extra.tighten or (_attempt_wal(state) and sqlitex.journal_mode(db) == "delete"):
             return True
-        if any(not sqlitex.table_exists(db, t) for t in ("responses", "conversations")):
+        present = {name.lower() for (name,) in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type IN ('table','view')",
+        )}
+        if not {"responses", "conversations"} <= present:
             return True
         return state.target in IDENTITIES and (
-            any(
-                not sqlitex.table_exists(db, t)
-                for t in ("response_keys", "response_admissions", "response_output_order")
-            )
-            or any(not sqlitex.has_column(db, "response_keys", c.split()[0]) for c in _COLS)
+            not {"response_keys", "response_admissions", "response_output_order"} <= present
+            or not {c.split()[0] for c in _COLS} <= {k.lower() for k in sqlitex.columns(db, "response_keys")}
             or any(not sqlitex.index_exists(db, i.split()[0]) for i in _INDEXES)
         )
     except sqlite3.Error:
@@ -83,8 +83,10 @@ def run(db: sqlite3.Connection, state: State) -> None:
         if state.target in IDENTITIES:
             for statement in _NEW:
                 db.execute(statement)
+            names = {name.lower() for name in sqlitex.columns(db, "response_keys")}
             for column in _COLS:
-                sqlitex.add_column_if_missing(db, "response_keys", column)
+                if column.split()[0] not in names:
+                    sqlitex.add_column_if_missing(db, "response_keys", column)
             for index in _INDEXES:
                 db.execute(f"CREATE INDEX IF NOT EXISTS {index}")
     except sqlite3.Error:

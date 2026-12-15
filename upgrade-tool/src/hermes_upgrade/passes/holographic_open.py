@@ -16,6 +16,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, NoticePredicate
 from hermes_upgrade.passes.holographic_open_memory import Memory, members, shards
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.routines.holographic_schema import ROUTINE, VARIANTS
 
 __all__ = ["BINDING", "VARIANTS"]
@@ -38,3 +39,4 @@ BINDING = Binding(open_work, members=members, writes=writes, groups=dict.fromkey
     RELEASES[1:RELEASES.index("0.21.7")], (_GROUP,),
 ))
 NOTICES = {"other-stores-holographic-shards": NoticePredicate(entries=shards)}
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

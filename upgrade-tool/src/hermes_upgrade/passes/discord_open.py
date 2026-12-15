@@ -18,9 +18,10 @@ from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import StepContext
-from hermes_upgrade.passes.api import Binding, Group, Member, PassState
+from hermes_upgrade.passes.api import Binding, Group, Member
 from hermes_upgrade.passes.discord_open_memory import Memory
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.routines.discord_recovery_schema import ROUTINE, VARIANTS
 
 __all__ = ["BINDING", "VARIANTS"]
@@ -47,12 +48,8 @@ def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
             yield Member(member.home, key)
 
 
-def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> None:
-    if stopped:
-        state.home.discard(state.key)
-
-
-_GROUP = Group(ROUTINE, ROUTINE, "atomic", "v1.0.2:plugins/platforms/discord/recovery.py:55-74")
-BINDING = Binding(open_work, writes=writes, save=save, groups={
+_GROUP = Group(ROUTINE, ROUTINE, "autocommit", "v1.0.2:plugins/platforms/discord/recovery.py:55-74")
+BINDING = Binding(open_work, writes=writes, groups={
     target: (_GROUP,) for target in RELEASES[RELEASES.index("0.20.1"):]
 })
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

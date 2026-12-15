@@ -38,6 +38,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.metrics_open_memory import OUTBOX, ROOT, Memory, Open, observed, reached_boot
+from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.routines.metrics_counter_resource_key import VARIANTS as COUNTER_VARIANTS
 from hermes_upgrade.routines.metrics_schema import ROUTINE as SCHEMA
 from hermes_upgrade.routines.metrics_schema import VARIANTS as SCHEMA_VARIANTS
@@ -106,3 +107,4 @@ BINDING = Binding(open_work, invocation=invocation, writes=writes, save=save, gr
     target: (Group(_START, _END, "atomic", "v1.0.2:hermes_cli/observability/shared_metrics.py:547-582"),)
     for target in RELEASES[1:]
 })
+BINDING, VARIANTS = protect(BINDING, VARIANTS)

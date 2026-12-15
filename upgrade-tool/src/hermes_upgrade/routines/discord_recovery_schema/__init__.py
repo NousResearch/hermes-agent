@@ -82,11 +82,12 @@ def pending(db: sqlite3.Connection, state: State) -> bool:
 
 # Original: reproduce the tagged declared opener, without applying live application writes.
 def run(db: sqlite3.Connection, state: State) -> None:
-    try:
-        for statement in (_EARLY_DDL if state.target in _EARLY else _DDL):
+    ddl = _EARLY_DDL if state.target in _EARLY else _DDL
+    for statement, name in zip(ddl, _TABLES, strict=True):
+        try:
             db.execute(statement)
-    except sqlite3.Error:
-        state.stop(ROUTINE, "Could not initialize gateway/discord_message_recovery.db; previous rows kept.")
+        except sqlite3.Error:
+            state.stop(ROUTINE, f"gateway/discord_message_recovery.db: could not declare {name}.")
 
 
 VARIANTS = (Variant(ROUTINE, '0.20.0', pending, run=run),)

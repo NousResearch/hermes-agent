@@ -63,12 +63,15 @@ def run(db: sqlite3.Connection, state: State) -> None:
         return
     try:
         _prune_bodies(db)
-        settle(db, state, state.machine.now().timestamp())
+    except sqlite3.Error:
+        state.stop(ROUTINE, f"{state.key}: could not evict response bodies.")
+    settle(db, state, state.machine.now().timestamp())
+    try:
         _prune_identities(db)
-        if isinstance(state.invocation, ResponseOpen):
-            state.invocation.constructor_ran = True
-    except sqlite3.Error, TypeError, UnicodeError:
-        state.stop(ROUTINE, "The response constructor could not enforce retention in response_store.db.")
+    except sqlite3.Error:
+        state.stop(ROUTINE, f"{state.key}: could not evict settled identities.")
+    if isinstance(state.invocation, ResponseOpen):
+        state.invocation.constructor_ran = True
 
 
 VARIANTS = (Variant(ROUTINE, "0.22.1", pending, run=run),)

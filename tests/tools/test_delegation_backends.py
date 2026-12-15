@@ -676,3 +676,47 @@ def test_a_temporary_role_briefs_one_route_of_its_own_chat_until_the_chat_ends(t
         assert "draft:" not in dispatch_role_command("chat-a", "")
     finally:
         manager.unload()
+
+
+def test_a_temporary_role_follows_its_chat_through_compression_on_the_backend_the_chat_is_pinned_to(
+        tmp_path, monkeypatch, recorded):
+    """A saved backend switch leaves a running chat on the backend its tools were built from, so /role checks the
+    route against that one (as the chat's waves route on it); a compression rotation carries the chat's drafts to
+    the continuing session id, while /new (an ended session) still starts without them."""
+    from agent.subagents.role_drafts import dispatch_role_command
+    from agent.subagents.spawn import delegate_task
+    from hermes_cli.goals.manager import _get_session_db
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    # Saved config now names the default backend; the chat was built on probe-options and stays pinned to it.
+    _, manager = _home(tmp_path, monkeypatch, {"backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        db = _get_session_db()
+        db.sessions.create(NewSession(session_id="chat-p", source="cli"))
+        chat = _parent("chat-p")
+        chat._delegation_backend = "probe-options"
+        assert "not a parameter" in dispatch_role_command("chat-p", "checker option=fast Check.")  # no agent
+        assert "draft:checker@r1" in dispatch_role_command("chat-p", "checker option=fast Check.", chat)
+
+        assert db.coordination.try_acquire_compression_lock(session_id="chat-p", holder="fixture")
+        db.lineage.publish_compression_child("chat-p", CompressionChild(session_id="chat-p2", source="cli"),
+                                             [NewMessage.from_live({"role": "user", "content": "summary"})],
+                                             compression_lock_holder="fixture")
+        db.coordination.release_compression_lock(session_id="chat-p", holder="fixture")
+        chat.session_id = "chat-p2"
+        json.loads(delegate_task(tasks=[{"goal": "g", "option": "fast"}], parent_agent=chat))
+        assert recorded[-1]["route_instructions"] == "Check."
+        assert "draft:checker@r1" in dispatch_role_command("chat-p2", "", chat)
+        # A surface holding only a proxy of the agent: the pin its owner stored with the tools decides.
+        db.sessions.update_tool_pin("chat-p2", {"version": "x", "tools": [], "delegation_backend": "probe-options"})
+        assert "draft:scout@r1" in dispatch_role_command("chat-p2", "scout option=deep Look wider.", object())
+
+        db.sessions.end("chat-p2", "new_session")  # /new
+        db.sessions.create(NewSession(session_id="chat-p3", source="cli"))
+        chat.session_id = "chat-p3"
+        json.loads(delegate_task(tasks=[{"goal": "g", "option": "fast"}], parent_agent=chat))
+        assert recorded[-1]["route_instructions"] is None
+        assert "draft:" not in dispatch_role_command("chat-p2", "", chat)
+    finally:
+        manager.unload()

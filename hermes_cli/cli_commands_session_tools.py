@@ -174,7 +174,8 @@ class CLICommandsSessionToolsMixin:
         """``/role``: this chat's temporary subagent roles (agent/subagents/role_drafts.py)."""
         from agent.subagents.role_drafts import dispatch_role_command
         _cp(*(f"  {line}" for line in dispatch_role_command(
-            str(getattr(self, "session_id", "") or ""), _command_arg(cmd_original)).splitlines()))
+            str(getattr(self, "session_id", "") or ""), _command_arg(cmd_original),
+            getattr(self, "agent", None)).splitlines()))
 
     def _handle_journey_command(self, cmd_original: str) -> None:
         """Handle /journey — the learning timeline (see `hermes journey`). Read-only views render

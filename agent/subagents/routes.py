@@ -359,6 +359,13 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
         raise DelegationRouteError(f"Task {index}: delegation backend '{provider.name}' failed: {exc}") from exc
 
 
+def session_routing_config(config: Mapping[str, Any], pinned: str) -> Mapping[str, Any]:
+    """``config`` routed on ``pinned``, the backend a chat's ``delegate_task`` was built from: a saved backend switch
+    reaches a running chat only once its tools are rebuilt, so its tasks (and the routes ``/role`` binds) keep that
+    backend; ``""`` (no agent, or one never built) routes on ``delegation.backend``."""
+    return {**config, "backend": pinned} if pinned else config
+
+
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
                         fresh: bool = True) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
@@ -368,8 +375,7 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     the temporary role the chat bound to the route (``/role``); a continue keeps the brief it was built with."""
     from agent.subagents.role_drafts import apply_draft, bound_draft
     from agent.delegation_backends import pinned_backend
-    if pinned := pinned_backend(parent_agent):
-        config = {**config, "backend": pinned}
+    config = session_routing_config(config, pinned_backend(parent_agent))
     try:
         provider = _active_provider(config)
     except DelegationRouteError as exc:

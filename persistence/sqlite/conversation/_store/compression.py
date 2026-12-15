@@ -468,6 +468,10 @@ def _publish_compression_child_on_conn(
         "WHERE id = ? AND ended_at IS NULL", (time.time(), parent_session_id))
     if updated.rowcount != 1:
         raise RuntimeError(f"Compression parent changed during publication: {parent_session_id}")
+    # The chat's temporary /role drafts (agent/subagents/role_drafts.py) are keyed by session id and continue with
+    # the conversation; the end trigger exempts compression, so they move here, in the publication's write.
+    conn.execute("UPDATE OR IGNORE state_meta SET key = 'role_draft:' || ? WHERE key = 'role_draft:' || ?",
+                 (child_session_id, parent_session_id))
     # A child on a real surface stamps the chain's unset ancestors, so compressing a conversation
     # whose root predates write-time stamping lists it again under its surface.
     stamp_compression_ancestors(conn, child_session_id)

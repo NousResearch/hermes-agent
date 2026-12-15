@@ -579,8 +579,9 @@ class GatewayStatusCommandsMixin:
         from agent.subagents.role_drafts import dispatch_role_command
         await self._warm_goals_session_db("role drafts")
         session_entry = await self.async_session_store.get_or_create_session(event.source)
+        agent = self._resident_agent_for(self._session_key_for_source(event.source))
         return await asyncio.to_thread(dispatch_role_command, getattr(session_entry, "session_id", "") or "",
-                                       event.get_command_args())
+                                       event.get_command_args(), agent)
 
     async def _handle_agents_command(self, event: MessageEvent) -> str:
         """Handle /agents command - list active agents and running tasks."""

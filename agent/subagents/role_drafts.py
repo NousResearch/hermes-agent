@@ -9,7 +9,8 @@ launches on that route reads it, so
 - another chat (another session id) never sees it, nor do this chat's own subagents when they delegate further;
 - a continued subagent keeps the brief its transcript started with (``agent/subagents/continuation.py``);
 - it expires with its owner: the store drops it in the same write that ends or deletes the chat's session
-  (``sessions_end_drops_role_drafts``), so resuming that chat later does not bring it back;
+  (``sessions_end_drops_role_drafts``), so resuming that chat later does not bring it back; a compression
+  rotation is not an end, and the publication moves it to the continuing session id in the same write;
 - the chat's own prompt and tool list never change (the draft reaches only the subagent's system prompt).
 
 A draft narrows like a role file (``agent/subagents/roles.py``): its text follows the route's instructions and role,
@@ -80,12 +81,24 @@ def _route_label(route: Mapping[str, Any]) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted(route.items())) or t("role_draft.default_route")
 
 
-def _check_route(route: Mapping[str, Any]) -> None:
-    """The ``<param>=<value>`` words must name a route the session's delegation backend offers: a parameter it
-    declares and, for an enum, one of its values."""
+def _chat_backend(db: Any, session_id: str, agent: Any) -> str:
+    """The backend the chat's ``delegate_task`` was built from: the live agent's, else the one its owner pinned on
+    the session row with its tools (a surface may hold only a proxy of the agent); ``""`` for neither."""
+    from agent.delegation_backends import pinned_backend
+    if pinned := pinned_backend(agent):
+        return pinned
+    record = db.sessions.get(session_id)
+    pin = getattr(record, "tool_pin", None)
+    backend = pin.get("delegation_backend") if isinstance(pin, dict) else None
+    return backend if isinstance(backend, str) else ""
+
+
+def _check_route(route: Mapping[str, Any], backend: str) -> None:
+    """The ``<param>=<value>`` words must name a route the chat's delegation backend offers (``backend``, picked as
+    ``resolve_task_routes`` picks it): a parameter it declares and, for an enum, one of its values."""
     from agent.subagents import config as delegate_tool_config
-    from agent.subagents.routes import _active_provider, _declared_parameters, _param_error
-    config = delegate_tool_config._load_config()
+    from agent.subagents.routes import _active_provider, _declared_parameters, _param_error, session_routing_config
+    config = session_routing_config(delegate_tool_config._load_config(), backend)
     declared = _declared_parameters(_active_provider(config), config)
     for name, value in route.items():
         if name not in declared:
@@ -96,7 +109,7 @@ def _check_route(route: Mapping[str, Any]) -> None:
 
 
 def define(session_id: str, name: str, route: Mapping[str, Any], instructions: str,
-           toolsets: Optional[list[str]] = None) -> RoleDraft:
+           toolsets: Optional[list[str]] = None, agent: Any = None) -> RoleDraft:
     """Store ``name`` for this chat bound to ``route`` (a new revision when the content changed); refuses a route
     already bound to another of the chat's drafts."""
     db = _store()
@@ -105,7 +118,7 @@ def define(session_id: str, name: str, route: Mapping[str, Any], instructions: s
     instructions = instructions.strip()
     if not _NAME_RE.match(name) or not instructions or toolsets == []:
         raise DelegationRouteError(t("role_draft.usage"))
-    _check_route(route)
+    _check_route(route, _chat_backend(db, session_id, agent))
     drafts = _load(db, session_id)
     for other in drafts.values():
         if other.name != name and dict(other.route) == dict(route):
@@ -193,8 +206,9 @@ def _listing(session_id: str) -> str:
                      for d in drafts.values())
 
 
-def dispatch_role_command(session_id: str, arg: str) -> str:
-    """The ``/role`` command for one chat (CLI, TUI and messaging share it): list, define/revise, or ``off``."""
+def dispatch_role_command(session_id: str, arg: str, agent: Any = None) -> str:
+    """The ``/role`` command for one chat (CLI, TUI and messaging share it): list, define/revise, or ``off``.
+    ``agent`` is the chat's live agent, whose pinned delegation backend the route is checked against."""
     if not session_id:
         return t("role_draft.no_session")
     arg = (arg or "").strip()
@@ -204,7 +218,7 @@ def dispatch_role_command(session_id: str, arg: str) -> str:
         name, route, toolsets, instructions = _parse(arg)
         if instructions.lower() == "off" and not route and toolsets is None:
             return t("role_draft.removed" if remove(session_id, name) else "role_draft.not_found", name=name)
-        draft = define(session_id, name, route, instructions, toolsets)
+        draft = define(session_id, name, route, instructions, toolsets, agent)
     except DelegationRouteError as exc:
         return str(exc)
     return t("role_draft.saved", ref=draft.ref, route=_route_label(draft.route))

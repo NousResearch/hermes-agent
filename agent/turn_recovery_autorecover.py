@@ -19,10 +19,10 @@ would refuse a real provider outage on that route afterwards.
 The ladder is sized for a provider that is briefly away, not for a machine that has lost its own
 network: when the failure is a connect-class error with no HTTP response AND this route's first hop
 (the configured proxy, else the ``base_url`` host) does not accept a TCP connection, the turn instead
-waits for that hop to come back — polled every 5-15 s, jittered (each check, DNS included, bounded to
-2 s and abandoned on Stop; turns polling the same hop at once share one check), no retry, cycle or
-durable budget spent — then resumes the SAME API call, staggered behind other turns the same
-reconnect released.
+waits for that hop to come back — polled after 5, 10, then every 15 s, each ±20% (each check, DNS
+included, bounded to 2 s and abandoned on Stop; turns polling the same hop at once share one check),
+no retry, cycle or durable budget spent — then resumes the SAME API call, staggered behind other
+turns the same reconnect released (never past the wait's budget).
 ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
 """
 
@@ -168,7 +168,8 @@ _PROBE_SHARE_S = 1.0
 _PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool], float]] = {}
 _PROBES_LOCK = threading.Lock()
 # Reconnect stagger: turns released by the same hop coming back resume ``_RECONNECT_SPACING_S``
-# apart (plus jitter) instead of all calling their provider at once; never past the stagger cap.
+# apart (plus jitter) instead of all calling their provider at once. Slots wrap inside the stagger
+# cap, so a burst larger than cap/spacing spreads over the window again instead of piling at the cap.
 _RECONNECT_SPACING_S = 0.5
 _RECONNECT_STAGGER_CAP_S = 10.0
 _RELEASES: dict[tuple[str, int], tuple[float, int]] = {}
@@ -185,7 +186,8 @@ def _prune_locked(now: float) -> None:
 
 def reconnect_delay(hop: tuple[str, int]) -> float:
     """Seconds this turn waits after ``hop`` came back before resuming: 0 for the first turn the
-    reconnect releases, then one ``_RECONNECT_SPACING_S`` slot (jittered) per turn ahead of it."""
+    reconnect releases, then one ``_RECONNECT_SPACING_S`` slot (jittered) per turn ahead of it,
+    wrapping inside ``_RECONNECT_STAGGER_CAP_S`` (measured from the first release)."""
     now = time.monotonic()
     with _PROBES_LOCK:
         _prune_locked(now)
@@ -193,12 +195,12 @@ def reconnect_delay(hop: tuple[str, int]) -> float:
         _RELEASES[hop] = (began, released + 1)
     if released == 0:
         return 0.0
-    slot = min(released * _RECONNECT_SPACING_S + random.uniform(0.0, _RECONNECT_SPACING_S), _RECONNECT_STAGGER_CAP_S)
-    return max(began + slot - now, 0.0)
+    slot = (released * _RECONNECT_SPACING_S) % _RECONNECT_STAGGER_CAP_S + random.uniform(0.0, _RECONNECT_SPACING_S)
+    return max(began + min(slot, _RECONNECT_STAGGER_CAP_S) - now, 0.0)
 
 
 def poll_slice(polls: int) -> float:
-    """Next poll interval: 5/10/15 s then 15 s flat, jittered ±20% so turns parked by one outage
+    """Next poll interval: 5/10/15 s then 15 s flat, each ±20% (4-18 s) so turns parked by one outage
     do not probe (or come back) in lockstep."""
     return _OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)] * random.uniform(0.8, 1.2)
 
@@ -303,8 +305,12 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
             return {"action": "break"}
         reachable = hop_reachable(agent, hop, newer_than=observed)
         observed = time.monotonic()
-    # Stagger behind other turns this reconnect released; inside the budget, and Stop still wins.
-    stagger_s = min(reconnect_delay(hop), cap_s - waited - (time.monotonic() - started))
+    # Stagger behind other turns this reconnect released, and Stop still wins. A slot that would reach
+    # the budget's end is dropped, not clamped: the hop answered inside the budget, so resume now
+    # rather than sleep to the deadline and send the request with no wait left.
+    stagger_s = reconnect_delay(hop)
+    if stagger_s >= cap_s - waited - (time.monotonic() - started):
+        stagger_s = 0.0
     if stagger_s > 0:
         interrupted = interruptible_backoff_sleep(
             agent, stagger_s, _retry, messages=messages, conversation_history=conversation_history,

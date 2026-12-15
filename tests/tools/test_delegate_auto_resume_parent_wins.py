@@ -120,41 +120,49 @@ def test_a_stop_after_the_last_pre_dispatch_check_still_wins(tmp_path, action):
     assert state == ('stopped' if action == 'stop_child' else 'superseded') and not rec.get('auto_attempts')
 
 
-def test_a_session_stop_reaches_an_automatic_run_that_started_while_its_resumes_were_cancelled(tmp_path):
-    """A session stop cancels the waiting resumes, then interrupts the live runs: an automatic continue that
-    recorded its start before that cancel is live by then, so the interrupt reaches it instead of letting it finish
-    and report to the stopped parent."""
+def test_session_stop_interrupts_a_resume_that_started_during_cancellation(tmp_path):
     import threading
     import agent.subagents.auto_resume as ar
     from agent.subagents.background import interrupt_for_session
     _enable()
     parent, dispatched = _parent(), []
-    _sid, _first = _limited_child(tmp_path, parent)
+    _limited_child(tmp_path, parent)
     running, stopped = threading.Event(), threading.Event()
     model = _ScriptedModel()
 
     def build(**kw):
         child = model(**kw)
         finish = child.run_conversation.side_effect
-        child.run_conversation.side_effect = lambda *a, **k: (running.set(), stopped.wait(10), finish(*a, **k))[2]
+
+        def run(*args, **kwargs):
+            running.set()
+            stopped.wait(10)
+            return finish(*args, **kwargs)
+
+        child.run_conversation.side_effect = run
         child.hard_interrupt.side_effect = child.interrupt.side_effect = lambda *a, **k: stopped.set()
         return child
 
     real = ar.supersede_for_session
+    cancelled = None
 
     def scheduler_starts_it_first(**kw):
+        nonlocal cancelled
         ar.tick(_scheduler(parent, dispatched), capacity=3)
-        assert running.wait(10)  # its run-start write landed: no unstarted claim is left for the cancel
-        return real(**kw)
+        if running.wait(10):
+            cancelled = real(**kw)
+        return cancelled
 
     with patch.object(ar, 'supersede_for_session', scheduler_starts_it_first), \
             patch('run_agent.AIAgent', side_effect=build):
-        interrupted = interrupt_for_session(parent_session_id=parent.session_id, reason='stop_command')
-        signalled = stopped.is_set()
-        stopped.set()
-        if dispatched:
-            _settled(dispatched[-1])
-    assert dispatched and signalled and interrupted == 1
+        try:
+            interrupted = interrupt_for_session(parent_session_id=parent.session_id, reason='stop_command')
+            assert cancelled == 0, 'the child must have started before the pending resumes were cancelled'
+            assert interrupted == 1 and stopped.is_set()
+        finally:
+            stopped.set()
+            if dispatched:
+                _settled(dispatched[-1])
 
 
 def test_a_promise_belongs_to_one_stop(tmp_path):

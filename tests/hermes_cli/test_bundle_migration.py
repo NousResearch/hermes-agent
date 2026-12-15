@@ -1011,6 +1011,15 @@ def test_desktop_switch_checks_windows_alias_before_removing_source_command(
     assert not shim.exists()
 
 
+def _record_source_python(home: Path) -> Path:
+    store = home / "tools"
+    python = store / "managed" / ("python.exe" if os.name == "nt" else "bin/python3")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "managed"}}}), encoding="utf-8")
+    return python
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_deletion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1025,8 +1034,9 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     local = root / ".hermes" / "bin"
     local.mkdir(parents=True)
     commands = (*_launchers.WINDOWS_BIN_LAUNCHERS, "hermes-agent")
+    python = _record_source_python(home)
     for name in _launchers.WINDOWS_BIN_LAUNCHERS:
-        assert _launchers.mint_launcher(name, root, local, Path(sys.executable), None)
+        assert _launchers.mint_launcher(name, root, local, python, None)
     user_bin = fake_home / ".local" / "bin"
     _launchers._publish_conveniences(root, user_bin, commands)
     payload = _fake_bundle_root(tmp_path).parent / "bin"
@@ -1048,6 +1058,8 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     launcher.write_bytes(original.replace(b"exec ", b"export CUSTOM=1\nexec ", 1))
     assert switch().status == "deferred"
     launcher.write_bytes(original.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))
+    assert switch().status == "deferred"
+    assert _launchers.mint_launcher("hermes", root, local, Path(sys.executable), None)
     assert switch().status == "deferred"
     launcher.write_bytes(original)
     assert not inspect_source_install(home).can_delete_checkout
@@ -1073,19 +1085,24 @@ def test_desktop_switch_requires_unmodified_windows_bootstrap(
     launcher.parent.mkdir(parents=True)
     generated = _launchers._launcher_script("hermes", root, None).encode()
 
-    def eligible(script: bytes) -> bool:
+    python = _record_source_python(home)
+
+    def eligible(script: bytes, interpreter: Path = python) -> bool:
         if suffix == ".exe":
-            launcher.write_bytes(b"MZ\0#!C:\\python.exe -I\n")
+            launcher.write_bytes(f"MZ\0#!{interpreter} -I\n".encode())
             with ZipFile(launcher, "a") as archive:
                 archive.writestr("__main__.py", script)
         else:
             encoded = base64.b64encode(script).decode("ascii")
             code = f"import base64; exec(base64.b64decode('{encoded}'))"
-            launcher.write_text(f'@echo off\n"C:\\python.exe" -I -c "{code}" %*\n', encoding="utf-8")
+            launcher.write_text(f'@echo off\n"{interpreter}" -I -c "{code}" %*\n', encoding="utf-8")
         return inspect_source_install(home).git.safe_to_switch
 
     assert eligible(generated)
     assert not eligible(generated.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))
+    assert not eligible(generated, tmp_path / "custom.exe")
+    (home / "tools" / "facts.json").unlink()
+    assert not eligible(generated)
 
 
 @pytest.mark.platforms("linux", "macos")

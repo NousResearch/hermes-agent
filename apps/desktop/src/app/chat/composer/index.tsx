@@ -66,6 +66,7 @@ import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
+import { DocumentSelectionChips } from './document-selection-chips'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
@@ -259,6 +260,7 @@ function ComposerSurfaceBanners({
   return (
     <>
       <ComposerTopSlot sessionId={sessionId} />
+      <DocumentSelectionChips sessionId={sessionId} />
       <RestoredDraftNotice
         freshDraft={activeQueueSessionKey === null}
         onUndone={clearDraft}

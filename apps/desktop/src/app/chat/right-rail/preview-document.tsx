@@ -1,8 +1,12 @@
 import DOMPurify from 'dompurify'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useMemo, useRef } from 'react'
 
 import type { Translations } from '@/i18n/types'
-import { type DocumentPreviewSource, documentPreviewSourceAttributes, fingerprintDocumentBytes } from '@/lib/document-anchor'
+import {
+  type DocumentPreviewSource,
+  documentPreviewSourceAttributes,
+  fingerprintDocumentBytes
+} from '@/lib/document-anchor'
 import {
   DOCUMENT_PREVIEW_CLASS,
   type DocumentActiveContent,
@@ -12,6 +16,7 @@ import {
   renderDocumentPreview
 } from '@/lib/document-preview'
 
+import { DocumentSelectionAction, rememberPickedObject } from './preview-document-selection'
 import { resolveBinaryPreviewDataUrl } from './preview-file-watch'
 
 /**
@@ -236,17 +241,22 @@ export function DocumentPreviewBody({
   activeContent,
   html,
   labels,
+  selection,
   source,
   truncated
 }: {
   activeContent?: DocumentActiveContent
   html: string
   labels: DocumentNoticeLabels
+  /** The chat that owns this tab: selections become chips in its composer only. */
+  selection?: { copy: PreviewCopy; owner: string }
   /** Path + byte fingerprint of the rendered file; selections anchor to it. */
   source?: DocumentPreviewSource
   truncated?: boolean
 }) {
   const clean = useMemo(() => sanitizeDocumentHtml(html), [html])
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const pickedRef = useRef<Element | null>(null)
   const notices = [
     labels.approximate,
     activeContent?.macros ? labels.macros : '',
@@ -263,8 +273,21 @@ export function DocumentPreviewBody({
         data-slot="document-preview-notice"
       >
         {notices.join(' · ')}
+        {selection && source && (
+          <DocumentSelectionAction
+            copy={selection.copy}
+            owner={selection.owner}
+            pickedRef={pickedRef}
+            rootRef={rootRef}
+          />
+        )}
       </div>
-      <div className={DOCUMENT_PREVIEW_CLASS} {...(source ? documentPreviewSourceAttributes(source) : {})}>
+      <div
+        className={DOCUMENT_PREVIEW_CLASS}
+        onClick={rememberPickedObject(pickedRef)}
+        ref={rootRef}
+        {...(source ? documentPreviewSourceAttributes(source) : {})}
+      >
         <div className="doc-page" dangerouslySetInnerHTML={{ __html: clean }} />
       </div>
     </div>
@@ -278,6 +301,8 @@ export interface DocumentPreviewState {
   documentFailure?: DocumentPreviewFailure
   /** Rendered Office/ODF fragment. */
   documentHtml?: string
+  /** Session the file was read for; owns the selection chips. */
+  documentOwner?: string
   documentSource?: DocumentPreviewSource
   documentTruncated?: boolean
 }
@@ -343,6 +368,7 @@ async function readDocumentPreviewState(filePath: string, sessionId?: string): P
     return {
       documentActiveContent: rendered.activeContent,
       documentHtml: rendered.html,
+      ...(sessionId ? { documentOwner: sessionId } : {}),
       documentSource: { fingerprint: await fingerprintDocumentBytes(bytes), path: filePath },
       documentTruncated: rendered.truncated
     }
@@ -406,6 +432,7 @@ export function documentPreviewView<Action>(
         macros: copy.documentMacrosBlocked,
         truncated: copy.documentTruncated
       }}
+      selection={state.documentOwner ? { copy, owner: state.documentOwner } : undefined}
       source={state.documentSource}
       truncated={state.documentTruncated}
     />

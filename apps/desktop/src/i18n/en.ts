@@ -4726,6 +4726,10 @@ export const en: Translations = {
     documentExternalBlocked: count => `${count} external ${count === 1 ? 'link' : 'links'} not fetched`,
     documentEmbedsBlocked: count => `${count} embedded ${count === 1 ? 'object' : 'objects'} not opened`,
     documentTruncated: 'Large file: only the first sheets, rows and slides are shown',
+    documentSelectionAdd: 'Ask about selection',
+    documentSelectionFull: limit => `A message can point at up to ${limit} selections. Remove one first.`,
+    documentSelectionNarrower: 'Select text inside one paragraph, cell range or slide shape, or click a chart.',
+    documentSelectionNoChat: 'Open this file from a chat to ask about a selection.',
     documentEncryptedTitle: 'Password-protected document',
     documentEncryptedBody: label =>
       `${label} is encrypted. Hermes does not decrypt files for preview; open it in its own editor.`,
@@ -5193,6 +5197,14 @@ export const en: Translations = {
     providerCredentialRequired: 'Add a provider credential before sending your first message.',
     emptySlashCommand: 'empty slash command',
     slashCommandIgnoredTitle: 'Command not sent',
+    documentSelectionsTitle: 'Message not sent',
+    documentSelectionsBusy:
+      'A message with document selections is sent when the reply has finished. Your draft and selections are kept.',
+    documentSelectionsStale: files =>
+      `${files || 'A selected file'} changed or can't be read since you selected it. Remove that selection and select it again.`,
+    documentSelectionsMoved: 'The draft changed while the file was being checked. Press Enter again to send.',
+    documentSelectionsLabel: 'Document selections',
+    documentSelectionRemove: 'Remove selection',
     slashCommandIgnoredBody:
       'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
     steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",

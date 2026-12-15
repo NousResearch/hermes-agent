@@ -694,6 +694,49 @@ def test_report_reset_does_not_overwrite_unrecognized_json(sources_mod, tmp_path
     assert sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=str(tmp_path)))["sources"]
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_worker_tool_errors_are_literal_not_citations(sources_mod, tmp_path: Path, legacy) -> None:
+    report = ["--report", str(tmp_path)]
+    lane = [*report, "--worker", "w"]
+    sources_mod.main([*report, "add", "https://unrelated.example"])
+    raw = tmp_path / "fetch.json"
+    url = "https://failed.example"
+    errors = ["HTTP [403] Forbidden", "attempt [1]"]
+    raw.write_text(json.dumps({"results": [{"url": url, "error": e} for e in errors]}), encoding="utf-8")
+    sources_mod.main([*lane, "ingest", str(raw), "--via", "custom"])
+    if legacy:
+        fragment = sources_mod.resolve_ledger_path(report=str(tmp_path), worker="w")
+        data = sources_mod.load_ledger(fragment)
+        for event in data["sources"][0]["reads"]:
+            event.pop("note_kind", None)
+        sources_mod.save_ledger(fragment, data)
+    sources_mod.main([*lane, "read", "1", "--state", "unavailable", "--via", "custom", "--note", "attempt [1]"])
+    sources_mod.main([*lane, "read", "1", "--state", "partial", "--note", "see https://x.example/?filter[1]=X and [1]"])
+    assert sources_mod.main([*report, "merge"]) == 0
+    sources_mod.main([*report, "merge"])
+    data = sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=str(tmp_path)))
+    notes = [event["note"] for event in data["sources"][1]["reads"]]
+    assert notes == [*errors, "attempt [2]", "see https://x.example/?filter[1]=X and [2]"]
+    draft, out = tmp_path / "draft.md", tmp_path / "out.md"
+    draft.write_text("Failed [2].", encoding="utf-8")
+    assert sources_mod.main([*report, "publish", str(draft), "--out", str(out), "--limitations"]) == 0
+    assert "unrelated.example" not in out.read_text(encoding="utf-8")
+
+
+def test_appendix_lists_claim_citations_before_rendering_punctuation(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    lane = [*report, "--worker", "w"]
+    sources_mod.main([*report, "add", "https://anchor.example"])
+    sources_mod.main([*lane, "add", "https://a.example", "https://b.example", "https://context.example"])
+    sources_mod.main([*lane, "claim", "Price according to [3]", "--accounts", "1,2", "--reason", "different prices"])
+    sources_mod.main([*report, "merge"])
+    draft, out = tmp_path / "draft.md", tmp_path / "out.md"
+    draft.write_text("Source A [2].", encoding="utf-8")
+    assert sources_mod.main([*report, "publish", str(draft), "--out", str(out), "--limitations"]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "Price according to [4]:" in text and "[4] https://context.example" in text
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

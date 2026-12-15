@@ -758,16 +758,17 @@ class GatewayStatusCommandsMixin:
 
         # Account usage off the event loop so slow provider APIs don't block the gateway;
         # failures are non-fatal (account_lines stays []).
-        if provider and await asyncio.to_thread(self._declares_usage_policy, source, provider):
-            # A provider that declares account_usage_policy() is read under its owning profile
-            # (its plugin and login), bound inside the worker thread.
-            # Rendering reads the same declared policy, so it runs in that scope too.
-            def plugin_usage_lines() -> list[str]:
+        anthropic = str(provider or "").strip().lower() == "anthropic"
+        if anthropic or (provider and await asyncio.to_thread(self._declares_usage_policy, source, provider)):
+            # Both the fallback login and a plugin's rendering policy belong to the source profile.
+            def scoped_usage_lines() -> list[str]:
                 with self._profile_scope_for_source(source):
-                    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+                    snapshot = fetch_account_usage(
+                        provider, base_url=base_url, api_key=api_key, allow_account_fallback=anthropic,
+                    )
                     return render_account_usage_lines(snapshot, markdown=True) if snapshot else []
 
-            account_lines = await _quiet(lambda: asyncio.to_thread(plugin_usage_lines), [])
+            account_lines = await _quiet(lambda: asyncio.to_thread(scoped_usage_lines), [])
         else:
             account_snapshot = provider and await _quiet(
                 lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)

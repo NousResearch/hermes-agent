@@ -86,11 +86,23 @@ def provider_kind(raw_provider: Any, base_url: Any, exported_provider: str) -> s
     return "custom"
 
 
+def model_call_fields(kwargs: dict[str, Any]) -> dict[str, str]:
+    """Return the terminal model identity and provider route known to Hermes."""
+    from .shared_metrics_catalog import model_metric_name, provider_metric_name
+    from .shared_metrics_contract import MODEL_IDENTIFIER_MAX_LENGTH
+
+    provider = provider_metric_name(kwargs.get("provider"))
+    if provider_kind(kwargs.get("provider"), kwargs.get("base_url"), provider) in {"local", "custom"}:
+        return {"model": "custom", "provider": provider}
+    model = model_metric_name(kwargs.get("response_model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
+    if model == "unknown":
+        model = model_metric_name(kwargs.get("model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
+    return {"model": model, "provider": provider}
+
+
 def call_route(event: dict[str, Any]) -> dict[str, str]:
     """``{model, provider, route_class, provider_kind}`` for one hook event (pre/post/error)."""
-    from . import shared_metrics_contract as contract
-
-    fields = contract.model_call_fields(event)
+    fields = model_call_fields(event)
     base_url = event.get("base_url")
     return {
         **fields,

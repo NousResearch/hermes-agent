@@ -711,7 +711,9 @@ def test_native_api_mode_request_is_decoded_as_chat(relay_turn, call):
     assert [[m["content"] for m in kwargs["messages"]] for kwargs in sent] == [["advise", "hi"]]
 
 
-def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn, tmp_path):
+@pytest.mark.parametrize("endpoint, expected", [("https://inference-api.nousresearch.com/v1", "portal"),
+                                               ("http://127.0.0.1:9000/v1", "other")])
+def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn, tmp_path, endpoint, expected):
     """Welcome attempt fails, the Portal fallback answers: the logical row names the Portal class."""
     relay, turn = relay_turn
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
@@ -721,7 +723,7 @@ def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn
     welcome = _aux_attempts(_ProviderStatusError(429, "Rate limit exceeded"))
     welcome.base_url = "https://welcome-api.nousresearch.com/v1"
     portal = _aux_attempts("ok")
-    portal.base_url = "https://inference-api.nousresearch.com/v1"
+    portal.base_url = endpoint
 
     @auxiliary_client._relay_auxiliary_call
     def run(task):
@@ -740,5 +742,7 @@ def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn
         turn.lease.host.release_managed_execution("test.aux-route-class")
         relay.subscribers.deregister("test.aux-route-class")
     [row] = [r for r in store.counter_snapshot() if r["metric_name"] == MODEL_ROUTE_METRIC]
-    assert (row["dimensions"]["outcome"], row["dimensions"]["route_class"]) == ("success", "portal")
+    assert (row["dimensions"]["outcome"], row["dimensions"]["route_class"]) == ("success", expected)
+    if expected == "other":
+        assert row["dimensions"]["model"] == "custom"
     assert "nousresearch" not in str(store.counter_snapshot())

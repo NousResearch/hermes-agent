@@ -10,7 +10,9 @@ import sys
 
 from hermes_cli.observability import relay_shared_metrics, shared_metrics_process
 from hermes_cli.observability.shared_metrics_tasks import ledger_dir, report_dead_task_ledgers
-from tests.hermes_cli.test_shared_metrics_task_lifecycle import _rows, real_relay
+from tests.hermes_cli.test_shared_metrics_task_lifecycle import _rows
+
+pytest_plugins = ["tests.hermes_cli.test_shared_metrics_task_lifecycle"]
 
 _METRIC = "hermes.task_reconciliation.count"
 
@@ -73,3 +75,15 @@ def test_collection_off_leaves_no_ledger_and_reports_nothing(real_relay, monkeyp
 
     assert not ledger_dir(real_relay).exists()
     assert _rows(real_relay, _METRIC) == []
+
+
+def test_purged_live_tasks_do_not_return_after_reenable(real_relay):
+    _open_task("before")
+    shared_metrics_process.purge_pending_receipts(real_relay)
+    _open_task("after")
+    own = ledger_dir(real_relay) / f"{os.getpid()}.json"
+    assert json.loads(own.read_text())["open"] == {"api|api": 1}
+    relay_shared_metrics.finish_task_run(session_id="s", task_id="before", platform="api_server", result={})
+    assert json.loads(own.read_text())["open"] == {"api|api": 1}
+    relay_shared_metrics.finish_task_run(session_id="s", task_id="after", platform="api_server", result={})
+    assert not own.exists()

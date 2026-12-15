@@ -47,7 +47,7 @@ class TaskLedger:
 
     def __init__(self, home: str | Path) -> None:
         self._home = Path(home)
-        self._open: Counter[str] = Counter()
+        self._open: dict[int, str] = {}  # Local object identities never leave memory.
         self._lock = threading.Lock()  # leaf lock: file I/O only, nothing acquired under it
         self._start_time: Any = None
 
@@ -56,10 +56,10 @@ class TaskLedger:
         return f"{fields.get('execution_surface', 'unknown')}|{fields.get('entrypoint', 'unknown')}"
 
     def opened(self, start_fields: dict[str, str]) -> None:
-        self._update(self._key(start_fields), 1)
+        self._update(id(start_fields), self._key(start_fields))
 
     def closed(self, start_fields: dict[str, str]) -> None:
-        self._update(self._key(start_fields), -1)
+        self._update(id(start_fields), None)
 
     def discard(self) -> None:
         """Consent revoked: forget this process's open tasks and drop its file."""
@@ -76,13 +76,17 @@ class TaskLedger:
         except OSError:
             logger.debug("Task ledger not removed", exc_info=True)
 
-    def _update(self, key: str, delta: int) -> None:
+    def _update(self, identity: int, key: str | None) -> None:
         try:
             with self._lock:
-                if delta < 0 and self._open[key] <= 0:
+                # A consent purge can come from a different process. Never recreate its counts,
+                # or let a pre-purge close decrement a new task on the same surface.
+                if self._open and not self._path().exists():
+                    self._open.clear()
+                if key is not None:
+                    self._open[identity] = key
+                elif self._open.pop(identity, None) is None:
                     return
-                self._open[key] += delta
-                self._open = +self._open  # drop zero counts
                 if not self._open:
                     self._unlink()
                     return
@@ -92,7 +96,7 @@ class TaskLedger:
                     self._start_time = get_process_start_time(os.getpid())
                 path = self._path()
                 path.parent.mkdir(parents=True, exist_ok=True)
-                record = {"pid": os.getpid(), "start_time": self._start_time, "state": "running", "open": dict(self._open)}
+                record = {"pid": os.getpid(), "start_time": self._start_time, "state": "running", "open": Counter(self._open.values())}
                 tmp = path.with_name(f".{path.name}.tmp")
                 tmp.write_text(json.dumps(record), encoding="utf-8")
                 os.replace(tmp, path)

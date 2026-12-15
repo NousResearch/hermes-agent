@@ -25,7 +25,7 @@ from .shared_metrics_desktop_contract import (
     DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
-from .shared_metrics_route import MODEL_ATTEMPT_MARK, MODEL_ATTEMPT_METRIC, PROVIDER_KINDS, ROUTE_CLASSES, provider_kind
+from .shared_metrics_route import MODEL_ATTEMPT_MARK, MODEL_ATTEMPT_METRIC, PROVIDER_KINDS, ROUTE_CLASSES, model_call_fields
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
 from .shared_metrics_delivery import DELIVERY_DIMENSIONS, DELIVERY_METRIC
 from .shared_metrics_tasks import TASK_RECONCILIATION_EVENTS, TASK_RECONCILIATION_MARK, TASK_RECONCILIATION_METRIC
@@ -1946,19 +1946,6 @@ def _non_negative_number(value: Any) -> float | None:
     except (OverflowError, TypeError, ValueError):
         return None
     return number if isfinite(number) and number >= 0 else None
-
-
-def model_call_fields(kwargs: dict[str, Any]) -> dict[str, str]:
-    """Return the terminal model identity and provider route known to Hermes."""
-    from .shared_metrics_catalog import model_metric_name, provider_metric_name
-
-    provider = provider_metric_name(kwargs.get("provider"))
-    if provider_kind(kwargs.get("provider"), kwargs.get("base_url"), provider) in {"local", "custom"}:
-        return {"model": "custom", "provider": provider}
-    model = model_metric_name(kwargs.get("response_model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
-    if model == "unknown":
-        model = model_metric_name(kwargs.get("model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
-    return {"model": model, "provider": provider}
 
 
 def model_route_fields(

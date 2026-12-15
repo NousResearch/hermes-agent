@@ -30,7 +30,6 @@ PROMO_WORDS = re.compile(
     r"\b(newsletter|digest|% off|sale|deal|offer|discount|new arrivals|don't miss|last chance|weekly|webinar)\b",
     re.IGNORECASE,
 )
-TWO_LEVEL = {"co", "com", "org", "net", "ac", "gov", "edu"}
 REVIEW_FLAGS = {"price_increase", "duplicate", "overlap", "unused", "trial_ending"}
 STREAM_ORDER = {"receipts": 0, "promotions": 1, "unknown": 2}
 
@@ -39,12 +38,8 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
-def registrable_domain(address: str) -> str:
-    host = (address or "").rsplit("@", 1)[-1].strip().strip(">").lower()
-    labels = [p for p in host.split(".") if p]
-    if len(labels) >= 3 and labels[-2] in TWO_LEVEL and len(labels[-1]) == 2:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
+def sender_domain(address: str) -> str:
+    return (address or "").rsplit("@", 1)[-1].strip().rstrip(">").lower()
 
 
 def _truthy(value) -> bool:
@@ -76,14 +71,14 @@ class MerchantIndex:
             self.names[_norm(merchant)] = merchant
             for dom in re.split(r"[;,\s]+", sub.get("domains") or ""):
                 if dom:
-                    self.by_domain[registrable_domain(dom)] = merchant
+                    self.by_domain[sender_domain(dom)] = merchant
         for dom, merchant in aliases.items():
-            self.by_domain[registrable_domain(dom)] = merchant
+            self.by_domain[sender_domain(dom)] = merchant
             self.names.setdefault(_norm(merchant), merchant)
 
     def match(self, sender: str) -> str | None:
         # Exact approved domains only: a name match would let a lookalike domain inherit trust.
-        return self.by_domain.get(registrable_domain(sender))
+        return self.by_domain.get(sender_domain(sender))
 
     def claimed(self, display_name: str) -> str | None:
         key = _norm(display_name)
@@ -123,13 +118,14 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
         sender = msg.get("from") or ""
         merchant = index.match(sender)
         stream = classify(msg) if merchant else "unknown"
-        label = merchant or registrable_domain(sender) or "(no sender)"
+        label = merchant or sender_domain(sender) or "(no sender)"
         entry = streams.setdefault((label, stream), {
             "sender": label, "stream": stream, "merchant": merchant, "messages": [], "links_not_opened": 0,
             "has_unsubscribe": False, "warnings": [],
         })
         entry["messages"].append({"id": msg.get("id") or msg["_source"], "date": msg.get("date", ""),
-                                  "subject": msg.get("subject", ""), "link": msg.get("link", ""),
+                                  "subject": msg.get("subject", "") if merchant else "",
+                                  "link": msg.get("link", "") if merchant else "",
                                   "source": msg["_source"]})
         entry["links_not_opened"] += int(msg.get("link_count") or 0)
         entry["has_unsubscribe"] |= _truthy(msg.get("list_unsubscribe"))
@@ -187,7 +183,7 @@ def render_markdown(review: dict) -> str:
             c["merchant"], f"{c['amount']} {c['currency']}".strip(), c["cadence"], c["next_charge"], c["status"],
             c["recommendation"], c["why"], sources)) + " |")
         if c["mail_streams_muted"]:
-            out.append(f"|  | | | | | | Mail {', '.join(c['mail_streams_muted'])} silenced; charge still {c['status']} | |")
+            out.append(f"|  | | | | | | Mail {', '.join(c['mail_streams_muted'])} would be filtered; charge still {c['status']} | |")
     out += ["", "## Mail streams (per sender and kind)", "",
             "| Sender | Stream | Messages | Recommendation | Decision | Why | Sources |",
             "|---|---|---|---|---|---|---|"]
@@ -213,6 +209,8 @@ def parse_decision(text: str) -> tuple[tuple[str, str], str]:
     action = action.strip().lower()
     if action not in {"keep", "mute", "unsubscribe"} or not stream:
         raise SystemExit(f"bad --decide {text!r}: use SENDER:STREAM=keep|mute|unsubscribe")
+    if action != "keep" and stream.strip().lower() != "promotions":
+        raise SystemExit("Only promotions can be muted or unsubscribed from in this preview.")
     return (sender.strip().lower(), stream.strip().lower()), action
 
 

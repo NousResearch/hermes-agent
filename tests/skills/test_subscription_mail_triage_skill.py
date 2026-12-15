@@ -80,7 +80,14 @@ def test_unknown_sender_is_reviewed_with_its_links_withheld(mcr, tmp_path, capsy
     rendered = capsys.readouterr().out
 
     assert "lure.example.net/x" not in rendered
-    unknown = next(line for line in rendered.splitlines() if line.startswith("| example.net | unknown"))
+    unknown = next(line for line in rendered.splitlines() if line.startswith("| streamflix-billing.example.net | unknown"))
     assert "| review |" in unknown and "2 link(s) not opened" in unknown
     assert "display name claims Streamflix" in unknown
     assert "review-cancellation" not in rendered
+    assert mcr.main([*args, "--format", "json"]) == 0
+    assert "lure.example.net" not in capsys.readouterr().out
+    index = mcr.MerchantIndex([], {"shop.example.org": "Shop"})
+    assert index.match("news@other.example.org") is None
+    assert index.match("news@shop.example.org") == "Shop"
+    with pytest.raises(SystemExit):
+        mcr.main([*args, "--decide", "Streamflix:receipts=mute"])

@@ -9,7 +9,7 @@ Headers only; message bodies are not needed.
 | Field | Required | Notes |
 |---|---|---|
 | `id` | yes | Message ID from the export |
-| `from` | yes | Sender address; matched on its registrable domain |
+| `from` | yes | Sender address; matched on the exact approved domain, not sibling domains |
 | `display_name` | no | Used only to warn when an unknown domain claims a known merchant |
 | `subject` | yes | Used to tell receipts from promotions when `kind` is absent |
 | `date` | no | |

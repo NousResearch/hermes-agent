@@ -58,7 +58,7 @@ python3 scripts/mail_charge_review.py --mail mail.csv --subscriptions subscripti
 | `unsubscribe` | promotions | From a known sender with no paid plan and a List-Unsubscribe header |
 | `review` | unknown sender | Domain not in the export or aliases; its links are withheld and never opened |
 
-`--decide SENDER:STREAM=keep|mute|unsubscribe` records the user's choice and prints a filter preview listing exactly which messages it would match. The preview is never applied. `--format json` gives the same review as data.
+`--decide SENDER:STREAM=keep|mute|unsubscribe` records the user's choice and prints a filter preview listing exactly which messages it would match. Only promotions can be muted or unsubscribed from. The preview is never applied. `--format json` gives the same review as data.
 
 ## Procedure
 

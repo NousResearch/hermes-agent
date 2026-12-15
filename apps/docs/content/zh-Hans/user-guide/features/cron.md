@@ -96,7 +96,7 @@ Cron 任务默认与任何代码仓库脱离运行——不加载 `AGENTS.md`、
 
 ```bash
 # 独立 CLI（schedule 和 prompt 为位置参数）
-hermes cron create "every 1d at 09:00" \
+hermes cron create "0 9 * * *" \
   "Audit open PRs, summarize CI health, and post to #eng" \
   --workdir /home/me/projects/acme
 ```
@@ -105,7 +105,7 @@ hermes cron create "every 1d at 09:00" \
 # 在聊天中，通过 cronjob 工具
 cronjob(
     action="create",
-    schedule="every 1d at 09:00",
+    schedule="0 9 * * *",
     workdir="/home/me/projects/acme",
     prompt="Audit open PRs, summarize CI health, and post to #eng",
 )
@@ -124,32 +124,14 @@ cronjob(
 
 ## 在指定智能体中运行 cron 任务 [#在指定-profile-中运行-cron-任务]
 
-默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Hermes 智能体。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的智能体——调度器会解析该智能体的 `HERMES_HOME`，在运行期间临时切换到该智能体，加载其 `.env` 和 `config.yaml`，并在其中执行任务：
+任务属于创建它的智能体。先用全局选项 `-p` 选择已有的智能体，再创建任务：
 
 ```bash
-# 将任务固定到 `night-ops` profile，无论在哪里调度
-hermes cron create "every 1d at 03:00" \
-  "Tail the security log and flag anomalies" \
-  --profile night-ops
+hermes -p night-ops cron create "0 3 * * *" "Tail the security log and flag anomalies"
+hermes -p night-ops cron list
 ```
 
-```python
-# 在聊天中，通过 cronjob 工具
-cronjob(
-    action="create",
-    schedule="every 1d at 03:00",
-    prompt="Tail the security log and flag anomalies",
-    profile="night-ops",
-)
-```
-
-使用 `--profile default` 可显式固定到根 Hermes 智能体。指定的智能体必须已存在；调度器不会动态创建智能体。在 `cron edit` 时清除智能体固定，传入空字符串（`--profile ""` 或 `profile=""`）——任务将恢复在调度器当前所在的智能体中运行。
-
-如果固定的智能体 后来被删除，调度器会记录警告并回退到在当前智能体中运行该任务，而不是崩溃——因此过期的 `profile` 引用不会卡住任务。
-
-:::note[串行化]
-设置了 `profile` 的任务也串行运行，原因与 `workdir` 固定任务相同：切换 `HERMES_HOME` 是进程全局变更，两个智能体固定任务并行运行会产生竞争。未固定的任务仍在正常并行池中运行。
-:::
+这会将任务保存在 `night-ops` 自己的任务列表中，而不是给其他智能体的任务添加 `profile` 字段。聊天中的 `cronjob_manage` 工具没有 `profile` 参数；请切换到目标智能体后再创建任务。
 
 ## 编辑任务
 

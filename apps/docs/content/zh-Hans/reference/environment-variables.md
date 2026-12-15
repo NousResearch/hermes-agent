@@ -671,3 +671,37 @@ fallback_providers:
 :::tip
 使用 `hermes config set` 设置环境变量——它会自动将其保存到正确的文件（密钥保存到 `.env`，其他所有内容保存到 `config.yaml`）。
 :::
+
+## 平台与服务的可选环境变量
+
+这些变量取决于已安装的插件或服务。常规配置请使用相应的设置流程。凭据应放在智能体的密钥存储或 `.env` 中，不要写入提示词。请勿将携带凭据的请求发往不可信的地址。
+
+| 变量 | 用途 |
+|---|---|
+| `A2A_AGENT_NAME` | 智能体名片上的显示名，默认由主机名生成。 |
+| `A2A_HOST`, `A2A_PORT` | A2A 监听地址，默认 `127.0.0.1:9900`。配置身份验证和网络访问控制前请仅限本机。 |
+| `A2A_BEARER_TOKEN`, `A2A_PEER_TOKENS` | 入站共享凭据或各对端独立凭据。要区分对端身份时请使用独立令牌。 |
+| `A2A_ALLOW_ALL_USERS` | 允许所有通过验证的对端，仅用于开发。 |
+| `A2A_PUSH_SECRET` | 推送通知签名密钥，默认使用共享令牌。 |
+| `A2A_HOME_CHANNEL` | A2A 通知和定时投递的任务或上下文 ID。 |
+| `BLUEBUBBLES_HOME_CHANNEL_NAME` | 默认频道的显示名。 |
+| `BLUEBUBBLES_REQUIRE_MENTION`, `BLUEBUBBLES_MENTION_PATTERNS` | 要求群聊中出现唤醒词（默认关闭），并自定义匹配模式。 |
+| `BLUEBUBBLES_SEND_READ_RECEIPTS` | 默认将收到的消息标为已读，需使用 Private API 辅助程序。 |
+| `BLUEBUBBLES_WEBHOOK_PATH` | 监听路径，默认为 `/bluebubbles-webhook`。 |
+| `BUZZ_REPLY_IN_THREAD` | 默认在线程内回复；设为 `false` 则发送到频道时间线。 |
+| `PHOTON_NODE_BIN` | 指定 Photon 辅助进程使用的 Node 可执行文件。 |
+| `PHOTON_SIDECAR_TOKEN` | 本地辅助进程凭据，通常每次启动重新生成。 |
+| `QQBOT_HOME_CHANNEL_THREAD_ID` | QQ 投递目标为话题时使用的话题 ID。 |
+| `QQ_MARKDOWN_SUPPORT` | 允许有相应权限的机器人发送 Markdown。 |
+| `SIGNAL_HOME_CHANNEL` | 默认通知对象，填写号码或 `group:<id>`。 |
+| `SIGNAL_REQUIRE_MENTION` | 群聊中只回复提及机器人的消息，默认关闭。 |
+| `TEAMS_REQUIRE_MENTION` | 频道和群聊中只响应提及或回复机器人的消息。 |
+| `WEIXIN_SPLIT_MULTILINE_MESSAGES` | 将多行回复拆成逐行发送的消息。 |
+| `COMMANDCODE_API_KEY` | CommandCode 提供商凭据。 |
+| `COMMANDCODE_BASE_URL`, `COMMANDCODE_ANTHROPIC_BASE_URL` | 分别覆盖默认接口和兼容 Anthropic 的接口地址。 |
+| `META_API_KEY`, `META_MODEL_API_KEY`, `MODEL_API_KEY` | Meta 模型 API 的凭据名称，任选一个。 |
+| `META_BASE_URL` | 覆盖 Meta 模型 API 地址。 |
+| `KEENABLE_API_KEY` | Keenable 网页搜索与读取的可选凭据。 |
+| `CONNECTOR_GATEWAY_URL`, `TOOL_GATEWAY_URL` | 分别覆盖托管连接器与共享工具网关的可信来源。常规安装无需设置。 |
+| `HERMES_ANON_API_SECRET` | 受限免费注册接口的部署凭据。普通登录不需要。 |
+| `HERMES_MOBILE_PUSH_INSTALL_KEY`, `HERMES_MOBILE_PUSH_RELAY_URL` | 移动连接器的配对凭据及推送中继地址。通常由应用提供，请勿分享密钥。 |

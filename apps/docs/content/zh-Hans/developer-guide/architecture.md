@@ -115,7 +115,7 @@ hermes-agent/
 │   └── supervisor.py         # 常驻 CDP supervisor（对话框、frame）
 │
 ├── gateway/                  # 消息平台 gateway
-│   ├── run.py                # GatewayRunner——消息分发（大文件）
+│   ├── run.py                # GatewayRunner facade——消息分发（及 run_*.py 同级模块）
 │   ├── session.py            # SessionStore——对话持久化
 │   ├── delivery.py           # 出站消息投递
 │   ├── pairing.py            # DM 配对授权
@@ -203,7 +203,7 @@ hermes-agent/
 
 ### Agent 循环
 
-同步编排引擎（`run_agent.py` 中的 `AIAgent`）。负责 provider 选择、prompt 构建、工具执行、重试、回退、回调、压缩和持久化。支持五种 API 模式以适配不同 provider 后端。
+同步编排引擎（`AIAgent`，由 `run_agent.py` facade 导出；循环本身位于 `agent/conversation_loop.py` 和 `agent/turn_*.py`）。负责 provider 选择、prompt 构建、工具执行、重试、回退、回调、压缩和持久化。支持五种 API 模式以适配不同 provider 后端。
 
 → [Agent 循环内部机制](./agent-loop.md)
 

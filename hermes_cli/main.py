@@ -2476,11 +2476,9 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "journey", "memory-graph", "learning",
         "model", "monitoring", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
         "project", "proxy", "prompt-size", "resume", "send", "sessions", "setup",
-        "skin", "skills", "slack", "status", "tools", "trash", "uninstall", "update",
-        "usage", "vault",
+        "skin", "skills", "slack", "status", "tools", "trash", "uninstall", "update", "usage", "vault",
         "webhook", "whatsapp", "whatsapp-cloud", "worktree", "chat", "secrets", "security",
-        "browser",
-        "verify",
+        "browser", "verify",
         # Plugin commands missing from top-level --help is an accepted trade-off.
         "help",
     }

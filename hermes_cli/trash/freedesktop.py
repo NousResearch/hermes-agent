@@ -86,7 +86,7 @@ def _private_dir(path: Path, *, parents: bool = False) -> bool:
         info = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()  # windows-footgun: ok — command.py refuses win32 first
 
 
 def _usable(root: TrashRoot) -> bool:
@@ -97,7 +97,7 @@ def _usable(root: TrashRoot) -> bool:
 
 def _topdir_roots(topdir: Path) -> list[TrashRoot]:
     """The spec's two per-volume trashes, admin-made ``$topdir/.Trash/$uid`` first."""
-    uid = str(os.getuid())
+    uid = str(os.getuid())  # windows-footgun: ok — command.py refuses win32 first
     roots = []
     shared = topdir / ".Trash"
     try:
@@ -189,7 +189,7 @@ def put(raw_paths: list[str]) -> list[TrashedItem]:
 def _parse_info(info: Path, root: TrashRoot) -> TrashedItem | None:
     fields = {}
     try:
-        for line in info.read_text(encoding="utf-8").splitlines():
+        for line in info.read_text(encoding="utf-8-sig").splitlines():
             key, sep, value = line.partition("=")
             if sep:
                 fields[key.strip()] = value.strip()

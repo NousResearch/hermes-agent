@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { accountName, distinctAccountNames, type KeptAccountName } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
+import type { AccountsReadStatus } from '../data/queries'
 import { asConnectorError } from '../data/rpc'
 import type { AccountRow } from '../types'
 
@@ -62,23 +63,24 @@ function disconnectNotice({
   changed,
   copy,
   known,
-  loaded,
-  refetch
+  refetch,
+  status
 }: {
   appName: string
   changed: boolean
   copy: ConnectionsCopy
   known: boolean
-  loaded: boolean
   refetch: () => void
+  status: AccountsReadStatus
 }): DisconnectNotice | null {
   if (known) {
     return changed ? { kind: 'status', text: copy.disconnect.changed } : null
   }
 
-  return loaded
-    ? { kind: 'error', retry: refetch, text: copy.disconnect.unavailable(appName) }
-    : { kind: 'status', text: copy.disconnect.loading }
+  // A read underway says so; a failed read, or a connected app listing no account, offers a new read.
+  return status === 'pending'
+    ? { kind: 'status', text: copy.disconnect.loading }
+    : { kind: 'error', retry: refetch, text: copy.disconnect.unavailable(appName) }
 }
 
 interface RemovalIntentsInput {
@@ -93,6 +95,8 @@ interface RemovalIntentsInput {
   onRemoveAccount: (account: AccountRow) => Promise<WriteOutcome>
   /** Reads the account list again (the confirmation's Try again when it could not be read). */
   refetch: () => void
+  /** Where the account list stands: a snapshot is known only from a `ready`, non-empty list. */
+  status: AccountsReadStatus
   setBanner: (next: SheetBannerState | null | ((current: SheetBannerState | null) => SheetBannerState | null)) => void
   setBusy: (busy: boolean) => void
   setDisconnectOpen: (open: boolean) => void
@@ -115,7 +119,8 @@ export function useRemovalIntents({
   refetch,
   setBanner,
   setBusy,
-  setDisconnectOpen
+  setDisconnectOpen,
+  status
 }: RemovalIntentsInput) {
   // Shown names stay with their account ids across reorders and new accounts (banner and dialogs too).
   const keptNames = useRef(new Map<string, KeptAccountName>())
@@ -124,7 +129,7 @@ export function useRemovalIntents({
   // What the app-wide confirmation names, frozen when it opens: confirming signs out exactly these.
   const snapshotNow = (): RemovalSnapshot => ({
     ids: accounts.map(account => account.connection_id),
-    known: loaded && accounts.length > 0,
+    known: status === 'ready' && accounts.length > 0,
     labels: shownNames
   })
   const [confirming, setConfirming] = useState<RemovalSnapshot | null>(() => (initialDisconnect ? snapshotNow() : null))
@@ -136,10 +141,10 @@ export function useRemovalIntents({
   fillUnknown.current = () => setConfirming(current => (current && !current.known ? snapshotNow() : current))
 
   useEffect(() => {
-    if (loaded && accounts.length > 0) {
+    if (status === 'ready' && accounts.length > 0) {
       fillUnknown.current()
     }
-  }, [accounts, loaded])
+  }, [accounts, status])
   const latest = useRef({ accounts, loaded: loaded })
   latest.current = { accounts, loaded: loaded }
   // The newest removal intent. Any new one (opening the app-wide confirmation, choosing one account instead,
@@ -272,7 +277,7 @@ export function useRemovalIntents({
     blocked,
     confirmDisconnect,
     confirmingLabels: frozen.labels,
-    disconnectNotice: disconnectNotice({ appName, changed, copy, known: frozen.known, loaded, refetch }),
+    disconnectNotice: disconnectNotice({ appName, changed, copy, known: frozen.known, refetch, status }),
     namesById,
     resolveBanner,
     newIntent,

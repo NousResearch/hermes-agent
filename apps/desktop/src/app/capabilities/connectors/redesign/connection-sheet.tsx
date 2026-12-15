@@ -161,7 +161,8 @@ export function ConnectionSheet({
     refetch: hosted.refetch,
     setBanner,
     setBusy,
-    setDisconnectOpen
+    setDisconnectOpen,
+    status: hosted.accountsStatus
   })
   const { confirmDisconnect, namesById, newIntent, openDisconnect, runRemoval } = removal
   const shownBanner = removal.resolveBanner(banner)

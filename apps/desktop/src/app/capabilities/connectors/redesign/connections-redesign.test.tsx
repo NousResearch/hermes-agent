@@ -125,6 +125,7 @@ function hostedView(overrides: Partial<HostedConnectorsView> = {}): HostedConnec
   return {
     accounts: [],
     accountsLoaded: true,
+    accountsStatus: 'ready',
     listSlugs: new Set(),
     phase: 'ready',
     policy: {
@@ -790,7 +791,13 @@ describe('ConnectionSheet', () => {
     const props = (accounts: AccountRow[], accountsLoaded: boolean) =>
       baseSheetProps({
         card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
-        hosted: hostedView({ accounts, accountsLoaded, listSlugs: new Set(['gmail']), refetch }),
+        hosted: hostedView({
+          accounts,
+          accountsLoaded,
+          accountsStatus: accountsLoaded ? 'ready' : 'pending',
+          listSlugs: new Set(['gmail']),
+          refetch
+        }),
         initialDisconnect: true,
         onClose,
         onDisconnectApp

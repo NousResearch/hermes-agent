@@ -375,6 +375,13 @@ def _format_images(images: list, should_upscale: bool, prompt: str) -> list:
     return formatted
 
 
+def _inline_fal_sources(sources: list) -> list:
+    """FAL only fetches URLs: make edit sources fetchable for the active route. On the Nous gateway
+    local files go to fal's CDN at full size (no 4.5 MB body cap); direct FAL inlines them, fitted
+    to the body budget (:func:`tools.fal_media_inputs.prepare_media_inputs`)."""
+    return prepare_media_inputs(sources, kind="image", managed=_resolve_managed_fal_gateway() is not None)
+
+
 def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, source_images):
     """Validate inputs and return ``(endpoint, arguments)``; raises ValueError with the user-facing message."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -402,8 +409,7 @@ def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, 
             raise ValueError(
                 f"Model '{display}' accepts at most {max_refs} images per edit (image_url plus "
                 f"reference_image_urls), but {len(source_images)} were given. Send at most {max_refs} in total.")
-        inlined_sources = prepare_media_inputs(
-            source_images, kind="image", managed=_resolve_managed_fal_gateway() is not None)
+        inlined_sources = _inline_fal_sources(source_images)
         arguments = _build_fal_edit_payload(
             model_id, prompt, inlined_sources, aspect_lc, seed=seed, overrides=overrides)
         logger.info("Editing image with %s (%s) — %d source image(s), prompt: %s",

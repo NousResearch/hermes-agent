@@ -61,13 +61,15 @@ _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
 async def resolve_image_source(
     src: str, ctx: ResolveContext, *, permitted: tuple = ("image",),
     max_host_bytes: Optional[int] = None) -> ResolvedImage:
-    """``max_host_bytes`` overrides the host-file read cap (uploaders stream video/audio past the
-    50 MiB ingest cap that inline consumers need); the 250 MiB ceiling in ``_finalize`` still holds."""
+    """``max_host_bytes`` overrides the cap for host-file reads AND for ``data:`` URLs, which are
+    already in memory (sandbox confinement turns host media-cache files into them). Uploaders use
+    it to take media past the 50 MiB ingest cap inline consumers need; the in-sandbox exec read
+    keeps its own cap, and the 250 MiB ceiling in ``_finalize`` still holds."""
     if not isinstance(src, str) or not src.strip():
         raise SourceNotFound("image_url is required", src=str(src))
     s = src.strip()
     if s.startswith("data:"):
-        data, mime = _resolve_data_url(s)
+        data, mime = _resolve_data_url(s, max_host_bytes or _MAX_INGEST_BYTES)
         return _finalize(data, mime, "data", s, permitted)
     if s.startswith(("http://", "https://")):
         reason = _http_block_reason(s)
@@ -142,13 +144,13 @@ def _guard_credential_read(host_target: Path, src: str) -> None:
         raise SourceUnsafe(str(exc), src=src, origin="file")
 
 
-def _resolve_data_url(s: str) -> tuple[bytes, str]:
+def _resolve_data_url(s: str, cap: int = _MAX_INGEST_BYTES) -> tuple[bytes, str]:
     header, _, payload = s.partition(",")
     if ";base64" not in header:
         raise NotAnImage("data: URL must be base64-encoded", src=s[:64])
     declared = header[len("data:"):].split(";", 1)[0].strip() or "application/octet-stream"
     # Cheap pre-decode size gate on the encoded length (~4/3 expansion).
-    if (len(payload) * 3) // 4 > _MAX_INGEST_BYTES:
+    if (len(payload) * 3) // 4 > cap:
         raise SourceTooLarge("data: URL exceeds size limit", src=s[:64])
     try:
         data = base64.b64decode(payload, validate=True)

@@ -190,7 +190,7 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 
 ### Host-orchestrated rooms
 
-Open the group’s settings, turn on **Host orchestrates**, choose a seated agent as **Room host**, and save. The setting applies to future requests and is shared by everyone opening the room. Existing rooms keep their current routing until you change it.
+Open the group’s settings, turn on **Host orchestrates**, choose a seated agent as **Host**, and save. The setting applies to future requests and is shared by everyone opening the room. Existing rooms keep their current routing until you change it.
 
 An unaddressed request or a human’s `@everyone` goes to the host. When another member addresses `@everyone`, the host receives it once. Direct `@name` messages still reach that member. A member whose foreground turn has ended can answer new messages while a background child is running. A late, explicitly addressed reply in an ordinary discussion can wake its recipient even after the room showed **Settled**. Stop, roster changes and the room’s turn limits still apply.
 
@@ -208,7 +208,9 @@ Each selected peer receives the same host message. After all have reported or fa
 
 To ask for a follow-up after giving context, start a new paragraph with the names and an explicit request such as `@build and @test, please confirm which versions you used.` The word `please` distinguishes this request from a paragraph describing what those members did. Use `@everyone` at the start of the message to address the full group.
 
-Expand **Delegated tasks** under a member in the chat or Overview to see its children. An unreachable member can show unknown status. Tracking and returning a remote child’s result require support on its gateway.
+When a member starts a background delegation or a process with completion notifications during a group turn, it can receive the result in a follow-up turn and report back in the same thread. The group’s stop and turn limits still apply. For members on other gateways, this requires gateway support.
+
+Expand **Delegated tasks** under a member in the chat or Overview to see its subagents. An unreachable member can show unknown status.
 
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 

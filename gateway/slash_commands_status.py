@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
+from agent.where_ran import agent_receipt_lines
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_transcript import TranscriptReadError
@@ -803,6 +804,11 @@ class GatewayStatusCommandsMixin:
             breakdown_lines = await asyncio.to_thread(self._context_breakdown_lines, agent, source)
             if breakdown_lines:
                 lines += [""] + breakdown_lines
+            # Where the work ran, checked against the stored transcript (turns before a restart are unrecorded);
+            # without the transcript the check cannot run, so no receipt rather than an overclaiming one.
+            history = await _quiet(lambda: self.async_session_store.load_transcript(agent.session_id))
+            if history is not None:
+                lines += [""] + agent_receipt_lines(agent, history)
             return _with_account_blocks(lines)
 
         # No agent at all -- rough count from session history

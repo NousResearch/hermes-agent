@@ -769,6 +769,20 @@ def test_worker_rewrite_tracks_the_same_target_through_a_symlink(sources_mod, tm
         assert alias.is_symlink() and target.read_text(encoding="utf-8") == "Two [2]. One [1]."
 
 
+def test_unrendered_origin_reason_cannot_publish_a_private_input(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://a.example", "https://b.example", "https://c.example"])
+    sources_mod.main([*report, "input", "private-data", "--alias", "Confidential input", "--state", "discovered"])
+    sources_mod.main([*report, "origin", "2", "--same-as", "1", "--reason", "same author"])
+    sources_mod.main([*report, "origin", "3", "--same-as", "1", "--reason", "compare [4]"])
+    draft, out = tmp_path / "draft.md", tmp_path / "out.md"
+    draft.write_text("Copies [2] and [3].", encoding="utf-8")
+    assert sources_mod.main([*report, "publish", str(draft), "--out", str(out), "--limitations", "--receipt"]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "same author" in text and "Listed but not read: 1" in text
+    assert "Confidential input" not in text and "[4]" not in text
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

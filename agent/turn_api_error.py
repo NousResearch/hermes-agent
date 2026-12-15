@@ -130,6 +130,11 @@ def handle_api_error(
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
     )
+    from agent.openrouter_rate_guard import ALLOWANCE_SCOPE, record_daily_free_limit
+    provider_context = getattr(classified, "error_context", None) or {}
+    if provider_context.get("allowance_scope") == ALLOWANCE_SCOPE:
+        record_daily_free_limit(getattr(agent, "api_key", ""), provider_context["reset_at"])
+        error_context = {**(error_context or {}), **provider_context}
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
         classified.reason.value, classified.status_code,

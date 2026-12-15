@@ -31,7 +31,9 @@ function Pane({ sessionId, surfaceId = 'pane-a' }: { sessionId: string; surfaceI
   return (
     <I18nProvider configClient={null} initialLocale="en">
       <ComposerSurfaceProvider value={surfaceId}>
-        <SideQuestionCard sessionId={sessionId} />
+        <form>
+          <SideQuestionCard sessionId={sessionId} />
+        </form>
       </ComposerSurfaceProvider>
     </I18nProvider>
   )
@@ -57,13 +59,25 @@ describe('SideQuestionCard', () => {
 
     expect(screen.getAllByRole('form')).toHaveLength(1)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what does this mean?' } })
-    fireEvent.submit(card()!)
+    expect(card()!.tagName).not.toBe('FORM')
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
 
     expect(submits).toHaveLength(1)
     expect(submits[0].surfaceId).toBe('pane-a')
     expect(submits[0].text.startsWith('/btw what does this mean?')).toBe(true)
     expect(submits[0].text).toContain('> The moon pulls the sea. The sun helps a little.')
     expect(card()).toBeNull()
+  })
+
+  it('handles Enter without submitting the surrounding composer or sending during IME composition', () => {
+    stageSideQuestion(STAGED)
+    render(<Pane sessionId="chat-a" />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'why?' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(submits).toHaveLength(0)
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    expect(submits).toHaveLength(1)
   })
 
   it('hides the card and refuses Ask once the tile switches to another chat', () => {
@@ -76,7 +90,7 @@ describe('SideQuestionCard', () => {
     act(() => rerender(<Pane sessionId="chat-b" />))
 
     expect(card()).toBeNull()
-    fireEvent.submit(form)
+    fireEvent.click(form.querySelector('[data-slot="side-question-ask"]')!)
     expect(submits).toHaveLength(0)
     expect($stagedSideQuestions.get()['pane-a']?.sessionId).toBe('chat-a')
 
@@ -107,7 +121,7 @@ describe('SideQuestionCard', () => {
     // atom's value without notifying, so the mounted card still holds its render-time props.
     ;($stagedSideQuestions as unknown as { value: object }).value = { 'pane-a': { ...STAGED, sessionId: 'chat-b' } }
     expect(card()).toBe(form)
-    fireEvent.submit(form)
+    fireEvent.click(form.querySelector('[data-slot="side-question-ask"]')!)
 
     expect(submits).toHaveLength(0)
   })

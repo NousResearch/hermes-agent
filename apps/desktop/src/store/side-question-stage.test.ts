@@ -41,7 +41,7 @@ describe('side question staging', () => {
     const host = transcript(
       'pane-a',
       'session-1',
-      `<div data-role="user" data-message-id="u1">How do tides work?</div>
+      `<div data-role="user" data-message-id="u1"><span data-slot="user-prompt-text">How do tides work?</span><time>4:54 AM</time></div>
        <div data-role="assistant" data-message-id="a1"><p id="p">The moon pulls the sea. The sun helps a little. Then more.</p></div>`
     )
 

@@ -67,7 +67,7 @@ function turnPromptFor(message: Element, viewport: Element): string {
     }
   }
 
-  const text = (prompt?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  const text = (prompt?.querySelector('[data-slot="user-prompt-text"]')?.textContent ?? '').replace(/\s+/g, ' ').trim()
 
   return clip(text, ATTRIBUTION_MAX).text
 }

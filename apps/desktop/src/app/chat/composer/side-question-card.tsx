@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useState } from 'react'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -51,9 +51,7 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
         ? copy.fromReplyTo(staged.turnPrompt)
         : copy.fromReply
 
-  const ask = (event: FormEvent) => {
-    event.preventDefault()
-
+  const ask = () => {
     // The pane may have moved to another chat, or the excerpt been replaced, since
     // this card rendered: send only while the store still holds THIS staged entry
     // for the chat the pane shows now, so a question never crosses chats.
@@ -74,11 +72,11 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
   }
 
   return (
-    <form
+    <div
       aria-label={copy.title}
       className="mx-2 mb-1.5 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-sm"
       data-slot="composer-side-question"
-      onSubmit={ask}
+      role="form"
     >
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Codicon className="size-3.5" name="comment-discussion" />
@@ -107,7 +105,15 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
           className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
           onChange={event => setQuestion(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Escape') {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+              return
+            }
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              ask()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
               event.stopPropagation()
               clearStagedSideQuestion(staged.surfaceId)
             }
@@ -115,10 +121,10 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
           placeholder={copy.placeholder}
           value={question}
         />
-        <Button disabled={!question.trim()} size="sm" type="submit">
+        <Button data-slot="side-question-ask" disabled={!question.trim()} onClick={ask} size="sm" type="button">
           {copy.ask}
         </Button>
       </div>
-    </form>
+    </div>
   )
 }

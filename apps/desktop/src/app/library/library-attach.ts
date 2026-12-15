@@ -165,11 +165,22 @@ export async function attachLibraryItemToDraft(item: ArtifactRecord, chat: Index
 export async function libraryRevisionsCurrent(attachments: readonly ComposerAttachment[]): Promise<boolean> {
   const pinned = attachments.filter(
     (attachment): attachment is ComposerAttachment & { libraryRevision: LibraryRevision } =>
-      Boolean(attachment.libraryRevision && attachment.detail)
+      Boolean(attachment.libraryRevision)
   )
 
   if (pinned.length === 0) {
     return true
+  }
+
+  const target = mainDraftTarget()
+  const destination = routeKey(target.route)
+  const copy = libraryCopy(getRuntimeI18nLocale()).attach
+  const foreign = pinned.find(a => routeKey(a.libraryRevision.owner) !== destination)
+
+  if (foreign) {
+    notify({ kind: 'warning', message: copy.otherOwner(foreign.libraryRevision.owner.profile) })
+
+    return false
   }
 
   const stale: string[] = []
@@ -177,7 +188,13 @@ export async function libraryRevisionsCurrent(attachments: readonly ComposerAtta
   await Promise.all(
     pinned.map(async attachment => {
       try {
-        const stat = await statOnOwner(attachment.detail!, attachment.libraryRevision)
+        if (!attachment.detail || !attachment.libraryRevision.stamp) {
+          stale.push(attachment.label)
+
+          return
+        }
+
+        const stat = await statOnOwner(attachment.detail, attachment.libraryRevision)
 
         if (stat.stamp !== attachment.libraryRevision.stamp) {
           stale.push(attachment.label)
@@ -188,8 +205,16 @@ export async function libraryRevisionsCurrent(attachments: readonly ComposerAtta
     })
   )
 
+  const now = mainDraftTarget()
+
+  if (now.key !== target.key || routeKey(now.route) !== destination) {
+    notify({ kind: 'warning', message: copy.otherOwner(target.route.profile) })
+
+    return false
+  }
+
   if (stale.length > 0) {
-    notify({ kind: 'warning', message: libraryCopy(getRuntimeI18nLocale()).attach.sendChanged(stale.join(', ')) })
+    notify({ kind: 'warning', message: copy.sendChanged(stale.join(', ')) })
 
     return false
   }

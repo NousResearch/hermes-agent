@@ -90,6 +90,24 @@ describe('Attach to draft from the Library', () => {
     expect(draft.attachments[0]?.path).toBeUndefined()
   })
 
+  it('rejects a changed destination before stat and a chat switch during stat', async () => {
+    stat.mockResolvedValue({ mtimeMs: YESTERDAY, stamp: 'same' })
+    await attachLibraryItemToDraft(sheet, chat('default'))
+    const { attachments } = takeSessionDraft('draft-chat')
+    owners.set('draft-chat', { profile: 'other' })
+    expect(await libraryRevisionsCurrent(attachments)).toBe(false)
+    expect(stat).toHaveBeenCalledTimes(1)
+
+    owners.set('draft-chat', { profile: 'default' })
+    stat.mockImplementationOnce(async () => {
+      $selectedStoredSessionId.set('another-chat')
+
+      return { mtimeMs: YESTERDAY, stamp: 'same' }
+    })
+    expect(await libraryRevisionsCurrent(attachments)).toBe(false)
+    expect(stat).toHaveBeenCalledTimes(2)
+  })
+
   it('stops the send when the file changed after it was attached', async () => {
     stat.mockResolvedValue({ mtimeMs: YESTERDAY - 60_000, stamp: 'yesterday' })
     await attachLibraryItemToDraft(sheet, chat('default'))

@@ -6,7 +6,7 @@ description: "Prompty Prompt Manager: a visual prompt library for Hermes Desktop
 maintainer: Goodrich347
 tier: community
 category: desktop
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.21.6"
 docs_url: https://github.com/Goodrich347/prompty-prompt-manager#readme
 version: "0.2.0"
 capabilities:

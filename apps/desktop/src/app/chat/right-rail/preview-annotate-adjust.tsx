@@ -8,7 +8,13 @@
 import { useCallback, useRef, useState } from 'react'
 
 import type { useI18n } from '@/i18n'
-import type { AnnotateAdjustment, AnnotateAdjustRequest, AnnotateAdjustValues } from '@/lib/preview-annotate'
+import {
+  ANNOTATE_PILL_BG,
+  ANNOTATE_PILL_FG,
+  type AnnotateAdjustment,
+  type AnnotateAdjustRequest,
+  type AnnotateAdjustValues
+} from '@/lib/preview-annotate'
 
 import { applyAnnotateAdjust, type PreviewAnnotateGuest, readAnnotateAdjust } from './preview-annotate-host'
 
@@ -157,9 +163,13 @@ export function PreviewAnnotateAdjustPanel({ copy, onChange, onReset, state }: P
 
   return (
     <div
-      className="mt-2 grid gap-2 rounded-2xl p-3 text-white"
+      className="mt-2 grid gap-2 rounded-2xl p-3"
       data-annotate-adjust={state.status}
-      style={{ background: 'rgba(24, 24, 27, 0.96)', boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32)' }}
+      style={{
+        background: ANNOTATE_PILL_BG,
+        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.08)',
+        color: ANNOTATE_PILL_FG
+      }}
     >
       {state.fields.text !== undefined ? (
         <label className="grid gap-1 text-[0.6875rem] text-white/60">

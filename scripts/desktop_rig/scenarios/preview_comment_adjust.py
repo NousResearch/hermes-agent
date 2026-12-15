@@ -184,4 +184,9 @@ def _flush(leg, count: int) -> None:
     leg.record("composer_has_tried", "Tried in preview (not saved to any file)" in text)
     leg.record("composer_text", text[:1600])
     leg.shot("8-composer")
+    # The draft scrolls to its end; show the first comment's lines too.
+    leg.eval("""(() => { let e = document.querySelector('[data-slot="composer-rich-input"]');
+        while (e) { e.scrollTop = 0; e = e.parentElement } return true })()""")
+    leg.hold(0.6)
+    leg.shot("9-composer-top")
     time.sleep(0.2)

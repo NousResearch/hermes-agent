@@ -11,11 +11,14 @@ import {
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
+  quickEntryBusy,
   quickEntryResultEvent,
   type QuickEntrySubmitResult,
-  quickTargetAvailable
+  quickTargetAvailable,
+  quickTargetLocked
 } from '@/store/quick-entry'
 
+import { QuickEntryFileChips, QuickEntryFileError, useQuickEntryFiles } from './quick-entry-files'
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
 
 // Native select popups do not reliably inherit the closed control's colors.
@@ -70,7 +73,6 @@ function QuickComposer() {
   const inputRef = useRef<HTMLInputElement>(null)
   const submitIdRef = useRef(0)
   const [picking, setPicking] = useState(false)
-  const [fileError, setFileError] = useState<null | string>(null)
   const { setLocale, t } = useI18n()
   const copy = t.settings.quickEntry
   const copyRef = useRef(copy)
@@ -106,6 +108,8 @@ function QuickComposer() {
     }
   }, [])
 
+  const { fileError, onDrop, removeFile } = useQuickEntryFiles(state, dispatch, copy, inputRef)
+
   // A capture that leaves the surface unsent is dropped in main too. One that
   // was sent was already spent there, so releasing it is a no-op.
   const windowId = state.window?.id
@@ -123,38 +127,6 @@ function QuickComposer() {
       setPicking(false)
     }
   }, [state.visible])
-
-  // A drop only stages the file's local path in main: nothing is uploaded
-  // until Enter, and the chip can be removed or the window dismissed first.
-  const stageFiles = useCallback(async (files: File[]) => {
-    const api = window.hermesDesktop
-
-    for (const file of files) {
-      const filePath = api?.getPathForFile?.(file) ?? ''
-      const staged = filePath ? await api?.quickEntry?.stageFile?.(filePath).catch(() => null) : null
-
-      if (staged) {
-        dispatch({ file: staged, type: 'file' })
-      } else {
-        setFileError(copyRef.current.fileUnavailable.replace('{file}', file.name || '?'))
-      }
-    }
-    requestAnimationFrame(() => inputRef.current?.focus())
-  }, [dispatch])
-
-  const removeFile = useCallback(
-    (id: string) => {
-      dispatch({ id, type: 'file-remove' })
-      void window.hermesDesktop?.quickEntry?.releaseFile?.(id)
-    },
-    [dispatch]
-  )
-
-  useEffect(() => {
-    if (!state.visible || state.files.length) {
-      setFileError(null)
-    }
-  }, [state.visible, state.files.length])
 
   // Re-summoned by the chord: the shell reuses the window, so reset the draft
   // and take the keyboard back for a fresh capture. Also adopt gateway-state
@@ -211,13 +183,7 @@ function QuickComposer() {
         // Without this the window navigates to a dropped file.
         event.preventDefault()
       }}
-      onDrop={event => {
-        event.preventDefault()
-
-        if (state.connected && !state.submitting && state.unknownSubmitId === null) {
-          void stageFiles(Array.from(event.dataTransfer.files))
-        }
-      }}
+      onDrop={onDrop}
       onKeyDownCapture={event => {
         // Holding Enter can outlive a list refresh or move focus from a pick to the draft.
         // Intercept it before input handlers and the browser's native button activation.
@@ -296,7 +262,7 @@ function QuickComposer() {
               }
             }}
             placeholder={state.connected ? copy.ask : copy.disconnected}
-            readOnly={state.submitting || state.unknownSubmitId !== null}
+            readOnly={quickEntryBusy(state)}
             ref={inputRef}
             spellCheck={false}
             style={{
@@ -326,13 +292,7 @@ function QuickComposer() {
           </label>
           <select
             aria-label={copy.targetSession}
-            disabled={
-              !state.connected ||
-              state.window !== null ||
-              state.files.length > 0 ||
-              state.submitting ||
-              state.unknownSubmitId !== null
-            }
+            disabled={quickTargetLocked(state)}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -370,34 +330,12 @@ function QuickComposer() {
             ))}
           </select>
           <span style={{ flex: 1 }} />
-          {state.files.map(file => (
-            <span
-              data-slot="quick-entry-file"
-              key={file.id}
-              style={{ alignItems: 'center', display: 'flex', gap: 4, maxWidth: 180, minWidth: 0 }}
-            >
-              <span
-                style={{
-                  color: 'var(--foreground, #eee)',
-                  fontSize: 11,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {file.label}
-              </span>
-              <button
-                aria-label={copy.fileRemove.replace('{file}', file.label)}
-                disabled={state.submitting || state.unknownSubmitId !== null}
-                onClick={() => removeFile(file.id)}
-                style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
-                type="button"
-              >
-                ×
-              </button>
-            </span>
-          ))}
+          <QuickEntryFileChips
+            busy={quickEntryBusy(state)}
+            files={state.files}
+            onRemove={removeFile}
+            removeLabel={copy.fileRemove}
+          />
           {state.window ? (
             <span
               data-slot="quick-entry-window"
@@ -443,11 +381,7 @@ function QuickComposer() {
             </button>
           ) : null}
         </div>
-        {fileError && !state.error ? (
-          <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
-            {fileError}
-          </div>
-        ) : null}
+        <QuickEntryFileError message={state.error ? null : fileError} />
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
             {state.error}

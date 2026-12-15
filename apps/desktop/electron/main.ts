@@ -15896,12 +15896,10 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   return applyQuickEntrySettings(next)
 })
 
-// Quick window → main → PRIMARY renderer, which owns the one prompt-submit path
-// and target routing; main only validates (parseQuickEntrySubmit) and forwards.
+// Quick window → main → PRIMARY renderer (one submit path); main validates (parseQuickEntrySubmit) and forwards.
 const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
-  // A late ack for a timed-out submit proves the outcome. Forward it to the
-  // capture window so it can reconcile the unknown state instead of the user
-  // resending a prompt that may already be delivered.
+  // A late ack for a timed-out submit proves the outcome. Forward it so the capture
+  // window reconciles instead of the user resending a prompt that may be delivered.
   onLateResult: (correlationId, result) => {
     if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
       quickEntryWindow.webContents.send('hermes:quick-entry:late-result', { correlationId, result })
@@ -15921,8 +15919,7 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
   }
 })
 
-// Main owns the request lifecycle so the capture window can keep text until
-// the primary renderer confirms delivery (#85590).
+// Main owns the request lifecycle so the capture window keeps text until delivery is confirmed (#85590).
 ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   if (!quickEntryWindow?.isVisible() || event.sender !== quickEntryWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { code: 'forbidden', message: 'Quick Entry sender is not authorized.', ok: false, retryable: false }
@@ -15933,11 +15930,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   }
 
   const primary = mainWindow.webContents.mainFrame
-  const request = await parseQuickEntrySubmit(
-    payload,
-    id => windowPicker.claim(event.sender.id, id),
-    ids => quickEntryFiles.claim(event.sender.id, ids)
-  )
+  const request = await parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id), ids => quickEntryFiles.claim(event.sender.id, ids))
 
   if ('refusal' in request) {
     return request.refusal

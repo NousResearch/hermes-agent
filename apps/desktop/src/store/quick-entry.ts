@@ -306,6 +306,17 @@ function ownsDraft(state: QuickComposerState) {
   return state.submitting || state.unknownSubmitId !== null || (state.error !== null && state.draft !== '' && !state.window)
 }
 
+/** A send is in flight or its outcome is unknown: the draft is read-only. */
+export function quickEntryBusy(state: QuickComposerState) {
+  return state.submitting || state.unknownSubmitId !== null
+}
+
+/** The target picker is locked offline, while busy, and while a window capture
+ *  or staged files are pinned to the chat in front. */
+export function quickTargetLocked(state: QuickComposerState) {
+  return !state.connected || state.window !== null || state.files.length > 0 || quickEntryBusy(state)
+}
+
 export function quickTargetAvailable(target: string, sessions: QuickEntrySessionOption[]) {
   return target === QUICK_TARGET_CURRENT || target === QUICK_TARGET_NEW || sessions.some(session => session.id === target)
 }

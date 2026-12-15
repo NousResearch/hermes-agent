@@ -71,7 +71,11 @@ def run(root: Path, say: Callable[[str], None] = lambda _m: None) -> dict[str, A
             gw.wait_for(lambda e: e.ev == "send", 30, "stop acknowledged", since=mark)
             say("platform finishes delivering the first reply")
             gw.send_op("release_send")
-            time.sleep(5)  # past the stop grace: whatever the stopped turn does, it has done
+            # Past the stop grace (3 s) the stopped turn has done whatever it does; a reply to the
+            # queued question in that window is itself a failure (checked again on all sends below).
+            stray = gw.wait_for(lambda e: e.ev == "send" and QUEUED_REPLY in (e.data.get("text") or ""), 5,
+                                "a reply to the queued question", since=mark)
+            assert stray is None, gw.log_tail()
             aborted = _agent_log(gw).count(AGENT_ABORTED)
             say(f"agents built and aborted for the stopped turn: {aborted}")
             after = gw.mark()

@@ -53,7 +53,7 @@ from tools.delegate_tool_tasks import (
 )
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
-    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools,
+    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
 )
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
@@ -249,11 +249,7 @@ def _build_child_agent(
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
     max_spawn = _get_max_spawn_depth()
-    # A route's toolset cap is the whole tool list its author wrote: it promotes to orchestrator only when it names
-    # the delegation toolset itself.
-    capped_out = toolsets is None and bool(route_toolsets) and "delegation" not in route_toolsets
-    effective_role = ("orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn and not capped_out
-                      else "leaf")
+    effective_role = child_role(_get_orchestrator_enabled(), child_depth, max_spawn, route_toolsets)
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.
@@ -389,8 +385,9 @@ def _build_child_agent(
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
-    child._delegate_resume = {  # for action='continue'
+    child._delegate_resume = {  # for action='continue'; the brief and cap are frozen with the child's transcript
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
+        "instructions": route_instructions, "route_toolsets": list(route_toolsets) if route_toolsets else None,
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if child_pool is not None:

@@ -282,11 +282,10 @@ def _with_role(instructions: Optional[str], toolsets: Optional[list[str]], role_
     from agent.subagents.progress import _resolve_workspace_hint
     from agent.subagents.roles import resolve_role
     role = resolve_role(role_ref, _resolve_workspace_hint(parent_agent))
+    from agent.subagents.toolsets import narrow_caps
     merged = "\n\n".join(filter(None, (instructions, role.instructions)))
-    if role.toolsets is None or toolsets is None:
-        return merged, toolsets or (list(role.toolsets) if role.toolsets else None)
-    both = [name for name in toolsets if name in role.toolsets]
-    if not both:
+    both = narrow_caps(toolsets, list(role.toolsets) if role.toolsets else None)
+    if both is not None and not both:
         raise DelegationRouteError(f"role '{role.name}' allows {', '.join(role.toolsets)}, none of which this "
                                    f"route's toolsets ({', '.join(toolsets)}) allow.")
     return merged, both

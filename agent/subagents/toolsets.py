@@ -131,16 +131,39 @@ def _resolve_child_toolsets(
     return child_toolsets, child_disabled_toolsets
 
 
+def child_role(orchestrator_enabled: bool, child_depth: int, max_spawn: int,
+               route_toolsets: Optional[list[str]]) -> str:
+    """``orchestrator`` or ``leaf`` for a child at ``child_depth``. A route's toolset cap is the whole tool list its
+    author wrote: it allows delegating only when it names the ``delegation`` toolset itself. A continued child is
+    judged the same way, whatever toolsets it saved, so a capped leaf never comes back as an orchestrator."""
+    capped_out = bool(route_toolsets) and "delegation" not in route_toolsets
+    return "orchestrator" if orchestrator_enabled and child_depth < max_spawn and not capped_out else "leaf"
+
+
+def narrow_caps(first: Optional[list[str]], second: Optional[list[str]]) -> Optional[list[str]]:
+    """Two toolset caps composed: every named toolset whose tools the OTHER cap also grants, bundles expanded the
+    way parent narrowing expands them (``coding`` with ``file`` keeps ``file``). ``None`` is no cap; an empty list
+    means the caps share no tool."""
+    if first is None or second is None:
+        return list(first or second) if (first or second) else None
+    first_reach, second_reach = _expand_parent_toolsets(set(first)), _expand_parent_toolsets(set(second))
+    return list(dict.fromkeys([t for t in first if t in second_reach] + [t for t in second if t in first_reach]))
+
+
 def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
-    """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
-    narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
-    is refused before any child is built."""
-    from tools.toolsets import _select_tool_names
-    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, "leaf")
+    """Why a route's toolset cap leaves a child of ``parent_agent`` no USABLE tool (None when it keeps one): the
+    child's own role, narrowing, deny subtraction and tool availability checks, so a cap naming only toolsets the
+    parent lacks, disables, or whose backend is not configured is refused before any child is built."""
+    from agent.subagents import config as delegate_tool_config
+    from tools.schemas import get_tool_definitions
+    role = child_role(delegate_tool_config._get_orchestrator_enabled(), getattr(parent_agent, "_delegate_depth", 0)
+                      + 1, delegate_tool_config._get_max_spawn_depth(), cap)
+    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role)
     # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
     # naming only absent or disabled toolsets pass while the child gets none of what it asked for.
     capped = [name for name in enabled if name in set(cap)]
-    if _select_tool_names(capped, disabled, quiet_mode=True):  # the selector the child's tool list is built by
+    if capped and get_tool_definitions(capped, disabled, quiet_mode=True):  # what the child's tool list is built by
         return None
-    return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
-            "(the parent lacks or disables them). Fix the route's toolsets or pick another route.")
+    return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a usable tool in this session "
+            "(the parent lacks or disables them, or their backend is not set up). Fix the route's toolsets or pick "
+            "another route.")

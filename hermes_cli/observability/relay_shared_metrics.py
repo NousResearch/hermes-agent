@@ -26,6 +26,7 @@ from . import shared_metrics_engagement as engagement_
 from . import shared_metrics_fields as fields_
 from . import shared_metrics_model as model_
 from . import shared_metrics_route as route_
+from . import shared_metrics_tasks as tasks_
 from .shared_metrics_contract import MODEL_CALL_SCOPE, SUBSCRIBER_NAME, TASK_SCOPE
 from .shared_metrics_subscriber import SharedMetricsSubscriber
 
@@ -278,6 +279,8 @@ class _Runtime:
         self.relay.subscribers.register(self._subscriber_name, self.subscriber)
         self.host.retain_managed_execution(self._subscriber_name)
         self._registered = True
+        # Open task runs, on disk while any are open, so a later start can count a SIGKILL's leftovers.
+        self.task_ledger = tasks_.TaskLedger(self.host.profile_key)
         atexit.register(self.shutdown)
 
     def ensure_session(self, event: dict[str, Any]) -> _MetricsSession | None:
@@ -380,6 +383,7 @@ class _Runtime:
                     retired_turn_ids=frozenset(session.retired_turn_ids),
                 )
                 session.tasks[task_id] = task
+                self.task_ledger.opened(start_fields)
                 with self._task_sessions_lock:
                     self._task_sessions[task_key] = session
                 self._remember_turn(session, task, event)
@@ -670,6 +674,7 @@ class _Runtime:
         # profile's scope: this profile's own collection gate and send consent decide its exit.
         with self._owner_scope():
             if not enabled():  # revoked since its last turn: drop the data, never export it
+                self.task_ledger.discard()
                 if self._registered:
                     self.deactivate()
                 return
@@ -1040,6 +1045,7 @@ class _Runtime:
                 self._pop_deferred(session)
         finally:
             session.tasks.pop(task_id, None)
+            self.task_ledger.closed(task.start_fields)
             session.retired_turn_ids.extend(task.turn_ids)
             with self._task_sessions_lock:
                 _forget(self._task_sessions, (session.session_id, task_id), session)

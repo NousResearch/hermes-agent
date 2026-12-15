@@ -311,6 +311,9 @@
           },
           {
             "$ref": "#/$defs/telemetry_delivery_counter"
+          },
+          {
+            "$ref": "#/$defs/task_reconciliation_counter"
           }
         ]
       }
@@ -6732,6 +6735,79 @@
               ]
             }
           }
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "task_reconciliation_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.task_reconciliation.count"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entrypoint",
+            "event",
+            "execution_surface"
+          ],
+          "properties": {
+            "entrypoint": {
+              "enum": [
+                "api",
+                "background",
+                "background_review",
+                "batch",
+                "delegated",
+                "gateway_message",
+                "interactive",
+                "one_shot",
+                "other",
+                "python",
+                "scheduled_task",
+                "unknown"
+              ]
+            },
+            "event": {
+              "enum": [
+                "opened",
+                "closed",
+                "interrupted",
+                "unresolved"
+              ]
+            },
+            "execution_surface": {
+              "enum": [
+                "acp",
+                "api",
+                "batch",
+                "cli",
+                "desktop",
+                "gateway",
+                "python",
+                "scheduled_task",
+                "tui",
+                "other",
+                "unknown"
+              ]
+            }
+          },
+          "description": "tasks: one interrupted row per task run a process left open when it died without closing it (SIGKILL, OOM kill, hard crash), counted by the next Hermes start in the same profile only once the owner pid is provably gone (or reused). opened/closed/unresolved are reserved; task_run.started/finished already count opens and closes."
         },
         "value": {
           "type": "integer",

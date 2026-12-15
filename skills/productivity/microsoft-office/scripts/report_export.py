@@ -119,7 +119,7 @@ def _bookmark(paragraph, name, bid):
     paragraph._p.append(end)
 
 
-def _write_runs(paragraph, runs, base_dir=None):
+def _write_runs(paragraph, runs, base_dir=""):
     for run in runs:
         if run.image:
             shape = paragraph.add_run().add_picture(os.path.join(base_dir, run.image))
@@ -154,7 +154,7 @@ def _write_table(doc, rows, base_dir):
 _STYLES = {"bullet": "List Bullet", "numbered": "List Number"}
 
 
-def write_docx(report, path, base_dir=None):
+def write_docx(report, path, base_dir=""):
     from docx import Document
     doc = Document()
     for block in report.blocks:

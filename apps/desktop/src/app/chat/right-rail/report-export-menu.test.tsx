@@ -2,11 +2,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import type * as DesktopFs from '@/lib/desktop-fs'
 import type * as ReportExport from '@/lib/report-export'
 
 import { ReportExportMenu } from './report-export-menu'
 
-const api = vi.hoisted(() => ({ exportReport: vi.fn(), notify: vi.fn(), preflightReportExport: vi.fn() }))
+const api = vi.hoisted(() => ({
+  exportReport: vi.fn(),
+  normalize: vi.fn(),
+  notify: vi.fn(),
+  openPreview: vi.fn(),
+  owner: { connectionId: undefined as string | undefined, profile: 'default' },
+  preflightReportExport: vi.fn()
+}))
 
 vi.mock('@/lib/report-export', async importOriginal => ({
   ...(await importOriginal<typeof ReportExport>()),
@@ -14,6 +22,12 @@ vi.mock('@/lib/report-export', async importOriginal => ({
   preflightReportExport: api.preflightReportExport
 }))
 vi.mock('@/store/notifications', () => ({ notify: api.notify, notifyError: vi.fn() }))
+vi.mock('@/store/preview', () => ({ openPreview: api.openPreview }))
+vi.mock('@/lib/local-preview', () => ({ normalizeOrLocalPreviewTarget: api.normalize }))
+vi.mock('@/lib/desktop-fs', async importOriginal => ({
+  ...(await importOriginal<typeof DesktopFs>()),
+  desktopFsSessionOwner: () => ({ ...api.owner })
+}))
 
 // Radix menus use pointer capture and scrollIntoView; jsdom has neither.
 beforeAll(() => {
@@ -54,7 +68,9 @@ describe('ReportExportMenu', () => {
     })
 
     await waitFor(() => expect(api.notify).toHaveBeenCalled())
-    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md', 'docx'], undefined)
+    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md', 'docx'], {
+      owner: { connectionId: undefined, profile: 'default' }
+    })
     const toast = api.notify.mock.calls[0][0]
     expect(toast.kind).toBe('warning')
     expect(toast.message).toContain('report.md, report.docx in report-export')
@@ -83,11 +99,43 @@ describe('ReportExportMenu', () => {
     })
 
     await waitFor(() => expect(api.notify).toHaveBeenCalled())
-    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md'], undefined)
+    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md'], expect.anything())
     const message = api.notify.mock.calls[0][0].message as string
     expect(message).toContain('PDF (.pdf) (LibreOffice is not installed)')
     expect(message).not.toContain('Word')
     expect(message).not.toContain('unknown')
+  })
+
+  it('opens the export on the session and gateway that wrote it, after the window switched gateways', async () => {
+    api.owner = { connectionId: 'gateway-a', profile: 'work' }
+    api.preflightReportExport.mockResolvedValue({ docx: { available: false }, md: { available: true }, pdf: { available: false } })
+    api.exportReport.mockResolvedValue({
+      formats: { md: { available: true } },
+      out_dir: '/r/report-export',
+      outputs: { md: { path: '/r/report-export/report.md', verified: true } }
+    })
+    const target = { kind: 'file', path: '/r/report-export/report.md' }
+    api.normalize.mockResolvedValue(target)
+    render(<ReportExportMenu filePath="/r/report.md" sessionId="session-1" text="approved text" />)
+
+    open()
+    await screen.findByText('Export 1 format')
+    await act(async () => {
+      fireEvent.click(screen.getByText('Export 1 format'))
+    })
+    await waitFor(() => expect(api.notify).toHaveBeenCalled())
+    const bound = { owner: { connectionId: 'gateway-a', profile: 'work' }, sessionId: 'session-1' }
+    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md'], bound)
+
+    api.owner = { connectionId: 'gateway-b', profile: 'default' } // the user moved to another gateway
+    const toast = api.notify.mock.calls[0][0]
+    expect(toast.secondaryAction).toBeUndefined() // gateway-a's folder is not on this machine
+    await act(async () => {
+      toast.action.onClick()
+    })
+    expect(api.normalize).toHaveBeenCalledWith('/r/report-export/report.md', null, bound)
+    expect(api.openPreview).toHaveBeenCalledWith(target, 'session-1', undefined, 'work', 'gateway-a')
+    api.owner = { connectionId: undefined, profile: 'default' }
   })
 
   it('tells an older backend apart from a failed check', async () => {

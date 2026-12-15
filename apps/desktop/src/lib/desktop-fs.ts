@@ -110,6 +110,13 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
 }
 
+/** The connection/profile a session's file requests go to right now. Capture it when work starts so a
+ *  later action on that work (open the export, show it in a folder) stays on the same host after the
+ *  user switches gateway or profile. */
+export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connectionId?: string; profile?: string } {
+  return { ...fsRoute(scope).owner }
+}
+
 /** Whether a file request (read or write) uses this machine's disk: only when the window's primary is
  *  local AND the owner route is too. A session owned by another registry connection keeps its files
  *  there, so its requests go through that connection even from a local-primary window. */

@@ -12,7 +12,12 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
-import { revealDesktopPath, shouldOfferLocalReveal } from '@/lib/desktop-fs'
+import {
+  desktopFsSessionOwner,
+  type DesktopFsSessionScope,
+  revealDesktopPath,
+  shouldOfferLocalReveal
+} from '@/lib/desktop-fs'
 import { Download } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { isUnsupportedRenameRouteError as isMissingRouteError } from '@/lib/remote-fs-rename'
@@ -40,15 +45,33 @@ function basename(path: string) {
   return path.split(/[\\/]/).pop() || path
 }
 
-async function openExported(path: string) {
-  const target = await normalizeOrLocalPreviewTarget(path)
+/** The session and connection an export ran under, captured before the request is sent. */
+interface ExportOwner {
+  scope: DesktopFsSessionScope & { owner: { connectionId?: string; profile?: string } }
+}
+
+export function captureExportOwner(sessionId?: string): ExportOwner {
+  const scope = sessionId ? { sessionId } : undefined
+
+  return { scope: { ...scope, owner: desktopFsSessionOwner(scope) } }
+}
+
+/** Open an exported file on the host that wrote it, even if the window has moved to another gateway. */
+export async function openExported(path: string, { scope }: ExportOwner) {
+  const target = await normalizeOrLocalPreviewTarget(path, null, scope)
 
   if (target) {
-    openPreview(target)
+    openPreview(target, scope.sessionId ?? undefined, undefined, scope.owner.profile ?? null, scope.owner.connectionId ?? null)
   }
 }
 
-function announce(copy: Copy, requested: ReportFormat[], result: ReportExportResult, offered?: ReportFormatTable) {
+function announce(
+  copy: Copy,
+  requested: ReportFormat[],
+  result: ReportExportResult,
+  owner: ExportOwner,
+  offered?: ReportFormatTable
+) {
   const summary = summarizeReportExport(requested, result, offered)
   const written = [...summary.written, ...summary.unverified]
   const files = written.map(format => basename(result.outputs?.[format]?.path || '')).join(', ')
@@ -69,9 +92,10 @@ function announce(copy: Copy, requested: ReportFormat[], result: ReportExportRes
     title: copy.doneTitle,
     message: lines.join('\n'),
     ...(opened
-      ? { action: { label: result.outputs?.pdf ? copy.openPdf : copy.openCopy, onClick: () => void openExported(opened) } }
+      ? { action: { label: result.outputs?.pdf ? copy.openPdf : copy.openCopy, onClick: () => void openExported(opened, owner) } }
       : {}),
-    ...(shouldOfferLocalReveal(null)
+    // Only a file this machine wrote can be shown in this machine's file manager.
+    ...(shouldOfferLocalReveal(owner.scope.owner.connectionId ?? null)
       ? { secondaryAction: { label: copy.showInFolder, onClick: () => void revealDesktopPath(result.out_dir) } }
       : {})
   })
@@ -113,12 +137,14 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
 
   const run = async () => {
     const formats = [...chosen]
+    // Bind the export, and every later action on its notification, to this session's host now.
+    const owner = captureExportOwner(sessionId)
     setBusy(true)
 
     try {
       const offered = preflight.kind === 'ready' ? preflight.formats : undefined
 
-      announce(copy, formats, await exportReport(filePath, snapshot.current, formats, scope), offered)
+      announce(copy, formats, await exportReport(filePath, snapshot.current, formats, owner.scope), owner, offered)
     } catch (error) {
       notifyError(error, copy.failedTitle)
     } finally {

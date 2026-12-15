@@ -142,6 +142,152 @@ The `conversation_history` parameter accepts the `messages` list from a previous
 
 ---
 
+## Durable Coding Sessions
+
+`conversation_history` lives only in your process: when it exits, the task is gone. For a coding task that must survive an interruption, let the local gateway own the session instead. The gateway is the one writer of the session store, so a later Python process (or `hermes --resume <id>` in a terminal) continues the same task, in the same working directory, with every turn intact. Your code never replays history or writes the store itself.
+
+The example below is a complete, typed script. `start` creates a session in an explicit directory, `resume` reattaches by exact id, `send` streams one turn, and `cancel` interrupts the running turn without ending the session:
+
+```bash
+python durable_session.py start --cwd ~/src/myapp "Read the README and summarise it"
+# session local-4f1c… cwd=/home/you/src/myapp prior_messages=0
+python durable_session.py resume local-4f1c… "Now add a test for the parser"
+python durable_session.py resume local-4f1c… "Refactor the CLI" --cancel-after 5   # ends with [interrupted]
+```
+
+```python title="durable_session.py"
+"""A durable coding session driven through the local Hermes gateway.
+
+    python durable_session.py start --cwd ~/src/myapp "Read the README and summarise it"
+    python durable_session.py resume <session_id> "Now add a test for the parser"
+    python durable_session.py resume <session_id> "Refactor the CLI" --cancel-after 5
+
+The gateway owns the session: it stores every turn, so a later process (or another
+surface, such as `hermes --resume <id>`) continues the same task. Nothing here replays
+history or writes the session store itself.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from hermes_cli.gateway_client import GatewayClient, GatewayClientError, connect_gateway
+
+# Refusals that mean "this profile has no session with that id": never start a fresh one instead.
+SESSION_REFUSALS = frozenset({"not_found", "permission_denied", "profile_mismatch"})
+
+
+class SessionNotFoundError(LookupError):
+    """The id is unknown to this profile's gateway (missing, or owned by another profile)."""
+
+
+@dataclass
+class TurnResult:
+    text: str
+    status: str  # "complete", "interrupted", ...
+
+
+class CodingSession:
+    """One gateway session: ``start`` creates it in an explicit directory, ``resume`` reattaches by exact id."""
+
+    def __init__(self, client: GatewayClient, snapshot: dict):
+        self.client = client
+        self.session_id: str = snapshot["session_id"]
+        self.stored_session_id: str = snapshot["stored_session_id"]
+        self.cwd: str | None = (snapshot.get("info") or {}).get("cwd")
+        self.history: list[dict] = snapshot.get("messages", [])
+        self.generation = snapshot.get("execution_generation")
+
+    @classmethod
+    async def start(cls, client: GatewayClient, *, cwd: str | Path) -> CodingSession:
+        directory = Path(cwd).expanduser().resolve(strict=True)
+        snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex, source="cli", cwd=str(directory))
+        return cls(client, snapshot)
+
+    @classmethod
+    async def resume(cls, client: GatewayClient, session_id: str) -> CodingSession:
+        try:
+            snapshot = await client.rpc("session.resume", session_id=session_id)
+        except GatewayClientError as exc:
+            if str(exc) in SESSION_REFUSALS:
+                raise SessionNotFoundError(f"{session_id}: {exc}") from None
+            raise
+        return cls(client, snapshot)
+
+    async def send(self, text: str, on_delta: Callable[[str], None] | None = None) -> TurnResult:
+        """Submit one prompt and stream its reply until the turn settles (completed or cancelled)."""
+        receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
+                                        input_id=uuid.uuid4().hex, text=text)
+        admission = receipt.get("admission_id")
+        while True:
+            event = await self.client.events.get()
+            if isinstance(event, Exception):  # the connection dropped; the turn runs on in the gateway
+                raise event
+            params = event.get("params", {})
+            if params.get("session_id") != self.session_id:
+                continue
+            self.generation = params.get("execution_generation", self.generation)
+            payload = params.get("payload", {})
+            if (params.get("admission_id") or payload.get("admission_id")) != admission:
+                continue
+            if params.get("type") == "message.delta" and on_delta:
+                on_delta(payload.get("text") or "")
+            elif params.get("type") == "message.complete":
+                return TurnResult(payload.get("text") or "", payload.get("status") or "complete")
+
+    async def cancel(self) -> None:
+        """Interrupt the running turn; the session and its stored turns stay resumable."""
+        await self.client.rpc("session.interrupt", session_id=self.session_id,
+                              execution_generation=self.generation)
+
+
+async def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start")
+    start.add_argument("--cwd", required=True)
+    start.add_argument("prompt")
+    resume = sub.add_parser("resume")
+    resume.add_argument("session_id")
+    resume.add_argument("prompt")
+    resume.add_argument("--cancel-after", type=float, default=None)
+    args = parser.parse_args(argv)
+
+    async with connect_gateway() as client:
+        try:
+            if args.command == "start":
+                session = await CodingSession.start(client, cwd=args.cwd)
+            else:
+                session = await CodingSession.resume(client, args.session_id)
+        except SessionNotFoundError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+        print(f"session {session.stored_session_id} cwd={session.cwd} prior_messages={len(session.history)}")
+        if getattr(args, "cancel_after", None):
+            asyncio.get_running_loop().call_later(args.cancel_after, lambda: asyncio.ensure_future(session.cancel()))
+        result = await session.send(args.prompt, on_delta=lambda text: print(text, end="", flush=True))
+        print(f"\n[{result.status}]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main(sys.argv[1:])))
+```
+
+Run it with `python durable_session.py ...` from the activated checkout described in [Installation](#installation). The first connection starts the gateway for the active profile if it is not already running; set `HERMES_HOME` to target another profile.
+
+- **Exact id only.** `resume` never falls back to a title match or to a new session. An id this profile does not have (missing, or owned by another profile) raises `SessionNotFoundError`, and nothing is created.
+- **Working directory.** `cwd` is fixed when the session is created; every resume runs tools there. Resume takes no route or directory overrides.
+- **Cancel.** `session.interrupt` stops the running turn. The prompt stays in the session history and the next `send` continues from it.
+- **Same session everywhere.** The id is the one `hermes sessions list` shows, so you can open the task in the CLI, TUI or desktop app as well.
+
+---
+
 ## Saving Trajectories
 
 Enable trajectory saving to capture conversations in ShareGPT format — useful for generating training data or debugging:

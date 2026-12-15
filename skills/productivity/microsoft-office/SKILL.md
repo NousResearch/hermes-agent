@@ -105,9 +105,15 @@ folder under `--dest`, deletes it, and prints JSON with a `summary`:
   rendered to images (`render`), or exported to PDF. Creation working does
   not mean verification works: a disconnected host with the libraries but
   no LibreOffice can write a workbook yet cannot compute its formulas.
-- `destination.writable`, and `model_route.on_device`: true only for a
-  loopback endpoint, `null` when no URL was given. A remote gateway is
-  never on-device because the app showing the chat is local.
+  Tools are looked up exactly as `xlsx_recalc.py` and `pptx_render.py` do
+  (`soffice`, not a `libreoffice` alias), and `--probe` runs the real
+  `xlsx_recalc.py` on the fixture.
+- `destination.writable`, and `model_route`: `on_device` is `false` for a
+  non-loopback endpoint and `null` otherwise. A loopback URL is flagged
+  (`loopback: true`) but stays unverified, since it can be a tunnel or
+  proxy to a remote service; never call the job on-device from it. A
+  remote gateway is never on-device because the app showing the chat is
+  local. Credentials in the URL are not echoed.
 
 Tell the user the boundary before reading private data (for example "I can
 build the workbook here but cannot recalculate it; formulas will compute

@@ -84,6 +84,36 @@ _register_project_mutator("remove_folder", "remove_folder", True, lambda p: {})
 _register_project_mutator("set_primary", "set_primary", True, lambda p: {})
 
 
+# Saving project instructions: the file changed since it was read / the write is not allowed here.
+_E_INSTRUCTIONS_STALE, _E_INSTRUCTIONS_REFUSED = 5067, 5068
+
+
+def _project_folder_rows(proj) -> list[tuple[str, bool]]:
+    return [(f.path, bool(f.is_primary)) for f in proj.folders]
+
+
+@_projects_method("projects.instructions")
+def _(rid, params, pdb, conn) -> dict:
+    from hermes_cli.project_instructions import project_instructions
+    return _ok(rid, project_instructions(_project_folder_rows(_require_project(pdb, conn, params))))
+
+
+@_projects_method("projects.save_instructions")
+def _(rid, params, pdb, conn) -> dict:
+    """Writes only into a folder attached to the project, never a caller-chosen path."""
+    from hermes_cli import project_instructions as pi
+    folder = str(params.get("path") or "")
+    if folder not in {path for path, _ in _project_folder_rows(_require_project(pdb, conn, params))}:
+        return _err(rid, _E_INSTRUCTIONS_REFUSED, "not a folder of this project")
+    try:
+        editable = pi.save_instructions(folder, str(params.get("content") or ""), str(params.get("revision") or ""))
+    except pi.StaleRevision as e:
+        return _err(rid, _E_INSTRUCTIONS_STALE, str(e), {"revision": e.current})
+    except PermissionError as e:
+        return _err(rid, _E_INSTRUCTIONS_REFUSED, str(e))
+    return _ok(rid, {"editable": editable})
+
+
 @_projects_method("projects.list")
 def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, _projects_payload(conn))

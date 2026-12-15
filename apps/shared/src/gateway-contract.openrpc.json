@@ -2959,6 +2959,24 @@
       }
     },
     {
+      "name": "projects.instructions",
+      "summary": "What a new chat in each of the project's folders loads, and each folder's editable .hermes.md.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectInstructionsResult"
+        }
+      }
+    },
+    {
       "name": "projects.list",
       "summary": "Every project of the profile (archived included) plus which one is active.",
       "params": [
@@ -3027,6 +3045,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
+      "name": "projects.save_instructions",
+      "summary": "Write a project folder's .hermes.md when the revision still matches the file on disk (5067 when it changed; 5068 when managed, linked or not a project folder). New chats only.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSaveInstructionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectInstructionFileResult"
         }
       }
     },
@@ -34944,6 +34980,180 @@
         "title": "ProjectInfo",
         "type": "object"
       },
+      "ProjectInstructionFile": {
+        "additionalProperties": false,
+        "description": "The folder's own ``.hermes.md`` (or an existing ``HERMES.md``); ``revision`` is ``''`` when absent.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "symlink": {
+            "title": "Symlink",
+            "type": "boolean"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "exists",
+          "symlink",
+          "content",
+          "revision"
+        ],
+        "title": "ProjectInstructionFile",
+        "type": "object"
+      },
+      "ProjectInstructionFileResult": {
+        "additionalProperties": false,
+        "properties": {
+          "editable": {
+            "$ref": "#/components/schemas/ProjectInstructionFile"
+          }
+        },
+        "required": [
+          "editable"
+        ],
+        "title": "ProjectInstructionFileResult",
+        "type": "object"
+      },
+      "ProjectInstructionFolder": {
+        "additionalProperties": false,
+        "description": "``editable`` is null for a missing folder and under a managed (hosted) scope.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "primary": {
+            "title": "Primary",
+            "type": "boolean"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInstructionSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "editable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectInstructionFile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "primary",
+          "exists",
+          "sources"
+        ],
+        "title": "ProjectInstructionFolder",
+        "type": "object"
+      },
+      "ProjectInstructionSource": {
+        "additionalProperties": false,
+        "description": "One context file a new chat in the folder considers, in load priority order\n(``agent/context_file_sources.py::list_context_file_sources``).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "loaded",
+              "truncated",
+              "flagged",
+              "shadowed",
+              "blocked",
+              "empty",
+              "unreadable",
+              "skipped",
+              "suppressed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "loaded": {
+            "title": "Loaded",
+            "type": "boolean"
+          },
+          "est_tokens": {
+            "title": "Est Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "path",
+          "status",
+          "loaded",
+          "est_tokens"
+        ],
+        "title": "ProjectInstructionSource",
+        "type": "object"
+      },
+      "ProjectInstructionsResult": {
+        "additionalProperties": false,
+        "description": "``conflict``: two folders load different rules. ``read_only_reason`` ``'hosted'``: a managed scope\nwhere this host's project files never reach a prompt (nothing is read or written).",
+        "properties": {
+          "folders": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInstructionFolder"
+            },
+            "title": "Folders",
+            "type": "array"
+          },
+          "conflict": {
+            "title": "Conflict",
+            "type": "boolean"
+          },
+          "read_only_reason": {
+            "anyOf": [
+              {
+                "const": "hosted",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Read Only Reason"
+          }
+        },
+        "required": [
+          "folders",
+          "conflict"
+        ],
+        "title": "ProjectInstructionsResult",
+        "type": "object"
+      },
       "ProjectRef": {
         "additionalProperties": false,
         "description": "``tui_gateway/server.py::_project_info_for_cwd``.",
@@ -36152,6 +36362,48 @@
           "accepted"
         ],
         "title": "ProjectsRecordReposResult",
+        "type": "object"
+      },
+      "ProjectsSaveInstructionsParams": {
+        "additionalProperties": false,
+        "description": "``revision`` is the one ``projects.instructions`` answered (``''`` = no file yet).",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "content",
+          "revision"
+        ],
+        "title": "ProjectsSaveInstructionsParams",
         "type": "object"
       },
       "ProjectsSetActiveParams": {

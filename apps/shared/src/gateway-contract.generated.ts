@@ -2793,6 +2793,47 @@ export interface ProjectFolderParams {
   id: string
   path: string
 }
+/** ``conflict``: two folders load different rules. ``read_only_reason`` ``'hosted'``: a managed scope where this host's project files never reach a prompt (nothing is read or written). */
+export interface ProjectInstructionsResult {
+  folders: ProjectInstructionFolder[]
+  conflict: boolean
+  read_only_reason?: 'hosted' | null
+}
+/** ``editable`` is null for a missing folder and under a managed (hosted) scope. */
+export interface ProjectInstructionFolder {
+  path: string
+  primary: boolean
+  exists: boolean
+  sources: ProjectInstructionSource[]
+  editable?: ProjectInstructionFile | null
+}
+/** One context file a new chat in the folder considers, in load priority order (``agent/context_file_sources.py::list_context_file_sources``). */
+export interface ProjectInstructionSource {
+  label: string
+  path: string
+  status: 'loaded' | 'truncated' | 'flagged' | 'shadowed' | 'blocked' | 'empty' | 'unreadable' | 'skipped' | 'suppressed'
+  loaded: boolean
+  est_tokens: number
+}
+/** The folder's own ``.hermes.md`` (or an existing ``HERMES.md``); ``revision`` is ``''`` when absent. */
+export interface ProjectInstructionFile {
+  path: string
+  exists: boolean
+  symlink: boolean
+  content: string
+  revision: string
+}
+/** ``revision`` is the one ``projects.instructions`` answered (``''`` = no file yet). */
+export interface ProjectsSaveInstructionsParams {
+  profile?: string | null
+  id: string
+  path: string
+  content: string
+  revision: string
+}
+export interface ProjectInstructionFileResult {
+  editable: ProjectInstructionFile
+}
 export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
@@ -7221,6 +7262,8 @@ export interface RpcMethods {
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
+  /** What a new chat in each of the project's folders loads, and each folder's editable .hermes.md. */
+  'projects.instructions': { params: ProjectIdParams; result: ProjectInstructionsResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
@@ -7229,6 +7272,8 @@ export interface RpcMethods {
   'projects.record_repos': { params: ProjectsRecordReposParams; result: ProjectsRecordReposResult }
   /** Detach a folder from a project. */
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
+  /** Write a project folder's .hermes.md when the revision still matches the file on disk (5067 when it changed; 5068 when managed, linked or not a project folder). New chats only. */
+  'projects.save_instructions': { params: ProjectsSaveInstructionsParams; result: ProjectInstructionFileResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
   /** Make one attached folder the project's primary path. */
@@ -7602,10 +7647,12 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
+  'projects.instructions',
   'projects.list',
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
+  'projects.save_instructions',
   'projects.set_active',
   'projects.set_primary',
   'projects.tree',

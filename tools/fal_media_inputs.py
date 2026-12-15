@@ -181,8 +181,10 @@ def _read_source(source: str, kind: str, task_id: Optional[str]) -> ResolvedImag
     nothing there, so its bytes are sniffed here too and the sniffed type is what gets declared.
     """
     try:
+        # Every kind takes the resolver's 250 MiB host allowance, data: URLs included: under a sandbox,
+        # confinement hands large host media-cache images over as data: URLs, which used to be shrunk inline.
         resolved = run_async(resolve_image_source(source, ResolveContext(task_id=task_id), permitted=(kind,),
-                                                  max_host_bytes=None if kind == "image" else _MAX_LOCAL_MEDIA_BYTES))
+                                                  max_host_bytes=_MAX_LOCAL_MEDIA_BYTES))
     except ImageResolutionError as exc:
         raise ValueError(f"Could not read source {kind}: {exc}") from exc
     if kind == "video":

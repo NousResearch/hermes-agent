@@ -221,6 +221,25 @@ def test_data_urls_are_type_checked_on_the_inline_route(net, wav):
         prepare_media_inputs([lying], kind="image", managed=False)
 
 
+def test_data_url_over_the_ingest_cap_still_reaches_fal(net, monkeypatch, png):
+    """Under a sandbox, confinement hands host media-cache images over as data: URLs that may exceed the
+    50 MiB ingest cap (host files may be 250 MiB). The uploader keeps that larger allowance; the default
+    resolver (vision, in-sandbox reads) keeps the ingest cap. Scaled down: ingest cap 32 bytes, PNG 75."""
+    import base64
+
+    from tools import image_source
+    monkeypatch.setattr(image_source, "_MAX_INGEST_BYTES", 32)
+    data_url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
+    with pytest.raises(image_source.SourceTooLarge):
+        image_source._resolve_data_url(data_url, image_source._MAX_INGEST_BYTES)
+    net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+    assert prepare_media_inputs([data_url], kind="image", managed=True) == [FILE_URL]
+    assert prepare_media_inputs([data_url], kind="image", managed=False)[0].startswith("data:image/png;base64,")
+
+
 def test_inline_route_holds_the_aggregate_budget_past_the_256px_floor(net, tmp_path):
     """16 incompressible 256px alpha PNGs used to come back ~5.6M characters against a 3.5M budget."""
     from tools import fal_media_inputs

@@ -113,7 +113,7 @@ function Harness({
 
 async function pinSecondSentence(): Promise<void> {
   const bytes = fixture('report.docx')
-  const root = document.createElement('div')
+  const root = globalThis.document.createElement('div')
 
   root.className = DOCUMENT_PREVIEW_CLASS
 
@@ -124,13 +124,13 @@ async function pinSecondSentence(): Promise<void> {
   }
 
   root.innerHTML = sanitizeDocumentHtml(renderDocumentPreview(bytes, PATH).html)
-  document.body.append(root)
+  globalThis.document.body.append(root)
 
   const block = root.querySelector('[data-anchor="p4"]')!
   const node = Array.from(block.childNodes).find(child => child.textContent?.includes(SENTENCE))!
   const text = node.firstChild ?? node
   const start = text.textContent!.indexOf(SENTENCE)
-  const range = document.createRange()
+  const range = globalThis.document.createRange()
 
   range.setStart(text, start)
   range.setEnd(text, start + SENTENCE.length)
@@ -166,7 +166,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  document.body.replaceChildren()
+  globalThis.document.body.replaceChildren()
   mainComposerScope.clear()
   clearSessionDraft(SESSION)
   clearSessionDraft(OTHER)

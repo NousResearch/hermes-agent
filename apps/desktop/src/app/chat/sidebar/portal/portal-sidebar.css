@@ -716,6 +716,37 @@ button.portal-section-title:hover {
   min-width: 0;
 }
 
+.portal-session-item:has(> .portal-session-excerpt) {
+  flex-wrap: wrap;
+}
+
+/* A message-only search hit shows the words that matched under its title, two lines at most. The
+   row's ⋯ button stays centred on the title line instead of the taller item. */
+.portal-sidebar .portal-session-item:has(> .portal-session-excerpt) > .portal-row-action {
+  top: 0.125rem;
+  transform: none;
+}
+
+.portal-session-excerpt {
+  display: -webkit-box;
+  flex-basis: 100%;
+  margin: 0 0 0.25rem;
+  overflow: hidden;
+  padding-inline: 0.5rem;
+  color: var(--portal-sidebar-meta);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.portal-session-excerpt mark {
+  background: transparent;
+  color: var(--ui-text-primary);
+  font-weight: var(--portal-weight-semibold);
+}
+
 .portal-session-cluster {
   display: flex;
   flex-direction: column;

@@ -963,8 +963,18 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <SidebarStorageCorruptNotice />
         <PortalActiveFilterBar />
         {search.failed && (
+          // Partial results: name the agents that did not answer and re-ask only those.
           <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
             {t.errors.genericFailure}
+            {search.failedScopes.length > 0 && ` (${search.failedScopes.map(scope => scope.label).join(', ')})`}{' '}
+            <button
+              className="underline underline-offset-2 disabled:opacity-50"
+              disabled={search.pending}
+              onClick={() => void search.retryFailed()}
+              type="button"
+            >
+              {t.common.retry}
+            </button>
           </p>
         )}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}

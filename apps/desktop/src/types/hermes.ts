@@ -780,6 +780,16 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only: why a server search matched this chat, while a search is on screen. */
+  search_match?: SessionSearchMatch
+}
+
+/** The field a server search hit matched, and for a message hit the excerpt with its
+ *  matched words as [start, end) offsets into plain text. */
+export interface SessionSearchMatch {
+  kind: 'id' | 'message' | 'title'
+  spans?: [number, number][]
+  text?: string
 }
 
 export type TimelineDisplayMetadata =
@@ -1502,6 +1512,17 @@ export interface SessionSearchResult {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
+  /** The field that matched. Older gateways omit it. */
+  match?: 'id' | 'message' | 'title'
+  /** Message hits: the excerpt as plain text (markers removed, literal text kept) and its
+   *  matched words as [start, end) offsets into it. */
+  snippet_text?: string
+  snippet_spans?: [number, number][]
+  /** Project membership as the listing row carries it (tri-state `project_id`, then the
+   *  folder fields a project is inferred from). Older gateways omit all three. */
+  project_id?: string | null
+  cwd?: string | null
+  git_repo_root?: string | null
 }
 
 export interface SessionSearchResponse {

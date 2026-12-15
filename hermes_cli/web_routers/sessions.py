@@ -399,6 +399,34 @@ def _is_compression_edge(child, parent) -> bool:
         and started_at >= parent_ended_at)
 
 
+# sqlite snippet() wraps each matched token in these; a message can also contain them as text.
+_SNIPPET_MARK = re.compile(r">>>((?:(?!>>>|<<<).)+?)<<<", re.DOTALL)
+
+
+def _snippet_spans(snippet: str, query: str) -> tuple[str, list[list[int]]]:
+    """The snippet as plain text and the [start, end) offsets of its matched words.
+
+    A marker pair counts as a match only when its text contains a query word (the FTS
+    match is a prefix or substring of one), so ``>>>`` / ``<<<`` typed in a message stays
+    text instead of turning into emphasis."""
+    words = [w.lower() for w in re.findall(r"[^\s\"*()]+", query) if w.upper() not in ("AND", "OR", "NOT")]
+    text, spans, cursor = [], [], 0
+    length = 0
+    for mark in _SNIPPET_MARK.finditer(snippet):
+        inner = mark.group(1)
+        if not any(w in inner.lower() for w in words):
+            continue
+        before = snippet[cursor:mark.start()]
+        text.append(before)
+        length += len(before)
+        spans.append([length, length + len(inner)])
+        text.append(inner)
+        length += len(inner)
+        cursor = mark.end()
+    text.append(snippet[cursor:])
+    return "".join(text), spans
+
+
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
@@ -506,19 +534,30 @@ async def search_sessions(
                         "preview": entry.preview or None,
                         "parent_session_id": row.parent_session_id,
                         "profile": _serving_profile(profile),
-                        "archived": row.archived})
+                        "archived": row.archived,
+                        # Project membership as the listing row carries it, so an unloaded hit
+                        # files under the same project a loaded row would (tri-state project_id,
+                        # then the folder fields the client infers from).
+                        "project_id": row.project_id,
+                        "cwd": row.cwd,
+                        "git_repo_root": row.git_repo_root})
                 else:
                     payload["id"] = sid
                 seen[root] = payload
 
-            def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
+            def hit_payload(snippet: str, role, source, model, session_started, last_active=None, *,
+                            match: str) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS
                 # hits have no row recency and leave it null so the desktop can
                 # fall back to session_started instead of inventing one.
-                return {
+                # `match` names the field that matched: "id", "title" or "message".
+                payload = {
                     "snippet": snippet, "role": role, "source": source,
                     "model": model, "session_started": session_started,
-                    "last_active": last_active}
+                    "last_active": last_active, "match": match}
+                if match == "message":
+                    payload["snippet_text"], payload["snippet_spans"] = _snippet_spans(snippet or "", q)
+                return payload
 
             # Direct ID matches first (pasted ids never appear in message text).
             for entry in store.sessions.search_by_id(
@@ -529,7 +568,7 @@ async def search_sessions(
                 preview = entry.preview.strip()
                 snippet = preview or f"Session ID: {sid}"
                 add_lineage_result(sid, hit_payload(
-                    snippet, None, row.source, row.model, row.started_at, entry.last_active))
+                    snippet, None, row.source, row.model, row.started_at, entry.last_active, match="id"))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
             # quoted phrases and existing wildcards are kept as-is.
@@ -547,7 +586,7 @@ async def search_sessions(
                     break
                 add_lineage_result(
                     m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started, match="message"))
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
@@ -577,7 +616,8 @@ async def search_sessions(
                     preview = entry.preview.strip()
                     add_lineage_result(
                         sid, hit_payload(preview or f"Session title matched: {q.strip()}",
-                                         None, row.source, row.model, row.started_at, entry.last_active))
+                                         None, row.source, row.model, row.started_at, entry.last_active,
+                                         match="title"))
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).

@@ -10,6 +10,7 @@ import {
   type PointerEvent,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState
 } from 'react'
@@ -87,6 +88,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
+import { excerptDescribedBy, searchExcerptMatch, SearchMatchExcerpt } from './search-match-excerpt'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
@@ -711,6 +713,8 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
+  const excerptId = useId()
+  const searchMatch = searchExcerptMatch(surface === 'search', row)
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
@@ -858,7 +862,7 @@ function StoredSessionRow({
       </span>
       <RowButton
         aria-current={selected ? 'page' : undefined}
-        aria-describedby={popoverOpenHere ? popoverId : undefined}
+        aria-describedby={popoverOpenHere ? popoverId : excerptDescribedBy(searchMatch, excerptId)}
         aria-label={rowAccessibleName}
         className="portal-session-open"
         onBlur={() => {
@@ -946,6 +950,7 @@ function StoredSessionRow({
           <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
         </Tooltip>
       )}
+      <SearchMatchExcerpt id={excerptId} match={searchMatch} />
     </div>
   )
 

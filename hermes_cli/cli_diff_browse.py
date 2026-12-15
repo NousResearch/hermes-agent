@@ -291,7 +291,7 @@ class CLIDiffBrowseMixin:
             _cprint(f"  {t('cli.diff_browse.drafted', count=len(browser.saved))}")
         elif browser is not None and browser.saved:
             _cprint(f"  {t('cli.diff_browse.cancelled', count=len(browser.saved))}")
-        self._invalidate(min_interval=0.0)
+        self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
 
     def _diff_browse_fragments(self):
         from hermes_cli.cli_tui_mixin import _PANEL_RESERVED_BELOW
@@ -300,7 +300,7 @@ class CLIDiffBrowseMixin:
     def _diff_browse_act(self, action) -> None:
         if self._diff_browser is not None:
             action(self._diff_browser)
-            self._invalidate(min_interval=0.0)
+            self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
 
     def _diff_browse_enter(self, browser: DiffBrowser) -> None:
         if browser.mode == "files":
@@ -318,22 +318,23 @@ class CLIDiffBrowseMixin:
         browser.open_file(browser.file_cursor + delta)
 
     def _get_extra_tui_widgets(self) -> list:
-        extra = super()._get_extra_tui_widgets()
+        extra = super()._get_extra_tui_widgets()  # ty: ignore[missing-attribute]
         return [self._diff_browse_widget, *extra] if self._diff_browse_widget is not None else extra
 
     def _tui_build_layout(self, kb):
-        self._diff_browse_widget = self._tui_overlay_widget(self._diff_browse_fragments, "_diff_browser")
-        return super()._tui_build_layout(kb)
+        overlay = self._tui_overlay_widget  # ty: ignore[missing-attribute]
+        self._diff_browse_widget = overlay(self._diff_browse_fragments, "_diff_browser")
+        return super()._tui_build_layout(kb)  # ty: ignore[missing-attribute]
 
     def _tui_handle_ctrl_c(self, event):
         if self._diff_browser is not None:
             return self._close_diff_browser(event)
-        return super()._tui_handle_ctrl_c(event)
+        return super()._tui_handle_ctrl_c(event)  # ty: ignore[missing-attribute]
 
     def _tui_build_key_bindings(self):
         from prompt_toolkit.filters import Condition
         from prompt_toolkit.keys import Keys
-        kb = super()._tui_build_key_bindings()
+        kb = super()._tui_build_key_bindings()  # ty: ignore[missing-attribute]
         browsing = Condition(lambda: self._diff_browser is not None)
         act = self._diff_browse_act
         # Every other key is swallowed: typing must never leak into the composer behind the panel.

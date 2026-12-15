@@ -1,6 +1,7 @@
 """File attachment uploads retain their bytes in the shared profile namespace."""
 
 import base64
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
@@ -224,6 +225,14 @@ def test_unreadable_source_path_raises_read_permission_error_and_falls_back_to_d
         return original_open(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", tcc_eperm_open)
+    original_os_open = os.open
+
+    def tcc_eperm_os_open(path, *args, **kwargs):
+        if Path(path).resolve() == source.resolve():
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return original_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", tcc_eperm_os_open)
 
     with pytest.raises(AttachmentReadPermissionError):
         server._stage_session_file_attachment(

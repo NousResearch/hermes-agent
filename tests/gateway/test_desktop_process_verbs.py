@@ -21,7 +21,7 @@ def test_desktop_process_kill_stop_and_mcp_reload_reach_only_this_session(tmp_pa
     result = subprocess.run([sys.executable, str(root / 'tests/gateway/fixtures/desktop_process_verbs_peer.py')],
                             cwd=root, env=env, capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
-    receipt = json.loads((home / 'receipt.json').read_text())
+    receipt = json.loads((home / 'receipt.json').read_text(encoding='utf-8-sig'))
     assert receipt['kill'] == 'killed', receipt
     # Not ``not_found``, which Desktop's session-gone latch reads as a dead chat (dokterdok N64).
     assert receipt['foreign_kill'] == 'process_not_found', receipt
@@ -36,6 +36,9 @@ def test_desktop_process_kill_stop_and_mcp_reload_reach_only_this_session(tmp_pa
     assert receipt['skills_reload'] == ['zeta-skill'], receipt
     assert receipt['exited'] == [True, True, False], receipt
     assert receipt['reload_mcp'] == 'reloaded', receipt
-    # file.attach: the sidecar answered ``session not found`` for every authority session.
-    assert [ref.startswith('@file:') for ref in receipt['file_attach']] == [True, True], receipt
+    # file.attach: a remote ``?ticket=`` login is not a native owner, so it never names a gateway host path
+    # (invalid_params) but its uploaded bytes stage; a local native ticket attaches by path.
+    assert receipt['remote_by_path']['message'] == 'invalid_params', receipt
+    assert receipt['remote_by_bytes'].startswith('@file:'), receipt
+    assert receipt['native_by_path'].startswith('@file:'), receipt
     assert receipt['staged'] == ['hello', 'hi'], receipt

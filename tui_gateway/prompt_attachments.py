@@ -246,9 +246,56 @@ def _sanitize_attachment_name(name: str) -> str:
     return candidate.strip().strip(".") or "attachment"
 
 
+def _open_attachment_source(path):
+    """Open a host file for staging, verifying the DESCRIPTOR (not the earlier path check).
+
+    ``O_NONBLOCK`` keeps a FIFO swapped in after resolution from hanging ``open``; ``fstat`` must then
+    report a regular file, so a device/FIFO/socket raced into the path never streams into ``attachments/``.
+    A database this process holds open is refused: closing a second descriptor on it drops this
+    process's POSIX locks on that inode.
+    """
+    import stat
+    from agent.file_safety import is_blocked_device_path
+    from hermes_cli.sqlite_safe_read import has_live_connection
+    if is_blocked_device_path(str(path)):
+        raise ValueError("attachment source is a device or process file and cannot be attached")
+    if has_live_connection(path):
+        raise ValueError("attachment source has a live SQLite connection and cannot be copied directly")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("attachment source is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _ensure_attachment_source_allowed(resolved: Path, session: dict) -> None:  # ty: ignore[unresolved-reference]
+    """Refuse a host file that must not be copied into ``attachments/`` (a container-mounted dir outside
+    the ``@file:`` read denylist's reach): credentials of this process's home AND of the session's own
+    profile (``session['profile_home']``, which the ambient ``HERMES_HOME`` need not be), and, for a
+    confined session, another profile's home (``session['attachment_own_home']``)."""
+    from pathlib import Path
+    from agent.context_references import _ensure_reference_path_allowed
+    _ensure_reference_path_allowed(resolved)
+    if profile_home := session.get("profile_home"):
+        from agent.runtime_scope import bind_profile_scope
+        from hermes_scope import ScopeSwitchRefused
+        try:
+            with bind_profile_scope(Path(profile_home), hydrate_secrets=False):
+                _ensure_reference_path_allowed(resolved)
+        except ScopeSwitchRefused:
+            pass  # a hosted scope already names its own profile: the ambient check above is that profile's
+    if own_home := session.get("attachment_own_home"):
+        from agent.context_references import _ensure_own_profile_path
+        _ensure_own_profile_path(resolved, Path(own_home))
+
+
 def _read_attachment_bytes(path: Path, max_bytes: int) -> bytes:
     # Bound the actual read, not just stat(): the source can grow after inspection.
-    with path.open("rb") as source:
+    with _open_attachment_source(path) as source:
         payload = source.read(max_bytes + 1)
         if len(payload) > max_bytes:
             raise ValueError(_too_large("attachment", os.fstat(source.fileno()).st_size, max_bytes))
@@ -303,9 +350,34 @@ def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) 
         raise ValueError("invalid data_url payload") from exc
 
 
+def _resolve_host_attachment_path(raw_path: str, *, staged: bool):
+    """The gateway-host file *raw_path* names (``Path``), or ``None``. A client-typed path (not *staged*) is
+    refused when it is a Windows NT/device namespace spelling BEFORE any resolve/probe (that alone makes
+    Windows authenticate to the named host), and is rewritten to the plain drive spelling afterwards."""
+    from pathlib import Path
+    try:
+        from cli import _detect_file_drop, _resolve_attachment_path, _split_path_input
+    except Exception:  # health: allow BLE001 -- no classic CLI importable (headless/minimal install): nothing to resolve
+        return None
+    if not staged:
+        from agent.file_safety import is_nt_namespace_path
+        if any(is_nt_namespace_path(str(spelling)) for spelling in (raw_path, _split_path_input(raw_path)[0])):
+            raise ValueError("Windows NT/device namespace paths cannot be attached")
+    dropped = _detect_file_drop(raw_path)
+    if dropped:
+        resolved = Path(dropped["path"]).resolve()
+    else:
+        found = _resolve_attachment_path(_split_path_input(raw_path)[0])
+        resolved = Path(found).resolve() if found is not None else None
+    if resolved is not None and not staged:
+        from agent.file_safety import local_drive_spelling
+        resolved = Path(local_drive_spelling(str(resolved)))
+    return resolved
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
-    staged: bool = False,
+    staged: bool = False, allow_host_path: bool = True,
 ) -> tuple[Path, bool]:
     """Make a desktop file attachment available to the gateway agent: ``(stored_path, uploaded)``.
     Inside the workspace -> as-is; gateway-visible but outside -> copied into ``attachments/``
@@ -313,22 +385,17 @@ def _stage_session_file_attachment(
     gateway -> ``data_url`` bytes decoded into ``attachments/``. A browser upload (*staged*, or a
     path in the profile's ``uploads/``) is always copied. ``max_bytes`` caps the copy of a
     browser upload; a host file is copied whatever its size, inline bytes up to
-    ``_ATTACHMENT_MAX_BYTES``."""
+    ``_ATTACHMENT_MAX_BYTES``.
+
+    ``allow_host_path=False`` (a caller that is not the local owner: remote/Webapp) never resolves
+    *raw_path* on this host, and neither does a request that supplies ``data_url`` (the client chose the
+    bytes); only those bytes or a *staged* receipt are used. A host file that would be COPIED into
+    ``attachments/`` must not be a credential/internal path, a Windows NT-namespace path or a
+    non-regular file."""
     workspace = Path(_session_cwd(session)).resolve()
     resolved = None
-    if raw_path:
-        try:
-            from cli import _detect_file_drop, _resolve_attachment_path, _split_path_input
-        except Exception:
-            _detect_file_drop = None
-        if _detect_file_drop is not None:
-            dropped = _detect_file_drop(raw_path)
-            if dropped:
-                resolved = Path(dropped["path"]).resolve()
-            else:
-                path_token, _remainder = _split_path_input(raw_path)
-                found = _resolve_attachment_path(path_token)
-                resolved = Path(found).resolve() if found is not None else None
+    if raw_path and (staged or (allow_host_path and not data_url)):
+        resolved = _resolve_host_attachment_path(raw_path, staged=staged)
     source_handle = None
     payload: bytes | None = None
     if resolved is not None:
@@ -337,11 +404,15 @@ def _stage_session_file_attachment(
             # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
             # stays distinct from destination storage errors and triggers the byte fallback.
             if _referenced_in_place(session, resolved, workspace, staged=staged):
-                with resolved.open("rb"):
-                    pass
+                from hermes_cli.sqlite_safe_read import has_live_connection
+                if not has_live_connection(resolved):  # a probe open/close would drop this process's locks
+                    with _open_attachment_source(resolved):
+                        pass
                 return resolved, False
+            if not staged:
+                _ensure_attachment_source_allowed(resolved, session)
             if max_bytes is None:
-                source_handle = resolved.open("rb")
+                source_handle = _open_attachment_source(resolved)
             else:
                 payload = _read_attachment_bytes(resolved, max_bytes)
             filename = resolved.name

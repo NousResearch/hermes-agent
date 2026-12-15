@@ -162,6 +162,11 @@ async def attach_file(connection, ref, params):
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
 
+    # Only a local native-ticket owner (CLI/TUI/local Desktop) names this host's filesystem; a
+    # dashboard-relayed login holds a native ticket too but speaks for a remote browser.
+    allow_host_path = (bool(getattr(connection, 'native_owner', False))
+                       and (getattr(connection, '_identity', None) or {}).get('relayed_login') is not True)
+
     def stage():
         if policy is None:
             from tools.session_search_tool import _cross_profile_reads_confined
@@ -172,7 +177,7 @@ async def attach_file(connection, ref, params):
             return server._stage_browser_file_attachment(session, staged_upload, params.get('name', ''))
         return server._stage_session_file_attachment(
             session, raw_path=params.get('path', ''), data_url=params.get('data_url', ''),
-            name=params.get('name', ''))
+            name=params.get('name', ''), allow_host_path=allow_host_path)
     from tui_gateway.prompt_attachments import AttachmentReadPermissionError
     try:
         cwd = policy.cwd if policy is not None else await asyncio.to_thread(_messaging_attachment_cwd, authority, source)

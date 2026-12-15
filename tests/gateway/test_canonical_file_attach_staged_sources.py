@@ -87,7 +87,7 @@ async def owner(tmp_path, monkeypatch):
         return reply.get('result') or reply.get('error', {}).get('message')
 
     return SimpleNamespace(home=tmp_path, worker=worker, attachments=tmp_path / 'attachments', upload=upload,
-                           attach=attach, authority=authority, host=host, install_identity=install_identity)
+                           attach=attach, host=host, authority=authority, install_identity=install_identity)
 
 
 @pytest.mark.asyncio
@@ -255,6 +255,14 @@ async def test_unreadable_source_path_returns_permission_denied_on_path_not_stor
         return original_open(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'open', tcc_eperm_open)
+    original_os_open = os.open
+
+    def tcc_eperm_os_open(path, *args, **kwargs):
+        if Path(path).resolve() == source.resolve():
+            raise PermissionError(errno.EPERM, 'Operation not permitted', str(path))
+        return original_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', tcc_eperm_os_open)
 
     reply = await owner.host.dispatch({'id': 'tcc-attach', 'method': 'file.attach', 'params': {
         'session_id': 'old-desktop', 'name': source.name, 'path': str(source)}})
@@ -263,3 +271,57 @@ async def test_unreadable_source_path_returns_permission_denied_on_path_not_stor
     assert reply['error']['data']['reason'] == 'permission_denied'
     assert reply['error']['data']['field'] == 'path'
     assert not owner.attachments.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('remote', ['non-native', 'relayed'])
+async def test_a_remote_caller_never_stages_a_gateway_host_path(owner, tmp_path, remote):
+    """Only a local native owner names this host's filesystem: a browser relayed through the dashboard (or a
+    non-native peer) gets nothing from ``path``; it uploads bytes (``data_url``) or a staged receipt."""
+    secret = tmp_path / 'outside' / 'host-secret.txt'
+    secret.parent.mkdir()
+    secret.write_bytes(b'HOST SECRET')
+    if remote == 'non-native':
+        owner.host.native_owner = False
+    else:
+        owner.host._identity = {**owner.host._identity, 'relayed_login': True}
+    refused = await owner.attach(None, path=str(secret), staged_upload=None)
+    assert isinstance(refused, str), refused  # an error message, never an attached result
+    assert not any(p.read_bytes() == b'HOST SECRET' for p in owner.attachments.rglob('*') if p.is_file())
+    inline = await owner.attach(None, path=str(secret), data_url='data:text/plain;base64,Y2xpZW50', staged_upload=None)
+    assert isinstance(inline, dict) and Path(inline['path']).read_bytes() == b'client', inline
+
+
+@pytest.mark.asyncio
+async def test_a_local_owner_still_stages_a_plain_host_file(owner, tmp_path):
+    source = tmp_path / 'outside' / 'report.txt'
+    source.parent.mkdir()
+    source.write_bytes(b'plain')
+    attached = await owner.attach(None, path=str(source), staged_upload=None)
+    assert isinstance(attached, dict) and Path(attached['path']).read_bytes() == b'plain', attached
+
+
+@pytest.mark.asyncio
+async def test_explicit_data_url_wins_over_an_existing_host_path(owner, tmp_path):
+    """The client chose the bytes: a ``path`` that also names an existing gateway file is never read."""
+    source = tmp_path / 'outside' / 'report.txt'
+    source.parent.mkdir()
+    source.write_bytes(b'HOST FILE')
+    attached = await owner.attach(None, path=str(source), data_url='data:text/plain;base64,Y2xpZW50', staged_upload=None)
+    assert isinstance(attached, dict) and Path(attached['path']).read_bytes() == b'client', attached
+    assert not any(p.read_bytes() == b'HOST FILE' for p in owner.attachments.rglob('*') if p.is_file())
+
+
+@pytest.mark.asyncio
+async def test_a_connection_without_an_identity_does_not_crash_the_attach(owner, tmp_path):
+    """A connection object lacking ``_identity`` is read defensively: no AttributeError, and the verdict
+    still follows ``native_owner`` alone."""
+    source = tmp_path / 'outside' / 'report.txt'
+    source.parent.mkdir()
+    source.write_bytes(b'plain')
+    del owner.host._identity
+    attached = await owner.attach(None, path=str(source), staged_upload=None)
+    assert isinstance(attached, dict) and Path(attached['path']).read_bytes() == b'plain', attached
+    owner.host.native_owner = False
+    refused = await owner.attach(None, path=str(source), staged_upload=None)
+    assert isinstance(refused, str) and 'AttributeError' not in refused, refused

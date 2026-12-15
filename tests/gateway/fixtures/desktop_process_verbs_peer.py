@@ -19,7 +19,7 @@ async def probe():
     from websockets.asyncio.client import connect
 
     home = Path(os.environ['HERMES_HOME'])
-    (home / 'config.yaml').write_text('gateway:\n  multiplex_profiles: false\nmodel:\n  provider: custom\n  default: no-inference\n  base_url: http://127.0.0.1:1/v1\nauxiliary:\n  title_generation:\n    enabled: false\n')
+    (home / 'config.yaml').write_text('gateway:\n  multiplex_profiles: false\nmodel:\n  provider: custom\n  default: no-inference\n  base_url: http://127.0.0.1:1/v1\nauxiliary:\n  title_generation:\n    enabled: false\n', encoding='utf-8')
     runner = GatewayRunner()
     authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='desktop-verbs')
     api = await start_gateway_api(runner)
@@ -46,7 +46,7 @@ async def probe():
             # The classic CLI's /reload-skills: the owner rescans (a skill added on disk shows as added).
             skill = home / 'skills' / 'test' / 'zeta-skill'
             skill.mkdir(parents=True)
-            (skill / 'SKILL.md').write_text('---\nname: zeta-skill\ndescription: Zeta.\n---\nZETA\n')
+            (skill / 'SKILL.md').write_text('---\nname: zeta-skill\ndescription: Zeta.\n---\nZETA\n', encoding='utf-8')
             reloaded = await rpc(ws, 'skills.reload', session_id=sid)
             receipt['skills_reload'] = [a.get('name') for a in reloaded.get('result', {}).get('result', {}).get('added', [])] \
                 if 'result' in reloaded else reloaded.get('error')
@@ -63,19 +63,38 @@ async def probe():
             # use-mcp-servers.ts / mcp.ts / repair.ts.
             reload = await rpc(ws, 'reload.mcp', confirm=True, session_id=sid)
             receipt['reload_mcp'] = reload.get('result', {}).get('status', reload.get('error'))
-            # use-prompt-actions/index.ts: a non-image drop, by path and by bytes (remote backend).
-            (home / 'note.txt').write_text('hello')
+            # use-prompt-actions/index.ts: a non-image drop. This ``?ticket=`` login is a remote/web credential
+            # (not a native owner): a bare host path is refused, the bytes it uploads are staged.
+            (home / 'note.txt').write_text('hello', encoding='utf-8')
             by_path = await rpc(ws, 'file.attach', name='note.txt', path=str(home / 'note.txt'), session_id=sid)
             by_bytes = await rpc(ws, 'file.attach', name='n.txt', path='C:/x/n.txt', data_url='data:text/plain;base64,aGk=',
                                  session_id=sid)
-            receipt['file_attach'] = [r.get('result', {}).get('ref_text', r.get('error')) for r in (by_path, by_bytes)]
-            receipt['staged'] = sorted(p.read_text() for p in (home / 'attachments').iterdir())
+            receipt['remote_by_path'] = by_path.get('error', by_path.get('result'))
+            receipt['remote_by_bytes'] = by_bytes.get('result', {}).get('ref_text', by_bytes.get('error'))
+        # A local native ticket (the Desktop/CLI bootstrap: ``native_bootstrap`` identity, redeemed exactly as
+        # gateway/run_api.py does) names this host's filesystem, so its bare path attaches.
+        from gateway.runtime_bootstrap import TicketStore
+        from gateway.session_controls import AuthorityConnection
+        store = TicketStore('desktop-verbs', frozenset({authority.profile_id}))
+        grant = store.redeem(store.mint(profile_id=authority.profile_id, subject='uid:desk', purpose='interactive'),
+                             profile_id=None, purpose='interactive')
+        identity = {'user_id': grant['subject'], 'provider': 'local', 'profile_id': grant['profile_id'],
+                    'instance_id': grant['instance_id'], 'capabilities': grant['capabilities'],
+                    'native_bootstrap': True, 'profile_scope': grant.get('scope', 'profile')}
+        local = AuthorityConnection(authority, object(), identity, operator=True)
+        created = await local.dispatch({'id': 1, 'method': 'session.create', 'params': {
+            'request_id': 'native', 'source': 'gui', 'toolsets': []}})
+        nsid = created['result']['session_id']
+        attached = await local.dispatch({'id': 2, 'method': 'file.attach', 'params': {
+            'name': 'note.txt', 'path': str(home / 'note.txt'), 'session_id': nsid}})
+        receipt['native_by_path'] = attached.get('result', {}).get('ref_text', attached.get('error'))
+        receipt['staged'] = sorted(p.read_text(encoding='utf-8-sig') for p in (home / 'attachments').iterdir())
     finally:
         for proc in processes:
             if not proc.exited:
                 process_registry.kill_process(proc.id)
         await stop_gateway_api(api)
-    (home / 'receipt.json').write_text(json.dumps(receipt))
+    (home / 'receipt.json').write_text(json.dumps(receipt), encoding='utf-8')
 
 
 if __name__ == '__main__':

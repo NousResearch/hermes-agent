@@ -91,6 +91,16 @@ def record_hook(plugin_key: str, hook_name: str, *, now: Optional[float] = None)
         logger.debug("plugin activity: could not record hook %s for %s", hook_name, plugin_key, exc_info=True)
 
 
+def record_command(plugin_key: str, command: str, *, now: Optional[float] = None) -> None:
+    """A slash command owned by *plugin_key* was resolved for dispatch. Never raises."""
+    if not plugin_key or not command:
+        return
+    try:
+        _record("plugins", plugin_key, f"command:{command}", now)
+    except Exception:  # health: allow BLE001 -- best-effort local bookkeeping on a hot path
+        logger.debug("plugin activity: could not record command %s for %s", command, plugin_key, exc_info=True)
+
+
 def record_tool(tool_name: str, *, now: Optional[float] = None) -> None:
     """A tool ran; attributed to its owning plugin when the listing knows the owner."""
     if not tool_name:

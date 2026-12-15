@@ -1517,7 +1517,12 @@ def get_plugin_context_engine():
 def get_plugin_command_handler(name: str) -> Optional[Callable]:
     """Return the handler for a plugin-registered slash command, or ``None``."""
     entry = _ensure_plugins_discovered()._plugin_commands.get(name)
-    return entry["handler"] if entry else None
+    if not entry:
+        return None
+    if isinstance(owner := entry.get("plugin_key") or entry.get("plugin"), str):
+        from hermes_cli.plugin_activity import record_command
+        record_command(owner, name)  # resolving a handler errs toward "in use", never toward idle
+    return entry["handler"]
 
 
 def registered_plugin_command(name: str) -> Optional[str]:

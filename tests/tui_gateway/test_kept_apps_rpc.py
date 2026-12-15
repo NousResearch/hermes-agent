@@ -3,8 +3,6 @@ new revision of its page."""
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 from hermes_constants import get_hermes_home
@@ -119,13 +117,24 @@ def test_concurrent_updates_each_get_their_own_revision(monkeypatch):
     assert opened["html"] == (app_dir / "revisions" / "7.html").read_text()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="holds the disk lock with fcntl.flock")
-def test_a_save_stuck_behind_one_agent_never_delays_another_agent():
+@pytest.mark.platforms("posix")
+def test_a_save_stuck_behind_one_agent_never_delays_another_agent(monkeypatch):
     import fcntl
     import threading
     import time
 
+    from hermes_cli import auth
+
     launch = get_hermes_home()
+    real_file_lock = auth._file_lock
+    parked = threading.Event()
+
+    def file_lock(path, *args):  # signal once a save holds its thread lock and asks for the disk lock
+        if path == launch / "apps" / ".lock":
+            parked.set()
+        return real_file_lock(path, *args)
+
+    monkeypatch.setattr(auth, "_file_lock", file_lock)
     work = launch / "profiles" / "work"
     work.mkdir(parents=True)
     (work / "config.yaml").write_text("model:\n  default: fixture\n")
@@ -138,7 +147,7 @@ def test_a_save_stuck_behind_one_agent_never_delays_another_agent():
         stuck = threading.Thread(target=server._methods["apps.keep"], args=(1, {
             "title": "Mine", "html": "<p>m</p>", "upkeep": "static"}), daemon=True)
         stuck.start()
-        stuck.join(0.5)  # the launch agent's save is now parked on the other process's lock
+        assert parked.wait(10)  # the launch agent's save now waits on the other process's lock
         assert stuck.is_alive()
         began = time.monotonic()
         kept = _call("apps.keep", {"title": "Work log", "html": "<p>w</p>", "upkeep": "static",

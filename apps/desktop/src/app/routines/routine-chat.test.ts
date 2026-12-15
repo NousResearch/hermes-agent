@@ -1,36 +1,49 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import { $freshDraftKey, freshDraftScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
+import { freshDraftScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
+import { $freshSessionRequestOptions } from '@/store/profile'
+
+import { seedFreshDraftStarter } from '../session/hooks/use-session-actions/fresh-draft-options'
 
 import { openRoutineChat } from './routine-chat'
 
-// The real new-chat path rotates the fresh draft key from a React effect after the agent's chat is
-// requested; the stand-in does the same, later, the way the chat controller serves it.
-vi.mock('../chat/sidebar/simplified-new-session-model', () => ({
-  startSimplifiedAgentSession: vi.fn(() => window.setTimeout(() => rotateFreshDraftKey(), 50))
-}))
-
 const source = { connectionId: null } as never
 
-describe('a routine chat starter', () => {
-  afterEach(() => vi.useRealTimers())
+/** What the chat controller does when it serves the fresh-chat request: open the new chat's draft
+ *  key, then start that draft from the request's own options. */
+function serveFreshChatRequest() {
+  rotateFreshDraftKey()
+  seedFreshDraftStarter($freshSessionRequestOptions.get())
+}
 
-  it("is the new chat's own saved draft, so its composer opens on it unsent", async () => {
-    vi.useFakeTimers()
+describe('a routine chat starter', () => {
+  it("rides the new-chat request into that chat's own draft, and no other chat's", () => {
     const before = freshDraftScope()
 
     openRoutineChat(source, 'default', 'Add a script gate to "Inbox check".')
-    expect(takeSessionDraft(before).text).toBe('')
+    expect($freshSessionRequestOptions.get().starter).toBe('Add a script gate to "Inbox check".')
 
-    await vi.advanceTimersByTimeAsync(60)
-    const opened = $freshDraftKey.get()
-
-    expect(opened).not.toBe(before)
-    expect(takeSessionDraft(opened).text).toBe('Add a script gate to "Inbox check".')
-    // The chat the user left keeps its own draft; a later new chat starts empty.
-    expect(takeSessionDraft(before).text).toBe('')
+    // Another chat action that opens a draft first is not the chat the routine asked for.
     rotateFreshDraftKey()
-    expect(takeSessionDraft(freshDraftScope()).text).toBe('')
+    const unrelated = freshDraftScope()
+    expect(takeSessionDraft(unrelated).text).toBe('')
+
+    serveFreshChatRequest()
+    const opened = freshDraftScope()
+
+    expect(takeSessionDraft(opened).text).toBe('Add a script gate to "Inbox check".')
+    expect(takeSessionDraft(before).text).toBe('')
+    expect(takeSessionDraft(unrelated).text).toBe('')
+  })
+
+  it('never replaces words already saved in the new chat', () => {
+    openRoutineChat(source, 'default', 'starter')
+    rotateFreshDraftKey()
+    const key = freshDraftScope()
+    seedFreshDraftStarter({ starter: 'my own words' })
+    seedFreshDraftStarter($freshSessionRequestOptions.get())
+
+    expect(takeSessionDraft(key).text).toBe('my own words')
   })
 })

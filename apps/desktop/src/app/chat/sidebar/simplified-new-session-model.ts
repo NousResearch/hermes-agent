@@ -21,7 +21,7 @@ export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?:
 
 export function startSimplifiedAgentSession(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,
-  options?: { preservePendingProject?: boolean }
+  options?: { preservePendingProject?: boolean; starter?: string }
 ): void {
   if (!options?.preservePendingProject) {
     clearPendingPortalProjectNewChat()
@@ -30,13 +30,16 @@ export function startSimplifiedAgentSession(
   setWorkspaceScope('sessions')
 
   if (agent.connectionId) {
-    newSessionInAgent({
-      connectionId: agent.connectionId,
-      profile: agent.profile,
-      ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
-    })
+    newSessionInAgent(
+      {
+        connectionId: agent.connectionId,
+        profile: agent.profile,
+        ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+      },
+      options?.starter
+    )
   } else {
-    newSessionInProfile(agent.profile)
+    newSessionInProfile(agent.profile, options?.starter)
   }
 }
 

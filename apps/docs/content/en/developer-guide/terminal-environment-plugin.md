@@ -125,7 +125,8 @@ hermes config set terminal.backend acmebox
 ## Environment object contract
 
 `create_environment()` returns an object satisfying the same duck-typed
-interface as `tools.environments.base.BaseEnvironment`:
+interface as `BaseEnvironment` (`from tools.environments.base import BaseEnvironment`,
+part of the published plugin API):
 
 - `execute(command, timeout=None, ...)` → `{"output": str, "exit_code": int}`
 - `cleanup()` — release resources; called on session teardown / idle reaping
@@ -176,12 +177,18 @@ gives commands their own `$TMPDIR`) inherits `True` and must turn it off, or
 the file tools bypass the sandbox:
 
 ```python
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 class AcmeJailEnvironment(LocalEnvironment):
     uses_host_filesystem = False  # file tools run inside the jail, via execute()
 ```
+
+`LocalEnvironment` is not part of the [published plugin API](plugins/public-api.md):
+`hermes plugins validate` warns about the import, and the class can change between
+releases, so pin `requires_hermes` tightly when you subclass it. Import it from
+`terminal_backends.local`; the old `tools.environments.local` path is kept only
+for already-published plugins and is removed no earlier than v0.27.0.
 
 Leave it unset on backends that don't subclass `LocalEnvironment`; the default
 is `False`. Hermes v0.22.5 and earlier ignore the attribute and use the host

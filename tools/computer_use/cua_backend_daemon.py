@@ -82,6 +82,60 @@ def _embedded_daemon_spawn_command(driver_cmd: str, serve_args: list[str], *, pl
     _validate_cua_driver_app_signature(resolved_app)
     return ["/usr/bin/open", "-n", "-g", "-a", resolved_app, "--args", *serve_args]
 
+
+_STANDARD_DAEMON_START_TIMEOUT_SECONDS = 15.0
+
+
+def _standard_daemon_running(driver_cmd: str, env: dict[str, str]) -> bool:
+    """``cua-driver status`` exits 0 while a daemon answers on the default socket."""
+    probe = _cb()._run_quiet([driver_cmd, "status"], timeout=3.0, env=env, swallow=_QUIET_ERRORS)
+    return probe is not None and probe.returncode == 0
+
+
+def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
+    """macOS standard mode: start the shared daemon from the CuaDriver.app that carries *driver_cmd*.
+
+    ``cua-driver mcp``, ``permissions grant`` and ``permissions status`` proxy to a running daemon. When none is
+    running they launch one themselves, and the driver hardcodes ``/Applications/CuaDriver.app`` for that. Hermes
+    installs the pinned bundle under ``~/.hermes/tools/``, so on a Mac without an ``/Applications`` copy every call
+    fails (#159687), and a different-version ``/Applications`` copy starts a daemon with the wrong contract
+    (#142314). Starting the pinned bundle's daemon first means the driver finds it running and never reaches its
+    own fallback. TCC grants are keyed to ``com.trycua.driver`` and its signing requirement, not the bundle path.
+
+    Returns True when this call started the daemon. Anything else (not macOS, a driver outside an app bundle, a
+    daemon already running, an unverifiable signature, a start that times out) leaves the driver's own behaviour
+    unchanged, so this never makes a working setup fail.
+    """
+    if sys.platform != "darwin" or not driver_cmd:
+        return False
+    app_path = _resolve_cua_driver_app_path(driver_cmd)
+    if not app_path:
+        return False
+    env = _cb().sanitized_cua_driver_env()
+    if _standard_daemon_running(driver_cmd, env):
+        return False
+    try:
+        _validate_cua_driver_app_signature(app_path)
+    except RuntimeError as exc:
+        logger.warning("not starting the cua-driver daemon from %s: %s", app_path, exc)
+        return False
+    serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
+    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args], timeout=10.0,
+                                env=env, swallow=_QUIET_ERRORS)
+    if launched is None or launched.returncode != 0:
+        logger.warning("could not launch the cua-driver daemon from %s: %s", app_path,
+                       (getattr(launched, "stderr", "") or "").strip() or "open failed")
+        return False
+    deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if _standard_daemon_running(driver_cmd, env):
+            logger.info("started the cua-driver daemon from %s", app_path)
+            return True
+        time.sleep(0.1)
+    logger.warning("the cua-driver daemon from %s did not become ready within %.0fs", app_path,
+                   _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
+    return False
+
 def _wait_or_kill(process: Any) -> None:
     """Wait 5s for a graceful exit, then terminate (2s), then kill."""
     try:

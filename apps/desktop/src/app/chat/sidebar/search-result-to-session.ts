@@ -1,4 +1,23 @@
-import type { SessionInfo, SessionSearchResult } from '@/hermes'
+import type { SessionInfo, SessionSearchMatch, SessionSearchResult } from '@/hermes'
+
+/** Why the gateway matched this hit; older gateways say nothing. A message hit keeps only
+ *  spans that fall inside its excerpt, so a bad offset can never paint outside the text. */
+export function searchResultMatch(result: SessionSearchResult): SessionSearchMatch | undefined {
+  if (!result.match) {
+    return undefined
+  }
+
+  if (result.match !== 'message' || typeof result.snippet_text !== 'string') {
+    return { kind: result.match }
+  }
+
+  const text = result.snippet_text
+  const spans = (result.snippet_spans ?? []).filter(
+    ([start, end]) => Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= text.length
+  )
+
+  return { kind: 'message', spans, text }
+}
 
 // The backend's FTS layer wraps matched terms in literal '>>>' / '<<<'
 // highlight markers (sqlite snippet() delimiters — see persistence/sqlite/conversation/_store/search.py).
@@ -17,10 +36,17 @@ export function stripFtsMarkers(snippet: string): string {
 // Exported for tests.
 export function searchResultToSession(result: SessionSearchResult): SessionInfo {
   const ts = result.session_started ?? Date.now() / 1000
+  const match = searchResultMatch(result)
 
   return {
     archived: result.archived ?? false,
-    cwd: null,
+    // Membership exactly as the gateway reports it, so an unloaded hit files under the project
+    // a loaded row would. `project_id` keeps its tri-state and is set only when the gateway sent
+    // it: an absent key means an older gateway, never "folder-infer".
+    cwd: result.cwd ?? null,
+    ...(result.git_repo_root ? { git_repo_root: result.git_repo_root } : {}),
+    ...(Object.hasOwn(result, 'project_id') ? { project_id: result.project_id ?? null } : {}),
+    ...(match ? { search_match: match } : {}),
     ended_at: null,
     id: result.session_id,
     _lineage_root_id: result.lineage_root ?? null,

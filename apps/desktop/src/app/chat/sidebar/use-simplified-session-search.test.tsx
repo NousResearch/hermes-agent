@@ -1,4 +1,4 @@
-import { cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -103,6 +103,35 @@ it('reports a failed search instead of presenting it as an empty successful resu
   const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
   await waitFor(() => expect(result.current.failed).toBe(true))
   expect(result.current.pending).toBe(false)
+})
+
+it('names the agent that failed and Retry asks only that agent, keeping the answers already shown', async () => {
+  $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
+  $profiles.set([{ name: 'research', is_default: false }] as typeof $profiles.value)
+  $fleetRoster.set({
+    sources: [],
+    agents: [{ connectionId: 'beta', profile: 'ops', connectionLabel: 'Beta', connectionKind: 'remote', handle: 'ops' }]
+  })
+  let betaUp = false
+  const search = vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
+    if (request.connectionId === 'beta' && !betaUp) {
+      throw new Error('offline')
+    }
+
+    return { results: [{ ...hit, session_id: `${request.connectionId}-hit` }] }
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.failed).toBe(true))
+  expect(result.current.rows.map(row => row.id)).toEqual(['alpha-hit'])
+  expect(result.current.failedScopes.map(scope => scope.label)).toEqual(['ops (Beta)'])
+
+  betaUp = true
+  search.mockClear()
+  await act(() => result.current.retryFailed())
+  await waitFor(() => expect(result.current.failed).toBe(false))
+  expect(search).toHaveBeenCalledTimes(1)
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'beta', profile: 'ops' }))
+  expect(result.current.rows.map(row => row.id)).toEqual(['alpha-hit', 'beta-hit'])
 })
 
 it('keeps ordinary search matches but routes the reserved canonical chat through its dedicated row', async () => {

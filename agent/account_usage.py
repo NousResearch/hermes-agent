@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -678,10 +681,42 @@ def redeem_codex_reset_credit(
     return _codex_reset_outcome(body, available, token)
 
 
+# A 403 can be temporary. Remember only the credential fingerprint, never the HTTP
+# exception (its request holds the Authorization header). Inference is unaffected.
+_USAGE_FORBIDDEN_S = 3600
+_forbidden_until: dict[tuple[str, bytes], float] = {}
+_forbidden_lock = threading.Lock()
+
+
+def _anthropic_usage_key(token: str) -> tuple[str, bytes]:
+    from hermes_constants import hermes_home_key
+
+    return hermes_home_key(), hashlib.sha256(token.encode()).digest()
+
+
+def _anthropic_usage_forbidden(token: str) -> bool:
+    key = _anthropic_usage_key(token)
+    with _forbidden_lock:
+        return _forbidden_until.get(key, 0) > time.monotonic()
+
+
 def _get_anthropic_usage_payload(token: str) -> dict:
+    key = _anthropic_usage_key(token)
+    now = time.monotonic()
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
                "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
-    return _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    try:
+        payload = _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            with _forbidden_lock:
+                for stale in [k for k, end in _forbidden_until.items() if end <= now]:
+                    del _forbidden_until[stale]
+                _forbidden_until[key] = now + _USAGE_FORBIDDEN_S
+        raise
+    with _forbidden_lock:
+        _forbidden_until.pop(key, None)
+    return payload
 
 
 def _load_anthropic_pool():
@@ -738,6 +773,9 @@ class _UsageAttempt:
         from agent.account_usage_cache import _token_identity
 
         self.identity = _token_identity("anthropic", token)
+        # Background reads skip a forbidden token; interactive /usage must always be able to retry.
+        if self.automatic and _anthropic_usage_forbidden(token):
+            raise UsageCredentialUnavailable()
         return _get_anthropic_usage_payload(token)
 
 

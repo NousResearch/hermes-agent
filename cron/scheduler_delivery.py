@@ -953,16 +953,6 @@ def _delivery_lane_value(job: dict, *, for_failure: bool = False):
     return job.get("deliver", "local")
 
 
-def _muted_result_token(job: dict, part: str) -> bool:
-    """Whether a ``deliver`` token is a connected destination this routine's ``silent`` notice
-    mutes for results. Local stores (Inbox, room, Bot Chat, local chat) are never muted, and a
-    failure alert resolves its own lane, so this applies to the result lane only."""
-    part = part.strip()
-    return job.get("notice") == "silent" and bool(part) and not (
-        part.lower() == "local" or _inbox.is_inbox_token(part)
-        or parse_bot_chat_deliver_token(part) is not None or parse_room_deliver_token(part) is not None)
-
-
 def _snapshot_delivery_job(job: Mapping[str, Any]) -> dict[str, Any]:
     """Capture the fields used by normal target resolution so mid-run edits do not affect hooks."""
     snapshot: dict[str, Any] = {
@@ -1983,13 +1973,8 @@ def _deliver_result(
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
         reached += bool(delivered or _deliver_standalone(t, body, files, target_errors, delivery_errors))
 
-    # Filter-time drops apply to every target; report them once. A run whose every target was
-    # suppressed sent nothing, so there is no drop to report; nor does a reduced notice, which
-    # sends connected destinations no attachments at all.
-    if suppressed_targets == len(targets):
-        job["_notification_all_targets_suppressed"] = True
-    elif notice_text is None:
-        delivery_errors.extend(policy_drop_errors)
+    _notice.finish_delivery(job, all_suppressed=suppressed_targets == len(targets), notice_text=notice_text,
+                            delivery_errors=delivery_errors, policy_drop_errors=policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None

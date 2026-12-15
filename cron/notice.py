@@ -36,6 +36,17 @@ def result_link(job: dict) -> Optional[str]:
     return f"hermes://open/{session_id}" + (f"?profile={profile}" if profile not in (None, "default") else "")
 
 
+def finish_delivery(job: dict, *, all_suppressed: bool, notice_text: Optional[str],
+                    delivery_errors: list, policy_drop_errors: list) -> None:
+    # Filter-time drops apply to every target; report them once. A run whose every target was
+    # suppressed sent nothing, so there is no drop to report; nor does a reduced notice, which
+    # sends connected destinations no attachments at all.
+    if all_suppressed:
+        job["_notification_all_targets_suppressed"] = True
+    elif notice_text is None:
+        delivery_errors.extend(policy_drop_errors)
+
+
 def connected_text(job: dict, report: str, *, for_failure: bool) -> Optional[str]:
     """The text a connected destination gets instead of the report: None = send the report as
     usual, ``""`` = send nothing (``silent``), else the notice."""

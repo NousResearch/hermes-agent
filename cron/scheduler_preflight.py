@@ -504,6 +504,16 @@ def shared_route_serves(target: dict) -> bool:
     }
 
 
+def _muted_result_token(job: dict, part: str) -> bool:
+    """Whether a ``deliver`` token is a connected destination this routine's ``silent`` notice
+    mutes for results. Local stores (Inbox, room, Bot Chat, local chat) are never muted, and a
+    failure alert resolves its own lane, so this applies to the result lane only."""
+    part = part.strip()
+    return job.get("notice") == "silent" and bool(part) and not (
+        part.lower() == "local" or _inbox.is_inbox_token(part)
+        or _delivery.parse_bot_chat_deliver_token(part) is not None or _delivery.parse_room_deliver_token(part) is not None)
+
+
 def _preflight_check_delivery(job: dict) -> Optional[str]:
     """Check delivery targets resolve to configured platforms. Every destination (``origin`` and
     ``all`` expanded) first goes through delivery's own ``resolve_cron_destination``, so a platform
@@ -519,7 +529,7 @@ def _preflight_check_delivery(job: dict) -> Optional[str]:
     # credentials for one; the failure lane below still checks it when failures route there.
     deliver_value = ",".join(
         part for part in _delivery._normalize_deliver_value(job.get("deliver", "local")).split(",")
-        if not _delivery._muted_result_token(job, part)) or "local"
+        if not _muted_result_token(job, part)) or "local"
     failure_deliver_value = _delivery._normalize_deliver_value(
         _delivery._delivery_lane_value(job, for_failure=True))  # unmuted: alerts are never silenced
     lane_values = [(deliver_value, False)]

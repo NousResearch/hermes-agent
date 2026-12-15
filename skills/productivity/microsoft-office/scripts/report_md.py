@@ -246,7 +246,7 @@ def _take_evidence(lines, i, source, blocks, problems):
         # The declared size, not the punctuation of the last line or the
         # first word of a following caveat, determines the frame boundary.
         count = int(frame[1]) if frame else 0
-        if not count or i + count > len(lines) or not all(
+        if frame is None or i + count > len(lines) or not all(
             lines[n].startswith(_EVIDENCE_CONTINUATION) for n in range(i + 1, i + count)
         ):
             problems.append(f"invalid evidence frame at line {i + 1}; re-render with sources.py render --style evidence")

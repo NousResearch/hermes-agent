@@ -93,22 +93,26 @@ class Leg:
     def click(self, text: str | None = None, *, selector: str | None = None, timeout: float = 20) -> None:
         """Trusted mouse click on the last visible clickable whose text/aria-label equals *text*
         (case-insensitive, trimmed), or the first visible match of *selector*."""
+        # Candidates in the documented order: selector matches first-to-last, text matches
+        # last-to-first. A duplicate that has a box but cannot be hit (visibility:hidden, an
+        # inactive copy) is skipped rather than waited on.
         if selector:
-            finder = f"[...document.querySelectorAll({json.dumps(selector)})].find(e => e.getBoundingClientRect().width > 0)"
+            found = f"[...document.querySelectorAll({json.dumps(selector)})]"
         else:
-            finder = (f"[...document.querySelectorAll({json.dumps(CLICKABLE)})].filter(e => e.getBoundingClientRect().width > 0 "
-                      f"&& (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === "
-                      f"{json.dumps((text or '').lower())}).pop()")
-        self.wait_for(f"(() => {{ const e = {finder}; return !!e }})()", timeout, f"clickable {text or selector!r}")
+            found = (f"[...document.querySelectorAll({json.dumps(CLICKABLE)})].filter(e => "
+                     f"(e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === "
+                     f"{json.dumps((text or '').lower())}).reverse()")
+        candidates = f"{found}.filter(e => e.getBoundingClientRect().width > 0)"
+        self.wait_for(f"{candidates}.length > 0", timeout, f"clickable {text or selector!r}")
         # A press must reach the target itself: an overlay mounting over it (the boot screen
         # returning while the backend restarts) would swallow the click and the scenario would
-        # read the untouched page as the app ignoring it.
-        self.wait_for(f"""(() => {{ const e = {finder}; if (!e) return false; e.scrollIntoView({{block: 'center'}});
-            const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-            return !!hit && (hit === e || e.contains(hit)) }})()""", timeout, f"{text or selector!r} to be uncovered")
-        point = self._center(finder)
-        if point is None:
-            raise RuntimeError(f"[{self.name}] {text or selector!r} left the DOM before the click")
+        # read the untouched page as the app ignoring it. The point returned is the one whose
+        # hit test just passed, so nothing can re-resolve to another element before the press.
+        point = self.wait_for(f"""(() => {{ for (const e of {candidates}) {{ e.scrollIntoView({{block: 'center'}});
+            const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            const hit = document.elementFromPoint(x, y); if (hit && (hit === e || e.contains(hit))) return [x, y] }}
+            return null }})()""", timeout, f"{text or selector!r} to be uncovered")
+        assert isinstance(point, list)
         self._press(point)
         time.sleep(0.4)
 

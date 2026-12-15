@@ -78,9 +78,23 @@ If the server cannot be reached, Hermes offers to save it disabled so you can
 fix the problem and run `hermes mcp test <name>` later. Start a new session,
 or run `/reload mcp`, to load a newly added server into a running session.
 
-Once a server is configured you can also ask in chat to enable it or to
-authorize it again. The agent calls `manage_connections` with an `mcp: true`
-target. For an OAuth server a setup card appears in the desktop app (a
+### Managing servers from chat
+
+You can also ask the agent in chat to add a plain MCP server, check on it,
+enable, disable or remove it, or authorize it again. The agent calls
+`manage_connections` with an `mcp: true` target and the `install`, `status`,
+`enable`, `disable`, `remove` or `authorize` action. Every change asks you
+first, and a cron job or other run with nobody to approve can only check
+status. A server that needs API keys is installed only where a setup card can
+collect them (the desktop app, the terminal UI and the classic CLI), so keys
+never pass through the chat. Removing a server also deletes its stored OAuth
+tokens. Servers that come from an installed plugin are not plain servers: the
+agent cannot change them, so manage them through the plugin. Hosted app
+connections (Gmail and other apps signed in through the Nous Portal) use the
+same tool without `mcp: true`; the agent can connect them but cannot
+disconnect them, which you do from the desktop app or the Portal.
+
+For an OAuth server a setup card appears in the desktop app (a
 dialog), the terminal UI (`hermes --tui`, a callout above the composer) and
 the classic CLI (a panel). The card shows the authorization link; Hermes never
 opens the browser by itself: click **Open in browser** on the desktop, or

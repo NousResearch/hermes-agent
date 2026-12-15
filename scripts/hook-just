@@ -1,0 +1,9 @@
+#!/bin/sh
+# `just` for a git-hook job (`{just}` in lefthook.yml), resolved only once lefthook has
+# matched staged files to the job: a commit no job matches never sets up an environment.
+# Keep the hook context even if a Just recipe calls the environment runner later.
+export __HERMES_GIT_HOOK=1
+if command -v just >/dev/null 2>&1; then
+    exec just "$@"
+fi
+exec "$(dirname "$0")/run-in-hermes-env" just "$@"

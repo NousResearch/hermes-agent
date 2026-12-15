@@ -123,3 +123,39 @@ def test_correction_dispatched_before_the_interrupt_is_never_handed_back(tmp_pat
     assert promises == [{"adm-1": "needs_confirmation"}]
     assert agent.steer_evidence("adm-1") == "needs_confirmation"
     assert agent.withdraw_steer("adm-1") is False, "dispatched: re-running it would duplicate it"
+
+
+@pytest.mark.parametrize("truncated, steer_during, expected", [
+    ("The correction says to use the other file, so I", "tool", "consumed"),  # a real partial reply read it
+    (None, "tool", "needs_confirmation"),  # an empty truncation is no evidence the model read it
+    ("Unrelated partial answer, so I", "truncated_call", "pending"),  # that request never carried it
+])
+def test_truncated_reply_counts_only_when_it_answered_the_dispatched_correction(
+        tmp_path, truncated, steer_during, expected):
+    """finish_reason=length takes the truncation path, which skips the response intake; a continuation that
+    then stalls must still report a correction the truncated reply answered as consumed, never unanswered."""
+    db = SessionDB(tmp_path / "state.db")
+    agent, calls, promises = _agent(db), [], []
+
+    def model_call(api_kwargs):
+        calls.append(api_kwargs)
+        if len(calls) == 1:
+            call = SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name=_PROBE, arguments="{}"))
+            return _mock_response(content=None, finish_reason="tool_calls", tool_calls=[call])
+        if len(calls) == 2:
+            if steer_during == "truncated_call":
+                agent.steer(TRANSFER, ticket="adm-1")
+            return _mock_response(content=truncated, finish_reason="length")
+        _watchdog_abort(agent, promises)  # the continuation stalls
+        raise InterruptedError("watchdog cancelled the in-flight continuation")
+
+    if steer_during == "tool":
+        _DURING_TOOL.append(lambda: agent.steer(TRANSFER, ticket="adm-1"))
+    agent._interruptible_api_call = model_call
+    try:
+        result = agent.run_conversation("do the task")
+    finally:
+        db.close()
+    assert result["interrupted"] is True and len(calls) == 3, len(calls)
+    assert promises == [{"adm-1": expected}]
+    assert agent.steer_evidence("adm-1") == (None if expected == "pending" else expected)

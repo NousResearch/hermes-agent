@@ -1,0 +1,392 @@
+"""Sensitive-page shield for the agent's browser (``browser.sensitive_pages: shield``).
+
+While the shield is on, a page that asks for a password, a card or a one-time code is the user's to
+handle. Every ``browser_exec`` call runs inside a :class:`ShieldWatch`, a short-lived CDP connection
+of its own to the same browser:
+
+- before the call, every open tab, popup and frame (cross-site payment iframes are separate targets)
+  is checked; a sensitive one the user has not handed back stops the call before any input reaches
+  the page;
+- during the call, a watcher installed in an isolated world of every frame (so the page cannot see
+  or remove it) reports a sensitive field the moment one renders, so a sign-in page the call passes
+  through and leaves still counts;
+- after the call, the check runs again. Anything sensitive, or any frame that could not be checked,
+  withholds the WHOLE result: output and stderr are dropped and the screenshots and workspace files
+  the call wrote are deleted, because a mask that cannot be verified is no mask.
+
+The user hands a page back through the session's approval prompt. A handback approves the exact
+pages listed (origin + path), for this task only; any other sensitive page stays withheld. Output
+captured before the handback is never released.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
+
+SHIELD_MODE = "shield"
+_WORLD = "hermes-sensitive-shield"
+_BINDING = "__hermesSensitivePage"
+_CDP_TIMEOUT_S = 5.0
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+_IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+
+# Rendered fields only: a login form hidden in a closed menu shows the user nothing and holds nothing.
+_CHECK_FN = r"""
+function __hermesSensitiveKinds() {
+  const kinds = new Set();
+  const card = /(^|[^a-z])(card.?num|cc.?num|cardnumber|cvc|cvv|csc|security.?code)/i;
+  const visit = (root) => {
+    for (const el of root.querySelectorAll('input, select, textarea')) {
+      if (!el.getClientRects().length) continue;
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (type === 'hidden') continue;
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      if (type === 'password' || /\b(current|new)-password\b/.test(ac)) kinds.add('sign-in');
+      if (/\bcc-(number|csc|exp|exp-month|exp-year)\b/.test(ac)
+          || card.test(el.name || '') || card.test(el.id || '')) kinds.add('payment');
+      if (/\bone-time-code\b/.test(ac)) kinds.add('one-time-code');
+    }
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot);
+  };
+  if (document.documentElement) visit(document);
+  return {kinds: [...kinds], url: location.origin + location.pathname};
+}
+"""
+CHECK_EXPRESSION = "(() => {" + _CHECK_FN + "return __hermesSensitiveKinds(); })()"
+# Installed on every new document of every attached target, in an isolated world.
+WATCH_SOURCE = "(() => {" + _CHECK_FN + f"""
+  const report = () => {{
+    try {{
+      const r = __hermesSensitiveKinds();
+      if (r.kinds.length) {_BINDING}(JSON.stringify(r));
+    }} catch (e) {{}}
+  }};
+  const start = () => {{
+    report();
+    new MutationObserver(report).observe(document, {{subtree: true, childList: true, attributes: true}});
+  }};
+  if (document.documentElement) start(); else document.addEventListener('readystatechange', start, {{once: true}});
+}})()"""
+
+
+def shield_enabled() -> bool:
+    """True when this profile's ``browser.sensitive_pages`` is ``shield`` (default ``off``)."""
+    from browser.session_cloud import browser_cfg
+    return browser_cfg("sensitive_pages", "off", lambda v: str(v).strip().lower()) == SHIELD_MODE
+
+
+def page_key(url: str) -> str:
+    """The identity a handback approves: origin + path, never the query (tokens, card ids live there)."""
+    parts = urlsplit(url or "")
+    return f"{parts.scheme}://{parts.netloc}{parts.path or '/'}" if parts.scheme else (url or "")
+
+
+@dataclass(frozen=True)
+class SensitiveFrame:
+    url: str
+    kinds: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return page_key(self.url)
+
+    def describe(self) -> str:
+        return f"{' / '.join(self.kinds)} page {self.key}"
+
+
+@dataclass
+class ShieldVerdict:
+    sensitive: list[SensitiveFrame] = field(default_factory=list)
+    unverifiable: Optional[str] = None  # why the browser could not be checked (withholds everything)
+
+
+# Pages the user handed back, per task: only these stay readable while sensitive.
+_handed_back: dict[str, set[str]] = {}
+_handed_back_lock = threading.Lock()
+
+
+def _approved(task_key: str) -> set[str]:
+    with _handed_back_lock:
+        return set(_handed_back.get(task_key, ()))
+
+
+def hand_back(task_key: str, frames: list[SensitiveFrame]) -> None:
+    with _handed_back_lock:
+        _handed_back.setdefault(task_key, set()).update(f.key for f in frames)
+
+
+def forget_task(task_key: str) -> None:
+    with _handed_back_lock:
+        _handed_back.pop(task_key, None)
+
+
+class ShieldWatch:
+    """One CDP connection to the browser for the length of one browser_exec call (see module doc)."""
+
+    def __init__(self, ws_url: str) -> None:
+        self.ws_url = ws_url
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="sensitive-page-shield", daemon=True)
+        self._ws: Any = None
+        self._next_id = 1
+        self._pending: dict[int, asyncio.Future] = {}
+        self._sessions: dict[str, dict[str, Any]] = {}  # sessionId -> {"targetId", "type"}
+        self._setup_tasks: list[asyncio.Task] = []
+        self._seen: dict[str, SensitiveFrame] = {}
+        self._reader: Optional[asyncio.Task] = None
+
+    # ── sync API ──
+    def start(self) -> None:
+        self._thread.start()
+        self._call(self._connect(), timeout=_CDP_TIMEOUT_S * 3)
+
+    def check(self) -> ShieldVerdict:
+        """Current state of every tab and frame, plus everything the watcher saw since ``start``."""
+        try:
+            current = self._call(self._check_all(), timeout=_CDP_TIMEOUT_S * 6)
+        except Exception as exc:  # health: allow BLE001 -- any CDP failure means the view is unverified
+            return ShieldVerdict(unverifiable=f"{type(exc).__name__}: {exc}"[:200])
+        merged = {f.key: f for f in list(self._seen.values()) + current.sensitive}
+        return ShieldVerdict(sensitive=list(merged.values()), unverifiable=current.unverifiable)
+
+    def stop(self) -> None:
+        with contextlib.suppress(Exception):
+            self._call(self._close(), timeout=3)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=3)
+
+    def _call(self, coro, *, timeout: float):
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=timeout)
+
+    # ── loop side ──
+    async def _connect(self) -> None:
+        from websockets.asyncio.client import connect
+        self._ws = await connect(self.ws_url, max_size=None, open_timeout=_CDP_TIMEOUT_S)
+        self._reader = asyncio.create_task(self._read())
+        # Browser-level auto-attach reaches every existing and new page (popups included).
+        await self._cdp("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True,
+                                                 "filter": [{"type": "page"}, {"type": "iframe"}]})
+        await self._attach_missing()
+
+    async def _close(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+        if self._reader is not None:
+            self._reader.cancel()
+
+    async def _cdp(self, method: str, params: Optional[dict] = None, session_id: Optional[str] = None) -> dict:
+        call_id = self._next_id
+        self._next_id += 1
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[call_id] = fut
+        msg: dict[str, Any] = {"id": call_id, "method": method, "params": params or {}}
+        if session_id:
+            msg["sessionId"] = session_id
+        await self._ws.send(json.dumps(msg))
+        try:
+            reply = await asyncio.wait_for(fut, _CDP_TIMEOUT_S)
+        finally:
+            self._pending.pop(call_id, None)
+        if "error" in reply:
+            raise RuntimeError(f"{method}: {reply['error'].get('message')}")
+        return reply.get("result") or {}
+
+    async def _read(self) -> None:
+        async for raw in self._ws:
+            msg = json.loads(raw)
+            if "id" in msg:
+                if (fut := self._pending.get(msg["id"])) is not None and not fut.done():
+                    fut.set_result(msg)
+                continue
+            handler = _EVENTS.get(msg.get("method", ""))
+            if handler is not None:
+                handler(self, msg.get("params") or {}, msg.get("sessionId"))
+
+    def _on_attached(self, params: dict, _session: Optional[str]) -> None:
+        sid, info = params.get("sessionId"), params.get("targetInfo") or {}
+        if sid and info.get("type") in {"page", "iframe"} and sid not in self._sessions:
+            self._sessions[sid] = {"targetId": info.get("targetId"), "type": info.get("type")}
+            self._setup_tasks.append(asyncio.create_task(self._instrument(sid)))
+
+    def _on_detached(self, params: dict, _session: Optional[str]) -> None:
+        self._sessions.pop(params.get("sessionId", ""), None)
+
+    def _on_binding(self, params: dict, _session: Optional[str]) -> None:
+        if params.get("name") != _BINDING:
+            return
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            payload = json.loads(params.get("payload") or "{}")
+            frame = SensitiveFrame(url=str(payload.get("url") or ""), kinds=tuple(sorted(payload.get("kinds") or ())))
+            if frame.kinds:
+                self._seen[frame.key] = frame
+
+    async def _instrument(self, sid: str) -> None:
+        """Watcher + binding in the isolated world, and nested auto-attach so cross-site frames attach too."""
+        try:
+            await self._cdp("Page.enable", session_id=sid)
+            await self._cdp("Runtime.enable", session_id=sid)
+            await self._cdp("Runtime.addBinding", {"name": _BINDING, "executionContextName": _WORLD}, sid)
+            await self._cdp("Page.addScriptToEvaluateOnNewDocument",
+                            {"source": WATCH_SOURCE, "worldName": _WORLD, "runImmediately": True}, sid)
+            await self._cdp("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False,
+                                                     "flatten": True}, sid)
+        except Exception as exc:  # health: allow BLE001 -- check() re-verifies this target and fails closed
+            logger.debug("sensitive-page watcher setup failed on %s: %s", sid[:12], exc)
+        finally:
+            # A popup can be created paused for its opener's debugger; never leave one waiting on us.
+            with contextlib.suppress(Exception):
+                await self._cdp("Runtime.runIfWaitingForDebugger", session_id=sid)
+
+    async def _attach_missing(self) -> None:
+        targets = (await self._cdp("Target.getTargets")).get("targetInfos") or []
+        attached = {s["targetId"] for s in self._sessions.values()}
+        for info in targets:
+            if info.get("type") in {"page", "iframe"} and info.get("targetId") not in attached:
+                reply = await self._cdp("Target.attachToTarget", {"targetId": info["targetId"], "flatten": True})
+                self._on_attached({"sessionId": reply.get("sessionId"), "targetInfo": info}, None)
+        if self._setup_tasks:
+            await asyncio.gather(*self._setup_tasks, return_exceptions=True)
+            self._setup_tasks.clear()
+
+    async def _check_all(self) -> ShieldVerdict:
+        await self._attach_missing()
+        own_targets = {s["targetId"] for s in self._sessions.values()}
+        verdict = ShieldVerdict()
+        for sid, info in list(self._sessions.items()):
+            tree = (await self._cdp("Page.getFrameTree", session_id=sid)).get("frameTree") or {}
+            for frame in _frames(tree):
+                # A cross-site frame is its own target, checked through its own session.
+                if frame.get("id") in own_targets and frame.get("id") != info["targetId"]:
+                    continue
+                world = await self._cdp("Page.createIsolatedWorld",
+                                        {"frameId": frame["id"], "worldName": _WORLD}, sid)
+                reply = await self._cdp("Runtime.evaluate", {"expression": CHECK_EXPRESSION, "returnByValue": True,
+                                                             "contextId": world["executionContextId"]}, sid)
+                if reply.get("exceptionDetails"):
+                    verdict.unverifiable = f"a frame of {page_key(frame.get('url', ''))} could not be checked"
+                    continue
+                value = (reply.get("result") or {}).get("value") or {}
+                if value.get("kinds"):
+                    verdict.sensitive.append(SensitiveFrame(url=str(value.get("url") or frame.get("url") or ""),
+                                                            kinds=tuple(sorted(value["kinds"]))))
+        return verdict
+
+
+_EVENTS: dict[str, Callable[[ShieldWatch, dict, Optional[str]], None]] = {
+    "Target.attachedToTarget": ShieldWatch._on_attached,
+    "Target.detachedFromTarget": ShieldWatch._on_detached,
+    "Runtime.bindingCalled": ShieldWatch._on_binding,
+}
+
+
+def _frames(tree: dict) -> list[dict]:
+    out, stack = [], [tree]
+    while stack:
+        node = stack.pop()
+        if frame := node.get("frame"):
+            out.append(frame)
+        stack.extend(node.get("childFrames") or ())
+    return out
+
+
+def _unapproved(verdict: ShieldVerdict, task_key: str) -> list[SensitiveFrame]:
+    approved = _approved(task_key)
+    return [f for f in verdict.sensitive if f.key not in approved]
+
+
+def _ask_handback(frames: list[SensitiveFrame]) -> bool:
+    """Ask the user to finish the sensitive step themselves and hand the browser back."""
+    from approval.prompt import request_elicitation_consent
+    pages = "; ".join(f.describe() for f in frames[:4])
+    return request_elicitation_consent(
+        f"Hand the browser back to Hermes? Open: {pages}",
+        "Hermes stopped reading and controlling the browser because this page asks for a password, card or "
+        "one-time code. Finish that step yourself in the browser. Allow lets Hermes read and use only the "
+        "pages listed here again, including anything still shown on them; Deny keeps them hidden.",
+        surface="browser-sensitive-page", title="Hand the browser back?") == "accept"
+
+
+def _walk(root: str) -> list[str]:
+    return [os.path.join(d, name) for d, _dirs, files in os.walk(root) for name in files]
+
+
+def _discard_outputs(stdout: str, started: float, roots: list[str], image_roots: list[str]) -> list[str]:
+    """Delete what the withheld call wrote: printed image paths, images under ``image_roots`` (the harness's
+    temp dir also holds its socket and pid, which stay) and every file under ``roots`` (the workspace)
+    touched since ``started``. Returns the deleted names, never their contents."""
+    files = [p for root in filter(None, roots) for p in _walk(root)]
+    images = list(_IMAGE_PATH_RE.findall(stdout or "")) + [p for root in filter(None, image_roots) for p in _walk(root)]
+    removed = []
+    for path in sorted(set(files) | {p for p in images if p.lower().endswith(_IMAGE_SUFFIXES)}):
+        with contextlib.suppress(OSError):
+            if os.path.isfile(path) and os.path.getmtime(path) >= started - 1:
+                os.unlink(path)
+                removed.append(Path(path).name)
+    return removed
+
+
+def _refusal(frames: list[SensitiveFrame], unverifiable: Optional[str], *, ran: bool, handed_back: bool,
+             removed: list[str]) -> dict[str, Any]:
+    what = "; ".join(f.describe() for f in frames) or f"a page Hermes could not check ({unverifiable})"
+    if handed_back:
+        error = (f"The user handed the browser back ({what}). Output from this call was discarded because it was "
+                 "captured while the page was protected; run your next step again.")
+    else:
+        error = (f"Protected page open: {what}. Hermes withheld the browser view and did not "
+                 f"{'return this call' if ran else 'run this call'}. Ask the user to finish this step themselves "
+                 "and hand the browser back; do not try to read, screenshot or type into it, and do not ask for "
+                 "the password, card or code.")
+    result: dict[str, Any] = {"success": False, "code": "sensitive_page_withheld", "error": error}
+    if removed:
+        result["discarded_files"] = removed
+    return result
+
+
+def _resolve_ws(cdp_url: str) -> str:
+    from browser.session_cdp import resolve_cdp_override
+    return resolve_cdp_override(cdp_url)
+
+
+def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[str, Any]],
+               *, discard_roots: list[str], image_roots: list[str]) -> dict[str, Any]:
+    """Run one browser_exec dispatch under the shield; ``run`` returns ``{"proc": CompletedProcess}`` or an
+    error dict. Returns ``run``'s result, or a refusal dict when the view is withheld."""
+    cdp = env.get("BU_CDP_WS") or env.get("BU_CDP_URL")
+    if not cdp:
+        return _refusal([], "this browser exposes no CDP endpoint to check", ran=False, handed_back=False, removed=[])
+    watch = ShieldWatch(_resolve_ws(cdp))
+    try:
+        try:
+            watch.start()
+        except Exception as exc:  # health: allow BLE001 -- unverifiable browser: withhold, never guess
+            return _refusal([], f"{type(exc).__name__}", ran=False, handed_back=False, removed=[])
+        before = watch.check()
+        blocked = _unapproved(before, task_key)
+        if before.unverifiable or blocked:
+            if before.unverifiable or not _ask_handback(blocked):
+                return _refusal(blocked, before.unverifiable, ran=False, handed_back=False, removed=[])
+            hand_back(task_key, blocked)
+        outcome = run()
+        after = watch.check()
+    finally:
+        watch.stop()
+    blocked = _unapproved(after, task_key)
+    if not (after.unverifiable or blocked) or "proc" not in outcome:
+        return outcome
+    removed = _discard_outputs(outcome["proc"].stdout or "", started, discard_roots, image_roots)
+    handed_back = not after.unverifiable and _ask_handback(blocked)
+    if handed_back:
+        hand_back(task_key, blocked)
+    return _refusal(blocked, after.unverifiable, ran=True, handed_back=handed_back, removed=removed)

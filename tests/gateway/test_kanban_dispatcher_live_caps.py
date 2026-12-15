@@ -84,6 +84,16 @@ def test_default_assignee_edits_apply_without_a_restart(tmp_path, monkeypatch):
     assert settings.default_assignee is None
 
 
+def test_a_typod_default_assignee_does_not_block_a_pause(tmp_path, monkeypatch):
+    cfg_path = _home(tmp_path, monkeypatch, "kanban:\n  default_assignee: worker\n")
+    settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    dispatcher = kwd._KanbanDispatcher(MagicMock(), settings)
+
+    _write(cfg_path, "kanban:\n  max_spawn: 0\n  default_assignee: [worker]\n")
+    dispatcher.refresh_caps(load_config)
+    assert (settings.max_spawn, settings.default_assignee) == (0, "worker")
+
+
 def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_path, monkeypatch):
     """An editor mid-save leaves an empty or cut-off file; the loader's defaults must not lift a pause."""
     paused = "kanban:\n  max_spawn: 0\n  max_in_progress: 1\n  max_in_progress_per_profile: 1\n"

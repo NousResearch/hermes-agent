@@ -143,14 +143,17 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
-def _assignee_cap(raw: Any) -> Optional[str]:
-    # A non-string default_assignee is a typo, not a profile name; a bad read
-    # keeps the live value rather than killing the tick. Empty/blank means
-    # "no fallback, skip unassigned cards" (the schema default).
+_KEEP_ASSIGNEE = object()
+
+
+def _assignee_cap(raw: Any) -> Any:
+    # A non-string default_assignee is a typo, not a profile name: keep the live
+    # one, without rejecting the read (that would also drop a max_spawn: 0 pause).
+    # Empty/blank means "no fallback, skip unassigned cards" (the schema default).
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise _UntrustedCapRead(f"kanban.default_assignee={raw!r} is not a string")
+        return _KEEP_ASSIGNEE
     return raw.strip() or None
 
 
@@ -238,7 +241,13 @@ class _KanbanDispatcher:
                 logger.warning("kanban dispatcher: cap re-read skipped (%s); keeping the current caps", exc)
                 self._cap_read_warned = True
             return
-        self._cap_read_warned = False
+        keep_assignee = live["default_assignee"] is _KEEP_ASSIGNEE
+        if keep_assignee:
+            del live["default_assignee"]
+            if not self._cap_read_warned:
+                logger.warning("kanban dispatcher: kanban.default_assignee is not a string; keeping %r",
+                               self.settings.default_assignee)
+        self._cap_read_warned = keep_assignee
         for key, value in live.items():
             old = getattr(self.settings, key)
             if value != old:

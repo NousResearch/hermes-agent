@@ -54,7 +54,7 @@ def setup(_isolate_hermes_home):
 
 def _routes(home):
     path = home / "webhook_subscriptions.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
 
 
 def test_two_routes_bind_one_routine_by_stable_id(setup):

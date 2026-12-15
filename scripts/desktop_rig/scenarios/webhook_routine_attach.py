@@ -44,7 +44,7 @@ class Recorder:
     """A second CDP client on the leg's page, screenshotting it until stopped."""
 
     def __init__(self, leg, out: Path):
-        state = json.loads((leg.out_dir.parent / "state.json").read_text(encoding="utf-8"))
+        state = json.loads((leg.out_dir.parent / "state.json").read_text(encoding="utf-8-sig"))
         url = next(row["page_ws"] for row in state["legs"] if row["name"] == leg.name)
         self.ws = connect(url, max_size=128 * 1024 * 1024, open_timeout=20)
         self.out = out

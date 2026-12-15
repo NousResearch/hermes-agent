@@ -235,3 +235,22 @@ def test_unadmitted_input_a_live_api_worker_or_a_lifted_pin_keeps_the_gateway():
         gateway, poll_s=0, reason_fn=lambda root: next(readings, None), blocker_fn=lambda runner: None,
         max_polls=3))
     assert not hasattr(gateway, "_dependency_generation_stop") and stops == [], "no restart off a stale reading"
+
+
+def test_pending_gateway_approval_blocks_dependency_generation_restart(monkeypatch):
+    from approval import gate
+
+    runner = SimpleNamespace(
+        _running=True, _draining=False,
+        _active_work_count=lambda: 0, _active_api_worker_count=lambda: 0,
+        _scale_to_zero_has_live_background_work=lambda: False, adapters={})
+    for fn in ("_attaching", "any_buffered_input", "background_units", "_dashboard_mount_busy",
+               "_cron_running", "_ledger_busy", "_profile_start_busy", "_store_gates_busy"):
+        monkeypatch.setattr(dge, fn, lambda *a, **kw: None)
+    monkeypatch.setattr(dge, "_served_homes", lambda r: ())
+    monkeypatch.setattr(gate, "_gateway_queues", {})
+    assert dge._approval_pending() is None
+    assert dge.restart_blocker(runner) is None
+    monkeypatch.setitem(gate._gateway_queues, "s6-test", [object()])
+    assert dge._approval_pending() == "approval pending"
+    assert dge.restart_blocker(runner) == "approval pending"

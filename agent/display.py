@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 _ANSI_RESET = "\033[0m"
 _MAX_INLINE_DIFF_FILES = 6
 _MAX_INLINE_DIFF_LINES = 80
+_MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
 def _display_url(value: Any) -> str:
@@ -110,6 +111,9 @@ class LocalEditSnapshot:
     """Pre-tool filesystem snapshot used to render diffs locally after writes."""
     paths: list[Path] = field(default_factory=list)
     before: dict[str, str | None] = field(default_factory=dict)
+    # Paths that existed but were not read (non-regular, oversized, not text): a None
+    # before-state for them is not "the file was missing".
+    skipped: set[str] = field(default_factory=set)
 
 
 # Configurable tool preview length; set once at startup from display.tool_preview_length.
@@ -630,15 +634,15 @@ def build_tool_label(tool_name: str, args: dict, max_len: int | None = None) -> 
 
 # ── Inline diff previews for write actions ────────────────────────────────
 
-def _resolved_path(path: str) -> Path:
-    """Resolve a possibly-relative filesystem path against the current cwd."""
-    return Path.cwd() / Path(os.path.expanduser(path))  # a `/` with an absolute rhs keeps the rhs
-
-
 def _snapshot_text(path: Path) -> str | None:
-    """Return UTF-8 file content, or None for missing/unreadable files."""
+    """Return UTF-8 file content, or None for missing/unreadable, non-regular or oversized files."""
     try:
-        return path.read_text(encoding="utf-8-sig")
+        # A FIFO or device read can block or never end, and a huge file stalls the diff renderer.
+        if not path.is_file() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
+            return None
+        with path.open(encoding="utf-8-sig") as handle:
+            text = handle.read(_MAX_SNAPSHOT_BYTES + 1)  # st_size can lie: /proc files report 0
+        return None if len(text) > _MAX_SNAPSHOT_BYTES else text
     except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
         return None
 
@@ -673,6 +677,37 @@ def _resolve_skill_manage_paths(args: dict) -> list[Path]:
     return [skill_dir / "SKILL.md"] if action in {"edit", "patch"} else []
 
 
+def edit_runs_on_local_backend(function_args: dict, task_id: str) -> bool:
+    """Whether this edit positively runs on this host's local backend. A call routed to the user's
+    device, a hosted sandbox, a terminal policy that cannot be read or parsed, or any non-local
+    backend all mean the path names a file that is not this host's to read."""
+    if function_args.get("device") not in (None, "", "agent"):
+        return False
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.workspace_paths import _terminal_env_type_for_task
+        from tools.terminal_tool import _planned_backends
+
+        # _planned_backends parses the policy the call runs under and raises where the tool would
+        # refuse it; _terminal_env_type_for_task alone falls back to the launch env on such errors.
+        return (hosted_scope() is None and _planned_backends(task_id) == frozenset({"local"})
+                and _terminal_env_type_for_task(task_id) == "local" and _cached_env_is_local(task_id))
+    except Exception:  # health: allow BLE001 -- an unknown backend means no host read
+        return False
+
+
+def _cached_env_is_local(task_id: str) -> bool:
+    """Whether the env the file tools would reuse for *task_id*, if any, is this host's. They look
+    only under the container key; an env there without a backend tag (a slotted provider
+    sandbox) is reused even under a local plan."""
+    from terminal_backends.local import LocalEnvironment
+    from tools.terminal_tool import _cached_env_on_backend, _env_lock, _resolve_container_task_id
+
+    with _env_lock:
+        env = _cached_env_on_backend(_resolve_container_task_id(task_id), frozenset({"local"}))
+    return env is None or isinstance(env, LocalEnvironment)
+
+
 def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_id: str | None = None) -> list[Path]:
     """Resolve local filesystem targets for write-capable tools."""
     if not isinstance(function_args, dict):
@@ -680,15 +715,14 @@ def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_i
     if tool_name == "skill_manage":
         return _resolve_skill_manage_paths(function_args)
     path = function_args.get("path") if tool_name in {"write_file", "patch"} else None
-    if path and task_id is not None:
-        from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
+    # A remote target may happen to exist on this host too. Never persist a preview of that
+    # unrelated file; patch can still supply its own diff. Without the turn's task id the
+    # backend is unknown, so nothing is read.
+    if not path or not task_id or not edit_runs_on_local_backend(function_args, task_id):
+        return []
+    from terminal_backends.workspace_paths import _resolve_path_for_task
 
-        # A remote target may happen to exist on this host too. Never persist a
-        # preview of that unrelated file; patch can still supply its own diff.
-        if _terminal_env_type_for_task(task_id) != "local":
-            return []
-        return [Path(_resolve_path_for_task(path, task_id))]
-    return [_resolved_path(path)] if path else []
+    return [Path(_resolve_path_for_task(path, task_id))]
 
 
 def capture_local_edit_snapshot(
@@ -698,7 +732,9 @@ def capture_local_edit_snapshot(
     paths = _resolve_local_edit_paths(tool_name, function_args, task_id)
     if not paths:
         return None
-    return LocalEditSnapshot(paths=paths, before={str(path): _snapshot_text(path) for path in paths})
+    before = {str(path): _snapshot_text(path) for path in paths}
+    skipped = {key for key, text in before.items() if text is None and os.path.lexists(key)}
+    return LocalEditSnapshot(paths=paths, before=before, skipped=skipped)
 
 
 def _result_succeeded(result: str | None) -> bool:
@@ -715,9 +751,11 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         return None
     chunks: list[str] = []
     for path in snapshot.paths:
+        if str(path) in snapshot.skipped:
+            continue  # unread before-state (too big, not text): no honest diff, so the file is not reopened
         before, after = snapshot.before.get(str(path)), _snapshot_text(path)
-        if before == after:
-            continue
+        if before == after or (after is None and path.exists()):
+            continue  # unreadable after-state: not a deletion
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),

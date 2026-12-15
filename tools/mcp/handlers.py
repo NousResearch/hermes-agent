@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
-from tools.registry import invalidate_check_fn_cache, tool_error
+from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
@@ -458,6 +458,56 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
             reasons.pop(task, None)
 
 
+# Same cap as the MCP Python SDK's own driver (mcp.client._input_required.DEFAULT_INPUT_REQUIRED_MAX_ROUNDS).
+_MAX_INPUT_REQUIRED_ROUNDS = 10
+
+
+async def _answer_input_requests(session, server_name: str, tool_name: str, requests: dict, rounds: int):
+    """Responses for one ``InputRequiredResult``, or None for a state-only round (after a short, growing
+    pause, as the SDK driver does). One request at a time: the elicitation handler holds a single caller
+    context per server. An ``ErrorData`` answer (input this client refuses or does not support) cannot
+    be sent back as an input response, so the call stops there."""
+    from mcp.client.session import ClientRequestContext  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from mcp.types import ErrorData  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+    if not requests:
+        await asyncio.sleep(0.05 * min(rounds, 5))
+        return None
+    logger.debug("MCP server '%s' requested input for '%s' (round %d): %s",
+                 server_name, tool_name, rounds, sorted(requests))
+    responses = {}
+    for key, request in requests.items():
+        ctx = ClientRequestContext(session=session, request_id=key, meta=getattr(request.params, "meta", None))
+        answer = await session.dispatch_input_request(ctx, request)
+        if isinstance(answer, ErrorData):
+            raise RuntimeError(f"MCP server '{server_name}' requested input for '{tool_name}' that this "
+                               f"client does not provide ({answer.message}); the server returned no result")
+        responses[key] = answer
+    return responses
+
+
+async def _call_tool_answering_input(session, server_name: str, tool_name: str, args: dict, extra: dict):
+    """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (MCP 2026-07-28,
+    e.g. a server asking the user to approve the call). Embedded requests run through the session's own sampling/
+    elicitation/roots callbacks (``dispatch_input_request``, the table the handshake-era server->client path
+    uses), so the user gets the same form, and ``elicitation.enabled: false`` and unattended declines hold.
+    The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,
+    echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
+    only to the server, never to the log or the model."""
+    responses, state, rounds = None, None, 0
+    while True:
+        result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
+                                         request_state=state, allow_input_required=True, **extra)
+        if getattr(result, "result_type", None) != "input_required":
+            return result
+        if rounds == _MAX_INPUT_REQUIRED_ROUNDS:
+            raise RuntimeError(f"MCP server '{server_name}' still required input for '{tool_name}' after "
+                               f"{rounds} answered rounds; stopped without a result")
+        rounds += 1
+        responses = await _answer_input_requests(session, server_name, tool_name, result.input_requests or {}, rounds)
+        state = result.request_state
+
+
 async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
@@ -473,10 +523,10 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
     # ``notifications/progress``; without one the server must stay silent.
     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
-    _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
+    _call_coro = _call_tool_answering_input(server.session, server_name, tool_name, args, extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
-    if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
-        return await _call_coro if asyncio.iscoroutine(_call_coro) else _call_coro
+    if not inspect.iscoroutinefunction(_watch_children):
+        return await _call_coro
     rpc_task = asyncio.ensure_future(_call_coro)
     watch_task = asyncio.ensure_future(_watch_children())
     try:
@@ -1471,7 +1521,37 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
         return "allow"
 
 
-def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: str) -> bool:
+def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
+    """Utility switches belong to the borrower, not the shared connection's route."""
+    if scope is None:
+        return
+    with _store.lock:
+        borrowed = [(key, server) for key, server in _store.servers.items()
+                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
+                    and server.session is not None]
+    for key, server in borrowed:
+        name = _key_name(key)
+        config = servers.get(name)
+        if not config or not mcp_server_enabled(config):
+            continue
+        utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
+                     for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
+        wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}
+        current = set(registry.get_tool_names_for_toolset(f"mcp-{name}"))
+        changed = (current ^ wanted) & utilities
+        if not changed:
+            continue
+        # Native tools shadow generated wrappers and must survive a utility toggle.
+        allowed = _make_tool_filter(name, config)
+        changed.difference_update(_schema.mcp_prefixed_tool_name(name, tool.name)
+                                  for tool in server._tools if allowed(tool.name))
+        if changed:
+            restore_adopter_overlay_for_server(key, name, server, scope, replace_view=True)
+
+
+def restore_adopter_overlay_for_server(
+    key: Any, name: str, server: Any, scope: str, *, replace_view: bool = False,
+) -> bool:
     """Re-read current adopter config under the scope lock, revalidate against the live session,
     and publish *name*'s overlay atomically on the MCP loop without touching other servers."""
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
@@ -1492,7 +1572,7 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
         expected_session = getattr(server, "session", None)
         if expected_session is None or not _loop._server_is_ready(server):
             return False
-        expected_gen = getattr(server, "_lifecycle_gen", None)
+        expected_gen = server._generation
         with _owner_secret_scope():
             resolved_id = _adopter_identity_digest(name, config)
         if resolved_id is None:
@@ -1500,7 +1580,7 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
         if not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id):
             if (
                 getattr(server, "session", None) is expected_session
-                and getattr(server, "_lifecycle_gen", None) == expected_gen
+                and server._generation == expected_gen
             ):
                 _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
@@ -1518,10 +1598,13 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
                 with _store.lock:
                     if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
                         return False
+                    if replace_view and (_resolve_server_key(name, scope, current=False) != key
+                                                  or _server_key(name, scope, current=False) in _store.connecting):
+                        return False
                 if (
                     getattr(server, "session", None) is not expected_session
                     or not _loop._server_is_ready(server)
-                    or getattr(server, "_lifecycle_gen", None) != expected_gen
+                    or server._generation != expected_gen
                     or not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id)
                 ):
                     return False
@@ -1530,12 +1613,18 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
                     name, resolved_candidates,
                     check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
                     execution_timeout=config.get("timeout"))
+                if replace_view:
+                    previous = server._adopter_tool_names.get(scope, set())
+                    for stale in previous - set(names):
+                        if registry.get_toolset_for_tool(stale) == f"mcp-{name}":
+                            registry.deregister(stale, scope=scope)
+                    _restore_server_toolset_alias(key)
                 with _store.lock:
                     _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+                    adopter_tools = getattr(server, "_adopter_tool_names", None)
+                    if (names or replace_view) and isinstance(adopter_tools, dict):
+                        adopter_tools[scope] = set(names)
                     if names:
-                        adopter_tools = getattr(server, "_adopter_tool_names", None)
-                        if isinstance(adopter_tools, dict):
-                            adopter_tools[scope] = set(names)
                         server._registered_tool_names = sorted(
                             set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
                 return bool(names)

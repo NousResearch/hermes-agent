@@ -16,7 +16,7 @@ import { requestModelMenuToggle } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
-const setApprovalModeForProfile = vi.hoisted(() => vi.fn(async () => {}))
+const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
 const toggleReview = vi.hoisted(() => vi.fn())
 
@@ -25,7 +25,7 @@ vi.mock('@/store/approval-mode', async importOriginal => {
 
   return {
     ...actual,
-    setApprovalModeForProfile
+    setApprovalModeForOwner
   }
 })
 
@@ -135,12 +135,12 @@ function seedRepoStatus() {
 
 describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   beforeEach(() => {
-    setApprovalModeForProfile.mockClear()
+    setApprovalModeForOwner.mockClear()
     setActiveProject.mockClear()
     $widthClass.set('compact')
     $currentCwd.set('/home/user/hermes-desktop')
     $gatewayState.set('open')
-    $approvalModes.set({ default: 'smart' })
+    $approvalModes.set({ 'local::default': 'smart' })
     $projectTree.set([
       {
         id: 'proj-1',
@@ -183,7 +183,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   })
 
   it('folds the 4 pills into a slim summary trigger and surfaces non-default approval mode clearly', () => {
-    $approvalModes.set({ default: 'off' })
+    $approvalModes.set({ 'local::default': 'off' })
     render(<Harness compactControls />)
 
     expect(screen.queryByTestId('composer-project-pill')).toBeNull()
@@ -215,7 +215,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
 
   it('opens the bottom sheet and lets nested dropdown menus change settings without closing the sheet', async () => {
     const onChangeCwd = vi.fn(async () => {})
-    $approvalModes.set({ ops: 'manual' })
+    $approvalModes.set({ 'local::ops': 'manual' })
     render(<Harness compactControls onChangeCwd={onChangeCwd} profile="ops" />)
 
     fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
@@ -226,7 +226,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const approvalTrigger = screen.getByTestId('composer-approval-pill')
     fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
-    await waitFor(() => expect(setApprovalModeForProfile).toHaveBeenCalledWith(expect.any(Function), 'ops', 'smart'))
+    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
     expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
 
     // Nested Project dropdown also stays interactive inside the sheet.

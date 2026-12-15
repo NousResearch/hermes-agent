@@ -25,6 +25,7 @@ import {
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
   $agentPluginsStatus,
+  type AgentPluginRow,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
   toggleAgentPlugin
@@ -33,6 +34,7 @@ import { notify } from '@/store/notifications'
 import { defaultAgentDisplayName } from '@/store/profile'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
+import { DesktopHalfMismatchNotice } from '../capabilities/plugins/desktop-half-mismatch'
 import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
 import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import {
@@ -99,6 +101,8 @@ export interface CollectionItem {
   settings?: boolean
   /** The Update button's label, present only when an update is available. */
   update?: string
+  /** A line under the row's text that states something the switch cannot (a desktop-half mismatch). */
+  notice?: ReactNode
 }
 
 /** Desktop plugins are app-wide: the Plugins page lists them in their own section, outside the
@@ -233,6 +237,7 @@ export function SwitchCollection({
         ) : (
           item.description && <span className="agent-collection-row-description">{item.description}</span>
         )}
+        {item.notice}
       </span>
       {item.needsSetup ? (
         // Set up stands where the switch goes; the switch returns once the row is set up.
@@ -609,6 +614,11 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         }}
         searchPlaceholder={copy.searchPlaceholder(items.length, copy.actions.toLocaleLowerCase())}
       />
+      {/* The context engine is a choice, not an action switch: point to where it is picked. */}
+      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+        {copy.contextEngineLink}
+        <Codicon aria-hidden name="chevron-right" />
+      </button>
       <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
         <AgentToolKeys owner={owner} />
         <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
@@ -661,13 +671,23 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
 
   const installed = rows.filter(row => isDesktopRelevantPlugin(row))
   const rowFor = (item: CollectionItem) => installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
+  const desktopHalfOf = (row: AgentPluginRow) =>
+    Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
   const items: CollectionItem[] = installed.map(row => ({
     description: row.description,
     enabled: row.status === 'enabled',
     id: row.key ?? row.name,
     name: row.name,
+    notice: (
+      <DesktopHalfMismatchNotice
+        agent={row}
+        agentLabel={defaultAgentDisplayName(owner.profile)}
+        desktop={desktopHalfOf(row)}
+        profile={owner.profile}
+      />
+    ),
     removable: removableAgentPlugin(row),
-    settings: Boolean(row.settings_schema?.length),
+    settings: Boolean(row.key && row.settings_schema?.length),
     // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
     // `update_available` is the real signal that the catalog pin moved past the installed SHA.
     update: row.update_available ? p.updateToPin(updateTargetLabel(row)) : undefined
@@ -685,8 +705,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   function openSettings(item: CollectionItem) {
     const row = rowFor(item)
 
-    if (row) {
-      void navigate(agentPluginSettingsHref(owner, row.key ?? row.name))
+    if (row?.key) {
+      void navigate(agentPluginSettingsHref(owner, row.key))
     }
   }
 
@@ -731,7 +751,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     }
 
     // A unified package's desktop half goes with its agent half; its folder grants follow.
-    const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
+    const desktop = desktopHalfOf(row)
 
     return runAgentPluginUninstall(
       request,

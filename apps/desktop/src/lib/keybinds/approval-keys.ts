@@ -12,7 +12,7 @@ export function releaseApprovalKey(): void {
 }
 
 function activeApprovalStack(): HTMLElement | undefined {
-  const target = getActiveComposer()
+  const target = getActiveComposer('approval')
 
   return queryAllVisible<HTMLElement>('[data-approval-stack]').find(stack => {
     const surface = stack.closest<HTMLElement>('[data-composer-target]')

@@ -15,7 +15,7 @@ vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom<null | string>('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
 vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
-vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
+vi.mock('@/store/session', () => ({ $gatewayState: atom('open'), ownerLookupSessionRows: () => [], lineageAliases: (id: string) => [id] }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 vi.mock('@/store/session-display', () => ({

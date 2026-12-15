@@ -228,6 +228,45 @@ describe('an Inbox result opened by a route keeps its versioned read receipt (PR
     expect(wire.older).toEqual({ read_revision: 6, unread: true })
   })
 
+  it('a read result whose continued chat is unread takes the receipt; only acceptance clears the chat', async () => {
+    // Continued as a chat: the Inbox keeps it read, the chat's later turns badge its sidebar row.
+    wire.backend = { read_revision: 1, unread: false }
+    await refreshInbox()
+    hasFocus = false
+    await selectAndShow('rt-1')
+
+    // Another client writes a newer read revision while the receipt is held: it is refused.
+    wire.backend = { read_revision: 2, unread: false }
+    await refreshInbox()
+    hasFocus = true
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(wire.reads).toEqual([{ read: true, read_revision: 1, session_id: 'a' }])
+    expect($sessions.get()[0].unread).toBe(true) // never cleared on a stale revision
+    expect(wire.setUnread).not.toHaveBeenCalled()
+
+    // A deliberate open writes at the revision current now; the accepted receipt clears the chat.
+    noteUserSessionOpen('a')
+    await selectAndShow('rt-1')
+    expect(wire.reads.at(-1)).toEqual({ read: true, read_revision: 2, session_id: 'a' })
+    expect($sessions.get()[0].unread).toBe(false)
+    expect($inboxItems.get()[0].unread).toBe(false)
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
+  it('an unlisted result read in the Inbox whose chat is unread takes the receipt at its revision', async () => {
+    wire.older = { read_revision: 4, unread: false }
+    $sessions.set([{ id: 'a', unread: false } as never, { id: 'c', source: 'cron', unread: true } as never])
+    setSelectedStoredSessionId('c')
+    focused().set('c')
+    publishSessionState('rt-c', createClientSessionState('c'))
+    $activeSessionId.set('rt-c')
+    await settle()
+    expect(wire.reads).toEqual([{ read: true, read_revision: 4, session_id: 'c' }])
+    expect($sessions.get()[1].unread).toBe(false)
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
   it('a read result whose continued chat shows unread in the sidebar still advances its watermark (review 4929535514)', async () => {
     // Read in the Inbox (revision 3); newer messages in the continued chat lit the sidebar's dot.
     wire.backend = { read_revision: 3, unread: false }

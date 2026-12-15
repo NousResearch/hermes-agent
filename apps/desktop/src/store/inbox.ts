@@ -31,9 +31,10 @@ import {
 } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify, notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $gatewayState, ownerLookupSessionRows } from '@/store/session'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $gatewayState, lineageAliases, ownerLookupSessionRows } from '@/store/session'
 import { registerVersionedReceiptSource, whenSessionDisplayed } from '@/store/session-display'
+import { paintSessionsReadAccepted } from '@/store/session-unread-remote'
 
 export interface InboxItem {
   session_id: string
@@ -492,6 +493,7 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
     return
   }
 
+  const chats = read && revision !== undefined ? unreadChatRows([sessionId]) : []
   state.pendingWrites.set(sessionId, { unread: !read })
 
   try {
@@ -506,6 +508,9 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
     }
 
     if (response?.applied !== false) {
+      if (response?.applied === true && !response.unread && chats.length) {
+        paintSessionsReadAccepted(chats)
+      }
       const pending = state.pendingWrites.get(sessionId)
 
       if (pending && pending.unread === !read && typeof response?.read_revision === 'number') {
@@ -671,13 +676,24 @@ export function markInboxItemReadOnceDisplayed(
   )
 }
 
+function unreadChatRows(ids: string[]) {
+  const { connectionId, profile } = currentScope()
+  const rows = ownerLookupSessionRows().filter(row =>
+    normalizeProfileKey(row.profile ?? profile) === normalizeProfileKey(profile) &&
+    (row.connection_id || connectionId || 'local') === (connectionId || 'local')
+  )
+  const aliases = new Set(ids.flatMap(id => lineageAliases(id, rows)))
+
+  return rows.filter(row => aliases.has(row.id) && row.unread === true)
+}
+
 /** Does opening this result need a receipt? Unread in the Inbox, or read there while the sidebar
  *  still shows its chat unread: a continued result's newer messages light the sidebar's dot (its own
  *  `last_active` past the watermark) but not the Inbox's, and the receipt is the chat's only clear. */
 function wantsReceipt(item: InboxItem, aliases: string[]): boolean {
   const ids = [...aliases, item.session_id]
 
-  return item.unread || ownerLookupSessionRows().some(row => ids.includes(row.id) && row.unread === true)
+  return item.unread || unreadChatRows(ids).length > 0
 }
 
 /** A listed result selected by any door (sidebar, route, ⌘K, a reconnect) takes the Inbox's versioned
@@ -693,7 +709,9 @@ function armReceiptOnSelection(storedId: string, aliases: string[], explicit: bo
 
   const id = row.session_id
 
-  if (wantsReceipt(row, aliases) && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
+  if (!row.unread && row.read_revision === undefined && unreadChatRows(aliases).length) {
+    fallback()
+  } else if (wantsReceipt(row, aliases) && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
     markInboxItemReadOnceDisplayed(id, error => notifyError(error, translateNow('inbox.markReadFailed')))
   }
 

@@ -102,6 +102,17 @@ export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   }
 }
 
+/** Only paint rows still identical to those seen before the receipt. A newer message,
+ * local toggle or a same-id row from another owner must not be cleared by a delayed reply. */
+export function paintSessionsReadAccepted(seen: ReturnType<typeof ownerLookupSessionRows>): void {
+  const accepted = new Set(seen)
+  const update = (rows: typeof seen) => rows.map(row => accepted.has(row) ? { ...row, unread: false } : row)
+
+  setSessions(update)
+  setMessagingSessions(update)
+  setCronSessions(update)
+}
+
 /** Release guard entries once a list page confirms the value we wrote. Call
  *  once at boot, next to watchSessionPins(). Listens to every slice — a
  *  messaging row's confirm arrives on $messagingSessions, never recents. */

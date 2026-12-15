@@ -170,6 +170,7 @@ Should print `AUTHENTICATED`. Setup is complete — token refreshes automaticall
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
+- `google_api.py` gives each refresh token a separate `gws` config directory under the profile home (`google_workspace/gws/<hash>/`). If you set `GOOGLE_WORKSPACE_CLI_CONFIG_DIR`, use a different directory for each account to prevent cache sharing.
 - To revoke: `$GSETUP --revoke`
 
 ## Usage

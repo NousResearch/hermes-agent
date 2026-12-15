@@ -740,6 +740,14 @@ def drive_upload(args):
     }, indent=2, ensure_ascii=False))
 
 
+def _with_resource_key(request, file_id, resource_key):
+    """Attach a link-shared file's resource key, which a shortcut to it carries;
+    without it Drive answers "not found" for a file the shortcut can open."""
+    if resource_key:
+        request.headers["X-Goog-Drive-Resource-Keys"] = f"{file_id}/{resource_key}"
+    return request
+
+
 def drive_download(args):
     """Download a Drive file to a local path. Google-native files (Docs/Sheets/Slides)
     must be exported; binary files are downloaded as-is."""
@@ -751,13 +759,18 @@ def drive_download(args):
     # Look up the file to decide download vs export.
     meta = service.files().get(fileId=args.file_id, fields="id, name, mimeType, shortcutDetails").execute()
     file_id = args.file_id
+    resource_key = ""
     if meta.get("mimeType") == _DRIVE_SHORTCUT:
         # A shortcut has no content of its own; download what it points to.
-        file_id = (meta.get("shortcutDetails") or {}).get("targetId", "")
+        details = meta.get("shortcutDetails") or {}
+        file_id = details.get("targetId", "")
+        resource_key = details.get("targetResourceKey", "")
         if not file_id:
             print(f"ERROR: shortcut {args.file_id} has no target", file=sys.stderr)
             sys.exit(1)
-        meta = service.files().get(fileId=file_id, fields="id, name, mimeType").execute()
+        meta = _with_resource_key(
+            service.files().get(fileId=file_id, fields="id, name, mimeType"), file_id, resource_key,
+        ).execute()
         if meta.get("mimeType") == "application/vnd.google-apps.folder":
             print(f"ERROR: shortcut {args.file_id} points to a folder, not a file", file=sys.stderr)
             sys.exit(1)
@@ -782,6 +795,7 @@ def drive_download(args):
         request = service.files().export_media(fileId=file_id, mimeType=export_mime)
     else:
         request = service.files().get_media(fileId=file_id)
+    request = _with_resource_key(request, file_id, resource_key)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fh = io.FileIO(str(out_path), "wb")

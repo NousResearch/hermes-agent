@@ -298,24 +298,34 @@ class _FakeDriveFiles:
         self.files = files
         self.created = []
         self.media_requests = []
+        self.get_requests = []
+        self.updated = []
 
     def _exec(self, value):
-        return types.SimpleNamespace(execute=lambda: value)
+        return types.SimpleNamespace(execute=lambda: value, headers={})
 
     def get(self, fileId, fields=None):
-        return self._exec(self.files[fileId])
+        request = self._exec(self.files[fileId])
+        self.get_requests.append((fileId, request.headers))
+        return request
+
+    def update(self, fileId, body, fields=None):
+        self.updated.append((fileId, body))
+        return self._exec({"id": fileId, "webViewLink": "https://d/x", **body})
 
     def create(self, body, media_body=None, fields=None):
         self.created.append(body)
         return self._exec({"id": "new1", **body})
 
     def get_media(self, fileId):
-        self.media_requests.append(("get_media", fileId))
-        return ("get_media", fileId)
+        request = types.SimpleNamespace(headers={})
+        self.media_requests.append(("get_media", fileId, request.headers))
+        return request
 
     def export_media(self, fileId, mimeType):
-        self.media_requests.append(("export_media", fileId))
-        return ("export_media", fileId)
+        request = types.SimpleNamespace(headers={})
+        self.media_requests.append(("export_media", fileId, request.headers))
+        return request
 
 
 def _install_fake_drive(api_module, monkeypatch, files):
@@ -375,8 +385,46 @@ def test_drive_download_follows_shortcut_to_its_target(api_module, monkeypatch, 
     })
     out = tmp_path / "plan.pdf"
     api_module.drive_download(types.SimpleNamespace(file_id="sc1", output=str(out), export_mime=""))
-    assert drive.media_requests == [("export_media", "doc9")]
+    assert drive.media_requests == [("export_media", "doc9", {})]
     assert json.loads(capsys.readouterr().out)["id"] == "doc9"
+
+
+def test_drive_download_carries_link_shared_targets_resource_key(api_module, monkeypatch, tmp_path):
+    """A shortcut to a link-shared file carries the target's resourceKey; the
+    target lookup and the download both send it, or Drive says "not found"."""
+    drive = _install_fake_drive(api_module, monkeypatch, {
+        "sc2": {
+            "id": "sc2", "name": "Scan", "mimeType": "application/vnd.google-apps.shortcut",
+            "shortcutDetails": {"targetId": "pdf7", "targetResourceKey": "0-abc"},
+        },
+        "pdf7": {"id": "pdf7", "name": "Scan.pdf", "mimeType": "application/pdf"},
+    })
+    api_module.drive_download(types.SimpleNamespace(file_id="sc2", output=str(tmp_path / "s.pdf"), export_mime=""))
+    key = {"X-Goog-Drive-Resource-Keys": "pdf7/0-abc"}
+    assert drive.get_requests[-1] == ("pdf7", key)
+    assert drive.media_requests == [("get_media", "pdf7", key)]
+
+
+@pytest.mark.parametrize("backend", ["gws", "python"])
+def test_drive_rename_updates_only_the_name(api_module, monkeypatch, capsys, backend):
+    """rename sends a name-only update for the same file ID on either backend."""
+    drive = _install_fake_drive(api_module, monkeypatch, {})
+    calls = []
+    if backend == "gws":
+        monkeypatch.setattr(api_module, "_gws_binary", lambda: "gws")
+        monkeypatch.setattr(
+            api_module, "_run_gws",
+            lambda cmd, params=None, body=None: calls.append((cmd, params, body))
+            or {"id": params["fileId"], "name": body["name"], "webViewLink": "https://d/x"},
+        )
+    api_module.drive_rename(types.SimpleNamespace(file_id="f1", name="Q3 plan"))
+    if backend == "gws":
+        assert calls == [(["drive", "files", "update"],
+                          {"fileId": "f1", "fields": "id, name, webViewLink"}, {"name": "Q3 plan"})]
+    else:
+        assert drive.updated == [("f1", {"name": "Q3 plan"})]
+    out = json.loads(capsys.readouterr().out)
+    assert (out["status"], out["id"], out["name"]) == ("renamed", "f1", "Q3 plan")
 
 
 def test_docs_add_tab_sends_add_document_tab_and_reports_new_id(api_module, monkeypatch, capsys):

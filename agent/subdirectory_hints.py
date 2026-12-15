@@ -243,6 +243,10 @@ class SubdirectoryHintTracker:
 
     def _adopt_block(self, hint_path: Path, rel_path: str, text: str) -> Optional[dict[str, Any]]:
         """The /context entry for a carried block whose file still renders to *text*, else None."""
+        # Tool output can quote a marker for an ordinary file. Only a rule
+        # filename can claim its directory, even when that file's text matches.
+        if hint_path.name not in _HINT_FILENAMES:
+            return None
         directory = hint_path.parent
         if not self._within_working_dir(directory):
             return None

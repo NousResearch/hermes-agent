@@ -64,5 +64,20 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   vaultFilled: label => `Filled ${label}. Review the form, then sign in.`,
   vaultFillFailed: 'Could not fill the login',
   vaultLoadFailed: 'Could not load saved logins',
-  vaultPageNotReady: 'The page is still loading. Try again when it has finished.'
+  vaultPageNotReady: 'The page is still loading. Try again when it has finished.',
+  downloadTitle: 'This page wants to download a file',
+  downloadFrom: host => `From ${host}`,
+  downloadRedirected: host => `Redirected from ${host}`,
+  downloadUnknownSize: 'Size unknown',
+  downloadHeld: 'Nothing is saved until you choose.',
+  downloadActiveWarning: 'This file can run programs on your computer. Hermes never opens downloads.',
+  downloadSave: 'Save to Downloads',
+  downloadKeepAnyway: 'Keep anyway',
+  downloadDiscard: 'Discard',
+  downloadSaving: 'Saving…',
+  downloadSaved: name => `Saved to Downloads as ${name}`,
+  downloadShow: 'Show in folder',
+  downloadDiscarded: 'Download discarded',
+  downloadFailed: 'Could not save this download',
+  downloadDismiss: 'Dismiss'
 }

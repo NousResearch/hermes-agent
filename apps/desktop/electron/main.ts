@@ -458,6 +458,7 @@ import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
+import { installPreviewDownloadReview } from './preview-downloads'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { previewGuestInputAction } from './preview-guest-escape'
@@ -11430,7 +11431,7 @@ function installPreviewGuestPreload() {
 
     contents.on('will-attach-webview', (_attachEvent, webPreferences, params) => {
       applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
-        installPreviewFileScope(session.fromPartition(p))
+        installPreviewDownloadReview(installPreviewFileScope(session.fromPartition(p)))
       )
     })
   })

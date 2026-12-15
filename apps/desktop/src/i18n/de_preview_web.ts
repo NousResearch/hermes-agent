@@ -67,5 +67,20 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} ausgefüllt. Prüfe das Formular und melde dich dann an.`,
   vaultFillFailed: 'Die Anmeldung konnte nicht ausgefüllt werden',
   vaultLoadFailed: 'Gespeicherte Anmeldungen konnten nicht geladen werden',
-  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.'
+  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.',
+  downloadTitle: 'Diese Seite möchte eine Datei herunterladen',
+  downloadFrom: host => `Von ${host}`,
+  downloadRedirected: host => `Weitergeleitet von ${host}`,
+  downloadUnknownSize: 'Größe unbekannt',
+  downloadHeld: 'Nichts wird gespeichert, bevor du entscheidest.',
+  downloadActiveWarning: 'Diese Datei kann Programme auf deinem Computer ausführen. Hermes öffnet Downloads nie.',
+  downloadSave: 'In Downloads speichern',
+  downloadKeepAnyway: 'Trotzdem behalten',
+  downloadDiscard: 'Verwerfen',
+  downloadSaving: 'Wird gespeichert …',
+  downloadSaved: name => `In Downloads gespeichert als ${name}`,
+  downloadShow: 'Im Ordner zeigen',
+  downloadDiscarded: 'Download verworfen',
+  downloadFailed: 'Download konnte nicht gespeichert werden',
+  downloadDismiss: 'Schließen'
 }

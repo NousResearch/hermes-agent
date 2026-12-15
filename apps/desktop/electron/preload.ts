@@ -627,6 +627,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:user-device:changed', listener)
     }
   },
+  previewDownloads: {
+    decide: (id, action) => ipcRenderer.invoke('hermes:preview-download:decide', { action, id }),
+    reveal: id => ipcRenderer.invoke('hermes:preview-download:reveal', { id }),
+    onChange: callback => {
+      const listener = (_event, view) => callback(view)
+      ipcRenderer.on('hermes:preview-download', listener)
+
+      return () => ipcRenderer.removeListener('hermes:preview-download', listener)
+    }
+  },
   onClosePreviewRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:close-preview-requested', listener)

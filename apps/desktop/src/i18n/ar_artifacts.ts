@@ -167,7 +167,22 @@ export const arArtifacts = {
       vaultFilled: label => `تم ملء ${label}. راجع النموذج ثم سجّل الدخول.`,
       vaultFillFailed: 'تعذّر ملء بيانات الدخول',
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
-      vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
+      vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.',
+      downloadTitle: 'تريد هذه الصفحة تنزيل ملف',
+      downloadFrom: host => `من ${host}`,
+      downloadRedirected: host => `أُعيد توجيهه من ${host}`,
+      downloadUnknownSize: 'الحجم غير معروف',
+      downloadHeld: 'لن يُحفظ شيء حتى تختار.',
+      downloadActiveWarning: 'يمكن لهذا الملف تشغيل برامج على جهازك. لا يفتح Hermes التنزيلات أبدًا.',
+      downloadSave: 'حفظ في التنزيلات',
+      downloadKeepAnyway: 'الاحتفاظ به على أي حال',
+      downloadDiscard: 'تجاهل',
+      downloadSaving: 'جارٍ الحفظ…',
+      downloadSaved: name => `حُفظ في التنزيلات باسم ${name}`,
+      downloadShow: 'إظهار في المجلد',
+      downloadDiscarded: 'تم تجاهل التنزيل',
+      downloadFailed: 'تعذّر حفظ هذا التنزيل',
+      downloadDismiss: 'إغلاق'
     },
     reportExport: arReportExport
   }

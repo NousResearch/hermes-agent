@@ -65,5 +65,20 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `已填充 ${label}。请检查表单，然后登录。`,
   vaultFillFailed: '无法填充登录信息',
   vaultLoadFailed: '无法加载已保存的登录信息',
-  vaultPageNotReady: '页面仍在加载。加载完成后请重试。'
+  vaultPageNotReady: '页面仍在加载。加载完成后请重试。',
+  downloadTitle: '此页面想要下载一个文件',
+  downloadFrom: host => `来自 ${host}`,
+  downloadRedirected: host => `重定向自 ${host}`,
+  downloadUnknownSize: '大小未知',
+  downloadHeld: '在你做出选择之前不会保存任何内容。',
+  downloadActiveWarning: '此文件可以在你的电脑上运行程序。Hermes 从不打开下载的文件。',
+  downloadSave: '保存到“下载”',
+  downloadKeepAnyway: '仍然保留',
+  downloadDiscard: '丢弃',
+  downloadSaving: '正在保存…',
+  downloadSaved: name => `已保存到“下载”，文件名为 ${name}`,
+  downloadShow: '在文件夹中显示',
+  downloadDiscarded: '已丢弃下载',
+  downloadFailed: '无法保存此下载',
+  downloadDismiss: '关闭'
 }

@@ -29,6 +29,7 @@ import {
   dataUrlBytes,
   describeDocumentAnchor,
   DocumentAnchorStaleError,
+  type DocumentSelectionAnchor,
   requireCurrentDocumentAnchors
 } from '@/lib/document-anchor'
 import type { DocumentSelectionChip } from '@/store/document-selections'
@@ -46,9 +47,37 @@ export function readDocumentBytesFor(owner: string): ReadDocumentBytes {
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path
 
+// Control, line/paragraph separator and invisible format characters (bidi overrides, zero-width).
+const UNSEEN_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+/**
+ * `value` with every unseen character spelled as a `\uXXXX` escape. Paths, sheet names and other
+ * document metadata come from the file, so they must neither start a new line of the message (a
+ * forged "File version …" or instruction line) nor carry text the chip does not visibly show.
+ */
+export function visibleDocumentText(value: string): string {
+  return value.replace(UNSEEN_CHARACTERS, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`)
+}
+
+function visibleAnchor(anchor: DocumentSelectionAnchor): DocumentSelectionAnchor {
+  const location = Object.fromEntries(
+    Object.entries(anchor.location).map(([key, value]) => [
+      key,
+      typeof value === 'string' ? visibleDocumentText(value) : value
+    ])
+  ) as DocumentSelectionAnchor['location']
+
+  return {
+    ...anchor,
+    excerpt: visibleDocumentText(anchor.excerpt),
+    location,
+    path: visibleDocumentText(anchor.path)
+  }
+}
+
 /** The model-facing message: the typed words, then each chip's reference block. */
 export function composeDocumentSelectionMessage(text: string, chips: readonly DocumentSelectionChip[]): string {
-  return [text.trim() ? text : '', ...chips.map(chip => describeDocumentAnchor(chip.anchor))]
+  return [text.trim() ? text : '', ...chips.map(chip => describeDocumentAnchor(visibleAnchor(chip.anchor)))]
     .filter(Boolean)
     .join('\n\n')
 }

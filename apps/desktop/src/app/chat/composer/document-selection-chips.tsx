@@ -5,6 +5,8 @@ import type { DocumentAnchorLocation } from '@/lib/document-anchor'
 import { FileText } from '@/lib/icons'
 import { $documentSelections, removeDocumentSelection } from '@/store/document-selections'
 
+import { visibleDocumentText } from './document-selection-send'
+
 /**
  * This chat's document selection chips (store/document-selections.ts). Each
  * shows the file, where the selection is, and the exact bounded excerpt that
@@ -33,9 +35,11 @@ export function DocumentSelectionChips({ sessionId }: { sessionId: null | string
         >
           <FileText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0">
-            <span className="font-medium">{anchor.path.split(/[\\/]/).pop()}</span>{' '}
-            <span className="text-muted-foreground">{chipWhere(anchor.location)}</span>
-            <span className="line-clamp-2 break-words text-muted-foreground">“{anchor.excerpt}”</span>
+            <span className="font-medium">{visibleDocumentText(anchor.path.split(/[\\/]/).pop() ?? '')}</span>{' '}
+            <span className="text-muted-foreground">{visibleDocumentText(chipWhere(anchor.location))}</span>
+            <span className="line-clamp-2 break-words text-muted-foreground">
+              “{visibleDocumentText(anchor.excerpt)}”
+            </span>
           </span>
           <button
             aria-label={t.desktop.documentSelectionRemove}

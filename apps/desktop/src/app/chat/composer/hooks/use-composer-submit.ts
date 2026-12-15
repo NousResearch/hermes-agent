@@ -706,6 +706,44 @@ export function useComposerSubmit({
   // to an idle chat: the file is re-read and hashed first, and a changed or unreadable file blocks
   // the send with the draft and chips left exactly as they were. Returns false when there are none.
   const documentSendPendingRef = useRef(false)
+  // What the composer shows NOW: the gate's file read is asynchronous, so the chat, its busy state
+  // and its attachments can all change before it answers, and this render's closure would be stale.
+  const documentSendLiveRef = useRef({
+    attachments,
+    backendTransition,
+    busy,
+    disabled,
+    queueEdit,
+    replyPaused,
+    sessionId
+  })
+  documentSendLiveRef.current = { attachments, backendTransition, busy, disabled, queueEdit, replyPaused, sessionId }
+
+  // Why a gated send may no longer go out as submitted, or null when it still may: another chat took
+  // the composer, a turn started, or the words, chips or attachments changed during the read.
+  const documentSendOvertaken = (
+    submitted: { attachments: ComposerAttachment[]; chips: readonly DocumentSelectionChip[]; scope: unknown },
+    owner: string,
+    text: string
+  ): null | string => {
+    const live = documentSendLiveRef.current
+
+    if (live.sessionId !== owner || draftScopeRef.current !== submitted.scope) {
+      return copy.documentSelectionsMoved
+    }
+
+    if (live.busy || live.replyPaused || live.queueEdit || live.disabled || live.backendTransition) {
+      return copy.documentSelectionsBusy
+    }
+
+    const sameAttachments =
+      live.attachments.length === submitted.attachments.length &&
+      live.attachments.every((item, index) => item === submitted.attachments[index])
+
+    return readDraftText() === text && documentSelectionsFor(owner) === submitted.chips && sameAttachments
+      ? null
+      : copy.documentSelectionsMoved
+  }
 
   const sentWithDocumentSelections = (text: string, editorHadFocus: boolean): boolean => {
     const owner = sessionId ?? null
@@ -722,20 +760,24 @@ export function useComposerSubmit({
     }
 
     if (!documentSendPendingRef.current) {
+      const submitted = { attachments, chips, scope: draftScopeRef.current }
+
       documentSendPendingRef.current = true
       void gateDocumentSelectionSend(text, owner, chips, readDocumentBytes(owner))
         .then(gate => {
+          const overtaken = gate.ok ? documentSendOvertaken(submitted, owner, text) : null
+
           if (!gate.ok) {
             notify({
               kind: 'error',
               title: copy.documentSelectionsTitle,
               message: copy.documentSelectionsStale(gate.files.join(', '))
             })
-          } else if (readDraftText() !== text || documentSelectionsFor(owner) !== chips) {
-            // The user kept typing or changed the chips while the file was being read.
-            notify({ kind: 'info', title: copy.documentSelectionsTitle, message: copy.documentSelectionsMoved })
+          } else if (overtaken) {
+            // Nothing went out: the draft and chips stay where the user left them.
+            notify({ kind: 'info', title: copy.documentSelectionsTitle, message: overtaken })
           } else {
-            sendWithDocumentSelections(text, gate.text, owner, chips)
+            sendWithDocumentSelections(text, gate.text, owner, chips, submitted.attachments)
             refocusAfterSend(editorHadFocus)
           }
         })
@@ -756,13 +798,14 @@ export function useComposerSubmit({
     draftText: string,
     message: string,
     owner: string,
-    chips: readonly DocumentSelectionChip[]
+    chips: readonly DocumentSelectionChip[],
+    sent: ComposerAttachment[]
   ) => {
-    const submittedAttachments = cloneAttachments(attachments)
+    const submittedAttachments = cloneAttachments(sent)
 
-    notePromptSent(draftText, queueEdit, onPromptSent)
+    notePromptSent(draftText, null, onPromptSent)
     triggerHaptic('submit')
-    resetBrowseState(sessionId)
+    resetBrowseState(owner)
     clearDraft()
     scope.attachments.clear({ retainPreviewUrls: true })
     clearDocumentSelections(owner)

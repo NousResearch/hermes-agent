@@ -119,7 +119,8 @@ export function planWorktreeIncludes(
   root: string,
   dir: string,
   approveSensitive: readonly string[] = [],
-  walkLimit: number = INCLUDE_WALK_LIMIT
+  walkLimit: number = INCLUDE_WALK_LIMIT,
+  trackedInBase: readonly string[] = []
 ) {
   const rootReal = realOrResolved(root)
   const dirReal = realOrResolved(dir)
@@ -166,6 +167,10 @@ export function planWorktreeIncludes(
       item.reason = 'outside-repo'
     } else if (!within(realOrResolved(dst), dirReal)) {
       item.reason = 'escapes-worktree'
+    } else if (isTracked(entry, trackedInBase)) {
+      // The checkout itself puts it there. Decided before any hold-back, so no
+      // folder ever waits on a box the preview would not show.
+      item.reason = 'tracked'
     } else if (lexists(dst)) {
       item.reason = 'exists'
     } else {
@@ -302,28 +307,24 @@ function holdBackExposingEntries(
   }
 }
 
+function isTracked(entry: string, tracked: readonly string[]): boolean {
+  const key = path.normalize(entry).replace(/\\/g, '/').replace(/\/+$/, '')
+
+  return tracked.some(file => file === key || file.startsWith(`${key}/`))
+}
+
 // What a NEW worktree of `root` would receive, before it exists: one plan
 // against a destination that does not exist yet, where every entry the chosen
 // base tracks (an exact path, or a directory holding tracked files) is
 // skipped, because the checkout itself will put it there. The NUL in the
 // stand-in destination makes it a path that can never exist. Nothing is read
 // or written.
-export function previewWorktreeIncludes(root: string, trackedInBase: readonly string[]) {
-  const plan = planWorktreeIncludes(root, path.join(root, '.worktrees', '\u0000preview'))
-
-  for (const item of plan) {
-    const key = path.normalize(item.path).replace(/\\/g, '/').replace(/\/+$/, '')
-
-    if (
-      item.reason !== 'duplicate' &&
-      item.action !== 'skip' &&
-      trackedInBase.some(file => file === key || file.startsWith(`${key}/`))
-    ) {
-      Object.assign(item, { action: 'skip', exposes: undefined, reason: 'tracked' })
-    }
-  }
-
-  return plan
+export function previewWorktreeIncludes(
+  root: string,
+  trackedInBase: readonly string[],
+  walkLimit: number = INCLUDE_WALK_LIMIT
+) {
+  return planWorktreeIncludes(root, path.join(root, '.worktrees', '\u0000preview'), [], walkLimit, trackedInBase)
 }
 
 // The listed paths, for asking git which of them a base tracks.

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { test } from 'vitest'
 
 import { addWorktree, previewWorktreeIncludes } from './git-worktree-ops'
-import { includeIsSensitive, planWorktreeIncludes } from './worktree-includes'
+import { INCLUDE_WALK_LIMIT, includeIsSensitive, planWorktreeIncludes } from './worktree-includes'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
@@ -191,5 +191,33 @@ test('preview judges tracked paths against the selected base, not the main check
 
   assert.equal(onMain.find(i => i.path === '.env')?.reason, 'tracked')
   assert.equal(onClean.find(i => i.path === '.env')?.action, 'review') // the user can approve it there
+  fs.rmSync(base, { force: true, recursive: true })
+})
+
+test('preview never holds a folder back on a tracked secret it shows no checkbox for', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-tracked-hold-')))
+  const repo = path.join(base, 'repo')
+  fs.mkdirSync(path.join(repo, 'big'), { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=synthetic\n')
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'big/\n.env.local\n')
+  git(repo, 'add', '-f', '.env', '.gitignore')
+  git(repo, 'commit', '-q', '-m', 'track .env')
+  // Too large to check: held only while a credential-like entry the dialog shows stays unchecked.
+  for (let i = 0; i <= INCLUDE_WALK_LIMIT; i++) {
+    fs.writeFileSync(path.join(repo, 'big', `f${i}`), '')
+  }
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), '.env\nbig\n')
+
+  const tracked = Object.fromEntries((await previewWorktreeIncludes(repo, 'git')).map(i => [i.path, i]))
+  assert.equal(tracked['.env'].reason, 'tracked')
+  assert.equal(tracked.big.action, 'link')
+  assert.equal(tracked.big.exposes, undefined)
+
+  fs.writeFileSync(path.join(repo, '.env.local'), 'TOKEN=synthetic\n')
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), '.env\n.env.local\nbig\n')
+  const untracked = Object.fromEntries((await previewWorktreeIncludes(repo, 'git')).map(i => [i.path, i]))
+  assert.equal(untracked['.env.local'].action, 'review') // untracked secrets keep their box
+  assert.deepEqual([untracked.big.action, untracked.big.exposes], ['review', ['.env.local']])
   fs.rmSync(base, { force: true, recursive: true })
 })

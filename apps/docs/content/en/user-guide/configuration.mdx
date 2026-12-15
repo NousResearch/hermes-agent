@@ -2724,7 +2724,10 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  trace_upload: allow  # allow | private (redacted, private dataset only) | off
 ```
+
+`trace_upload` governs `hermes sessions export --format trace --upload`. `private` refuses `--public` and `--no-redact`; `off` refuses every upload. Sessions marked with `hermes sessions local-only` are never uploaded whatever this says. Pinned in [managed scope](./managed-scope.md#organization-rule-transcript-uploads), it becomes an organization rule users cannot loosen.
 
 When `redact_pii` is `true`, the gateway redacts personally identifiable information from the system prompt before sending it to the LLM on supported platforms:
 

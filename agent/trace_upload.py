@@ -15,6 +15,8 @@ import uuid
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.transcript_share_policy import local_only_refusal, policy_refusal
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_platform.resolver.git import inspect_git
 
 logger = logging.getLogger(__name__)
@@ -247,9 +249,18 @@ def upload_session_trace(
     session_id: str, *, model: str = "", cwd: str = "", redact: bool = True, private: bool = True,
     dataset_name: str = DEFAULT_DATASET_NAME, db_path=None, token: Optional[str] = None,
 ) -> str:
-    """CLI/gateway entry point: load, convert, upload to ``{user}/hermes-traces``. Status string, never raises."""
+    """CLI/gateway entry point: load, convert, upload to ``{user}/hermes-traces``. Status string, never raises.
+    Refused before any token lookup or network call when ``privacy.trace_upload`` or a ``local_only`` mark on the
+    session or one of its ancestors forbids it (``agent.transcript_share_policy``)."""
     if not session_id:
         return "No active session to upload."
+    try:
+        refusal = policy_refusal(public=not private, redact=redact) or local_only_refusal(session_id, db_path)
+    except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- an unchecked policy blocks the upload
+        logger.warning("Trace upload sharing-policy check failed; refusing upload", exc_info=True)
+        refusal = f"Trace upload is blocked: the sharing policy could not be checked ({type(exc).__name__})."
+    if refusal:
+        return refusal
     token = token or _resolve_hf_token()
     if not token:
         return _NO_TOKEN_MESSAGE

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
+from persistence.conversation.sessions import LOCAL_ONLY_KEY
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 
@@ -964,6 +965,19 @@ def _cmd_pin(args, pinning, *, persistence=None):
     return 1 if failures else None
 
 
+def _cmd_local_only(args, *, persistence):
+    """Mark sessions local-only (never uploaded; descendants inherit at upload time) or clear the mark."""
+    failures = 0
+    for raw_id in args.session_ids:
+        resolved = persistence.sessions.resolve_id(raw_id)
+        if not resolved:
+            failures += _not_found(raw_id)
+            continue
+        persistence.sessions.patch_model_config(resolved, {LOCAL_ONLY_KEY: None if args.off else True})
+        print(f"Session '{resolved}' is {'no longer local-only' if args.off else 'local-only: it and sessions continuing it are never uploaded'}.")
+    return 1 if failures else None
+
+
 def _cmd_pinned(args, *, persistence=None):
     from persistence.conversation.sessions import SessionQuery, SessionWindow
     # limit=1 keeps the recency page minimal; include_pinned back-fills ALL pinned rows the page missed.
@@ -1469,7 +1483,7 @@ _DB_HANDLERS = {
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,
     "clean-markers": _cmd_clean_markers, "optimize-storage": _cmd_optimize_storage,
     "repair-routing": _cmd_repair_routing, "repair-prompts": _cmd_repair_prompts, "stats": _cmd_stats,
-    "refresh-prompts": _cmd_refresh_prompts,
+    "refresh-prompts": _cmd_refresh_prompts, "local-only": _cmd_local_only,
 }
 
 

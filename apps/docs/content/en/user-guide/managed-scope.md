@@ -171,6 +171,36 @@ Changes take effect on the next Hermes start (a malformed managed file is logged
 loudly and ignored — it never blocks startup, but the admin should check
 `hermes doctor` to confirm the policy is being applied).
 
+## Organization rule: transcript uploads
+
+`privacy.trace_upload` decides whether a session transcript may leave the
+machine through `hermes sessions export --format trace --upload`:
+
+| Value | Effect |
+|---|---|
+| `allow` (default) | Uploads work as usual |
+| `private` | Only redacted uploads to a private dataset: `--public` and `--no-redact` are refused |
+| `off` | Every trace upload is refused |
+
+Pin it in the managed `config.yaml` to make it an organization rule:
+
+```yaml
+privacy:
+  trace_upload: private
+```
+
+A pinned value wins over the user's own `privacy.trace_upload` and over the
+per-run `--public` / `--no-redact` flags; the refusal names
+`<managed directory>/config.yaml` as the owner. A user can still make a single
+session stricter with `hermes sessions local-only <id>`, never looser.
+
+If a managed `config.yaml` exists but cannot be read or parsed, every trace
+upload is refused until the administrator fixes it. Listing, reading and
+exporting sessions to local files keep working: only the transfer off the
+machine is blocked. Installs without a managed directory are unaffected.
+
+This rule is only as strong as the deployment: see the next section.
+
 ## Security model and limitations (v1)
 
 - **Enforcement is filesystem permissions only.** If a user has write access to

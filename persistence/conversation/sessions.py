@@ -33,6 +33,7 @@ __all__ = [
     "ERROR_FINISH_REASONS",
     "INTERNAL_LISTING_SOURCES",
     "LOCAL_CHAT_PREFIX",
+    "LOCAL_ONLY_KEY",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
@@ -169,6 +170,9 @@ COMPACT_EXCLUDED_COLUMNS: frozenset[str] = frozenset({"system_prompt", "system_p
 
 #: The ``model_config`` key of the YOLO flag.
 YOLO_KEY = "yolo_mode"
+
+#: The ``model_config`` key marking a session (and every session descending from it) never to be uploaded.
+LOCAL_ONLY_KEY = "local_only"
 
 #: The ``model_config`` key holding a chat's first-run onboarding run (``session_rules.onboarding_flow``'s record).
 ONBOARDING_RUN_KEY = "onboarding_run"

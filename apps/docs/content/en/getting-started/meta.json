@@ -1,0 +1,13 @@
+{
+  "title": "Getting Started",
+  "pages": [
+    "quickstart",
+    "installation",
+    "platform-support",
+    "termux",
+    "nix-setup",
+    "updating",
+    "learning-path",
+    "official-domains"
+  ]
+}

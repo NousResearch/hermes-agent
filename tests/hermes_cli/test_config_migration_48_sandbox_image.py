@@ -13,7 +13,7 @@ import hermes_yaml as yaml
 
 
 def _run(tmp_path, config):
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):

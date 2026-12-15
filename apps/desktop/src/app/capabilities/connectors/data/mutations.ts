@@ -6,6 +6,7 @@ import { translateNow } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { notifyError } from '@/store/notifications'
 
+import type { AccountRow } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
 import {
@@ -15,11 +16,12 @@ import {
   clearAccountOperation,
   startAccountOperation
 } from './account-operations'
-import { memberDisabledTools, memberRevision, readPolicy } from './join'
+import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
 import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
 import {
   asConnectorError,
   connectAccountConnectors,
+  connectorAccounts,
   connectorPolicy,
   type ConnectorRpcError,
   isConnectorReason,
@@ -155,6 +157,56 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
   )
 
   return { pending, setEnabled }
+}
+
+/**
+ * The account list straight from the backend. A read already in flight may predate the last removal, so it is
+ * cancelled rather than joined; the answer then refreshes the cache. A failed read throws.
+ */
+export async function readFreshAccounts(
+  scope: ProfileScope,
+  fetch: (scope: ProfileScope) => Promise<ConnectorAccountsResult> = connectorAccounts
+): Promise<AccountRow[]> {
+  const key = connectorsAccountsQueryKey(scope)
+  await queryClient.cancelQueries({ queryKey: key })
+  const data = await fetch(scope)
+  queryClient.setQueryData(key, data)
+
+  return data.accounts
+}
+
+/**
+ * The one path every removal takes, one account or all: sign out the accounts the user confirmed, judged
+ * against a fresh read. One already gone counts as done (an earlier try or a lost answer removed it); one
+ * retired, moved to another app, or added since is never touched; an unreadable inventory is a failure.
+ */
+export async function disconnectConfirmed(
+  slug: string,
+  confirmedIds: readonly string[],
+  readInventory: () => Promise<readonly AccountRow[]>,
+  disconnect: (connectionId: string) => Promise<WriteOutcome>
+): Promise<WriteOutcome> {
+  let live: Set<string>
+
+  try {
+    live = new Set(accountsFor(await readInventory(), slug).map(row => row.connection_id))
+  } catch (error) {
+    return failed(asConnectorError(error))
+  }
+
+  for (const connectionId of confirmedIds) {
+    if (!live.has(connectionId)) {
+      continue
+    }
+
+    const outcome = await disconnect(connectionId)
+
+    if (!outcome.ok) {
+      return outcome
+    }
+  }
+
+  return { ok: true }
 }
 
 export interface AccountDisconnect {
@@ -309,7 +361,9 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
 
       const outcome = await respond(opId, { settled_by: 'continue' })
 
-      for (const target of operation?.targets ?? []) {
+      // Only a new sign-in's provisional account goes. A reconnect repairs an account the user already has, so
+      // giving up on it (even once its link failed or expired) must leave that account in place.
+      for (const target of operation?.request.reconnect ? [] : (operation?.targets ?? [])) {
         if (target.state !== 'connected' && target.connectionId) {
           await attempt(() => removeConnectorAccount(scope, target.connectionId))
         }

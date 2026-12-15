@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -19,7 +20,7 @@ def _other_process(home: Path, stmt: str) -> None:
     env = {**os.environ, "HERMES_HOME": str(home)}
     subprocess.run(
         [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(REPO)!r}); "
-         f"from tools.bot_desktop import lease; {stmt}"],
+         f"from bots.desktop import lease; {stmt}"],
         cwd=str(REPO), env=env, check=True, timeout=60, stdin=subprocess.DEVNULL)
 
 
@@ -32,9 +33,25 @@ def _wait_for(pred, timeout: float = 3.0) -> bool:
     return pred()
 
 
+def _serialize_polls(server, monkeypatch) -> None:
+    """The process-wide watcher thread runs the same poll passes every 0.5 s that these tests drive by
+    hand. A pass is check-mark → snapshot → broadcast, so a watcher pass that claims a transition first
+    broadcasts it only after its (slow, under load) snapshot — past the test's assert, which saw an
+    unchanged mark and no event. One lock around every pass (the thread resolves these names from the
+    server globals on each tick) makes a hand-driven poll return only once any claimed transition is out."""
+    lock = threading.Lock()
+    for name in ("_poll_lease_files", "_poll_runtime_files"):
+        def locked(real=getattr(server, name)) -> None:
+            with lock:
+                real()
+        monkeypatch.setattr(server, name, locked)
+
+
 def _watching(server, home: Path, monkeypatch) -> list:
     from hermes_constants import hermes_home_key
     events: list = []
+    # Before the home is watched: no pass that can see it runs unlocked.
+    _serialize_polls(server, monkeypatch)
     monkeypatch.setattr(server, "_broadcast_global_event", lambda ev, payload=None: events.append((ev, payload)))
     monkeypatch.setattr(server, "_hermes_home", str(home))
     server._ensure_lease_watcher()
@@ -62,7 +79,7 @@ def test_takeover_in_another_process_is_broadcast(tmp_path, monkeypatch):
 
 def test_release_in_another_process_is_broadcast_and_local_transition_not_duplicated(tmp_path, monkeypatch):
     from tui_gateway import server
-    from tools.bot_desktop import lease
+    from bots.desktop import lease
     home = tmp_path / "home"
     home.mkdir()
     events = _watching(server, home, monkeypatch)

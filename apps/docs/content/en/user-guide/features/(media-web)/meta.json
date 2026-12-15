@@ -1,0 +1,20 @@
+{
+  "title": "Media & Web",
+  "pages": [
+    "../voice-mode",
+    "../wake-word",
+    "../web-search",
+    "../x-search",
+    "../browser",
+    "../credential-vault",
+    "../computer-use",
+    "../execution-on-this-computer",
+    "../bot-screen",
+    "../vision",
+    "../image-generation",
+    "../spotify",
+    "../pets",
+    "../tts",
+    "../deliverable-mode"
+  ]
+}

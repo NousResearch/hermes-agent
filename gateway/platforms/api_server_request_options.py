@@ -1,4 +1,4 @@
-"""Per-request ``model_options`` decoding, lifted from ``platforms/api_server.py``.
+"""Per-request ``model_options`` decoding and agent runtime resolution, lifted from ``platforms/api_server.py``.
 
 Keeps the api_server facade under its frozen line cap (root AGENTS.md god-file
 guidance: move code into a topical sibling). ``api_server.py`` re-exports
@@ -46,3 +46,71 @@ def _request_service_tier(model_options: Any) -> Any:
     if "fast" in model_options:
         return "priority" if _coerce_request_bool(model_options.get("fast"), default=False) else None
     return _REQUEST_OPTION_MISSING
+
+
+def _request_agent_overrides(
+    body: Any, *, virtual_model: Optional[str] = None, allow_bare_model: bool = True
+) -> dict[str, Any]:
+    """Extract per-request model/provider/options for _run_agent.
+
+    The virtual model (``hermes-agent``) means "gateway default". A bare ``model`` without
+    ``provider`` is honored only when ``allow_bare_model`` (generic clients hardcode "gpt-4o";
+    OpenAI-compatible handlers pass the ``direct_model_requests`` opt-in, Hermes-native
+    endpoints always allow it). An explicit ``provider`` is always honored.
+    """
+    from gateway.platforms.api_server import _clean_request_string
+
+    if not isinstance(body, dict):
+        return {}
+    overrides: dict[str, Any] = {}
+    provider = _clean_request_string(body.get("provider"))
+    if provider:
+        overrides["requested_provider"] = provider
+    model = _clean_request_string(body.get("model"))
+    if model and model != virtual_model and (provider or allow_bare_model):
+        overrides["requested_model"] = model
+    model_options = body.get("model_options")
+    if isinstance(model_options, dict):
+        overrides["model_options"] = dict(model_options)
+    return overrides
+
+
+def resolve_agent_runtime(
+    adapter: Any, *, session_id: Optional[str], gateway_session_key: Optional[str], requested_model: Optional[str],
+    requested_provider: Optional[str], route: Optional[dict[str, Any]], session_model: Optional[str] = None,
+    confirmed_runtime_lock: bool = False,
+) -> tuple:
+    """The ``(model, runtime_kwargs, session_override, request_model, request_provider,
+    primary_auth_failure, resolved_route)`` an agent for this request runs with; shared by
+    ``_create_agent`` and admission checks that must judge the same runtime (e.g. audio input)."""
+    from gateway.platforms.api_server import _ProviderAuthResolutionError, _clean_request_string
+    from gateway.run import _resolve_runtime_agent_kwargs, _resolve_gateway_model
+    from agent.primary_auth_fallback import RUNTIME_KEY, route_snapshot
+    # Choose the credential source before resolving auth: an unrelated default may be unavailable.
+    session_override = (None if confirmed_runtime_lock else
+                        adapter._session_model_override_for(gateway_session_key or session_id))
+    route_cfg = route if isinstance(route, dict) else {}
+    selected_provider = (
+        _clean_request_string(session_override.get("provider")) if session_override else
+        None if session_model and not confirmed_runtime_lock else
+        _clean_request_string(requested_provider) or _clean_request_string(route_cfg.get("provider")))
+    # RuntimeError is caught ONLY here (sole provider-auth raiser); the typed subclass keeps run_conversation() errors distinct.
+    try:
+        if selected_provider:
+            from hermes_cli.runtime_provider import _get_model_config
+            runtime_kwargs = {"provider": _get_model_config().get("provider")}
+        else:
+            runtime_kwargs = _resolve_runtime_agent_kwargs()
+    except RuntimeError as exc:
+        raise _ProviderAuthResolutionError(str(exc)) from exc
+    # A fallback runtime's own ``model`` overrides config and must not collide with the spread.
+    model = runtime_kwargs.pop("model", None) or _resolve_gateway_model()
+    runtime_kwargs.pop("_fallback_notice", None)  # raw API surface: the switch is already logged
+    primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
+    model, session_override, request_model, request_provider = adapter._select_agent_runtime(
+        runtime_kwargs, model,
+        requested_model=requested_model, requested_provider=requested_provider, route=route,
+        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
+        gateway_session_key=gateway_session_key, session_id=session_id,
+        require_selected_provider=bool(selected_provider))
+    return model, runtime_kwargs, session_override, request_model, request_provider, primary_auth_failure, resolved_route

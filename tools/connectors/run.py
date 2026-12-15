@@ -1,7 +1,7 @@
 """The one lifecycle every ``manage_connections`` operation follows, whatever the target kind.
 
 ``run_operation`` mints the op, registers it in ``live``, lets the kind prepare its targets (a
-managed mint, an MCP catalog check), emits the card through the session callback, then loops:
+managed mint, an MCP configuration check), emits the card through the session callback, then loops:
 sleep on ``op.wake`` for at most one tick, run the kind's ``observe`` hook, settle when every
 target is resolved or the deadline passes. ``connection.respond`` reaches the loop by transitioning
 the op through ``live`` and setting ``wake``; ``/stop`` sets the thread interrupt flag."""
@@ -11,7 +11,10 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
+
+if TYPE_CHECKING:
+    from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors import live
 from tools.connectors.contract import SettleReason
@@ -43,12 +46,13 @@ class Kind:
     result: Optional[Callable[[ConnectionOperation], dict[str, Any]]] = None
 
 
-def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: Optional[str] = None) -> Optional[str]:
+def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: Optional[ConnectorInitiator] = None) -> Optional[str]:
     from tools.connectors.contract import Actor, TargetState, allowed
 
-    targets = [operation.target(name) for name in names]
-    if any(target is None for target in targets):
+    raw_targets = [operation.target(name) for name in names]
+    if any(target is None for target in raw_targets):
         return UNKNOWN_TARGET
+    targets = [target for target in raw_targets if target is not None]
     if len({target.kind for target in targets}) != 1:
         return MIXED_KINDS
     stale = [target.name for target in targets if target.state in (TargetState.failed, TargetState.expired)]
@@ -61,7 +65,7 @@ def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: 
     if targets[0].kind == "connector":
         from tools.connectors.managed import CARD_RETRY, managed_client, mint
 
-        client = managed_client(initiator=initiator or CARD_RETRY, call=operation.call)
+        client = managed_client(creates_guest=True, initiator=initiator or CARD_RETRY, call=operation.call)
         mint(client, operation, stale, reinitiate=True, actor=Actor.user)
         return None
     from tools.connectors import catalog
@@ -80,6 +84,16 @@ def apply_answer(operation: ConnectionOperation, raw: str) -> None:
         display.apply_answer(operation, raw)
         return
     (catalog.apply_answer if catalog.owns(operation.op_id) else mcp.apply_answer)(operation, raw)
+
+
+def respond(operation: ConnectionOperation, raw: str) -> bool:
+    """The card's answer: apply it, settle once every target is resolved, close a settled operation. Returns whether it settled; raises ``IllegalTransition`` for an answer the operation refuses."""
+    apply_answer(operation, raw)
+    if not operation.settled and operation.all_resolved:
+        operation.settle(SettleReason.all_resolved)
+    if operation.settled:
+        live.close(operation)
+    return operation.settled
 
 
 def run_operation(
@@ -155,7 +169,7 @@ def drive_operation(
 
 
 def _watch(operation: ConnectionOperation, kind: Kind, tick_seconds: Optional[float]) -> None:
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
 
     tick = WATCH_INTERVAL_SECONDS if tick_seconds is None else tick_seconds
     while not operation.settled:
@@ -174,7 +188,7 @@ def _watch(operation: ConnectionOperation, kind: Kind, tick_seconds: Optional[fl
 
 def _sleep_until_wake(operation: ConnectionOperation, tick: float) -> None:
     """Sleep up to one tick, leaving early on ``wake``, the deadline, or the interrupt flag."""
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
 
     until = min(time.time() + tick, operation.deadline_at)
     while not operation.settled and not is_interrupted():

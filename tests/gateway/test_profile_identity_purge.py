@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.storage_holder import raw_holder
+
 
 def _make_store(tmp_path):
     from gateway.config import GatewayConfig
@@ -37,15 +39,15 @@ def _entry(session_key, chat_id, profile):
     now = _now()
     return SessionEntry(
         session_key=session_key, session_id=f"sid-{chat_id}",
-        platform=Platform.FEISHU, chat_type="dm", created_at=now, updated_at=now,
-        origin=SessionSource(platform=Platform.FEISHU, chat_id=chat_id, profile=profile),
+        platform=Platform.MATTERMOST, chat_type="dm", created_at=now, updated_at=now,
+        origin=SessionSource(platform=Platform.MATTERMOST, chat_id=chat_id, profile=profile),
     )
 
 
 def _state_db():
     from hermes_constants import get_hermes_home
-    from hermes_state import SessionDB
-    return SessionDB(Path(get_hermes_home()) / "state.db")
+    from persistence_assembly import open_persistence, profile_scope
+    return open_persistence(profile_scope(home=Path(get_hermes_home())))
 
 
 def _runner_stub(store):
@@ -60,6 +62,8 @@ def _runner_stub(store):
         _served_profile_signatures={},
         _agent_cache={},
         _evict_cached_agent=lambda key: None,
+        # unserve shrinks the boot reservation; an unreserved stub has nothing to release
+        config=SimpleNamespace(_runtime_profile_homes=()),
     )
 
 
@@ -74,10 +78,10 @@ async def test_unserve_profile_keeps_identity_for_a_rename_to_rekey(tmp_path):
     from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
     store = _make_store(tmp_path)
     with store._lock:
-        store._entries["agent:oldname:feishu:dm:chatA"] = _entry(
-            "agent:oldname:feishu:dm:chatA", "chatA", "oldname")
+        store._entries["agent:oldname:mattermost:dm:chatA"] = _entry(
+            "agent:oldname:mattermost:dm:chatA", "chatA", "oldname")
     db = _state_db()
-    db.register_backend_heartbeat(
+    db.maintenance.register_backend_heartbeat(
         backend_id="be1", pid=1, started_at=time.time(), profile="oldname", host="h")
     db.close()
 
@@ -85,10 +89,10 @@ async def test_unserve_profile_keeps_identity_for_a_rename_to_rekey(tmp_path):
     home.mkdir()
     await GatewayProfileReconcileMixin._unserve_profile(_runner_stub(store), "oldname", home)
 
-    assert "agent:oldname:feishu:dm:chatA" in store._entries
+    assert "agent:oldname:mattermost:dm:chatA" in store._entries
     db = _state_db()
     try:
-        assert db._read_one(
+        assert raw_holder(db)._read_one(
             "SELECT COUNT(*) AS n FROM gateway_heartbeats WHERE profile = ?",
             ("oldname",))["n"] == 1
     finally:
@@ -100,12 +104,12 @@ def test_purge_verb_drops_routing_identity_and_reports_ok(tmp_path):
     from gateway.run_profile_reconcile import purge_profile_identity_verb
     store = _make_store(tmp_path)
     with store._lock:
-        store._entries["agent:gone:feishu:dm:chatA"] = _entry(
-            "agent:gone:feishu:dm:chatA", "chatA", "gone")
-        store._entries["agent:keepme:feishu:dm:chatB"] = _entry(
-            "agent:keepme:feishu:dm:chatB", "chatB", "keepme")
+        store._entries["agent:gone:mattermost:dm:chatA"] = _entry(
+            "agent:gone:mattermost:dm:chatA", "chatA", "gone")
+        store._entries["agent:keepme:mattermost:dm:chatB"] = _entry(
+            "agent:keepme:mattermost:dm:chatB", "chatB", "keepme")
     db = _state_db()
-    db.register_backend_heartbeat(
+    db.maintenance.register_backend_heartbeat(
         backend_id="be1", pid=1, started_at=time.time(), profile="gone", host="h")
     db.close()
 
@@ -113,11 +117,11 @@ def test_purge_verb_drops_routing_identity_and_reports_ok(tmp_path):
 
     assert answer["ok"] is True
     assert answer["dropped"] == 1
-    assert "agent:gone:feishu:dm:chatA" not in store._entries
-    assert "agent:keepme:feishu:dm:chatB" in store._entries
+    assert "agent:gone:mattermost:dm:chatA" not in store._entries
+    assert "agent:keepme:mattermost:dm:chatB" in store._entries
     db = _state_db()
     try:
-        assert db._read_one(
+        assert raw_holder(db)._read_one(
             "SELECT COUNT(*) AS n FROM gateway_heartbeats WHERE profile = ?", ("gone",))["n"] == 0
     finally:
         db.close()

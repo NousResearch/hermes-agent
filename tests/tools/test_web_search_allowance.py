@@ -32,6 +32,9 @@ class _CountingProvider:
 def _fresh_memo(monkeypatch):
     monkeypatch.setattr(wrc, "_web_config", dict)  # cache on, default TTL
     monkeypatch.setattr(wrc, "search_memo", wrc.SearchMemo())
+    token = wsa._CURRENT.set(None)  # tests share one thread: never inherit the previous test's allowance
+    yield
+    wsa._CURRENT.reset(token)
 
 
 def _set_allowance_in_config(limit):
@@ -114,6 +117,41 @@ def test_config_allowance_spans_automatic_turns_and_resumed_children():
     # The user's next message opens a fresh allowance.
     wsa.open_turn(display_kind=None, **turn)
     assert _memoized_search(provider, "beta", 5)["success"] and provider.calls == ["alpha", "beta"]
+
+
+def test_child_in_another_profile_spends_the_parent_allowance_whatever_its_own_setting(tmp_path, monkeypatch):
+    """A delegated profile's own web.search_allowance never resets or replaces the parent's counter."""
+    from agent.subagents.routes import delegated_profile_scope
+
+    _set_allowance_in_config(1)  # parent profile: one paid search per message
+    child_home = tmp_path / "child-profile"
+    child_home.mkdir()
+    (child_home / "config.yaml").write_text("web:\n  search_allowance: 0\n", encoding="utf-8")
+    provider = _CountingProvider()
+    monkeypatch.setattr(codex_mod, "_xai_prefers_native_web_search", lambda: True)
+    client_tool = [{"type": "function", "name": "web_search", "parameters": {}}]
+
+    def child_turn(query, parent_sid="parent-sid"):
+        with delegated_profile_scope(child_home):  # the scope a profile-routed child converses in
+            wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid)
+            wire = codex_mod._alias_wire_tools(list(client_tool), {}, True, False)[0]
+            return _memoized_search(provider, query, 5), wire
+
+    parent = wsa.open_turn(depth=0, display_kind=None, session_id="parent-sid", parent_session_id=None)
+    assert parent is not None and _memoized_search(provider, "alpha", 5)["success"]
+    # Copied context (live delegation) and empty context (auto-resume) both hit the spent allowance,
+    # and the native-search route keeps the metered client tool.
+    for run in (contextvars.copy_context().run, contextvars.Context().run):
+        refused, wire = run(child_turn, "beta")
+        assert refused["allowance_exhausted"] and [t["name"] for t in wire] == [codex_mod._XAI_CLIENT_WEB_SEARCH_ALIAS]
+    assert provider.calls == ["alpha"] and parent.refused == 2
+
+    # Control: an unrelated parent session that ran uncapped leaves the child on its own (off) setting.
+    _set_allowance_in_config(0)
+    wsa.open_turn(depth=0, display_kind=None, session_id="other-sid", parent_session_id=None)
+    _set_allowance_in_config(1)
+    free, wire = contextvars.Context().run(child_turn, "gamma", "other-sid")
+    assert free["success"] and "search_allowance" not in free and wire == [{"type": "web_search"}]
 
 
 def test_set_allowance_keeps_native_search_routes_on_the_metered_client_tool(monkeypatch):

@@ -21,7 +21,7 @@ from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
-from tools.web_search_allowance import allowance_configured
+from tools.web_search_allowance import allowance_configured, current as current_search_allowance
 
 logger = logging.getLogger(__name__)
 
@@ -243,8 +243,10 @@ def _alias_wire_tools(
         return isinstance(t, dict) and t.get("name") == "web_search"
 
     # web.search_allowance meters only client-side searches: a server-side built-in searches inside the
-    # model call where nothing can count it, so a set allowance keeps the client tool on both routes.
-    metered = allowance_configured()
+    # model call where nothing can count it, so an allowance keeps the client tool on both routes. The
+    # turn's bound allowance decides first: a delegated profile with the setting off still spends its
+    # parent's.
+    metered = current_search_allowance() is not None or allowance_configured()
     if is_xai_responses and response_tools and any(is_client_web_search(t) for t in response_tools):
         if not metered and _xai_prefers_native_web_search():
             response_tools = [t for t in response_tools if not is_client_web_search(t)] + [{"type": "web_search"}]

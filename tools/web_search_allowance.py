@@ -70,10 +70,13 @@ class SearchAllowance:
             return {"paid_used": self.paid, "limit": self.limit, "remaining": remaining, "cache_hits": self.cache_hits}
 
 
-_CURRENT: ContextVar[Optional[SearchAllowance]] = ContextVar("hermes_web_search_allowance", default=None)
-# Session id -> the allowance its latest user message opened, newest last; the oldest sessions drop
-# out past the cap (their late automatic turns then get an empty allowance, never a fresh one).
-_BY_SESSION: OrderedDict[str, SearchAllowance] = OrderedDict()
+# Bound by a run whose profile has the setting off, so its children can tell "parent ran uncapped"
+# apart from "nothing bound" (an auto-resumed child whose parent's allowance is gone).
+_UNCAPPED = object()
+_CURRENT: ContextVar[object] = ContextVar("hermes_web_search_allowance", default=None)
+# Session id -> the allowance its latest user message opened (or _UNCAPPED), newest last; the oldest
+# sessions drop out past the cap (their late automatic turns then get an empty allowance, never a fresh one).
+_BY_SESSION: OrderedDict[str, object] = OrderedDict()
 _BY_SESSION_CAP = 512
 _BY_SESSION_LOCK = threading.Lock()
 
@@ -104,7 +107,7 @@ def begin_root_run(limit: Optional[int] = None) -> Optional[SearchAllowance]:
     return allowance
 
 
-def _register(session_id: Optional[str], allowance: SearchAllowance) -> None:
+def _register(session_id: Optional[str], allowance: object) -> None:
     if session_id:
         with _BY_SESSION_LOCK:
             _BY_SESSION[session_id] = allowance
@@ -113,36 +116,54 @@ def _register(session_id: Optional[str], allowance: SearchAllowance) -> None:
                 _BY_SESSION.popitem(last=False)
 
 
-def _for_session(session_id: Optional[str]) -> Optional[SearchAllowance]:
+def _for_session(session_id: Optional[str]) -> object:
     with _BY_SESSION_LOCK:
         return _BY_SESSION.get(session_id) if session_id else None
 
 
+def _child_allowance(limit: int, parent_session_id: Optional[str]) -> Optional[SearchAllowance]:
+    """A child spends what its parent run bound, whatever its own profile sets: a delegated profile
+    with the setting off must not run the parent's research uncapped. Only the counter object is
+    shared (no config or credentials), and it is found by this child's own context or parent session,
+    never another run's. When the parent ran uncapped, the child's own profile setting applies."""
+    inherited = _CURRENT.get()
+    if inherited is None:  # no copied context (auto-resume): the parent session's registry entry
+        inherited = _for_session(parent_session_id)
+    if isinstance(inherited, SearchAllowance):
+        return inherited
+    if limit <= 0:
+        return None
+    return SearchAllowance(limit, lost=inherited is not _UNCAPPED)
+
+
 def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[str],
               parent_session_id: Optional[str]) -> Optional[SearchAllowance]:
-    """Bind the allowance one turn spends from (None when the setting is off) and return it.
+    """Bind the allowance one turn spends from (None when uncapped) and return it.
 
     Root agent: a user message opens a fresh allowance; an automatic turn keeps its session's.
-    Child: the allowance already in its copied context, else its parent session's (auto-resume).
+    Child: the allowance its parent run bound (see :func:`_child_allowance`).
     """
     limit = configured_limit()
-    if limit <= 0:
-        _CURRENT.set(None)
-        return None
     if depth:
-        allowance = _CURRENT.get() or _for_session(parent_session_id) or SearchAllowance(limit, lost=True)
+        allowance = _child_allowance(limit, parent_session_id)
+    elif limit <= 0:
+        allowance = None
     elif display_kind in AUTOMATIC_TURN_KINDS:
-        allowance = _for_session(session_id) or SearchAllowance(limit, lost=True)
+        allowance = _for_session(session_id)
+        if not isinstance(allowance, SearchAllowance):
+            allowance = SearchAllowance(limit, lost=True)
     else:
         allowance = SearchAllowance(limit)
-    _CURRENT.set(allowance)
+    bound = _UNCAPPED if allowance is None else allowance
+    _CURRENT.set(bound)
     if not depth:
-        _register(session_id, allowance)
+        _register(session_id, bound)
     return allowance
 
 
 def current() -> Optional[SearchAllowance]:
-    return _CURRENT.get()
+    allowance = _CURRENT.get()
+    return allowance if isinstance(allowance, SearchAllowance) else None
 
 
 def exhausted_response(allowance: SearchAllowance) -> dict:

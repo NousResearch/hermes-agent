@@ -68,9 +68,14 @@ function providerStepFor(state: DesktopOnboardingState): 'provider_api_key' | 'p
   return state.localEndpoint ? 'provider_local' : state.mode === 'apikey' ? 'provider_api_key' : null
 }
 
-export function onboardingTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
-  // The agent becomes usable on the picker or later from Settings (after "choose later").
-  if (next.configured === true && prev.configured === false) {
+function firstUseTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  // The free tier carries inference with no choice made: the "Hermes is ready" screen is the first one.
+  if (next.freeTierReady && !prev.freeTierReady) {
+    firstExposure()
+  }
+
+  // The agent becomes usable on the picker, on the free tier, or later from Settings (after "choose later").
+  if ((next.configured === true && prev.configured === false) || (next.freeTierReady && !prev.freeTierReady)) {
     agentReady()
   }
 
@@ -80,6 +85,27 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
 
   if (next.configured === false && prev.configured !== false && !next.firstRunSkipped) {
     firstExposure()
+  }
+
+  const nextStep = providerStepFor(next)
+
+  if (next.configured === false && nextStep && nextStep !== providerStepFor(prev)) {
+    noteFirstUseChoice(nextStep === 'provider_local' ? 'local' : 'other')
+  }
+
+  if (next.flow.status !== prev.flow.status) {
+    oauthFunnel(prev, next)
+  }
+}
+
+export function onboardingTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  firstUseTransition(prev, next)
+
+  if (prev.manual || next.manual) {
+    return
+  }
+
+  if (next.configured === false && prev.configured !== false && !next.firstRunSkipped) {
     recordOnboarding('provider_setup', 'reached')
   }
 
@@ -87,13 +113,10 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   const nextStep = providerStepFor(next)
 
   if (next.configured === false && nextStep && nextStep !== prevStep) {
-    noteFirstUseChoice(nextStep === 'provider_local' ? 'local' : 'other')
     recordOnboarding(nextStep, 'reached')
   }
 
   if (next.flow.status !== prev.flow.status) {
-    oauthFunnel(prev, next)
-
     if (next.flow.status === 'starting') {
       recordOnboarding('provider_oauth', 'reached')
     } else if (next.flow.status === 'success') {
@@ -144,12 +167,6 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   }
 
   if (next.freeTierReady !== prev.freeTierReady) {
-    // The free tier carries inference with no choice made: the "Hermes is ready" screen is the first one.
-    if (next.freeTierReady) {
-      firstExposure()
-      agentReady()
-    }
-
     recordOnboarding('free_tier_ready', next.freeTierReady ? 'reached' : 'completed')
   }
 }

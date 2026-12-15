@@ -595,6 +595,18 @@ def migrate_from_source(
         )
 
 
+def _desktop_handoff_blocker(
+    inspection: SourceInstallInspection, shims: tuple[str, ...], home: Path, platform: str,
+) -> str | None:
+    # Only gateways have a bundled re-registration path. A dashboard may be serving live requests.
+    if any(service.kind == "launchd_dashboard" for service in inspection.services):
+        return "Cannot replace a source dashboard LaunchAgent."
+    for raw in shims:
+        if reason := desktop_launcher_blocker(Path(raw), home, platform):
+            return reason
+    return None
+
+
 def _migrate_from_source_locked(
     *,
     source_root: Path | None,
@@ -653,13 +665,11 @@ def _migrate_from_source_locked(
         )
 
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
-    if desktop_switch:
-        for raw in all_shims:
-            if reason := desktop_launcher_blocker(Path(raw), home, plat):
-                return MigrationResult(
-                    ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
-                    error=reason,
-                )
+    if desktop_switch and (reason := _desktop_handoff_blocker(inspection, all_shims, home, plat)):
+        return MigrationResult(
+            ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
+            error=reason,
+        )
 
     if not inspection.found:
         if source_root is not None:

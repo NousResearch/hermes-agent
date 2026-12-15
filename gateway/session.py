@@ -567,6 +567,8 @@ class SessionEntry:
     # None means nobody toggled it (new, branched, reset, migrated, cron entries, and every conversation
     # boundary, ``_clear_session_boundary_security_state``), so the session's launch policy applies.
     yolo: Optional[bool] = None
+    # Only the active relay turn's routing. The session origin describes its first message.
+    active_turn_routing: Optional[dict[str, str]] = None
 
     # Fields (de)serialized verbatim, in wire order (``from_dict`` reads them with
     # ``data.get(name, <dataclass default>)``), split around the three ISO-datetime/token keys.
@@ -595,6 +597,7 @@ class SessionEntry:
         result["resume_turn_started_at"] = _iso(self.resume_turn_started_at)
         result["active_turn_token"] = self.active_turn_token
         result["active_turn_started_at"] = _iso(self.active_turn_started_at)
+        result["active_turn_routing"] = self.active_turn_routing
         result.update((name, getattr(self, name)) for name in self._RESET_FIELDS)
         if self.model_override:
             # Defence-in-depth against an unsanitized dict stored directly.
@@ -648,6 +651,7 @@ class SessionEntry:
             last_resume_marked_at=_parse_iso(data.get("last_resume_marked_at")),
             resume_turn_started_at=_parse_iso(data.get("resume_turn_started_at")),
             active_turn_token=token, active_turn_started_at=started_at,
+            active_turn_routing=data.get("active_turn_routing") if token else None,
             model_override=sanitize_model_override(data.get("model_override")),
             prompt_pin=sanitize_prompt_pin(data.get("prompt_pin")),
             transport_profile=transport_profile if isinstance(transport_profile, str) and transport_profile else None,

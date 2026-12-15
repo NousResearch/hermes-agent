@@ -27,6 +27,7 @@ from agent.stream_diag import turn_trace_begin, turn_trace_mark
 from agent.turn_facade_lease import STOPPED_BEFORE_START
 from gateway.bot_peer_notices import automatic_notices_allowed, mark_public_followup, public_failure_notice
 from gateway.config import Platform
+from gateway.delivery_ledger import routing_snapshot
 from gateway.turn_setup_io import run_store_setup
 
 logger = logging.getLogger("gateway.run")
@@ -284,10 +285,19 @@ async def mark_durable_active_turn(
     event._gateway_marker_cancel = cancel
     token = None
     try:
-        token = await run_store_setup(
-            runner, runner.async_session_store.mark_turn_active,
-            session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
-        )
+        source = getattr(event, "source", None)
+        if source is not None and getattr(source, "delivered_via_upstream_relay", False) is True:
+            # A shared thread's origin can belong to a different author than this turn.
+            token = await run_store_setup(
+                runner, runner.async_session_store.mark_turn_active,
+                session_key, token=pending, expected_session_id=expected_session_id,
+                cancel_event=cancel, routing=routing_snapshot(source.to_dict()),
+            )
+        else:
+            token = await run_store_setup(
+                runner, runner.async_session_store.mark_turn_active,
+                session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
+            )
     except Exception as exc:
         logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc, exc_info=True)
     except BaseException:

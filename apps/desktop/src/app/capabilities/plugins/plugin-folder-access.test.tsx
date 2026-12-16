@@ -64,6 +64,10 @@ describe('PluginFolderAccess', () => {
     expect(screen.getByText('deep/.npmrc')).toBeTruthy()
     expect(exclusions).toHaveBeenCalledWith('plexus', 'f1')
     expect(screen.getByText(/The plugin's own code is not sandboxed/)).toBeTruthy()
+    exclusions.mockResolvedValue({ excluded: [], ok: true, truncated: true })
+    await queryClient.invalidateQueries()
+    expect(await screen.findByText(/Only part of this folder/)).toBeTruthy()
+    expect(screen.queryByText(/Nothing inside is kept out|No excluded paths/)).toBeNull()
     view.unmount()
     queryClient.clear()
 
@@ -76,7 +80,7 @@ describe('PluginFolderAccess', () => {
     )
 
     expect(await screen.findByText('/home/me/Vault')).toBeTruthy()
-    expect(screen.queryByText(/Nothing inside is kept out/)).toBeNull()
+    expect(screen.queryByText(/No excluded paths/)).toBeNull()
     expect(screen.getByText(/The plugin's own code is not sandboxed/)).toBeTruthy()
   })
 

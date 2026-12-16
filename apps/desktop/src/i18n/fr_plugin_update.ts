@@ -17,7 +17,7 @@ export const frPluginUpdate: PluginUpdateTranslations = {
     excludedReasonSensitive: 'clés ou identifiants',
     excludedReasonProtected: 'données Hermes',
     excludedMore: (count: number) => `et ${count} de plus`,
-    excludedNone: 'Rien n’est exclu : aucune clé, aucun identifiant ni aucune donnée Hermes trouvés.',
+    excludedNone: 'Aucun chemin exclu trouvé lors de cette analyse.',
     excludedTruncated:
       'Seule une partie de ce dossier a été vérifiée ; les mêmes règles s’appliquent à tout son contenu.',
     excludedLoadFailed: 'Impossible de vérifier ce que ce dossier exclut.',

@@ -17,7 +17,7 @@ export const enPluginUpdate: PluginUpdateTranslations = {
     excludedReasonSensitive: 'keys or credentials',
     excludedReasonProtected: 'Hermes data',
     excludedMore: (count: number) => `and ${count} more`,
-    excludedNone: 'Nothing inside is kept out: no keys, credentials or Hermes data found.',
+    excludedNone: 'No excluded paths found in this scan.',
     excludedTruncated: 'Only part of this folder was checked; the same rules still apply to everything in it.',
     excludedLoadFailed: 'Could not check what this folder keeps out.',
     enforcementScope: (name: string) =>

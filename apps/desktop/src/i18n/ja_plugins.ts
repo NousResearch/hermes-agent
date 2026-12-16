@@ -80,7 +80,7 @@ export const jaPluginsTab = {
     excludedReasonSensitive: 'キーまたは認証情報',
     excludedReasonProtected: 'Hermes のデータ',
     excludedMore: (count: number) => `ほか ${count} 件`,
-    excludedNone: '除外されるものはありません。キー、認証情報、Hermes のデータは見つかりませんでした。',
+    excludedNone: '今回の確認では除外対象のパスは見つかりませんでした。',
     excludedTruncated: 'このフォルダーの一部のみを確認しました。同じルールが中身すべてに適用されます。',
     excludedLoadFailed: 'このフォルダーで除外される項目を確認できませんでした。',
     enforcementScope: (name: string) =>

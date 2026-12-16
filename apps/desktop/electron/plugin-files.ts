@@ -363,9 +363,9 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
     }
 
     const walk = async (dir: string, rel: string[]): Promise<void> => {
-      const dirents = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])
+      const dirents = await fs.promises.opendir(dir)
 
-      for (const dirent of dirents) {
+      for await (const dirent of dirents) {
         if (++seen > EXCLUSION_SCAN_MAX_ENTRIES) {
           truncated = true
 
@@ -373,6 +373,7 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
         }
 
         if (dirent.isSymbolicLink()) {
+          truncated = true
           continue
         }
 

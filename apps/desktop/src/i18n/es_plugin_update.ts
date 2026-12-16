@@ -17,7 +17,7 @@ export const esPluginUpdate: PluginUpdateTranslations = {
     excludedReasonSensitive: 'claves o credenciales',
     excludedReasonProtected: 'datos de Hermes',
     excludedMore: (count: number) => `y ${count} más`,
-    excludedNone: 'No se excluye nada: no se encontraron claves, credenciales ni datos de Hermes.',
+    excludedNone: 'No se encontraron rutas excluidas en esta revisión.',
     excludedTruncated: 'Solo se revisó parte de esta carpeta; las mismas reglas se aplican a todo su contenido.',
     excludedLoadFailed: 'No se pudo comprobar qué excluye esta carpeta.',
     enforcementScope: (name: string) =>

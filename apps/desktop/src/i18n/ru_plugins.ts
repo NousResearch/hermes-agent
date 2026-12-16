@@ -115,7 +115,7 @@ export const ruPluginsTab = {
     excludedReasonSensitive: 'ключи или учётные данные',
     excludedReasonProtected: 'данные Hermes',
     excludedMore: (count: number) => `и ещё ${count}`,
-    excludedNone: 'Ничего не исключено: ключи, учётные данные и данные Hermes не найдены.',
+    excludedNone: 'При проверке исключённые пути не найдены.',
     excludedTruncated: 'Проверена только часть этой папки; те же правила действуют для всего её содержимого.',
     excludedLoadFailed: 'Не удалось проверить, что исключено в этой папке.',
     enforcementScope: (name: string) =>

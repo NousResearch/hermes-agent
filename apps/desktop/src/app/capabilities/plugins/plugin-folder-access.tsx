@@ -63,7 +63,7 @@ function GrantExclusions({ copy, folderId, pluginId }: { copy: FolderAccessCopy;
           ))}
           {hidden > 0 && <span className={caption}>{copy.excludedMore(hidden)}</span>}
         </>
-      ) : (
+      ) : data.truncated ? null : (
         <span className={caption}>{copy.excludedNone}</span>
       )}
       {data.truncated && <span className={caption}>{copy.excludedTruncated}</span>}

@@ -20,7 +20,7 @@ export const zhPluginUpdate = {
     excludedReasonSensitive: '密钥或凭据',
     excludedReasonProtected: 'Hermes 数据',
     excludedMore: (count: number) => `另有 ${count} 项`,
-    excludedNone: '没有排除任何内容：未发现密钥、凭据或 Hermes 数据。',
+    excludedNone: '本次检查未发现被排除的路径。',
     excludedTruncated: '只检查了此文件夹的一部分；相同的规则仍适用于其中的所有内容。',
     excludedLoadFailed: '无法检查此文件夹排除了哪些内容。',
     enforcementScope: (name: string) =>

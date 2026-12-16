@@ -41,7 +41,7 @@ export const zhHantCapabilities = {
         excludedReasonSensitive: '金鑰或憑證',
         excludedReasonProtected: 'Hermes 資料',
         excludedMore: (count: number) => `另有 ${count} 項`,
-        excludedNone: '沒有排除任何內容：未發現金鑰、憑證或 Hermes 資料。',
+        excludedNone: '本次檢查未發現被排除的路徑。',
         excludedTruncated: '只檢查了此資料夾的一部分；相同的規則仍適用於其中的所有內容。',
         excludedLoadFailed: '無法檢查此資料夾排除了哪些內容。',
         enforcementScope: (name: string) =>

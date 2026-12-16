@@ -52,7 +52,7 @@ export const arCapabilities = {
         excludedReasonSensitive: 'مفاتيح أو بيانات اعتماد',
         excludedReasonProtected: 'بيانات Hermes',
         excludedMore: (count: number) => `و${count} أخرى`,
-        excludedNone: 'لا شيء مستبعد: لم يُعثر على مفاتيح أو بيانات اعتماد أو بيانات Hermes.',
+        excludedNone: 'لم يُعثر على مسارات مستبعدة في هذا الفحص.',
         excludedTruncated: 'تم فحص جزء من هذا المجلد فقط؛ تنطبق القواعد نفسها على كل محتواه.',
         excludedLoadFailed: 'تعذّر التحقق مما يستبعده هذا المجلد.',
         enforcementScope: (name: string) =>

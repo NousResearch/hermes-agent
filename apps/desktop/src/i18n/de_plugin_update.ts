@@ -17,7 +17,7 @@ export const dePluginUpdate: PluginUpdateTranslations = {
     excludedReasonSensitive: 'Schlüssel oder Zugangsdaten',
     excludedReasonProtected: 'Hermes-Daten',
     excludedMore: (count: number) => `und ${count} weitere`,
-    excludedNone: 'Nichts ausgeschlossen: keine Schlüssel, Zugangsdaten oder Hermes-Daten gefunden.',
+    excludedNone: 'Bei dieser Prüfung wurden keine ausgeschlossenen Pfade gefunden.',
     excludedTruncated: 'Nur ein Teil dieses Ordners wurde geprüft; dieselben Regeln gelten für seinen gesamten Inhalt.',
     excludedLoadFailed: 'Konnte nicht prüfen, was dieser Ordner ausschließt.',
     enforcementScope: (name: string) =>

@@ -384,7 +384,7 @@ Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 ### Pass `metrics-compact`
 Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
-**Trigger:** telemetry post-export retention. 
+**Trigger:** Class (b), tagged export-and-prune caller only. This slot is no-write offline; do not extract one UPDATE from the prune transaction.
 
 **Operations / exact per-variant input, side effects and termination:** [metrics-exported-body-compaction](other-stores.md#metrics-exported-body-compaction).
 

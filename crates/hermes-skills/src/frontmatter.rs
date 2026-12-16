@@ -325,7 +325,7 @@ fn render_inner(fm: &SkillFrontmatter, body: &str) -> Result<String, SkillError>
     Ok(format!("---\n{yaml}\n---\n{body}"))
 }
 
-fn validate(fm: &SkillFrontmatter) -> Result<(), SkillError> {
+pub(crate) fn validate(fm: &SkillFrontmatter) -> Result<(), SkillError> {
     validate_slug(&fm.name).map_err(|err| SkillError::Validation(format!("skill name: {err}")))?;
     validate_required_field("description", &fm.description, MAX_DESCRIPTION_BYTES)?;
     validate_optional_field("version", fm.version.as_deref(), MAX_VERSION_BYTES)?;
@@ -557,8 +557,25 @@ struct BlockScalarState {
 enum LinePhase {
     #[default]
     Indent,
+    AfterTab,
     AfterDash,
     Body,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LastToken {
+    #[default]
+    ValueStart,
+    Plain,
+    Other,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum BlockContext {
+    #[default]
+    None,
+    Pending(usize),
+    PlainContinuation(usize),
 }
 
 #[derive(Default)]
@@ -567,7 +584,10 @@ struct YamlScanState {
     escaped: bool,
     comment: bool,
     block_scalar: Option<BlockScalarState>,
-    at_value_start: bool,
+    last_token: LastToken,
+    block_context: BlockContext,
+    mapping_indent: Option<usize>,
+    last_dash_indent: Option<usize>,
     line_phase: LinePhase,
     line_start: usize,
     line_indent: usize,
@@ -577,18 +597,60 @@ struct YamlScanState {
 
 impl YamlScanState {
     fn new() -> Self {
-        Self {
-            at_value_start: true,
-            ..Self::default()
-        }
+        Self::default()
     }
 
-    fn reset_line(&mut self, index: usize) {
-        self.at_value_start = true;
+    fn reset_line_position(&mut self, index: usize) {
+        self.mapping_indent = None;
+        self.last_dash_indent = None;
         self.line_phase = LinePhase::Indent;
         self.line_start = index;
         self.line_indent = 0;
         self.parent_indent = 0;
+    }
+
+    fn reset_line(&mut self, index: usize) {
+        self.last_token = LastToken::ValueStart;
+        self.block_context = BlockContext::None;
+        self.reset_line_position(index);
+    }
+
+    fn finish_line(&mut self, index: usize) {
+        if self.flow_depth > 0 {
+            self.reset_line_position(index);
+            return;
+        }
+        let next_context = if matches!(self.line_phase, LinePhase::Indent | LinePhase::AfterTab) {
+            self.block_context
+        } else {
+            let has_block_indicator =
+                self.mapping_indent.is_some() || self.last_dash_indent.is_some();
+            let owner_indent = self
+                .mapping_indent
+                .or(self.last_dash_indent)
+                .unwrap_or(self.line_indent);
+            match self.last_token {
+                LastToken::ValueStart => {
+                    if has_block_indicator {
+                        BlockContext::Pending(owner_indent)
+                    } else {
+                        self.block_context
+                    }
+                }
+                LastToken::Plain => match self.block_context {
+                    BlockContext::PlainContinuation(indent) => {
+                        BlockContext::PlainContinuation(indent)
+                    }
+                    BlockContext::Pending(indent) if !has_block_indicator => {
+                        BlockContext::PlainContinuation(indent)
+                    }
+                    _ => BlockContext::PlainContinuation(owner_indent),
+                },
+                LastToken::Other => BlockContext::None,
+            }
+        };
+        self.reset_line(index);
+        self.block_context = next_context;
     }
 
     fn step_block_scalar(&mut self, bytes: &[u8], mut index: usize) -> usize {
@@ -638,7 +700,7 @@ impl YamlScanState {
                     self.escaped = true;
                 } else if byte == b'"' {
                     self.quote = None;
-                    self.at_value_start = false;
+                    self.last_token = LastToken::Other;
                 }
             }
             b'\'' if byte == b'\'' => {
@@ -646,7 +708,7 @@ impl YamlScanState {
                     return index + 2;
                 }
                 self.quote = None;
-                self.at_value_start = false;
+                self.last_token = LastToken::Other;
             }
             _ => {}
         }
@@ -654,7 +716,27 @@ impl YamlScanState {
     }
 
     fn update_indent(&mut self, bytes: &[u8], index: usize, byte: u8) {
-        let is_seq_dash = byte == b'-' && is_yaml_space_or_eol(bytes.get(index + 1).copied());
+        if self.flow_depth == 0
+            && matches!(self.line_phase, LinePhase::Indent | LinePhase::AfterTab)
+        {
+            let is_deeper_than = |parent: usize| {
+                self.line_indent > parent
+                    || (self.line_phase == LinePhase::AfterTab && self.line_indent >= parent)
+            };
+            match self.block_context {
+                BlockContext::PlainContinuation(parent) if is_deeper_than(parent) => {
+                    self.last_token = LastToken::Other;
+                }
+                BlockContext::Pending(parent) if is_deeper_than(parent) => {}
+                BlockContext::PlainContinuation(_) | BlockContext::Pending(_) => {
+                    self.block_context = BlockContext::None;
+                }
+                BlockContext::None => {}
+            }
+        }
+        let is_seq_dash = self.last_token == LastToken::ValueStart
+            && byte == b'-'
+            && is_yaml_space_or_eol(bytes.get(index + 1).copied());
         match self.line_phase {
             LinePhase::Indent => {
                 self.line_phase = if is_seq_dash {
@@ -671,18 +753,23 @@ impl YamlScanState {
                     }
                 }
             }
+            LinePhase::AfterTab => {
+                self.line_phase = LinePhase::Body;
+            }
             LinePhase::Body => {}
         }
     }
 
     fn step_plain(&mut self, bytes: &[u8], mut index: usize) -> Result<usize, SkillError> {
         let byte = bytes[index];
+        if byte == b'#' && (index == 0 || is_yaml_space_or_eol(Some(bytes[index - 1]))) {
+            self.comment = true;
+            return Ok(index + 1);
+        }
         self.update_indent(bytes, index, byte);
+        let at_value_start = self.last_token == LastToken::ValueStart;
         match byte {
-            b'#' if index == 0 || is_yaml_space_or_eol(Some(bytes[index - 1])) => {
-                self.comment = true;
-            }
-            b'|' | b'>' if self.flow_depth == 0 && self.at_value_start => {
+            b'|' | b'>' if self.flow_depth == 0 && at_value_start => {
                 if let Some((explicit_indent, next_index)) =
                     parse_block_scalar_header(bytes, index + 1)
                 {
@@ -691,16 +778,18 @@ impl YamlScanState {
                         content_indent: explicit_indent
                             .map(|d| self.parent_indent.saturating_add(d)),
                     });
+                    self.last_token = LastToken::Other;
+                    self.block_context = BlockContext::None;
                     return Ok(next_index);
                 }
-                self.at_value_start = false;
+                self.last_token = LastToken::Plain;
             }
-            b'"' | b'\'' if self.at_value_start => {
+            b'"' | b'\'' if at_value_start => {
                 self.quote = Some(byte);
                 self.escaped = false;
-                self.at_value_start = false;
+                self.last_token = LastToken::Other;
             }
-            b'!' if self.at_value_start => {
+            b'!' if at_value_start => {
                 while bytes.get(index).is_some_and(|next| {
                     !is_yaml_space_or_eol(Some(*next))
                         && !matches!(*next, b',' | b'[' | b']' | b'{' | b'}')
@@ -709,35 +798,41 @@ impl YamlScanState {
                 }
                 return Ok(index);
             }
-            b'[' | b'{' if self.at_value_start => {
+            b'[' | b'{' if at_value_start => {
                 self.flow_depth = self.flow_depth.saturating_add(1);
-                self.at_value_start = true;
+                self.last_token = LastToken::ValueStart;
             }
             b']' | b'}' if self.flow_depth > 0 => {
                 self.flow_depth -= 1;
-                self.at_value_start = false;
+                self.last_token = LastToken::Other;
             }
-            b',' if self.flow_depth > 0 => self.at_value_start = true,
+            b',' if self.flow_depth > 0 => self.last_token = LastToken::ValueStart,
             b':' if self.flow_depth > 0 || is_yaml_space_or_eol(bytes.get(index + 1).copied()) => {
-                self.at_value_start = true;
+                if self.flow_depth == 0 {
+                    self.mapping_indent = Some(self.parent_indent);
+                }
+                self.last_token = LastToken::ValueStart;
             }
             b'-' if self.flow_depth == 0
-                && self.at_value_start
+                && at_value_start
                 && is_yaml_space_or_eol(bytes.get(index + 1).copied()) =>
             {
-                self.at_value_start = true;
+                if self.line_phase == LinePhase::AfterDash {
+                    self.last_dash_indent = Some(index.saturating_sub(self.line_start));
+                }
+                self.last_token = LastToken::ValueStart;
             }
             b'<' if starts_merge_key(bytes, index) => {
                 return Err(SkillError::Frontmatter(
                     "YAML merge keys are forbidden".to_owned(),
                 ));
             }
-            b'&' | b'*' if starts_anchor_or_alias(bytes, index, self.at_value_start) => {
+            b'&' | b'*' if starts_anchor_or_alias(bytes, index, at_value_start) => {
                 return Err(SkillError::Frontmatter(
                     "YAML anchors and aliases are forbidden".to_owned(),
                 ));
             }
-            _ => self.at_value_start = false,
+            _ => self.last_token = LastToken::Plain,
         }
         Ok(index + 1)
     }
@@ -767,7 +862,7 @@ fn reject_yaml_aliases(yaml: &str) -> Result<(), SkillError> {
             if matches!(byte, b'\n' | b'\r') {
                 state.comment = false;
                 index = skip_ascii_line_break(bytes, index);
-                state.reset_line(index);
+                state.finish_line(index);
             } else {
                 index += 1;
             }
@@ -779,14 +874,14 @@ fn reject_yaml_aliases(yaml: &str) -> Result<(), SkillError> {
         }
         if matches!(byte, b'\n' | b'\r') {
             index = skip_ascii_line_break(bytes, index);
-            state.reset_line(index);
+            state.finish_line(index);
         } else if matches!(byte, b' ' | b'\t') {
             if state.line_phase == LinePhase::Indent {
                 if byte == b' ' {
                     state.line_indent += 1;
                     state.parent_indent = state.line_indent;
                 } else {
-                    state.line_phase = LinePhase::Body;
+                    state.line_phase = LinePhase::AfterTab;
                 }
             }
             index += 1;
@@ -889,4 +984,78 @@ fn is_yaml_token_boundary(bytes: &[u8], index: usize) -> bool {
             bytes[index - 1],
             b' ' | b'\t' | b'\r' | b'\n' | b':' | b'-' | b'[' | b',' | b'{'
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_frontmatter(category: Option<&str>) -> SkillFrontmatter {
+        SkillFrontmatter {
+            name: "sample-skill".to_owned(),
+            description: "Valid description.".to_owned(),
+            category: category.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn validate_rejects_traversal_category_and_accepts_valid_slug() {
+        for bad in ["../../evil", "../cat", "a/b", "Upper", "", "   ", ".hidden"] {
+            assert!(
+                validate(&sample_frontmatter(Some(bad))).is_err(),
+                "category {bad:?} must be rejected"
+            );
+        }
+        assert!(validate(&sample_frontmatter(Some("custom-ops"))).is_ok());
+        assert!(validate(&sample_frontmatter(None)).is_ok());
+    }
+
+    #[test]
+    fn reject_yaml_aliases_catches_anchors_after_continuation_line_quotes() {
+        let cases = [
+            // Double quote on plain-scalar continuation line masking an anchor/alias pair.
+            "name: s\ndescription: hello\n  \"stray\nauthor: &a x\ntags: [*a]\nversion: ok\n  \"close\n",
+            // Single quote on plain-scalar continuation line.
+            "name: s\ndescription: hello\n  'stray\nauthor: &a x\ntags: [*a]\nversion: ok\n  'close\n",
+            // Next-line plain scalar after `:` followed by same-indent continuation quote.
+            "name: s\ndescription:\n  hello\n  \"stray\nauthor: &a x\ntags: [*a]\nversion: ok\n  \"close\n",
+            // Blank line folded inside a plain scalar before the continuation quote.
+            "name: s\ndescription: hello\n\n  \"stray\nauthor: &a x\ntags: [*a]\nversion: ok\n  \"close\n",
+            // Tab-separated plain-scalar continuation line.
+            "name: s\ndescription: hello\n\t\"stray\nauthor: &a x\ntags: [*a]\nversion: ok\n\t\"close\n",
+            // Continuation line inside a block sequence item.
+            "name: s\ntags:\n  - hello\n    \"stray\nauthor: &a x\nversion: ok\n  \"close\n",
+            // Continuation line inside a flow sequence.
+            "name: s\ntags: [hello\n  \"stray, &a, *a, \"close\"]\n",
+        ];
+        for (idx, yaml) in cases.iter().enumerate() {
+            assert!(
+                reject_yaml_aliases(yaml).is_err(),
+                "case {idx} must be rejected:\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_yaml_aliases_allows_legitimate_quoted_punctuation() {
+        let cases = [
+            "name: s\ndescription:\n  \"R&D * safe &anchor *alias\"\n",
+            "name: s\ndescription: # comment\n  \"R&D * safe &anchor\"\n",
+            "name: s\ntags:\n  - \"a & b\"\n  - \"c * d\"\n",
+            "name: s\ntags: [\n  \"a & b\",\n  # comment\n  \"c * d\"\n]\n",
+            "name: s\ndescription: plain value\nauthor: \"R&D &anchor *alias\"\n",
+            "name: s\nitems:\n  - a: 1\n    \"b &c\": 2\n",
+        ];
+        for (idx, yaml) in cases.iter().enumerate() {
+            assert!(
+                reject_yaml_aliases(yaml).is_ok(),
+                "case {idx} must be allowed:\n{yaml}"
+            );
+        }
+        let continuation_quote =
+            parse_skill_markdown("---\nname: cont\ndescription: hello\n  \"world\n---\nbody\n")
+                .unwrap_or_else(|error| panic!("continuation quote without alias: {error}"));
+        assert_eq!(continuation_quote.frontmatter.description, "hello \"world");
+    }
 }

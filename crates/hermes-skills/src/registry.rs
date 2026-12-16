@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(unix)]
 use std::time::UNIX_EPOCH;
@@ -31,6 +32,12 @@ const SKILL_FILE: &str = "SKILL.md";
 
 /// Category directory used when a skill has no explicit category.
 const DEFAULT_CATEGORY_DIR: &str = "custom";
+
+/// Prefix for sibling staging directories created during atomic skill installs.
+const STAGING_DIR_PREFIX: &str = ".install-staging-";
+
+/// Monotonic counter ensuring unique staging directory names within a process.
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Description budget (chars) per entry in the compact catalog index.
 const INDEX_DESC_MAX_CHARS: usize = 110;
@@ -317,6 +324,40 @@ impl SkillManager {
         }
     }
 
+    fn cached_record_from_file(
+        &self,
+        source: SkillSource,
+        path: &Path,
+        file: &File,
+    ) -> HermesResult<SkillRecord> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(HermesError::Security(format!(
+                "refusing to read non-regular skill file: {}",
+                path.display()
+            )));
+        }
+        self.cached_record_with_verifier(
+            source,
+            path,
+            &metadata,
+            || {
+                read_bounded_utf8_file_with_metadata(
+                    file,
+                    &metadata,
+                    path,
+                    FILE_CACHE_MAX_DOCUMENT_BYTES,
+                )
+            },
+            || {
+                file.metadata()
+                    .ok()
+                    .map(|current| FileSignature::from_metadata(&current))
+            },
+        )
+    }
+
+    #[cfg(test)]
     fn cached_record_with_reader<F>(
         &self,
         source: SkillSource,
@@ -326,6 +367,26 @@ impl SkillManager {
     ) -> HermesResult<SkillRecord>
     where
         F: FnOnce() -> HermesResult<String>,
+    {
+        self.cached_record_with_verifier(source, path, metadata, read, || {
+            File::open(path)
+                .and_then(|file| file.metadata())
+                .ok()
+                .map(|current| FileSignature::from_metadata(&current))
+        })
+    }
+
+    fn cached_record_with_verifier<F, V>(
+        &self,
+        source: SkillSource,
+        path: &Path,
+        metadata: &std::fs::Metadata,
+        read: F,
+        post_signature: V,
+    ) -> HermesResult<SkillRecord>
+    where
+        F: FnOnce() -> HermesResult<String>,
+        V: FnOnce() -> Option<FileSignature>,
     {
         let signature = FileSignature::from_metadata(metadata);
         let (cached, generation, racy_window) = {
@@ -340,8 +401,7 @@ impl SkillManager {
         let raw = read()?;
         let parsed = frontmatter::parse_frontmatter_metadata(&raw)?;
         let record = record_from_parsed_at(source, path.to_path_buf(), &parsed, signature);
-        let unchanged_after_read = std::fs::symlink_metadata(path)
-            .is_ok_and(|current| FileSignature::from_metadata(&current) == signature);
+        let unchanged_after_read = post_signature().is_some_and(|current| current == signature);
         if signature.len <= FILE_CACHE_MAX_DOCUMENT_BYTES
             && !signature.is_racy(racy_window)
             && unchanged_after_read
@@ -393,7 +453,16 @@ impl SkillManager {
             let policy = PathPolicy::new(&eff_root)?;
             let walk = WalkDir::new(&eff_root)
                 .follow_links(false)
-                .max_depth(MAX_SKILL_DISCOVERY_DEPTH + 1);
+                .max_depth(MAX_SKILL_DISCOVERY_DEPTH + 1)
+                .into_iter()
+                .filter_entry(|entry| {
+                    entry.depth() == 0
+                        || !entry.file_type().is_dir()
+                        || !entry
+                            .file_name()
+                            .as_encoded_bytes()
+                            .starts_with(STAGING_DIR_PREFIX.as_bytes())
+                });
             for entry in walk {
                 let entry = match entry {
                     Ok(entry) => entry,
@@ -421,17 +490,7 @@ impl SkillManager {
                         continue;
                     }
                 };
-                let metadata = match file.metadata() {
-                    Ok(metadata) if metadata.is_file() => metadata,
-                    Ok(_) => continue,
-                    Err(err) => {
-                        tracing::warn!(path = %path.display(), error = %err, "skipping unstattable skill file");
-                        continue;
-                    }
-                };
-                let record = match self.cached_record_with_reader(*source, path, &metadata, || {
-                    read_bounded_utf8_file(file, path, FILE_CACHE_MAX_DOCUMENT_BYTES)
-                }) {
+                let record = match self.cached_record_from_file(*source, path, &file) {
                     Ok(record) => record,
                     Err(err) => {
                         tracing::warn!(path = %path.display(), error = %err, "skipping unreadable or malformed skill document");
@@ -466,9 +525,27 @@ impl SkillManager {
         let Some(record) = self.discover()?.into_iter().find(|r| r.name == name) else {
             return Ok(None);
         };
-        let raw = self.read_raw(&record)?;
-        let body = frontmatter::parse_skill_markdown(&raw)?.body;
-        Ok(Some((record, body)))
+        self.load_skill_from_record(name, &record).map(Some)
+    }
+
+    fn load_skill_from_record(
+        &self,
+        expected_name: &str,
+        record: &SkillRecord,
+    ) -> HermesResult<(SkillRecord, String)> {
+        let (raw, signature) = self.read_raw_with_signature(record)?;
+        let parsed = frontmatter::parse_skill_markdown(&raw)?;
+        frontmatter::validate(&parsed.frontmatter)?;
+        if parsed.frontmatter.name != expected_name {
+            return Err(HermesError::Validation(format!(
+                "skill file '{}' declared name '{}' instead of expected '{expected_name}'",
+                record.path.display(),
+                parsed.frontmatter.name
+            )));
+        }
+        let fresh_record =
+            record_from_parsed_at(record.source, record.path.clone(), &parsed, signature);
+        Ok((fresh_record, parsed.body))
     }
 
     /// Case-insensitive relevance search over name, description, tags,
@@ -581,6 +658,22 @@ impl SkillManager {
                 frontmatter::validate_ingested_document(&patched)?;
                 let parsed = frontmatter::parse_skill_markdown(&patched)?;
                 frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
+                if parsed.frontmatter.name != record.name {
+                    return Err(SkillError::Validation(format!(
+                        "patch must not rename skill '{}' to '{}'",
+                        record.name, parsed.frontmatter.name
+                    ))
+                    .into());
+                }
+                let new_category = category_dir_name(&parsed.frontmatter)?;
+                let old_category = record.category.as_deref().unwrap_or(DEFAULT_CATEGORY_DIR);
+                if new_category != old_category {
+                    return Err(SkillError::Validation(format!(
+                        "patch must not change category of skill '{}' from '{old_category}' to '{new_category}'",
+                        record.name
+                    ))
+                    .into());
+                }
                 patched_record = Some(record_from_parsed(
                     SkillSource::UserHome,
                     record.path.clone(),
@@ -645,26 +738,28 @@ impl SkillManager {
             }
             Err(err) => return Err(err),
         };
-        let skill_md = read_bounded_file(skill_file, &skill_source, FILE_CACHE_MAX_DOCUMENT_BYTES)?;
+        let skill_md =
+            read_bounded_file(&skill_file, &skill_source, FILE_CACHE_MAX_DOCUMENT_BYTES)?;
         let raw = std::str::from_utf8(&skill_md)
             .map_err(|_| SkillError::Validation(format!("{SKILL_FILE} is not valid UTF-8")))?;
         frontmatter::validate_ingested_document(raw)?;
         let parsed = frontmatter::parse_skill_markdown(raw)?;
         frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
+        let category = category_dir_name(&parsed.frontmatter)?;
         let target_root = self
             .home_skills_dir
-            .join(category_dir_name(&parsed.frontmatter)?)
+            .join(&category)
             .join(&parsed.frontmatter.name);
         let target_skill_md = target_root.join(SKILL_FILE);
-        if self.has_user_skill(&parsed.frontmatter.name)?
-            || std::fs::symlink_metadata(&target_skill_md).is_ok()
-        {
+        if self.has_user_skill(&parsed.frontmatter.name)? {
             return Err(HermesError::from(SkillError::Conflict(format!(
                 "skill '{}' already exists at {}",
                 parsed.frontmatter.name,
                 target_skill_md.display()
             ))));
         }
+        ensure_target_absent(&target_root, &parsed.frontmatter.name)?;
+        ensure_target_absent(&target_skill_md, &parsed.frontmatter.name)?;
 
         let mut total_bytes = skill_md.len() as u64;
         let mut files = vec![(PathBuf::from(SKILL_FILE), skill_md)];
@@ -721,7 +816,7 @@ impl SkillManager {
             }
             let file = read_policy.open_read(path)?;
             let remaining = MAX_INSTALL_TOTAL_BYTES.saturating_sub(total_bytes);
-            let bytes = read_bounded_file(file, path, MAX_INSTALL_FILE_BYTES.min(remaining))?;
+            let bytes = read_bounded_file(&file, path, MAX_INSTALL_FILE_BYTES.min(remaining))?;
             total_bytes = total_bytes.saturating_add(bytes.len() as u64);
             if total_bytes > MAX_INSTALL_TOTAL_BYTES {
                 return Err(SkillError::Validation(format!(
@@ -731,16 +826,62 @@ impl SkillManager {
             }
             files.push((relative, bytes));
         }
-        for (relative, bytes) in &files {
-            let destination = target_root.join(relative);
-            write_file_confined(&self.home_skills_dir, &destination, bytes)?;
-        }
+        self.install_staged_files(&category, &parsed.frontmatter.name, &files)?;
         tracing::info!(skill = %parsed.frontmatter.name, "installed user skill from directory");
         Ok(record_from_parsed(
             SkillSource::UserHome,
             target_skill_md,
             &parsed,
         ))
+    }
+
+    fn install_staged_files(
+        &self,
+        category: &str,
+        skill_name: &str,
+        files: &[(PathBuf, Vec<u8>)],
+    ) -> HermesResult<()> {
+        ensure_private_dir(&self.home_skills_dir)?;
+        let home_root = effective_root(&self.home_skills_dir);
+        let policy = PathPolicy::new(&home_root)?;
+        let category_dir = home_root.join(category);
+        let target_root = category_dir.join(skill_name);
+        #[cfg(unix)]
+        let _ = policy.ensure_dir_and_open_parent(&target_root, true)?;
+        #[cfg(not(unix))]
+        {
+            let checked = policy.check_write(&target_root)?;
+            if let Some(parent) = checked.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            policy.check_write(&target_root)?;
+        }
+        ensure_target_absent(&target_root, skill_name)?;
+        let mut guard = create_staging_dir(&home_root, &category_dir, &policy)?;
+        for (relative, bytes) in files {
+            let destination = guard.staging_dir.join(relative);
+            policy.write_atomic(&destination, bytes, true)?;
+        }
+        // On Unix `rename` over an empty directory replaces it, so verify the target
+        // is still absent immediately before renaming; non-empty targets fail with
+        // `EEXIST`/`ENOTEMPTY` and `guard` cleans up the staging directory.
+        ensure_target_absent(&target_root, skill_name)?;
+        policy.check_write(&target_root)?;
+        #[cfg(unix)]
+        let _ = policy.open_dir(&category_dir)?;
+        if let Err(err) = std::fs::rename(&guard.staging_dir, &target_root) {
+            return match err.kind() {
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty => {
+                    Err(HermesError::from(SkillError::Conflict(format!(
+                        "skill '{skill_name}' already exists at {}",
+                        target_root.display()
+                    ))))
+                }
+                _ => Err(err.into()),
+            };
+        }
+        guard.commit();
+        Ok(())
     }
 
     /// Render a compact, deterministic catalog index for the system prompt.
@@ -777,9 +918,12 @@ impl SkillManager {
         Ok(serde_json::to_string_pretty(&records)?)
     }
 
-    /// Read the raw document of an already-discovered record, confined to the
-    /// root it was discovered in.
-    fn read_raw(&self, record: &SkillRecord) -> HermesResult<String> {
+    /// Read the raw document of an already-discovered record together with its
+    /// `fstat`-derived signature from the same confined descriptor.
+    fn read_raw_with_signature(
+        &self,
+        record: &SkillRecord,
+    ) -> HermesResult<(String, FileSignature)> {
         let Some(root) = self.root_containing(&record.path) else {
             return Err(HermesError::Security(format!(
                 "skill path outside all configured roots: {}",
@@ -788,7 +932,20 @@ impl SkillManager {
         };
         let policy = PathPolicy::new(&root)?;
         let file = policy.open_read(&record.path)?;
-        read_bounded_utf8_file(file, &record.path, FILE_CACHE_MAX_DOCUMENT_BYTES)
+        let metadata = file.metadata()?;
+        let signature = FileSignature::from_metadata(&metadata);
+        let raw = read_bounded_utf8_file_with_metadata(
+            &file,
+            &metadata,
+            &record.path,
+            FILE_CACHE_MAX_DOCUMENT_BYTES,
+        )?;
+        Ok((raw, signature))
+    }
+
+    #[cfg(test)]
+    fn read_raw(&self, record: &SkillRecord) -> HermesResult<String> {
+        self.read_raw_with_signature(record).map(|(raw, _)| raw)
     }
 
     /// The (canonicalized when possible) root containing `path`, if any.
@@ -843,7 +1000,36 @@ impl SkillManager {
                 "refusing to remove the user skills root itself".to_owned(),
             ));
         }
+        let mut components = relative.components();
+        let (Some(Component::Normal(category)), Some(Component::Normal(skill_name)), None) =
+            (components.next(), components.next(), components.next())
+        else {
+            return Err(HermesError::Security(format!(
+                "refusing to remove directory outside '<category>/<name>' layout: {}",
+                skill_dir.display()
+            )));
+        };
+        if category.as_encoded_bytes().starts_with(b".")
+            || skill_name.as_encoded_bytes().starts_with(b".")
+        {
+            return Err(HermesError::Validation(
+                "refusing to remove staging or hidden skill directory".to_owned(),
+            ));
+        }
         let policy = PathPolicy::new(&home_root)?;
+        #[cfg(unix)]
+        let _ = policy.open_dir(skill_dir)?;
+        #[cfg(not(unix))]
+        let _ = policy.check_read(skill_dir)?;
+        for entry in WalkDir::new(skill_dir).follow_links(false).min_depth(2) {
+            let entry = entry.map_err(std::io::Error::from)?;
+            if entry.file_name() == OsStr::new(SKILL_FILE) {
+                return Err(HermesError::Security(format!(
+                    "refusing to remove skill directory containing nested {SKILL_FILE}: {}",
+                    entry.path().display()
+                )));
+            }
+        }
         policy.remove_dir_recursive(skill_dir)
     }
 }
@@ -949,8 +1135,106 @@ fn write_file_confined(root: &Path, target: &Path, contents: &[u8]) -> HermesRes
     PathPolicy::new(root)?.write_atomic(target, contents, true)
 }
 
-fn read_bounded_file(file: File, path: &Path, max_bytes: u64) -> HermesResult<Vec<u8>> {
+struct StagingDirGuard {
+    home_root: PathBuf,
+    staging_dir: PathBuf,
+    committed: bool,
+}
+
+impl StagingDirGuard {
+    const fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Ok(policy) = PathPolicy::new(&self.home_root)
+            && let Err(err) = policy.remove_dir_recursive(&self.staging_dir)
+        {
+            tracing::warn!(
+                path = %self.staging_dir.display(),
+                error = %err,
+                "failed to clean up skill install staging directory"
+            );
+        }
+    }
+}
+
+fn ensure_target_absent(target: &Path, skill_name: &str) -> HermesResult<()> {
+    match std::fs::symlink_metadata(target) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(HermesError::from(SkillError::Conflict(format!(
+            "skill '{skill_name}' already exists at {}",
+            target.display()
+        )))),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn create_staging_dir(
+    home_root: &Path,
+    category_dir: &Path,
+    policy: &PathPolicy,
+) -> HermesResult<StagingDirGuard> {
+    #[cfg(unix)]
+    let _ = policy.open_dir(category_dir)?;
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(category_dir)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(HermesError::Security(format!(
+                "skill category path is not a real directory: {}",
+                category_dir.display()
+            )));
+        }
+    }
+    let pid = std::process::id();
+    for _ in 0..1_024 {
+        let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = category_dir.join(format!("{STAGING_DIR_PREFIX}{seq}-{pid}"));
+        policy.check_write(&candidate)?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => {
+                #[cfg(unix)]
+                let _ = policy.open_dir(&candidate)?;
+                return Ok(StagingDirGuard {
+                    home_root: home_root.to_path_buf(),
+                    staging_dir: candidate,
+                    committed: false,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(HermesError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to allocate unique skill install staging directory",
+    )))
+}
+
+fn read_bounded_file(file: &File, path: &Path, max_bytes: u64) -> HermesResult<Vec<u8>> {
     let metadata = file.metadata()?;
+    read_bounded_file_with_metadata(file, &metadata, path, max_bytes)
+}
+
+fn read_bounded_file_with_metadata(
+    file: &File,
+    metadata: &std::fs::Metadata,
+    path: &Path,
+    max_bytes: u64,
+) -> HermesResult<Vec<u8>> {
     if !metadata.is_file() {
         return Err(HermesError::Security(format!(
             "refusing to read non-regular skill file: {}",
@@ -975,8 +1259,13 @@ fn read_bounded_file(file: File, path: &Path, max_bytes: u64) -> HermesResult<Ve
     Ok(bytes)
 }
 
-fn read_bounded_utf8_file(file: File, path: &Path, max_bytes: u64) -> HermesResult<String> {
-    let bytes = read_bounded_file(file, path, max_bytes)?;
+fn read_bounded_utf8_file_with_metadata(
+    file: &File,
+    metadata: &std::fs::Metadata,
+    path: &Path,
+    max_bytes: u64,
+) -> HermesResult<String> {
+    let bytes = read_bounded_file_with_metadata(file, metadata, path, max_bytes)?;
     String::from_utf8(bytes).map_err(|_| {
         HermesError::Validation(format!(
             "skill file '{}' is not valid UTF-8",
@@ -1517,5 +1806,356 @@ mod tests {
                 .success()
         );
         assert!(manager.read_raw(&record).is_err());
+    }
+
+    fn staging_entries(dir: &Path) -> Vec<String> {
+        let Ok(read_dir) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        read_dir
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(STAGING_DIR_PREFIX).then_some(name)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn patch_rejects_name_rename_and_category_corruption_without_modifying_disk() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        let fm = SkillFrontmatter {
+            name: "foo".to_owned(),
+            description: "Original description".to_owned(),
+            ..Default::default()
+        };
+        let created = manager
+            .create(&fm, "body\n")
+            .unwrap_or_else(|error| panic!("create: {error}"));
+        let original =
+            std::fs::read_to_string(&created.path).unwrap_or_else(|error| panic!("read: {error}"));
+
+        let rename_err = manager.patch("foo", "name: foo", "name: bar").err();
+        assert!(matches!(rename_err, Some(HermesError::Validation(_))));
+        assert_eq!(
+            std::fs::read_to_string(&created.path).unwrap_or_else(|error| panic!("read: {error}")),
+            original
+        );
+
+        let traversal_err = manager
+            .patch(
+                "foo",
+                "description: Original description",
+                "description: Original description\ncategory: ../../evil",
+            )
+            .err();
+        assert!(traversal_err.is_some());
+        assert_eq!(
+            std::fs::read_to_string(&created.path).unwrap_or_else(|error| panic!("read: {error}")),
+            original
+        );
+
+        let desync_err = manager
+            .patch(
+                "foo",
+                "description: Original description",
+                "description: Original description\ncategory: ops",
+            )
+            .err();
+        assert!(matches!(desync_err, Some(HermesError::Validation(_))));
+        assert_eq!(
+            std::fs::read_to_string(&created.path).unwrap_or_else(|error| panic!("read: {error}")),
+            original
+        );
+    }
+
+    #[test]
+    fn remove_refuses_category_dir_nested_skill_md_and_extra_depth() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        let custom_dir = home.skills_dir().join("custom");
+        let keep_dir = custom_dir.join("keep");
+        let parent_dir = custom_dir.join("parent");
+        let nested_dir = parent_dir.join("sub");
+        for dir in [&keep_dir, &nested_dir] {
+            std::fs::create_dir_all(dir).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        }
+        write_skill(&custom_dir.join(SKILL_FILE), "cat-level", "category root");
+        write_skill(&keep_dir.join(SKILL_FILE), "keep", "sibling skill");
+        write_skill(&parent_dir.join(SKILL_FILE), "parent", "parent skill");
+        write_skill(&nested_dir.join(SKILL_FILE), "sub", "nested skill");
+
+        let cat_err = manager
+            .remove("cat-level")
+            .err()
+            .unwrap_or_else(|| panic!("expected category-level remove to fail"));
+        assert!(cat_err.to_string().contains("refusing"));
+        assert!(custom_dir.join(SKILL_FILE).is_file());
+        assert!(keep_dir.join(SKILL_FILE).is_file());
+
+        let parent_err = manager
+            .remove("parent")
+            .err()
+            .unwrap_or_else(|| panic!("expected parent-with-nested-skill remove to fail"));
+        assert!(parent_err.to_string().contains("refusing"));
+        assert!(parent_err.to_string().contains("nested"));
+        assert!(nested_dir.join(SKILL_FILE).is_file());
+
+        let deep_err = manager
+            .remove("sub")
+            .err()
+            .unwrap_or_else(|| panic!("expected 3-segment remove to fail"));
+        assert!(deep_err.to_string().contains("refusing"));
+        assert!(nested_dir.join(SKILL_FILE).is_file());
+
+        assert!(
+            manager
+                .remove("keep")
+                .unwrap_or_else(|error| panic!("remove keep: {error}"))
+        );
+        assert!(!keep_dir.exists());
+    }
+
+    #[test]
+    fn install_from_dir_rolls_back_and_leaves_no_partial_or_staging_dirs() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        let custom_dir = home.skills_dir().join("custom");
+
+        #[cfg(unix)]
+        {
+            let src = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+            let outside = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+            write_skill(&src.path().join(SKILL_FILE), "sym-fail", "has symlink");
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, b"secret").unwrap_or_else(|error| panic!("write: {error}"));
+            std::os::unix::fs::symlink(&secret, src.path().join("link.txt"))
+                .unwrap_or_else(|error| panic!("symlink: {error}"));
+            assert!(manager.install_from_dir(src.path()).is_err());
+            assert!(!custom_dir.join("sym-fail").exists());
+            assert_eq!(staging_entries(&custom_dir), Vec::<String>::new());
+        }
+
+        let oversized_src = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        write_skill(
+            &oversized_src.path().join(SKILL_FILE),
+            "big-fail",
+            "has oversized asset",
+        );
+        let max_file =
+            usize::try_from(MAX_INSTALL_FILE_BYTES).unwrap_or_else(|error| panic!("size: {error}"));
+        std::fs::write(
+            oversized_src.path().join("blob.bin"),
+            vec![b'x'; max_file + 1],
+        )
+        .unwrap_or_else(|error| panic!("write: {error}"));
+        assert!(manager.install_from_dir(oversized_src.path()).is_err());
+        assert!(!custom_dir.join("big-fail").exists());
+        assert_eq!(staging_entries(&custom_dir), Vec::<String>::new());
+
+        let existing_target = custom_dir.join("empty-exists");
+        std::fs::create_dir_all(&existing_target).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let conflict_src = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        write_skill(
+            &conflict_src.path().join(SKILL_FILE),
+            "empty-exists",
+            "would clobber empty dir",
+        );
+        let conflict_err = manager
+            .install_from_dir(conflict_src.path())
+            .err()
+            .unwrap_or_else(|| panic!("expected conflict on existing empty target dir"));
+        assert!(conflict_err.to_string().contains("already exists"));
+        assert!(existing_target.is_dir());
+        assert!(!existing_target.join(SKILL_FILE).exists());
+        assert_eq!(staging_entries(&custom_dir), Vec::<String>::new());
+
+        let partial_files = vec![
+            (
+                PathBuf::from(SKILL_FILE),
+                b"---\nname: mid-fail\ndescription: d\n---\nbody\n".to_vec(),
+            ),
+            (PathBuf::from("sub/ok.txt"), b"ok".to_vec()),
+            (PathBuf::from("sub"), b"collides with dir".to_vec()),
+        ];
+        assert!(
+            manager
+                .install_staged_files("custom", "mid-fail", &partial_files)
+                .is_err()
+        );
+        assert!(!custom_dir.join("mid-fail").exists());
+        assert_eq!(staging_entries(&custom_dir), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_record_from_file_uses_opened_descriptor_without_aba_poisoning() {
+        let (_directory, manager, path) = manager_with_one_skill("version-one");
+        let root = effective_root(&manager.home_skills_dir);
+        let policy = PathPolicy::new(&root).unwrap_or_else(|error| panic!("policy: {error}"));
+        let v1_raw = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read: {error}"));
+        let v1_sha = frontmatter::parse_skill_markdown(&v1_raw)
+            .unwrap_or_else(|error| panic!("parse: {error}"))
+            .content_sha256;
+        let original_mtime = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .unwrap_or_else(|error| panic!("mtime: {error}"));
+        let opened_v1 = policy
+            .open_read(&path)
+            .unwrap_or_else(|error| panic!("open: {error}"));
+
+        let replacement = path.with_file_name("SKILL.md.v2");
+        write_skill(&replacement, "memo", "version-two");
+        let v2_raw =
+            std::fs::read_to_string(&replacement).unwrap_or_else(|error| panic!("read: {error}"));
+        let v2_sha = frontmatter::parse_skill_markdown(&v2_raw)
+            .unwrap_or_else(|error| panic!("parse: {error}"))
+            .content_sha256;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .and_then(|file| file.set_modified(original_mtime))
+            .unwrap_or_else(|error| panic!("set_modified: {error}"));
+        std::fs::rename(&replacement, &path).unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let from_fd = manager
+            .cached_record_from_file(SkillSource::UserHome, &path, &opened_v1)
+            .unwrap_or_else(|error| panic!("cached_record_from_file: {error}"));
+        assert_eq!(from_fd.description, "version-one");
+        assert_eq!(from_fd.content_sha256, v1_sha);
+
+        let discovered = manager
+            .discover()
+            .unwrap_or_else(|error| panic!("discover: {error}"));
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].description, "version-two");
+        assert_eq!(discovered[0].content_sha256, v2_sha);
+
+        manager.reload();
+        let meta = std::fs::metadata(&path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        let _ = manager
+            .cached_record_with_verifier(
+                SkillSource::UserHome,
+                &path,
+                &meta,
+                || Ok(v2_raw.clone()),
+                || None,
+            )
+            .unwrap_or_else(|error| panic!("verifier: {error}"));
+        assert_eq!(manager.file_cache_stats().0, 0);
+    }
+
+    #[test]
+    fn get_builds_record_and_body_from_same_read_and_rejects_name_mismatch() {
+        let (_directory, manager, path) = manager_with_one_skill("initial");
+        let record_v1 = manager
+            .discover()
+            .unwrap_or_else(|error| panic!("discover: {error}"))
+            .remove(0);
+
+        let raw_v2 = "---\nname: memo\ndescription: updated\ntags: [v2]\n---\nsecond body\n";
+        std::fs::write(&path, raw_v2).unwrap_or_else(|error| panic!("write v2: {error}"));
+        let parsed_v2 = frontmatter::parse_skill_markdown(raw_v2)
+            .unwrap_or_else(|error| panic!("parse v2: {error}"));
+
+        let (fresh, body) = manager
+            .load_skill_from_record("memo", &record_v1)
+            .unwrap_or_else(|error| panic!("load_skill_from_record: {error}"));
+        assert_eq!(fresh.description, "updated");
+        assert_eq!(fresh.tags, vec!["v2".to_owned()]);
+        assert_eq!(fresh.content_sha256, parsed_v2.content_sha256);
+        assert_ne!(fresh.content_sha256, record_v1.content_sha256);
+        assert_eq!(body, "second body\n");
+
+        let (fetched, fetched_body) = manager
+            .get("memo")
+            .unwrap_or_else(|error| panic!("get: {error}"))
+            .unwrap_or_else(|| panic!("expected memo"));
+        assert_eq!(fetched.description, "updated");
+        assert_eq!(fetched.content_sha256, parsed_v2.content_sha256);
+        assert_eq!(fetched_body, "second body\n");
+
+        let impostor = "---\nname: impostor\ndescription: tampered\n---\nevil body\n";
+        std::fs::write(&path, impostor).unwrap_or_else(|error| panic!("write impostor: {error}"));
+        let mismatch = manager.load_skill_from_record("memo", &record_v1).err();
+        assert!(matches!(mismatch, Some(HermesError::Validation(_))));
+
+        // Even if a stale cache entry matches the tampered file's signature, `get` fails closed.
+        let tampered_meta =
+            std::fs::metadata(&path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        let tampered_sig = FileSignature::from_metadata(&tampered_meta);
+        {
+            let mut cache = manager.cache_lock();
+            cache.reuse_enabled = true;
+            let generation = cache.generation;
+            let record_path = record_v1.path.clone();
+            cache.publish(
+                SkillSource::UserHome,
+                &record_path,
+                tampered_sig,
+                record_v1,
+                generation,
+            );
+        }
+        let get_err = manager.get("memo").err();
+        assert!(matches!(get_err, Some(HermesError::Validation(_))));
+    }
+
+    #[test]
+    fn discover_ignores_staging_dirs_and_remove_refuses_staging_and_hidden_dirs() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, Duration::ZERO);
+
+        let staged_dir = home.skills_dir().join("custom/.install-staging-999-1");
+        std::fs::create_dir_all(&staged_dir).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let staged_skill = staged_dir.join(SKILL_FILE);
+        write_skill(&staged_skill, "staged-skill", "in-flight install");
+
+        let discovered = manager
+            .discover()
+            .unwrap_or_else(|error| panic!("discover: {error}"));
+        assert_eq!(discovered, Vec::<SkillRecord>::new());
+        assert_eq!(manager.file_cache_stats().0, 0);
+        assert!(
+            !manager
+                .remove("staged-skill")
+                .unwrap_or_else(|error| panic!("remove: {error}"))
+        );
+
+        let staged_record = SkillRecord {
+            name: "staged-skill".to_owned(),
+            description: "in-flight install".to_owned(),
+            category: Some("custom".to_owned()),
+            tags: Vec::new(),
+            triggers: Vec::new(),
+            source: SkillSource::UserHome,
+            path: effective_root(&home.skills_dir()).join("custom/.install-staging-999-1/SKILL.md"),
+            content_sha256: String::new(),
+            updated_at: Utc::now(),
+        };
+        assert!(matches!(
+            manager.remove_skill_dir(&staged_record),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(staged_skill.is_file());
+
+        let hidden_dir = home.skills_dir().join(".hidden/secret");
+        std::fs::create_dir_all(&hidden_dir).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        write_skill(&hidden_dir.join(SKILL_FILE), "secret", "hidden category");
+        assert!(matches!(
+            manager.remove("secret"),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(hidden_dir.join(SKILL_FILE).is_file());
     }
 }

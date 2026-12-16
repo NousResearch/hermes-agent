@@ -367,13 +367,24 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
+def _state_mismatch(expected: str | None, got: str | None) -> bool:
+    """True when this flow knows its ``state`` and *got* is not it. Applies to error-shaped callbacks
+    too: a stray ``?error=x`` with a foreign state must not end the login. Bytes compare, so a
+    non-ASCII value misses instead of raising (``compare_digest`` on str refuses non-ASCII)."""
+    if expected is None:
+        return False
+    return got is None or not secrets.compare_digest(expected.encode(), got.encode())
+
+
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     result_lock: threading.Lock
 
 
-def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
+def _make_callback_handler(expected_state: str | None = None) -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
-    flow's writers share ``HandlerClass.result_lock``."""
+    flow's writers share ``HandlerClass.result_lock``. With *expected_state*, a callback carrying any
+    other state answers 400 and leaves the one-shot result unclaimed, so a stray or forged redirect
+    cannot end the login before the real one arrives."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
     class _Handler(_OAuthCallbackHandler):
@@ -390,6 +401,13 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
                 body = render_oauth_callback_page(
                     heading="Not found.",
                     subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
+            elif _state_mismatch(expected_state, parsed["state"]):
+                status = 400
+                body = render_oauth_callback_page(
+                    heading="This sign-in link is for a different or expired login.",
+                    subtitle="Return to Hermes Agent and finish the sign-in it is waiting for.",
                     status="error",
                 )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
@@ -461,7 +479,7 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, exp
         if not parsed["code"] and not parsed["error"]:
             print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
             continue
-        if parsed["code"] and expected_state is not None and parsed["state"] != expected_state:
+        if _state_mismatch(expected_state, parsed["state"]):
             print("  Callback state does not match this OAuth flow; this callback belongs to another "
                   "or expired login — waiting for the matching callback.", file=sys.stderr)
             continue
@@ -636,7 +654,8 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         _raise_if_non_interactive(
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
-        handler_cls, result = _make_callback_handler()
+        flow_state = expected_state.get("expected") if expected_state else None
+        handler_cls, result = _make_callback_handler(flow_state)
         server = _start_callback_server(port, handler_cls)
         # serve_forever/shutdown, not a bare handle_request thread: a thread parked in handle_request's
         # select() keeps the listening socket alive past server_close() (the kernel holds the file for
@@ -648,8 +667,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
                 "\n  Or paste the redirect URL here (or the ``?code=...&state=...`` portion) and press Enter. "
                 "Type ``skip`` + Enter to continue without this server:",
                 file=sys.stderr, flush=True)
-            paste_state = expected_state.get("expected") if expected_state else None
-            threading.Thread(target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_state),
+            threading.Thread(target=_paste_callback_reader, args=(result, handler_cls.result_lock, flow_state),
                              daemon=True).start()
         elapsed = 0.0
         try:

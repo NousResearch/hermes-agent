@@ -40,6 +40,7 @@ from tools.mcp.auth import (
 from tools.mcp.auth.flows import (
     _is_valid_cimd_url,
     _make_callback_handler,
+    _paste_callback_reader,
     _parse_redirect_query,
     _pick_cimd_port,
 )
@@ -186,6 +187,35 @@ def test_oauth_callback_server_and_query_parsing() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("forged", ["error=access_denied&state=forged", "code=evil&state=forged",
+                                    "error=access_denied", "code=evil&state=caf%C3%A9"])
+def test_oauth_callback_listener_ignores_foreign_state_until_real_redirect(forged) -> None:
+    """A redirect carrying another state (a stray page, another login, a missing or non-ASCII value) gets
+    400 and leaves the one-shot result unclaimed; the flow's own redirect still completes it."""
+    handler_cls, result = _make_callback_handler("st-real")
+    server = _start_callback_server(0, handler_cls)
+    try:
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        cb = f"http://127.0.0.1:{server.server_address[1]}/callback"
+        with httpx.Client(timeout=5.0) as client:
+            assert client.get(f"{cb}?{forged}").status_code == 400
+            assert result["auth_code"] is None and result["error"] is None
+            assert client.get(f"{cb}?code=good&state=st-real").status_code == 200
+        assert (result["auth_code"], result["state"]) == ("good", "st-real")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_paste_reader_skips_foreign_state_and_takes_matching_line(monkeypatch) -> None:
+    import io
+    lines = "?error=access_denied&state=other\n?code=c-other&state=other\n?code=c-mine&state=mine\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    result = {"auth_code": None, "state": None, "error": None, "iss": None}
+    _paste_callback_reader(result, threading.Lock(), "mine")
+    assert (result["auth_code"], result["state"], result["error"]) == ("c-mine", "mine", None)
 
 
 def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> None:

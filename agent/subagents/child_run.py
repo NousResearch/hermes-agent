@@ -615,6 +615,13 @@ def _merge_late_steer(result: dict[str, Any], subagent_id: Optional[str], child:
         result["pending_steer"] = f"{existing}\n{late}" if isinstance(existing, str) and existing else late
 
 
+# Turn-result keys describing how a turn ENDED (vs. what it produced); the schema-retry turn replaces them.
+_TURN_OUTCOME_KEYS = (
+    "failed", "error", "completed", "partial", "interrupted", "turn_exit_reason",
+    "failure_reason", "failure_retryable", "failure_resets_at", "usage_limit",
+)
+
+
 @dataclass
 class _SchemaOutcome:
     schema: Optional[dict[str, Any]]
@@ -659,6 +666,14 @@ def _validate_child_output_schema(
         _retry_text = _retry_result.get("final_response") or ""
         if _retry_text.strip():
             result["final_response"] = _retry_text
+        # The correction turn is the child's LAST turn: its outcome is the run's outcome. A first turn that
+        # failed (a 413 it could not compress) and a retry that then finished the task must not keep the
+        # stale failure stamp, and a retry that failed must carry its own reason.
+        for _key in _TURN_OUTCOME_KEYS:
+            if _key in _retry_result:
+                result[_key] = _retry_result[_key]
+            else:
+                result.pop(_key, None)
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
         except (TypeError, ValueError):

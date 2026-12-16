@@ -1005,6 +1005,15 @@ def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout
         return ""
 
 
+def judge_on_agent_route(agent: Any):
+    """Bind ``agent``'s route for a goal judge that runs between its turns, when no live route is
+    bound: an ``auto`` judge then follows the session, not the config default (#170166). Call it right
+    before each judgment so a fallback or key rotation in the latest turn is honored."""
+    from agent.auxiliary_client import scoped_runtime_main
+    current = getattr(agent, "_current_main_runtime", None)
+    return scoped_runtime_main(current() if callable(current) else None)
+
+
 def judge_goal(
     goal: str,
     last_response: str,
@@ -1929,6 +1938,7 @@ __all__ = [
     "gather_background_processes",
     "goal_kick_prompt",
     "judge_goal",
+    "judge_on_agent_route",
     "last_user_message_content",
     "last_user_message_from_db",
     "load_goal",

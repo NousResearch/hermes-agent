@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from contextlib import nullcontext
 from pathlib import Path
 
 from storage_user_copy import error_type_name
@@ -30,7 +31,6 @@ _CALLS = {
     "heartbeat": frozenset({"state", "set", "pause", "resume", "clear", "due_prompt", "abandon_fire"}),
 }
 _READS = frozenset({"state", "is_waiting", "goal_blocks_tick"})
-_JUDGED = frozenset({"evaluate_after_turn", "complete_tick"})  # the calls that run the goal judge
 # /heartbeat set and resume start the CLI's watchdog when they return a state (cli_commands_mixin);
 # only it calls due_prompt.
 _WATCHDOG_CALLS = frozenset({"set", "resume", "due_prompt"})
@@ -116,17 +116,26 @@ def _special(mgr, kind, target, call, args, kwargs):
 _NOT_SPECIAL = object()
 
 
-def invoke(runner, kind, target, call, args, kwargs) -> dict:
-    """Run one call against ``target``'s persisted state: ``{state, value}`` or ``{state, error}``."""
+def _runs_judge(mgr, call, args, kwargs) -> bool:
+    """Whether this call can reach the goal judge; only then does it need the session's model route."""
+    if call == "complete_tick":
+        return mgr.judges_tick(str((args or [kwargs.get("last_response")])[0] or ""))
+    return call == "evaluate_after_turn" and mgr.judges_after_turn()
+
+
+def invoke(runner, kind, target, call, args, kwargs, judge_scope=nullcontext) -> dict:
+    """Run one call against ``target``'s persisted state: ``{state, value}`` or ``{state, error}``.
+    ``judge_scope()`` is entered only around a call that can run the goal judge."""
     mgr = _manager(runner, kind, target)
     out: dict
-    try:
-        value = _special(mgr, kind, target, call, args, kwargs)
-        if value is _NOT_SPECIAL:
-            value = getattr(mgr, call)(*args, **kwargs)
-        out = {"value": _wire(value)}
-    except _ERRORS as exc:
-        out = {"error": {"type": error_type_name(exc), "message": str(exc)}}
+    with judge_scope() if _runs_judge(mgr, call, args, kwargs) else nullcontext():
+        try:
+            value = _special(mgr, kind, target, call, args, kwargs)
+            if value is _NOT_SPECIAL:
+                value = getattr(mgr, call)(*args, **kwargs)
+            out = {"value": _wire(value)}
+        except _ERRORS as exc:
+            out = {"error": {"type": error_type_name(exc), "message": str(exc)}}
     state = mgr.state
     out["state"] = state.to_json() if state is not None else None
     return out
@@ -163,11 +172,9 @@ async def automation(connection, ref, params):
         from gateway.run import _profile_runtime_scope
         from gateway.session_commands import _session_workspace
         with _profile_runtime_scope(home), _session_workspace(runner, live.source):
-            if call not in _JUDGED:
-                return invoke(runner, kind, target, call, args, kwargs)
             # The viewer's turn has ended: judge on this chat's route, not the config default (#170166).
-            with runner._goal_judge_runtime(live.source, None):
-                return invoke(runner, kind, target, call, args, kwargs)
+            return invoke(runner, kind, target, call, args, kwargs,
+                          judge_scope=lambda: runner._goal_judge_runtime(live.source, None))
     from gateway.session_persistence import authority_persistence
     meta = authority_persistence(authority).state_meta
     rows = lambda: tuple(meta.get(f"{k}:{target}") for k in ("goal", "loop", "heartbeat"))

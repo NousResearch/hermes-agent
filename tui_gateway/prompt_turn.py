@@ -404,14 +404,6 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
     return raw, status, last_reasoning
 
 
-def _judge_on_session_route(session: dict):
-    """The goal judge runs after the turn, when no live route is bound: give it this session's agent's
-    route, as compression gets it, instead of the config default (#170166)."""
-    from agent.auxiliary_client import scoped_runtime_main
-    current = getattr(session.get("agent"), "_current_main_runtime", None)
-    return scoped_runtime_main(current() if callable(current) else None)
-
-
 def _goal_followup_after_turn(
     sid: str, session: dict, result: Any, status: str, raw: Any) -> str | None:
     """/goal continuation (mirrors gateway/run._post_turn_goal_continuation): the prompt to
@@ -443,7 +435,8 @@ def _goal_followup_after_turn(
                 _active_deleg = count_active_delegations(getattr(session.get("agent"), "session_id", None))
             except Exception:
                 _bg_procs = None
-            with _judge_on_session_route(session):
+            from hermes_cli.goals import judge_on_agent_route
+            with judge_on_agent_route(session.get("agent")):
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
             if verdict_msg := decision.get("message") or "":
@@ -465,7 +458,8 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                with _judge_on_session_route(session):
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
                     loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})

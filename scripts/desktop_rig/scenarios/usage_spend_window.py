@@ -118,6 +118,7 @@ def _drive(leg, pause):
     leg.record("table", rows)
     leg.record("window_requests", int(rows[-1][1]))
     leg.record("unrecorded", leg.dom_text('[data-testid="usage-window-unrecorded"]'))
+    leg.record("attribution_off", bool(leg.eval('!!document.querySelector(\'[data-testid="usage-window-attribution-off"]\')')))
     pause(1)
     leg.shot("usage-custom-window")
     leg.click(selector='[aria-label="Provider"]')

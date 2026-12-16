@@ -359,7 +359,8 @@ def _ls_remote_head(target: str) -> Optional[str]:
     try:
         completed = subprocess.run(  # fixed argv, no shell
             ["git", *protocol_args, "ls-remote", "--", target, "HEAD"],
-            capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS, env=env, check=False)
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=GIT_TIMEOUT_SECONDS, env=env, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:

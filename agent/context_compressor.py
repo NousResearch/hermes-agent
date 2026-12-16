@@ -17,12 +17,7 @@ from agent.image_eviction_policy import (
     latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids,
 )
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
-from agent.compression_marker import (
-    ELISION_MARKER_MAX_LEN,
-    _elision_marker,
-    elide,
-    elide_middle,
-)
+from agent.compression_marker import ELISION_MARKER_MAX_LEN, _elision_marker, elide, elide_middle
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,

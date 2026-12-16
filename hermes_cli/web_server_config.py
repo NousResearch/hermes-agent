@@ -225,7 +225,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     ),
     "delegation.reasoning_effort": _select(
         "Reasoning effort for delegated subagents",
-        "", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+        "", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
     ),
     "updates.non_interactive_local_changes": _select(
         "When the chat app / gateway updates Hermes (no terminal prompt), "

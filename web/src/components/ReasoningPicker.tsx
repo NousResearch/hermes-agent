@@ -104,13 +104,14 @@ export function ReasoningPicker({
         <Brain className="h-3.5 w-3.5" />
         <span className="text-display tracking-wider">reasoning</span>
       </div>
+      {effort === "persistent" && !persistentOffered && <span>Persistent (unavailable)</span>}
       <Select
         className="ml-auto min-w-0"
         disabled={!loaded || saving}
         onValueChange={onSelect}
-        value={effort}
+        value={effort === "persistent" && !persistentOffered ? "" : effort}
       >
-        {effortOptionsFor(persistentOffered, effort).map((opt) => (
+        {effortOptionsFor(persistentOffered).map((opt) => (
           <SelectOption key={opt.value} value={opt.value}>
             {opt.label}
           </SelectOption>

@@ -6473,6 +6473,7 @@
     "shell.modelOptions.minimal",
     "shell.modelOptions.noOptions",
     "shell.modelOptions.options",
+    "shell.modelOptions.persistent",
     "shell.modelOptions.sendsOnRoute",
     "shell.modelOptions.thinking",
     "shell.modelOptions.ultra",

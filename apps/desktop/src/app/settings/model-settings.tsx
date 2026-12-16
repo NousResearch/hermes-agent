@@ -492,12 +492,12 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
       {reasoningSupported && (
         <ListRow
           action={
-            <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue}>
+            <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue === 'persistent' && !mainPersistent ? '' : effortValue}>
               <SelectTrigger aria-label={m.reasoning} className={cn('min-w-28', CONTROL_TEXT)}>
-                <SelectValue />
+                <SelectValue placeholder={t.shell.modelOptions.persistent} />
               </SelectTrigger>
               <SelectContent>
-                {offeredEfforts(REASONING_EFFORT_VALUES, mainPersistent, effortValue).map(value => (
+                {offeredEfforts(REASONING_EFFORT_VALUES, mainPersistent).map(value => (
                   <SelectItem key={value} value={value}>
                     {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                   </SelectItem>
@@ -733,7 +733,7 @@ function AuxiliaryModelsSection({
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                              {offeredEfforts(REASONING_EFFORT_VALUES, false, auxDraft.reasoningEffort).map(value => (
+                              {offeredEfforts(REASONING_EFFORT_VALUES, false).map(value => (
                                 <SelectItem key={value} value={value}>
                                   {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                                 </SelectItem>
@@ -1415,7 +1415,7 @@ export function ModelSettings({
         current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
 
       const initialModel = current?.model || mainModel?.model || ''
-      const initialReasoningEffort = current?.reasoning_effort ?? '__inherit__'
+      const initialReasoningEffort = current?.reasoning_effort === 'persistent' ? '__inherit__' : (current?.reasoning_effort ?? '__inherit__')
       setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
       setEditingAuxTask(task)
     },

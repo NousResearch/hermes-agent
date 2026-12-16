@@ -38,17 +38,9 @@ export const EFFORT_OPTIONS: ReadonlyArray<EffortOption> = REASONING_EFFORT_VALU
   (value) => ({ value, label: EFFORT_LABELS[value] }),
 );
 
-/** The picker's rows: GPT-6.3 Astra's `persistent` mode only when the backend
- *  marks the main model's route `persistent_reasoning` (or it is already saved,
- *  so the select never blanks on the value the config holds). */
-export function effortOptionsFor(
-  persistentOffered: boolean,
-  current = "",
-): ReadonlyArray<EffortOption> {
-  return EFFORT_OPTIONS.filter(
-    (opt) =>
-      opt.value !== "persistent" || persistentOffered || current === "persistent",
-  );
+/** Only offer the mode on routes with an affirmative capability. */
+export function effortOptionsFor(persistentOffered: boolean): ReadonlyArray<EffortOption> {
+  return EFFORT_OPTIONS.filter((opt) => opt.value !== "persistent" || persistentOffered);
 }
 
 /** `capabilities.persistent_reasoning` for the main model in a `/api/model/options`

@@ -58,8 +58,6 @@ describe("GPT-6.3 Astra Persistent gating", () => {
   it("offers Persistent only when the backend marks the route", () => {
     expect(effortOptionsFor(false).map((o) => o.value)).not.toContain("persistent");
     expect(effortOptionsFor(true).map((o) => o.value)).toContain("persistent");
-    // A saved value stays selectable after a model change.
-    expect(effortOptionsFor(false, "persistent").map((o) => o.value)).toContain("persistent");
   });
 
   it("reads capabilities.persistent_reasoning, including a -900k pick of the base", () => {

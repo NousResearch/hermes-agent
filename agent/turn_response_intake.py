@@ -38,9 +38,8 @@ def end_turn_on_expired_deadline(
     Keeps any partial text/reasoning/timing items in history and reports the deadline to the user."""
     from agent.message_metadata import append_message
 
-    if hasattr(agent, "_codex_incomplete_retries"):
-        agent._codex_incomplete_retries = 0
-        agent._codex_reasoning_only_streak = 0
+    agent._codex_incomplete_retries = 0
+    agent._codex_reasoning_only_streak = 0
     interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
     partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
     if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):

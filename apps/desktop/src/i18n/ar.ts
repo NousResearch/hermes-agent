@@ -11,11 +11,13 @@ import { arDiagnostics } from './ar_diagnostics'
 import { arFirstRun } from './ar_first_run'
 import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
+import { arWebhookFilters } from './ar_webhook_filters'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  webhooks: { filters: arWebhookFilters },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

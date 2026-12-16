@@ -474,6 +474,14 @@ class WebhookCreate(BaseModel):
     secret: Optional[str] = None  # omit to auto-generate
     # Omitted: new routes are pinned to generic, an edit keeps the stored pin.
     signature: Optional[Literal["generic", "github", "gitlab", "linear"]] = None
+    # Declarative route filters (gateway/platforms/webhook_filters.py); omitted = every event.
+    filters: list[dict[str, Any]] = []
+
+class WebhookFilterPreview(BaseModel):
+    """Dry-run of route filters against a caller-supplied sample; nothing is stored or dispatched."""
+    filters: list[dict[str, Any]]
+    sample: dict[str, Any]
+    event_type: str = ""
 
 class WebhookEnabledToggle(BaseModel):
     enabled: bool

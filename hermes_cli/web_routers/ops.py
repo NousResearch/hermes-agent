@@ -29,7 +29,7 @@ from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
     BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
-    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
+    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle, WebhookFilterPreview,
 )
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
@@ -153,6 +153,7 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "url": f"{base_url}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
+        "filters": list(route.get("filters") or []) if isinstance(route.get("filters"), list) else [],
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
     }
@@ -248,6 +249,8 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         route["script"] = body.script.strip()
     if body.deliver_only:
         route["deliver_only"] = True
+    if body.filters:
+        route["filters"] = body.filters
     if body.deliver_chat_id:
         route["deliver_extra"] = {"chat_id": body.deliver_chat_id}
 
@@ -261,6 +264,19 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     summary = await config_scoped_to_thread(profile, _save)
     summary["secret"] = secret  # surfaced exactly once, on create
     return summary
+
+
+@router.post("/api/webhooks/preview-filters")
+async def preview_webhook_filters(body: WebhookFilterPreview):
+    """Dry-run route filters against a sample with the gateway's own matcher.
+
+    Pure: no subscription is read or written, no script or agent runs, ``in_file`` leaves are
+    reported ``not_previewable``, and the response carries field paths and reason codes only,
+    never sample values, so a pasted payload is not echoed back into logs or the UI.
+    """
+    from gateway.platforms.webhook_filters import WebhookRouteProcessor
+
+    return WebhookRouteProcessor().explain_route_filters(body.filters, body.sample, body.event_type.strip(), {})
 
 
 def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:

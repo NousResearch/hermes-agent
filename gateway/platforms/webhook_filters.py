@@ -104,6 +104,21 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 )
 
 
+def _leaf_operator(spec: dict) -> Optional[str]:
+    if "exists" not in spec and spec.get("missing") is True:
+        return "missing"
+    return next((key for key, _ in _FIELD_OPERATORS if key in spec), None)
+
+
+def _reads_files(spec: Any) -> bool:
+    """True when any leaf in a (possibly nested) spec uses ``in_file``."""
+    if isinstance(spec, list):
+        return any(_reads_files(item) for item in spec)
+    if not isinstance(spec, dict):
+        return False
+    return "in_file" in spec or any(_reads_files(spec.get(key)) for key in ("all", "any", "not") if key in spec)
+
+
 class WebhookRouteProcessor:
     """Evaluate declarative filters and optional script transforms."""
 
@@ -165,6 +180,43 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] filters must be a list or object")
             return False
         return all(self.filter_matches(spec, payload, event_type, headers) for spec in filters)
+
+    def explain_filter(self, spec: Any, payload: dict, event_type: str, headers: Any) -> dict[str, Any]:
+        """Dry-evaluate one filter spec with the same matcher the gateway uses; never runs scripts.
+
+        Returns ``{field, op, matched, reason}`` without echoing payload values. Reasons:
+        ``matched``, ``missing_field`` (field absent), ``field_present`` (absence was required),
+        ``value_mismatch``, ``group_failed`` (``all``/``any``/``not``), ``invalid``, ``not_previewable``.
+        """
+        if not isinstance(spec, dict):
+            return {"field": None, "op": None, "matched": False, "reason": "invalid"}
+        if _reads_files(spec):
+            return {"field": spec.get("field"), "op": _leaf_operator(spec), "matched": False, "reason": "not_previewable"}
+        if any(key in spec for key in ("all", "any", "not")):
+            op = next(key for key in ("all", "any", "not") if key in spec)
+            ok = self.filter_matches(spec, payload, event_type, headers)
+            return {"field": None, "op": op, "matched": ok, "reason": "matched" if ok else "group_failed"}
+        field, op = spec.get("field"), _leaf_operator(spec)
+        if op is None:
+            return {"field": field, "op": None, "matched": False, "reason": "invalid"}
+        ok = self.filter_matches(spec, payload, event_type, headers)
+        if ok:
+            reason = "matched"
+        elif self.resolve_filter_field(field, payload, event_type, headers) is _MISSING:
+            reason = "missing_field"
+        elif op == "missing" or (op == "exists" and not spec.get("exists")):
+            reason = "field_present"
+        else:
+            reason = "value_mismatch"
+        return {"field": field, "op": op, "matched": ok, "reason": reason}
+
+    def explain_route_filters(self, filters: Any, payload: dict, event_type: str, headers: Any = None) -> dict[str, Any]:
+        """Per-filter verdicts plus the route-level verdict ``route_filters_match`` would reach."""
+        specs = [filters] if isinstance(filters, dict) else filters if isinstance(filters, list) else None
+        if specs is None:
+            return {"matched": False, "results": [{"field": None, "op": None, "matched": False, "reason": "invalid"}]}
+        results = [self.explain_filter(spec, payload, event_type, headers) for spec in specs]
+        return {"matched": all(r["matched"] for r in results), "results": results}
 
     def run_route_script(self, script_value: Any, payload: dict) -> tuple[bool, Optional[dict]]:
         """Run a route script and return (should_continue, transformed_payload).

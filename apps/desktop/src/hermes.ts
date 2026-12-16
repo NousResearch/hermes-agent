@@ -146,6 +146,11 @@ export type {
   WebhookCreatePayload,
   WebhookCreateResponse,
   WebhookEnableResponse,
+  WebhookFilterOp,
+  WebhookFilterPreviewPayload,
+  WebhookFilterPreviewResponse,
+  WebhookFilterReason,
+  WebhookFilterSpec,
   WebhookRoute,
   WebhookSignature,
   WebhooksResponse

@@ -55,6 +55,9 @@ import {
 } from '../overlays/panel'
 import { ListRow } from '../settings/primitives'
 
+import { WebhookFilterEditor } from './filter-editor'
+import { type FilterRow, rowsToSpecs } from './filter-presets'
+
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
 const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
 
@@ -133,6 +136,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [signature, setSignature] = useState<WebhookSignature>('generic')
   const [prompt, setPrompt] = useState('')
   const [skills, setSkills] = useState('')
+  const [filterRows, setFilterRows] = useState<FilterRow[]>([])
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
@@ -250,6 +254,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
     setSignature('generic')
     setPrompt('')
     setSkills('')
+    setFilterRows([])
   }, [])
 
   const closeCreate = useCallback(() => {
@@ -281,12 +286,15 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         .map(s => s.trim())
         .filter(Boolean)
 
+      const filters = rowsToSpecs(filterRows)
+
       const res = await createWebhook(
         {
           deliver,
           deliver_only: deliverOnly,
           description: description.trim() || undefined,
           events: eventsList.length ? eventsList : undefined,
+          filters: filters.length ? filters : undefined,
           name: name.trim(),
           prompt: prompt.trim() || undefined,
           signature,
@@ -312,7 +320,21 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         setCreating(false)
       }
     }
-  }, [backendProfile, deliver, deliverOnly, description, events, name, prompt, reload, resetForm, signature, skills, w])
+  }, [
+    backendProfile,
+    deliver,
+    deliverOnly,
+    description,
+    events,
+    filterRows,
+    name,
+    prompt,
+    reload,
+    resetForm,
+    signature,
+    skills,
+    w
+  ])
 
   const handleToggle = useCallback(
     async (subName: string, nextEnabled: boolean) => {
@@ -579,6 +601,8 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                 </Field>
               </div>
 
+              <WebhookFilterEditor onChange={setFilterRows} rows={filterRows} />
+
               <div className="grid items-start gap-4 sm:grid-cols-2">
                 <Field htmlFor="webhook-deliver" label={w.fieldDeliver}>
                   <Select onValueChange={setDeliver} value={deliver}>
@@ -678,6 +702,9 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
                   </span>
                 )
             },
+            ...(sub.filters?.length
+              ? [{ label: w.filters.title, value: w.filters.count(sub.filters.length) }]
+              : []),
             ...(sub.skills.length > 0
               ? [
                   {

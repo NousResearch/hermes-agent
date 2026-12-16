@@ -10,12 +10,40 @@ export interface WebhookRoute {
   description: string
   enabled: boolean
   events: string[]
+  filters?: WebhookFilterSpec[]
   name: string
   prompt: string
   secret_set: boolean
   signature: null | WebhookSignature
   skills: string[]
   url: string
+}
+
+// Declarative route filter leaf (gateway/platforms/webhook_filters.py); the
+// gateway also accepts all/any/not groups, which the form does not build.
+export type WebhookFilterOp = 'contains' | 'equals' | 'exists' | 'missing' | 'not_equals' | 'regex'
+
+export type WebhookFilterSpec = { field: string } & Partial<Record<WebhookFilterOp, unknown>>
+
+export type WebhookFilterReason =
+  | 'field_present'
+  | 'group_failed'
+  | 'invalid'
+  | 'matched'
+  | 'missing_field'
+  | 'not_previewable'
+  | 'value_mismatch'
+
+// Preview never echoes sample values: field paths and reason codes only.
+export interface WebhookFilterPreviewResponse {
+  matched: boolean
+  results: { field: null | string; matched: boolean; op: null | string; reason: WebhookFilterReason }[]
+}
+
+export interface WebhookFilterPreviewPayload {
+  event_type?: string
+  filters: WebhookFilterSpec[]
+  sample: Record<string, unknown>
 }
 
 export type WebhookSignature = 'generic' | 'github' | 'gitlab' | 'linear'
@@ -32,6 +60,7 @@ export interface WebhookCreatePayload {
   deliver_only?: boolean
   description?: string
   events?: string[]
+  filters?: WebhookFilterSpec[]
   name: string
   prompt?: string
   signature?: WebhookSignature

@@ -32,6 +32,7 @@ import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
+import { deWebhookFilters } from './de_webhook_filters'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -3525,6 +3526,7 @@ export const deOverrides = {
     created: 'Erstellt',
     createFailed: (detail: string) => `Erstellen fehlgeschlagen: ${detail}`,
     copy: 'Kopieren',
+    filters: deWebhookFilters,
     deliverOptions: {
       log: 'Log',
       telegram: 'Telegram',

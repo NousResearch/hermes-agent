@@ -16,6 +16,8 @@ import type {
   WebhookCreatePayload,
   WebhookCreateResponse,
   WebhookEnableResponse,
+  WebhookFilterPreviewPayload,
+  WebhookFilterPreviewResponse,
   WebhooksResponse
 } from '@/types/webhooks'
 
@@ -243,6 +245,15 @@ export function createWebhook(body: WebhookCreatePayload, profile?: ProfileScope
   return hermesApi<WebhookCreateResponse>({
     ...capabilityScoped(profile),
     path: '/api/webhooks',
+    method: 'POST',
+    body
+  })
+}
+
+// Dry run through the gateway matcher; pure, so no profile scope is needed.
+export function previewWebhookFilters(body: WebhookFilterPreviewPayload): Promise<WebhookFilterPreviewResponse> {
+  return hermesApi<WebhookFilterPreviewResponse>({
+    path: '/api/webhooks/preview-filters',
     method: 'POST',
     body
   })

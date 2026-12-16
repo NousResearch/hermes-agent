@@ -838,6 +838,9 @@ Behavior:
   `reaction:added:custom-emoji`), threaded under
   the reacted-to message so the agent sees what was reacted to and the
   turn lands in the same session as a reply would.
+  The reacted-to message's text (up to 2000 characters) is added as the
+  turn's reply context, so the agent sees exactly which message in a busy
+  thread was reacted to. If the lookup fails, the reaction arrives without it.
 - The reactor becomes the message's user, so **user authorization and
   `allowed_channels` gating apply exactly as for typed messages** — a
   random user's reaction cannot trigger the agent anywhere their message

@@ -558,3 +558,20 @@ def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypa
     os.utime(cache, (expired, expired))
     assert pc.load_catalog_cached() is None
     assert pc.live_cache_signature() is None
+
+
+@pytest.mark.parametrize("command", ["search", "info"])
+def test_text_catalog_uses_current_live_pins_without_reading_tree(command, tmp_path, monkeypatch, capsys):
+    """The text views never display the extra curated fields. JSON still needs them."""
+    from hermes_cli import plugins_cmd_catalog as commands
+
+    _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-22T10:00:00Z", "entries": [_entry()]})
+    monkeypatch.setattr(pc, "in_tree_catalog_time", lambda: 0.0)
+    tree = pc.entry_from_mapping(_entry(title="From checkout"), "test")
+    with monkeypatch.context() as m:
+        m.setattr(pc, "load_catalog", lambda: pytest.fail("read an older catalog for text output"))
+        {"search": commands.cmd_search, "info": commands.cmd_info}[command]("good-plugin")
+        assert "good-plugin" in capsys.readouterr().out
+    monkeypatch.setattr(pc, "load_catalog", lambda: [tree])
+    commands.cmd_search("good-plugin", json_output=True)
+    assert json.loads(capsys.readouterr().out)["results"][0]["title"] == "From checkout"

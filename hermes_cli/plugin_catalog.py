@@ -691,7 +691,7 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
-def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
+def entries_from_live_payload(data: Any, *, include_curated: bool = True) -> Optional[list[PluginCatalogEntry]]:
     """Parse and merge a live-catalog JSON payload with the in-tree catalog (newer pin wins).
     Returns ``None`` when *data* is not a valid non-empty catalog payload."""
     if not isinstance(data, dict):
@@ -703,9 +703,13 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
                if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
     if not entries:
         return None
-    in_tree = {e.name: e for e in load_catalog()}
     live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
     tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
+    # A current live document wins every pin. Only same-pin curated fields can
+    # still come from the checkout, and the CLI text views don't show them.
+    if tree_is_newer is False and not include_curated:
+        return entries
+    in_tree = {e.name: e for e in load_catalog()}
     raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
     return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
             else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
@@ -762,11 +766,11 @@ def _catalog_payload() -> Optional[dict[str, Any]]:
     return (_update_catalog.get() or fetch_live_catalog)()
 
 
-def load_catalog_live() -> list[PluginCatalogEntry]:
+def load_catalog_live(*, include_curated: bool = True) -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    merged = entries_from_live_payload(_catalog_payload())
+    merged = entries_from_live_payload(_catalog_payload(), include_curated=include_curated)
     if merged is not None:
         return merged
     return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
@@ -796,12 +800,15 @@ def get_live_catalog_entry(name: str) -> Optional[PluginCatalogEntry]:
     return next((e for e in load_catalog_live() if e.name == name), None)
 
 
-def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
+def find_catalog_entry_for_user(
+    name: str, *, entries: Optional[list[PluginCatalogEntry]] = None,
+) -> Optional[PluginCatalogEntry]:
     """What a user typed (``hermes plugins install|info <name>``): the exact entry, else the one a bundled
     name that left core (``google_meet``) now names (``google-meet``)."""
     from hermes_cli.left_core_migration import legacy_plugin_alias
     alias = legacy_plugin_alias(name)
-    entries = load_catalog_live()
+    if entries is None:
+        entries = load_catalog_live()
     return next((e for e in entries if e.name == name), None) or (
         next((e for e in entries if e.name == alias), None) if alias else None)
 

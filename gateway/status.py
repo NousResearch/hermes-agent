@@ -458,6 +458,27 @@ def _get_scope_lock_path(scope: str, identity: str) -> Path:
     return _get_lock_dir() / f"{scope}-{_scope_hash(identity)}.lock"
 
 
+def _macos_ps_start_time(pid: int) -> Optional[int]:
+    """Process start time via ``ps -o lstart=`` (subprocess, killable after 5 s).
+
+    ``ps`` prints local time with 1-second precision; ``.timestamp()`` interprets the naive
+    value in local time, matching psutil's epoch output. ×100 keeps the centisecond scale of
+    the psutil branch so stored fingerprints stay comparable within the drift tolerance.
+    """
+    try:
+        r = subprocess.run(
+            ["/bin/ps", "-o", "lstart=", "-p", str(int(pid))],
+            check=False, capture_output=True, text=True, timeout=5,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        s = (r.stdout or "").strip()
+        if r.returncode != 0 or not s:
+            return None
+        return round(datetime.strptime(s, "%a %b %d %H:%M:%S %Y").timestamp() * 100)
+    except Exception:
+        return None
+
+
 def _get_process_start_time(pid: int) -> Optional[int]:
     """Return a stable per-process start-time fingerprint, or None.
 
@@ -479,6 +500,14 @@ def _get_process_start_time(pid: int) -> Optional[int]:
     ticks = process_start_time_stdlib(pid)
     if ticks is not None:
         return ticks
+
+    # macOS: psutil.Process(pid).create_time() has wedged the gateway for an hour inside the
+    # pre-exec guard (#111922): a stuck kernel process query cannot be interrupted, only its
+    # thread abandoned. ``ps`` answers the same question in a subprocess that can be killed.
+    if sys.platform == "darwin":
+        ps_start = _macos_ps_start_time(pid)
+        if ps_start is not None:
+            return ps_start
 
     # No /proc (macOS / Windows): psutil, quantized to centiseconds for stable equality.
     # process_birth: macOS's clock-step-stable kernel start (#140580); unchanged with no step.

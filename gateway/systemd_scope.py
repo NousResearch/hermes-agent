@@ -231,6 +231,9 @@ def _systemd_run_user_scope_available() -> bool:
         return available
 
 
+_SUPERVISED_GATEWAY_CACHE: Optional[bool] = None
+
+
 def _is_supervised_gateway_process() -> bool:
     """Whether this process is the live, supervised Hermes gateway itself.
     Supervisor markers and ``_HERMES_GATEWAY`` are inherited by every descendant (and
@@ -239,13 +242,21 @@ def _is_supervised_gateway_process() -> bool:
     Reads the launch marker (``HERMES_SUPERVISED_CHILD`` included), not the restart-route
     probe: a Windows Scheduled-Task gateway sets only that marker, and the self-kill guards
     gated here must protect it too (#113667)."""
+    global _SUPERVISED_GATEWAY_CACHE
     if os.environ.get("_HERMES_GATEWAY") != "1":
         return False
+    # The answer depends only on this process's launch mode, PID file and own PID, so it cannot
+    # change during the process lifetime; the identity probe runs on every terminal call otherwise.
+    if _SUPERVISED_GATEWAY_CACHE is not None:
+        return _SUPERVISED_GATEWAY_CACHE
     try:
         from gateway.restart import is_supervised_gateway_launch
         from gateway.status import get_running_pid
 
-        return is_supervised_gateway_launch() and get_running_pid(cleanup_stale=False) == os.getpid()
+        _SUPERVISED_GATEWAY_CACHE = (
+            is_supervised_gateway_launch() and get_running_pid(cleanup_stale=False) == os.getpid()
+        )
+        return _SUPERVISED_GATEWAY_CACHE
     except Exception as exc:
         logger.debug("Could not verify supervised gateway process identity: %s", exc)
         return False

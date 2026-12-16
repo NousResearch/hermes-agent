@@ -13,8 +13,8 @@ export const deWebhookFilters: WebhookFiltersCopy = {
   preview: 'Mit Beispiel testen',
   previewHint: 'Führt den Gateway-Abgleich an einem geschwärzten Beispiel aus. Kein Skript, Agent oder Werkzeug läuft, und nichts wird gespeichert.',
   previewFailed: 'Filtervorschau fehlgeschlagen',
-  wouldRun: 'Würde einen Lauf starten',
-  wouldIgnore: 'Würde ignoriert',
+  wouldRun: 'Filter erfüllt',
+  wouldIgnore: 'Filter nicht erfüllt',
   count: (n: number) => `${n} Filter`,
   fields: {
     author: 'Autor (Benutzer-ID)',

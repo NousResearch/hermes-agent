@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
@@ -285,19 +286,24 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     return summary
 
 
-@router.post("/api/webhooks/preview-filters")
-async def preview_webhook_filters(body: WebhookFilterPreview):
+@router.post("/api/webhooks/preview-filters", openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": WebhookFilterPreview.model_json_schema()}}},
+})
+async def preview_webhook_filters(request: Request):
     """Dry-run route filters against a sample with the gateway's own matcher.
 
-    Pure: no subscription is read or written, no script or agent runs, ``in_file`` leaves are
+    No subscription is read or written, no script or agent runs. ``in_file``
     and ``headers.*`` leaves are reported ``not_previewable``, the event type is inferred from the
     sample the way the gateway does, and the response carries field paths and reason codes only,
     never sample values, so a pasted payload is not echoed back into logs or the UI.
     """
-    from gateway.platforms.webhook_filters import WebhookRouteProcessor
+    from gateway.platforms.webhook_filters import WebhookRouteProcessor, infer_event_type
 
-    from gateway.platforms.webhook_filters import infer_event_type
-
+    # Default 422 responses include the rejected input, sometimes the entire sample.
+    try:
+        body = WebhookFilterPreview.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid webhook filters or sample") from None
     event_type = body.event_type.strip() or infer_event_type({}, body.sample)
     return WebhookRouteProcessor().explain_route_filters(body.filters, body.sample, event_type, {})
 

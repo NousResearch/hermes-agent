@@ -64,6 +64,11 @@ def test_preview_is_side_effect_free(client, tmp_path):
     from hermes_constants import get_hermes_home
     from hermes_cli.webhook import _load_subscriptions
 
+    for malformed in ({"sample": _slack()}, {"filters": ["private-filter"], "sample": _slack()}):
+        invalid = client.post("/api/webhooks/preview-filters", json=malformed)
+        assert invalid.status_code == 422
+        assert "secret-text" not in invalid.text and "private-filter" not in invalid.text
+
     scripts = get_hermes_home() / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
     marker = tmp_path / "ran"

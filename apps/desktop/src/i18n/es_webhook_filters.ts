@@ -13,8 +13,8 @@ export const esWebhookFilters: WebhookFiltersCopy = {
   preview: 'Probar con el ejemplo',
   previewHint: 'Ejecuta el comparador del gateway sobre un ejemplo censurado. No se ejecuta ningún script, agente ni herramienta, y no se guarda nada.',
   previewFailed: 'No se pudo previsualizar los filtros',
-  wouldRun: 'Iniciaría una ejecución',
-  wouldIgnore: 'Se ignoraría',
+  wouldRun: 'Coincide con los filtros',
+  wouldIgnore: 'No coincide con los filtros',
   count: (n: number) => `${n} filtro${n === 1 ? '' : 's'}`,
   fields: {
     author: 'Autor (ID de usuario)',

@@ -13,8 +13,8 @@ export const jaWebhookFilters: WebhookFiltersCopy = {
   preview: 'サンプルでテスト',
   previewHint: '実際のイベントと同じフィルター判定を、伏せ字のサンプルで実行します。スクリプト・エージェント・ツールは実行されず、何も保存されません。',
   previewFailed: 'フィルターをプレビューできませんでした',
-  wouldRun: '実行を開始します',
-  wouldIgnore: '無視されます',
+  wouldRun: 'フィルターに一致',
+  wouldIgnore: 'フィルターに不一致',
   count: (n: number) => `フィルター ${n} 件`,
   fields: {
     author: '作成者（ユーザー ID）',

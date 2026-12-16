@@ -13,8 +13,8 @@ export const zhWebhookFilters: WebhookFiltersCopy = {
   preview: '用示例测试',
   previewHint: '在脱敏示例上运行网关匹配器。不会运行任何脚本、智能体或工具，也不会保存任何内容。',
   previewFailed: '无法预览过滤条件',
-  wouldRun: '将启动运行',
-  wouldIgnore: '将被忽略',
+  wouldRun: '符合筛选条件',
+  wouldIgnore: '不符合筛选条件',
   count: (n: number) => `${n} 个过滤条件`,
   fields: {
     author: '作者（用户 ID）',

@@ -13,8 +13,8 @@ export const enWebhookFilters: WebhookFiltersCopy = {
   preview: 'Test against sample',
   previewHint: 'Runs the same filter check live events get, on a redacted sample. No script, agent or tool runs, and nothing is saved.',
   previewFailed: 'Could not preview filters',
-  wouldRun: 'Would start a run',
-  wouldIgnore: 'Would be ignored',
+  wouldRun: 'Matches filters',
+  wouldIgnore: 'Does not match filters',
   count: (n: number) => `${n} filter${n === 1 ? '' : 's'}`,
   fields: {
     author: 'Author (user ID)',

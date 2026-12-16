@@ -13,8 +13,8 @@ export const arWebhookFilters: WebhookFiltersCopy = {
   preview: 'اختبار على النموذج',
   previewHint: 'يشغّل فحص التصفية نفسه الذي تمر به الأحداث الحية على نموذج منقّح. لا يعمل أي سكربت أو وكيل أو أداة، ولا يُحفظ شيء.',
   previewFailed: 'تعذّرت معاينة عوامل التصفية',
-  wouldRun: 'سيبدأ تشغيلًا',
-  wouldIgnore: 'سيتم تجاهله',
+  wouldRun: 'يطابق عوامل التصفية',
+  wouldIgnore: 'لا يطابق عوامل التصفية',
   count: (n: number) => `عوامل التصفية: ${n}`,
   fields: {
     author: 'المؤلف (معرّف المستخدم)',

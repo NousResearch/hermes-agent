@@ -9,6 +9,7 @@ and imports this module, so test patches keep working.
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 from typing import Any, Optional
 
@@ -18,9 +19,35 @@ from tools.skill_manager_guards import (
     background_review_read_version)
 
 
+class NonRegularEntry(OSError):
+    """A skill entry that is neither a regular file, a directory nor a symlink (a named pipe,
+    socket or device): it has no content to pin, and opening one can block."""
+
+    def __init__(self, rel: str) -> None:
+        super().__init__(f"'{rel}' is not a regular file (named pipe, socket or device)")
+
+
+# Non-blocking open: a FIFO swapped in after the type check opens at once instead of waiting
+# for a writer, and fstat then refuses it.
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _read_regular(path: Path, rel: str) -> bytes:
+    """Bytes of the regular file at ``path`` (a link followed), else ``NonRegularEntry``."""
+    fd = os.open(path, _READ_FLAGS)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NonRegularEntry(rel)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
 def _tree_digest(skill_dir: Path) -> str:
     """Digest of a whole skill tree: every entry's relative path, kind, and bytes (symlinks by
-    their target, never followed), so a delete pins supporting files as well as SKILL.md."""
+    their target, never followed), so a delete pins supporting files as well as SKILL.md. Any
+    other entry kind raises ``NonRegularEntry`` without being opened."""
     h = hashlib.sha256()
 
     def walk(d: Path, rel: str) -> None:
@@ -33,8 +60,11 @@ def _tree_digest(skill_dir: Path) -> str:
             elif e.is_dir():
                 h.update(b"D\0" + os.fsencode(path) + b"\0")
                 walk(Path(e.path), path + "/")
+            elif e.is_file(follow_symlinks=False):
+                data = _read_regular(Path(e.path), path)
+                h.update(b"F\0" + os.fsencode(path) + b"\0" + hashlib.sha256(data).digest())
             else:
-                h.update(b"F\0" + os.fsencode(path) + b"\0" + hashlib.sha256(Path(e.path).read_bytes()).digest())
+                raise NonRegularEntry(path)
 
     walk(skill_dir, "")
     return "tree:sha256:" + h.hexdigest()
@@ -62,21 +92,28 @@ def _staged_target(name: str, file: str) -> tuple[Optional[Path], Optional[str]]
     return (None, "invalid") if err else (target, None)
 
 
+def _target_version(name: str, file: str) -> tuple[str, Optional[str]]:
+    """``(version, why unreadable)``; the reason is set only for a non-regular entry."""
+    try:
+        target, version = _staged_target(name, file)
+        if target is None:
+            return version or "invalid", None
+        try:
+            data = _read_regular(target, file)
+        except FileNotFoundError:
+            return "absent", None
+    except NonRegularEntry as e:
+        return "unreadable", str(e)
+    except (OSError, ValueError, RuntimeError):
+        return "unreadable", None
+    return "sha256:" + hashlib.sha256(data).hexdigest(), None
+
+
 def staged_target_version(name: str, file: str) -> str:
     """Version of what a staged write to ``file`` of skill ``name`` touches (``""`` = the whole
     tree), reading nothing outside the skill but the root SKILL.md's link target, which its write
     also follows: ``sha256:``/``tree:sha256:`` digest, ``absent``, ``invalid`` or ``unreadable``."""
-    try:
-        target, version = _staged_target(name, file)
-        if target is None:
-            return version or "invalid"
-        try:
-            data = target.read_bytes()
-        except FileNotFoundError:
-            return "absent"
-    except (OSError, ValueError, RuntimeError):
-        return "unreadable"
-    return "sha256:" + hashlib.sha256(data).hexdigest()
+    return _target_version(name, file)[0]
 
 
 def _review_base_version(name: str, file: str) -> tuple[str, Optional[dict[str, Any]]]:
@@ -114,15 +151,17 @@ _UNVERIFIED_VERSIONS = frozenset({"unreadable", "invalid"})
 def skill_base_versions(payload: dict[str, Any]) -> tuple[list[dict[str, str]], Optional[dict[str, Any]]]:
     """``(base_versions, refusal)``: the version of every target a staged skill write touches.
     Structured entries, so a ``category/name`` skill or a nested file never splits wrongly. A
-    background review pins what it read (see ``_review_base_version``); a refusal stages nothing."""
+    background review pins what it read (see ``_review_base_version``); a target holding a named
+    pipe, socket or device is refused for every origin. A refusal stages nothing."""
     base = []
     for name, file in _wa.skill_write_targets(payload):
+        version, why = _target_version(name, file)
+        if why is not None:  # never staged: it cannot be pinned
+            return [], _err(f"Skill '{name}' was not staged: {why}. Remove or replace it first.")
         if _is_background_review():
             version, refusal = _review_base_version(name, file)
             if refusal is not None:
                 return [], refusal
-        else:
-            version = staged_target_version(name, file)
         base.append({"name": name, "file": file, "version": version})
     return base, None
 

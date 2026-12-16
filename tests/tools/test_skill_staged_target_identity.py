@@ -214,3 +214,26 @@ def test_approve_patches_a_root_skill_md_linked_outside_the_skill(skills_root, t
     assert json.loads(apply_skill_pending(escaped))["success"] is False
     assert "/srv/x" not in shared.read_text(encoding="utf-8")
 
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_delete_staging_refuses_a_named_pipe_without_opening_it(skills_root):
+    """A FIFO in the skill tree is refused when a delete is staged, instead of the digest blocking
+    on it forever; the skill itself still reads."""
+    from approval import write_approval as wa
+    from tools.skill_manager_tool import skill_manage
+    from tools.skills_tool import skill_view
+    fifo = skills_root / "references" / "pipe"
+    os.mkfifo(fifo)
+    out = []
+    t = threading.Thread(target=lambda: out.append(json.loads(skill_manage(action="delete", name="fixture-deploy"))),
+                         daemon=True)
+    t.start()
+    t.join(5)
+    if t.is_alive():  # release the blocked reader so the run can finish, then fail
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        t.join(5)
+        pytest.fail("delete staging blocked opening a named pipe")
+    assert out[0]["success"] is False and not out[0].get("staged"), out
+    assert "references/pipe" in out[0]["error"], out
+    assert wa.list_pending(wa.SKILLS) == []
+    assert json.loads(skill_view("fixture-deploy"))["success"] is True

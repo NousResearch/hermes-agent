@@ -2,6 +2,7 @@
 (_running_agents_ts, _busy_ack_ts, _queued_events, _pending_approvals) onto SessionState fields."""
 
 import time
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -9,7 +10,9 @@ import pytest
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run import _AGENT_PENDING_SENTINEL
+from gateway.session import SessionEntry, build_session_key
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
+from tests.gateway.test_status_command import _make_runner
 
 
 def _event(text: str) -> MessageEvent:
@@ -45,15 +48,21 @@ async def test_approve_without_session_state_creates_no_row():
 
 @pytest.mark.asyncio
 async def test_agents_elapsed_comes_from_turn_started_ts():
-    runner, _adapter = make_restart_runner()
+    event = _event("/agents")
+    key = build_session_key(event.source)
+    runner = _make_runner(SessionEntry(key, "sid-1", datetime.now(), datetime.now()))
     running = MagicMock(session_id="sid-1", model="m")
-    runner._running_agents = {"agent:main:x:dm:1": running, "agent:main:x:dm:2": _AGENT_PENDING_SENTINEL}
-    runner._session_state("agent:main:x:dm:1").turn.started_ts = time.time() - 3725
+    runner._running_agents = {key: running, "foreign": _AGENT_PENDING_SENTINEL}
+    turn = runner._session_state(key).turn
+    turn.started_ts = time.time() - 3725
+    out = await runner._handle_agents_command(event)
+    assert "1h 2m" in out and "foreign" not in out
+    assert t("gateway.agents.state_starting") not in out
 
-    lines = (await runner._handle_agents_command(_event("/agents"))).splitlines()
-
-    assert any("agent:main:x:dm:1" in line and "1h 2m" in line for line in lines)
-    assert any("agent:main:x:dm:2" in line and " 0s" in line for line in lines)
+    turn.agent = _AGENT_PENDING_SENTINEL
+    turn.started_ts = 0
+    out = await runner._handle_agents_command(event)
+    assert t("gateway.agents.state_starting") in out and " 0s" not in out
 
 
 @pytest.mark.asyncio

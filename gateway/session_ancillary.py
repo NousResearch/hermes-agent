@@ -6,11 +6,14 @@ reconciles only the requesting profile's MCP servers; ``file.attach`` stages for
 """
 import asyncio
 from functools import partial
+from math import isfinite
 from pathlib import Path
+import re
 import sys
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
+from gateway.session_detached import running_key
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -356,7 +359,10 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        result = {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        if activity := _turn_activity(authority, ref, agent, stored):
+            result['turn_activity'] = activity
+        return result
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
@@ -728,11 +734,37 @@ def _compression_lineage(db, session_id):
     return frozenset(found if isinstance(found, (list, tuple)) else ()) | ids
 
 
+def _activity(agent):
+    """Only the live tool identifier and epoch time. Descriptions may contain private input."""
+    get_summary = getattr(agent, 'get_activity_summary', None)
+    summary = get_summary() if callable(get_summary) else {}
+    tool = summary.get('current_tool')
+    last = summary.get('last_activity_at')
+    return {
+        'current_tool': tool if isinstance(tool, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', tool) else None,
+        'last_activity_at': last if isinstance(last, (int, float)) and 0 < last and isfinite(last) else None,
+    }
+
+
+def _turn_activity(authority, ref, agent, stored):
+    # A resident agent can outlive its turn. Require the same live slot, not just a cache hit.
+    if agent is None or getattr(agent, 'session_id', None) not in (stored or {ref.session_id}):
+        return None
+    runner = authority.runner
+    route = authority.sessions[ref.session_id].route
+    peek = getattr(runner, '_peek_session_state', None)
+    state = peek(running_key(runner, route, ref.session_id)) if peek else None
+    if state is None or state.turn.agent is not agent:
+        return None
+    return {**_activity(agent), 'started_at': state.turn.started_ts}
+
+
 def subagent_row(record):
     """One ``subagent.list`` row; ``child_session_id`` is the child's own stored session, the one
     ``session.transcript`` reads for its ``subagent_id``."""
     child = getattr(record.get('agent'), 'session_id', None)
     return {**{key: record.get(key) for key in _SUBAGENT_FIELDS},
+            **_activity(record.get('agent')),
             'child_session_id': child if isinstance(child, str) and child else None}
 
 

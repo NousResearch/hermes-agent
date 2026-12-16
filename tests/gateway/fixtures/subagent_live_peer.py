@@ -126,7 +126,9 @@ async def probe(release, started):
 
         # The leaf's command marks its start: its tool-call turn is stored before the tool runs.
         await async_wait_until(started.exists, timeout=40, what='the leaf terminal command to start')
-        rows = receipt['list'] = (await peer.rpc('subagent.list', session_id=sid)).get('subagents') or []
+        roster = await peer.rpc('subagent.list', session_id=sid)
+        rows = receipt['list'] = roster['subagents']
+        receipt['foreign_list'] = await foreign.rpc('subagent.list', session_id=other)
         child = next(r for r in rows if r.get('depth') == 0)
         leaf = next(r for r in rows if r.get('depth') == 1)
         receipt['leaf_running'] = await peer.rpc('session.transcript', session_id=sid, subagent_id=leaf['subagent_id'])

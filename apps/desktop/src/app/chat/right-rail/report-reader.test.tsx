@@ -191,6 +191,53 @@ describe('ReportReader', () => {
     expect(jumps).toEqual(['Go to paragraph 1', 'Go to paragraph 2', 'Go to paragraph 4'])
   })
 
+  it('keeps a tight parent item whose nested list is loose, and reads a loose item once', async () => {
+    const text = [
+      '# Notes',
+      '',
+      '- Parent.[1]',
+      '  - Child one.[2]',
+      '',
+      '  - Child two.',
+      '',
+      'Loose list:',
+      '',
+      '- Loose item.[2]',
+      '',
+      '- Other.',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats',
+      '[2] https://example.org/density — Water density tables'
+    ].join('\n')
+
+    const { container } = renderReader(text)
+    const parent = [...container.querySelectorAll('li')].find(li => li.textContent?.startsWith('Parent.'))!
+
+    // Real Markdown: the parent's own text is bare, only its loose children wrap paragraphs.
+    expect(parent.querySelector(':scope > p')).toBeNull()
+    expect(parent.querySelector('li > p')).not.toBeNull()
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+    const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'Notes' }))
+
+    const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
+
+    // Parent ¶1 cites [1]; Child one ¶2 and Loose item ¶5 cite [2]; each loose
+    // item counts once, through its paragraph.
+    expect(
+      within(evidence)
+        .getAllByRole('button', { name: /^Go to paragraph/ })
+        .map(button => button.getAttribute('aria-label'))
+    ).toEqual(['Go to paragraph 1', 'Go to paragraph 2', 'Go to paragraph 5'])
+
+    fireEvent.click(within(evidence).getByRole('button', { name: 'Go to paragraph 1' }))
+    expect(scrolled.at(-1)).toBe(parent)
+  })
+
   it('never credits a quote with no words as found in a read', () => {
     const url = 'https://example.org/density'
     const sources = collectCitationSources(`Claim.[1]\n\n## Sources\n\n[1] ${url} — Tables\n    > "…"`)

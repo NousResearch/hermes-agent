@@ -33,7 +33,7 @@ from terminal_backends.environment_output import (
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _split_cwd_fallback, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -824,7 +824,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # Housekeeping from "/" (the background poller) or a one-off workdir must not move the session.
         self._update_cwd(result, move_session=moves_session)
         used = output_holder[0].control_value if output_holder else None
-        if allow_cwd_fallback and not used and (split := _split_cwd_marker(result.get("output", ""), self._cwd_fallback_marker)):
+        if allow_cwd_fallback and not used and (split := _split_cwd_fallback(result.get("output", ""), self._cwd_fallback_marker)):
             used, result["output"] = split  # login-shell noise printed ahead of the wrapper's line
         if used:
             cwd_fallback = cwd_fallback or {"requested": effective_cwd, "used": used}

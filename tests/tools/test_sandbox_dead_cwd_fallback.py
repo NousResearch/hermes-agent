@@ -42,6 +42,15 @@ def test_dead_sandbox_cwd_falls_back_to_nearest_ancestor_but_explicit_workdir_is
     assert refused["returncode"] == 126 and "ran" not in refused["output"]
 
 
+def test_execute_keeps_wrapper_listing_without_a_fallback(tmp_path):
+    env = _BashSandbox(cwd=str(tmp_path), timeout=30)
+    marker = env._cwd_fallback_marker
+    listing = f"ps: bash -c printf {marker}%s{marker} wrapper"
+    result = env.execute(f"printf 'before\\n%s\\nafter\\n' '{listing}'", allow_cwd_fallback=True)
+    assert result["output"] == f"before\n{listing}\nafter\n"
+    assert "cwd_fallback" not in result
+
+
 class _RecordingCwdSandbox(_BashSandbox):
     """Records every value published to ``env.cwd``: a concurrent file op reads it at any instant."""
 

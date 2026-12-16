@@ -348,6 +348,28 @@ def _wrap_command_script(
     return "\n".join(parts)
 
 
+def _cwd_fallback_path(line: str, marker: str) -> str | None:
+    """Only a complete wrapper line carrying absolute `pwd -P` output is a fallback."""
+    if line.startswith(marker + "/") and line.endswith(marker):
+        return line[len(marker):-len(marker)]  # preserve trailing spaces
+    return None
+
+
+def _split_cwd_fallback(output: str, marker: str) -> tuple[str, str] | None:
+    """Login noise can precede the fallback; command output can echo the wrapper afterwards."""
+    start = output.find(marker)
+    while start != -1:
+        end = output.find("\n", start)
+        if end == -1:
+            break  # the wrapper always terminates its line
+        if start == 0 or output[start - 1] == "\n":
+            path = _cwd_fallback_path(output[start:end], marker)
+            if path is not None:
+                return path, output[:max(0, start - 1)] + output[end + 1:]
+        start = output.find(marker, end + 1)
+    return None
+
+
 def _split_cwd_marker(output: str, marker: str) -> tuple[str | None, str] | None:
     """Locate the last ``marker<path>marker`` pair in *output*. Returns
     ``(cwd_path_or_None, output_without_marker_line)``, or ``None`` when no complete pair

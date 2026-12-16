@@ -1,4 +1,4 @@
-import { cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -95,6 +95,9 @@ it('searches every exact owner and keeps unloaded hits attached to their gateway
     ['alpha', 'research'],
     ['beta', 'research']
   ])
+  // The same query stays mounted past the short write guard. Only the saved hit changes.
+  act(() => result.current.saveUnread(result.current.rows[1], true))
+  expect(result.current.rows.map(row => row.unread === true)).toEqual([false, true])
 })
 
 it('reports a failed search instead of presenting it as an empty successful result', async () => {

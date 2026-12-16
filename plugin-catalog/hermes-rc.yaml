@@ -1,6 +1,6 @@
 name: hermes-rc
 repo: https://github.com/dork40/hermes-rc
-sha: 264aa6887862662f04735e724b5fbfcfc7761d5f
+sha: b6dbbdb558b4ad09aa4f01ac92d7f995d2fd5354
 subdir: plugin/hermes-rc
 description: >-
   /rc remote control, like Claude's: type /rc and scan the QR code with the open-source
@@ -10,14 +10,17 @@ description: >-
   Desktop. Disclosure: /rc starts a long-running background bridge (rc_bridge.py) that
   listens on TCP 8787 on loopback and the Tailscale address only (all interfaces only after
   an explicit /rc lan on), with TLS (self-signed cert pinned by the phone, pairing token
-  required), plus 127.0.0.1:8788. It attaches to the local gateway as a normal client
+  required; each QR holds a one-time pairing code that expires after 10 minutes and is swapped
+  for a long-lived device token), plus 127.0.0.1:8788. It attaches to the local gateway as a normal client
   through hermes_cli.gateway_client, so a paired phone can drive sessions like a local
   viewer. The pairing QR/token is only shown when /rc runs on the local CLI, TUI or
   Desktop; on messaging platforms /rc replies "run /rc on the PC to pair". Phone uploads
   are written to ~/Downloads/Tether. A paired phone can only download files shared with it
-  (its uploads, and media paths that appeared in messages sent to it), never anything under
-  the Hermes home, ~/.config/hermes-rc or a dot-folder, up to 400 MB. The pairing token and
-  TLS key are stored in ~/.config/hermes-rc. Python deps (qrcode, websockets) are declared in
+  (its uploads, and media under the user's home or Hermes upload/cache folders that were sent
+  to it), never anything else under the Hermes home, ~/.config/hermes-rc, the system temp directory or a dot-folder,
+  up to 400 MB. A pairing link opened from outside the Tether app asks before replacing an
+  existing pairing. The pairing token and
+  TLS key are stored in ~/.config/hermes-rc (created 0600). Python deps (qrcode, websockets) are declared in
   plugin.yaml; nothing is pip-installed at runtime. First use shows a link to the
   Tether APK on the project's GitHub releases. Shell commands: qrencode, tailscale ip,
   systemctl --user, sudo -n ufw status (read-only, to print the rule if the firewall blocks
@@ -28,7 +31,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.23.4"
 docs_url: https://github.com/dork40/hermes-rc#readme
-version: "0.3.3"
+version: "0.3.4"
 platforms: [linux]
 capabilities:
   provides_tools: []

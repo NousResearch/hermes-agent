@@ -11,6 +11,7 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import partial
+from itertools import count
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -45,6 +46,11 @@ native_write_started = ContextVar('native_write_started', default=False)
 # released once the input queues behind an earlier one of its chat, so a serial reader moves on
 # while acceptance itself still waits for the commit.
 messaging_admission = ContextVar('messaging_admission', default=None)
+
+
+# The reader doesn't yet know which profile (and hence route epoch) owns a relay frame.
+# Order arrivals and stops on one clock, then compare only against the resolved route.
+route_order = count(1)
 
 
 def admission_row(record):
@@ -244,8 +250,8 @@ class SessionAuthority:
         self.rotated_owners = {}
         # Route key -> [lock, holder + waiters] of the native admissions in flight (``_route_turn``, ``keyed_turn``).
         self._route_turns = {}
-        # Per route: how many messaging /stop and /new fenced it (``fence_route``). Kept for the
-        # owner's life (one int per chat that ever got one): an input or command turn holding an older
+        # Per route: (number of stops/resets, last fence's order relative to relay arrivals). Kept
+        # for the owner's life: an input or command turn holding an older
         # value never commits, and a reset entry could read as an old epoch again.
         self._route_epochs = {}
         # route -> the compression-exhaustion auto-reset its LOCAL turn deferred: the store refuses a
@@ -752,13 +758,13 @@ class SessionAuthority:
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay)
 
-    async def admit_native(self, event):
+    async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
-                    return await self._admit_native(event, fence)
+                    return await self._admit_native(event, fence, after_prepare)
                 except BaseException:
                     # Before the shielded write starts, no row can own these bytes. A cancelled copy
                     # arranges its own completion cleanup in prepare_native; other failures clean here.
@@ -799,18 +805,25 @@ class SessionAuthority:
 
     def route_epoch(self, route):
         """How many messaging /stop and /new fenced *route* (``fence_route``)."""
-        return self._route_epochs.get(route, 0)
+        return self._route_epochs.get(route, (0, 0))[0]
+
+    def check_relay_arrival(self, route, arrival):
+        if self._route_epochs.get(route, (0, 0))[1] > arrival:
+            raise AuthorityRefusal('stale_generation', field='route',
+                                   detail='a /stop or /new of this chat came after this message')
 
     def fence_route(self, route):
         """/stop and /new: the route's messaging input still capturing or waiting, and a slash command's
         turn read before it (``_stop_epoch``), never commit."""
-        self._route_epochs[route] = self.route_epoch(route) + 1
+        self._route_epochs[route] = (self.route_epoch(route) + 1, next(route_order))
 
-    async def _admit_native(self, event, fence=None):
+    async def _admit_native(self, event, fence=None, after_prepare=None):
         import json
         from gateway.session_envelope import prepare_native, restore_native_source
         self._require_admission_open()
         payload = await prepare_native(self.runner, event)
+        if after_prepare is not None:
+            after_prepare(self.runner, event)
         if fingerprint := getattr(event, '_ingress_sha256', None):
             payload['native_text_v1']['ingress_sha256'] = fingerprint  # the delivery before a rewrite
         from gateway.session_moa_turn import stamp_moa_turn

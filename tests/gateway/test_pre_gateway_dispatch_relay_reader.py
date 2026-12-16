@@ -107,6 +107,83 @@ def _acked(outgoing):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["preparation", "hook"])
+async def test_relay_answers_a_question_opened_during_admission(tmp_path, monkeypatch, during):
+    from approval import clarify_gateway as clarify
+    from tests.waiting import async_wait_until
+
+    async def hook(event, gateway, **_kwargs):
+        key = gateway._session_key_for_source(event.source)
+        clarify.register("relay-late", key, "Which?", ["a", "b"])
+
+    if during == "hook":
+        _hook(hook)
+    else:
+        from gateway import session_envelope
+        prepare = session_envelope.prepare_native
+
+        async def open_question(runner, event):
+            if not clarify.get_pending("relay-late"):
+                await hook(event, runner)
+            return await prepare(runner, event)
+
+        monkeypatch.setattr(session_envelope, "prepare_native", open_question)
+    async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
+        event = _inbound("late-" + during, text="2")
+        await ws.send(json.dumps({"type": "inbound", "event": event, "bufferId": "late"}) + "\n")
+        await async_wait_until(lambda: _acked(outgoing), timeout=10, what="answer acknowledged")
+        assert clarify.wait_for_response("relay-late", 0.01) == "b"
+        assert not raw_holder(authority.persistence)._read_all("SELECT 1 FROM session_admissions")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_hook", [False, True])
+async def test_stop_fences_relay_input_in_preparation_and_waiting_in_the_lane(tmp_path, monkeypatch, with_hook):
+    from gateway import session_envelope
+    from tests.waiting import async_wait_until
+
+    seen = []
+
+    async def record(event, **_kwargs):
+        seen.append(event.message_id)
+
+    if with_hook:
+        _hook(record)
+    preparing, release = asyncio.Event(), asyncio.Event()
+    prepare = session_envelope.prepare_native
+
+    async def hold_first(runner, event):
+        if event.message_id == "first":
+            preparing.set()
+            await release.wait()
+        return await prepare(runner, event)
+
+    monkeypatch.setattr(session_envelope, "prepare_native", hold_first)
+    async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
+        async def send(mid, text):
+            event = _inbound(mid, chat_id=f"stop-{with_hook}", text=text)
+            await ws.send(json.dumps({"type": "inbound", "event": event, "bufferId": mid}) + "\n")
+
+        await send("first", "old")
+        await asyncio.wait_for(preparing.wait(), 10)
+        await send("second", "also old")
+        await send("stop", "/stop")
+        try:
+            await async_wait_until(lambda: authority._route_epochs, timeout=10, what="stop fenced chat")
+        finally:
+            release.set()
+        await async_wait_until(lambda: {"first", "second"} <= set(_acked(outgoing)), timeout=10,
+                               what="both stopped messages acknowledged")
+        await send("first", "old")  # a lost ACK: redelivery must not revive the stopped input
+        await send("third", "fresh")
+        await async_wait_until(lambda: "third" in _acked(outgoing), timeout=10, what="fresh input admitted")
+        rows = raw_holder(authority.persistence)._read_all("SELECT request_id FROM session_admissions")
+        assert [row["request_id"] for row in rows] == ["third"]
+        assert _acked(outgoing).count("first") == 2
+        assert not {"first", "second"}.intersection(seen)
+
+
+@pytest.mark.asyncio
 async def test_a_hook_that_sends_a_reply_gets_its_outbound_result_and_the_ack_follows_the_commit(
         tmp_path, monkeypatch):
     from tests.waiting import async_wait_until

@@ -570,6 +570,52 @@ class TestEndToEnd413ImageShrinkRecovery:
         assert img_part["image_url"]["url"] == modest_png
         assert not getattr(agent, "_shrunk_image_cache", None)
 
+    def test_text_above_70pct_margin_but_below_cap_still_shrinks_image(self):
+        """Regression for Greptile P1: 800 KiB text + 400 KiB PNG against a 1 MiB cap exceeds the
+        70% safety heuristic (716 KiB) but still fits below 1 MiB once the PNG shrinks to JPEG."""
+        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+
+        agent = _new_test_agent()
+        png = _make_noisy_png_data_url(360, 280, seed=77)
+        assert 350_000 <= len(png) <= 500_000
+
+        cap = 1024 * 1024
+        user_msg = [
+            {"type": "text", "text": "X" * (800 * 1024)},
+            {"type": "image_url", "image_url": {"url": png}},
+        ]
+        probe_msgs = [{"role": "user", "content": user_msg}]
+        target = compute_payload_image_target_bytes(
+            probe_msgs,
+            total_serialized_bytes=serialized_messages_bytes(probe_msgs),
+            error_msg="Request in excess of 1MB. That's too big.",
+        )
+        assert target is not None
+
+        sent_sizes = []
+
+        def _fake_create(**kwargs):
+            size = serialized_messages_bytes(kwargs["messages"])
+            sent_sizes.append(size)
+            if size > cap:
+                raise _make_413("Request in excess of 1MB. That's too big.")
+            return _mock_response(content="Recovered by shrinking PNG below 1 MiB")
+
+        agent.client.chat.completions.create.side_effect = _fake_create
+        with (
+            patch.object(agent, "_compress_context") as mock_compress,
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation(user_msg, conversation_history=[])
+
+        assert result["completed"] is True
+        assert mock_compress.call_count == 0
+        assert len(sent_sizes) == 2
+        assert sent_sizes[0] > cap
+        assert sent_sizes[1] < cap
+
     def test_two_pass_shrink_then_bounded_fallthrough_to_compression(self):
         """If 413 persists after two image-shrink passes, recovery stops shrinking
         and falls through to history compression instead of looping."""

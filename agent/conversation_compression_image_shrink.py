@@ -152,14 +152,14 @@ def compute_payload_image_target_bytes(
         non_image = max(0, total_serialized_bytes - total_img)
         # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
         safe_body = int(limit_bytes * 0.70)
-        # Text alone already exceeds the safe body while images fit comfortably on their own:
-        # shrinking images cannot rescue the request and would unnecessarily degrade them before
-        # history compaction brings the text down. (Hybrid turns where total_img >= safe_body
-        # still shrink images first.)
-        if non_image >= safe_body and total_img < safe_body:
+        # Only skip shrinking when non-image bytes alone already reach the declared cap (not merely
+        # the 70% heuristic margin) while images fit comfortably on their own: when safe_body <=
+        # non_image < limit_bytes, shrinking the image can still fit the request under limit_bytes.
+        if non_image >= limit_bytes and total_img < safe_body:
             return None
         if not aggressive:
-            budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), safe_body - non_image)
+            headroom = safe_body - non_image if non_image < safe_body else int((limit_bytes - non_image) * 0.85)
+            budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), headroom)
             total_budget = min(budget_from_cap, int(total_img * 0.65))
         else:
             total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))

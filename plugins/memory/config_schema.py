@@ -98,7 +98,7 @@ def load_config_schema_file(path: Path) -> ProviderConfigSchema | None:
     """Load schema data with relative imports scoped to this provider's directory."""
     from plugins.plugin_loader import _module_load_lock, register_synthetic_package
 
-    directory = path.resolve().parent
+    directory = path.parent.resolve()
     digest = hashlib.sha256(str(directory).encode()).hexdigest()[:16]
     package = f"_hermes_memory_config_schema_{digest}"
     with _module_load_lock(package):

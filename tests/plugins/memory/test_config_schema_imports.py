@@ -111,3 +111,19 @@ def test_failed_schema_load_retries_its_helpers(tmp_path, monkeypatch, isolation
     finally:
         if host is not None:
             host.shutdown()
+
+
+@pytest.mark.platforms("posix")
+def test_symlinked_schema_file_loads_from_provider_directory(tmp_path, monkeypatch):
+    home = tmp_path / "linked"
+    directory = _provider(home, "in_process", "Linked")
+    stored = tmp_path / "store" / "abc123-config_schema.py"
+    stored.parent.mkdir()
+    (directory / "config_schema.py").rename(stored)
+    (directory / "config_schema.py").symlink_to(stored)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    schema = get_provider_config_schema("schema-probe")
+
+    assert schema is not None
+    assert schema.label == "Linked"

@@ -1012,8 +1012,8 @@ class WebhookAdapter(BasePlatformAdapter):
         # the ledger cannot dedupe a provider retry or a replayed signed delivery; the durable receipt
         # claim is their replay defence, across restarts too (main dedupes every route here). A refused
         # cron admission or a rejected direct delivery answers 5xx, and filing that answer releases the claim.
-        non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
-                           or isinstance(coalesce, dict))
+        immediate_effect = route_config.get("deliver_only") or route_config.get("cron_job")
+        non_durable = bool(immediate_effect or isinstance(coalesce, dict))
         if route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
             receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"  # ty: ignore[missing-union-attribute]
         if non_durable:
@@ -1026,7 +1026,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 return self._gave_up_response(delivery_identity, claimed)
             if not claimed:
                 return await self._replay_response(delivery_identity, route_name)
-        if route_config.get("cron_job") or route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
+        if immediate_effect:
             # Both act outside the admission ledger: once the effect may have started, a cut-short
             # request must never be retried into a second fire or send.
             if not await self._hand_off([receipt.claim_row], "handed off"):

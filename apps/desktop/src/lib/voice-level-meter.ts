@@ -3,7 +3,7 @@ import processorUrl from './voice-level-processor.ts?worker&url'
 /** Functional voice detection follows captured audio, not the window's paint clock. */
 export function startVoiceLevelMeter(
   context: AudioContext,
-  source: MediaStreamAudioSourceNode,
+  source: AudioNode,
   onLevel: (level: number, audioTimeMs: number, isCurrent: boolean) => void,
   onError: () => void
 ): { stop: () => void; ready: Promise<boolean> } {

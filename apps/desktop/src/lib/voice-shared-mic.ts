@@ -15,6 +15,7 @@
 
 import { closeMeterContext } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import { attachVoiceReferenceAec } from '@/lib/voice-reference-aec'
 import { cutMicFrames, type TalkFrame } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
@@ -89,6 +90,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
   let failed = false
   let released = false
   let context: AudioContext | null = null
+  let stopAec: (() => void) | null = null
   let stopMeter: (() => void) | null = null
   let tap: ScriptProcessorNode | null = null
   let talkTap: ScriptProcessorNode | null = null
@@ -102,6 +104,8 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     failed = true
     stopMeter?.()
     stopMeter = null
+    stopAec?.()
+    stopAec = null
     failureListeners.forEach(listener => listener())
   }
 
@@ -113,6 +117,8 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     released = true
     stopMeter?.()
     stopMeter = null
+    stopAec?.()
+    stopAec = null
     tap?.disconnect()
     tap = null
     talkTap?.disconnect()
@@ -140,41 +146,53 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
       context = audioContext
       sampleRate = audioContext.sampleRate
 
-      const meter = startVoiceLevelMeter(
-        audioContext,
-        source,
-        (level, audioTimeMs, isCurrent) => levelListeners.forEach(listener => listener(level, audioTimeMs, isCurrent)),
-        fail
-      )
+      // Reference-driven same-app AEC subtracts Hermes' own TTS playback before
+      // both barge-in level detection and live STT PCM capture; falls back cleanly
+      // to raw `source` when AudioWorklet is unavailable.
+      const aec = await attachVoiceReferenceAec(audioContext, source)
 
-      stopMeter = meter.stop
+      if (released) {
+        aec.stop()
+      } else {
+        stopAec = aec.stop
+        const captureNode = aec.output
 
-      if (!(await meter.ready)) {
-        fail()
-      }
+        const meter = startVoiceLevelMeter(
+          audioContext,
+          captureNode,
+          (level, audioTimeMs, isCurrent) => levelListeners.forEach(listener => listener(level, audioTimeMs, isCurrent)),
+          fail
+        )
 
-      // PCM runs even when the worklet failed: live STT does not need levels.
-      if (!released) {
-        const node = audioContext.createScriptProcessor(4096, 1, 1)
-        const maxSamples = (sampleRate * PRE_ROLL_MS) / 1_000
+        stopMeter = meter.stop
 
-        node.onaudioprocess = event => {
-          const chunk = toPcm16(event.inputBuffer.getChannelData(0))
-          ring.push(chunk)
-          ringSamples += chunk.byteLength / 2
-
-          while (ring.length > 1 && ringSamples - ring[0].byteLength / 2 >= maxSamples) {
-            ringSamples -= ring[0].byteLength / 2
-            ring.shift()
-          }
-
-          pcmListeners.forEach(listener => listener(chunk))
+        if (!(await meter.ready)) {
+          fail()
         }
 
-        // A tap only fires while connected through to the destination; output stays silent.
-        source.connect(node)
-        node.connect(audioContext.destination)
-        tap = node
+        // PCM runs even when the worklet failed: live STT does not need levels.
+        if (!released) {
+          const node = audioContext.createScriptProcessor(4096, 1, 1)
+          const maxSamples = (sampleRate * PRE_ROLL_MS) / 1_000
+
+          node.onaudioprocess = event => {
+            const chunk = toPcm16(event.inputBuffer.getChannelData(0))
+            ring.push(chunk)
+            ringSamples += chunk.byteLength / 2
+
+            while (ring.length > 1 && ringSamples - ring[0].byteLength / 2 >= maxSamples) {
+              ringSamples -= ring[0].byteLength / 2
+              ring.shift()
+            }
+
+            pcmListeners.forEach(listener => listener(chunk))
+          }
+
+          // A tap only fires while connected through to the destination; output stays silent.
+          captureNode.connect(node)
+          node.connect(audioContext.destination)
+          tap = node
+        }
       }
     } catch {
       fail()

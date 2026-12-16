@@ -21,6 +21,11 @@ _SKILL_LINE_PREFIX = "- "
 # Posture-demoted categories render all visible skill names on one shared line.
 _NAMES_ONLY_LINE_RE = re.compile(r"^  .+ \[names only\]: (?P<names>.+)$")
 
+# The keywords/tree/lazy formats render a pipe-delimited table instead of an
+# ``<available_skills>`` block: ``|category:{name:tags|name:tags}``.
+_COMPACT_SKILLS_HEADER = "[Skills]|root:"
+_COMPACT_CATEGORY_RE = re.compile(r"^\|(?P<category>[^:|]+):\{(?P<entries>.*)\}$")
+
 # Cap the human-readable "Skills by size" table; ``--json`` always has them all.
 _SKILLS_TABLE_LIMIT = 20
 
@@ -91,6 +96,36 @@ def _skill_md_paths_by_name() -> dict[str, Path]:
     return mapping
 
 
+def _extract_skills_index(*sections: str) -> str:
+    """The rendered skills index: the ``<available_skills>`` block, or the compact
+    ``[Skills]|root:`` table that the keywords/tree/lazy formats emit instead."""
+    for section in sections:
+        if block := _SKILLS_BLOCK_RE.search(section):
+            return block.group(0)
+    for section in sections:
+        lines = section.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith(_COMPACT_SKILLS_HEADER):
+                taken = [line]
+                for following in lines[index + 1:]:
+                    if not following.startswith("|"):
+                        break
+                    taken.append(following)
+                return "\n".join(taken)
+    return ""
+
+
+def _compact_entry_name(token: str, known: Dict[str, Any]) -> str:
+    """A compact-table entry is ``name`` or ``name:tag1,tag2``; namespaced names
+    keep their ``namespace:name`` form by preferring a known skill name."""
+    if token in known:
+        return token
+    for name in known:
+        if token.startswith(name + ":"):
+            return name
+    return token.partition(":")[0].strip()
+
+
 def _compute_skills_breakdown(skills_block: str) -> list[dict[str, Any]]:
     """Per-skill byte breakdown parsed from the rendered ``<available_skills>``.
 
@@ -114,6 +149,18 @@ def _compute_skills_breakdown(skills_block: str) -> list[dict[str, Any]]:
         line_bytes = _bytes(line)
         if (compact_match := _NAMES_ONLY_LINE_RE.match(line)) is not None:
             names = [n.strip() for n in compact_match.group("names").split(",") if n.strip()]
+            name_bytes = [_bytes(name) for name in names]
+            shared_base, shared_remainder = divmod(line_bytes - sum(name_bytes), len(names)) if names else (0, 0)
+            for index, name in enumerate(names):
+                shared = shared_base + (1 if index < shared_remainder else 0)
+                append_entry(name, index_line_bytes=name_bytes[index] + shared, index_line_total_bytes=line_bytes,
+                             index_line_shared_bytes=shared, index_line_skill_count=len(names))
+        elif (compact_row := _COMPACT_CATEGORY_RE.match(line)) is not None:
+            names = [
+                _compact_entry_name(token, name_to_path)
+                for token in compact_row.group("entries").split("|")
+            ]
+            names = [name for name in names if name]
             name_bytes = [_bytes(name) for name in names]
             shared_base, shared_remainder = divmod(line_bytes - sum(name_bytes), len(names)) if names else (0, 0)
             for index, name in enumerate(names):
@@ -160,8 +207,7 @@ def compute_prompt_breakdown(platform: str = "cli") -> dict[str, Any]:
 
     # The skills index lives in the volatile tier (moved from stable so skill edits don't
     # invalidate the cached identity prefix); fall back to stable for older layouts.
-    skills_match = _SKILLS_BLOCK_RE.search(volatile) or _SKILLS_BLOCK_RE.search(stable)
-    skills_index = skills_match.group(0) if skills_match else ""
+    skills_index = _extract_skills_index(volatile, stable)
 
     # Memory + user profile are joined into ``volatile``; re-derive them from the store so the
     # numbers stay attributable.

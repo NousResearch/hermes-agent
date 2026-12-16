@@ -21,6 +21,12 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_state?: string
   queue_held?: boolean | null
   install_warning?: string
+  // Token-optimization indicators `tui_gateway/server.py::_session_info` adds; the TUI
+  // footer renders them (ui-tui/src/components/branding.tsx).
+  cost_awareness?: boolean
+  index_format?: string
+  max_tokens?: number | null
+  skill_filter_active?: boolean
   pending_submissions?: Array<{
     admission_id: string
     input_id?: string

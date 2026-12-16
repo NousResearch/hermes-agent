@@ -136,11 +136,15 @@ class TestWriteFileSizeLimit:
 
 
 class TestHandPlacedSkillsNoLimit:
-    """Skills dropped directly on disk are not constrained."""
+    """Skills dropped directly on disk are not constrained.
+
+    The storage layer keeps them intact; ``skill_view`` still caps what it RETURNS
+    (``tools.skills_tool.SKILL_CONTENT_MAX_CHARS``) so a giant skill can't flood the prompt.
+    """
 
     def test_oversized_handplaced_skill_loads(self, isolate_skills, tmp_path):
-        """A hand-placed 200k skill can still be read via skill_view."""
-        from tools.skills_tool import skill_view
+        """A hand-placed 200k skill is still readable via skill_view."""
+        from tools.skills_tool import SKILL_CONTENT_MAX_CHARS, skill_view
 
         skill_dir = tmp_path / "skills" / "manual-giant"
         skill_dir.mkdir(parents=True)
@@ -150,5 +154,10 @@ class TestHandPlacedSkillsNoLimit:
 
         result = json.loads(skill_view("manual-giant"))
         assert "content" in result
-        # The full content is returned — no truncation at the storage layer
-        assert len(result["content"]) > MAX_SKILL_CONTENT_CHARS
+        # No truncation at the storage layer: the file on disk keeps every character.
+        assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == huge
+        # The returned payload is the head of the file plus a pointer to the linked files, so the
+        # agent reads the rest on demand instead of paying for 200k of output tokens.
+        assert 0 < len(result["content"]) < len(huge)
+        assert len(result["content"]) <= SKILL_CONTENT_MAX_CHARS + 5_000  # cap + header/notice slack
+        assert "truncated" in result["content"]

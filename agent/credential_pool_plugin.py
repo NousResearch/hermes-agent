@@ -63,7 +63,7 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     told to sign in. Raises ``AuthError`` naming the soonest reset (code ``model_rate_limited``) or the re-sign-in
     instead; ``refuse=False`` returns None there.
     """
-    from agent.auxiliary_unavailable import pool_cooldown_message
+    from agent.auxiliary_unavailable import pool_cooldown
     from agent.credential_pool import load_pool
     from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
     from hermes_cli.runtime_provider import choose_pool_key
@@ -72,9 +72,9 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     picked = choose_pool_key(pool, provider, mode=mode)
     if picked is not None or not refuse or not pool.entries():
         return picked
-    cooldown = pool_cooldown_message(provider)
-    if cooldown:
-        raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)
+    if cooldown := pool_cooldown(provider):
+        raise AuthError(cooldown.message, provider=provider, code=MODEL_RATE_LIMITED_CODE,
+                        resets_at=cooldown.resets_at)
     raise AuthError(f"Every login in this profile's '{provider}' credential pool is signed out or out of rotation. "
                     f"Sign one in again (see `hermes auth list {provider}`), then `hermes auth reset {provider}`.",
                     provider=provider, code="pool_signed_out", relogin_required=True)

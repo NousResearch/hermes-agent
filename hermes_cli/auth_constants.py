@@ -138,6 +138,7 @@ class AuthError(RuntimeError):
     def __init__(
         self, message: str, *, provider: str = "", code: Optional[str] = None, relogin_required: bool = False,
         retry_after: Optional[float] = None, retryable: Optional[bool] = None,
+        resets_at: Optional[float] = None,
     ) -> None:
         super().__init__(message)
         self.provider = provider
@@ -148,6 +149,8 @@ class AuthError(RuntimeError):
         # "retryable, no hint" for transport-shaped errors and as terminal for auth refusals.
         self.retry_after = retry_after
         self.retryable = retryable
+        # Absolute epoch captured when the resolver names a persisted cooldown.
+        self.resets_at = resets_at
 
 
 def _provider_error_factory(provider: str) -> Callable[..., AuthError]:

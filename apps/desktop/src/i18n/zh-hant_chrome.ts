@@ -330,6 +330,7 @@ export const zhHantChrome = {
       poolAccount: (number: number) => `帳戶 ${number}`,
       poolUnknown: '用量暫時無法取得',
       sessionExpired: '工作階段已過期',
+      sessionExpiredDetail: '你的工作階段已過期。請重新連線以繼續。',
       signInExpired: (provider: string) => (provider ? `${provider} 登入已過期` : '登入已過期'),
       poolUnavailable: '請重新登入',
       usageTip: (provider: string) => `${provider} 即將達到用量上限。`,

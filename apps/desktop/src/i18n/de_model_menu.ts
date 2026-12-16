@@ -40,6 +40,7 @@ export const deModelMenu = {
   poolAccount: (number: number) => `Konto ${number}`,
   poolUnknown: 'Nutzung nicht verfügbar',
   sessionExpired: 'Sitzung abgelaufen',
+  sessionExpiredDetail: 'Deine Sitzung ist abgelaufen. Verbinde dich erneut, um fortzufahren.',
   signInExpired: (provider: string) => (provider ? `Anmeldung bei ${provider} abgelaufen` : 'Anmeldung abgelaufen'),
   poolUnavailable: 'Erneut anmelden',
   usageTip: (provider: string) => `${provider} ist fast am Nutzungslimit.`,

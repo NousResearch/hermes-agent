@@ -51,7 +51,7 @@ import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
@@ -397,7 +397,8 @@ function ModelResults({
     downloads: provider.slug === LOCAL_PROVIDER_SLUG ? visibleDownloads : []
   }))
 
-  const hasMatches = expired.length > 0 || groups.some(g => g.models.length > 0 || g.downloads.length > 0)
+  const hasGroups = groups.some(g => g.models.length > 0 || g.downloads.length > 0)
+  const hasMatches = expired.length > 0 || hasGroups
 
   // A typed id nothing lists: one row per configured provider, current
   // provider first, so the slug is one Enter away and remembered afterwards.
@@ -419,6 +420,7 @@ function ModelResults({
           <ExpiredProviderLabel provider={provider} />
         </CommandItem>
       ))}
+      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null

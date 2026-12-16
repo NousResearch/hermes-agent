@@ -174,11 +174,11 @@ describe('ProvidersSettings', () => {
   it('keeps expired accounts visible with their declared plan and sign-in copy', async () => {
     listOAuthProviders.mockResolvedValue({ providers: [provider('example', false, {
       flow: 'pkce', name: 'Example plan', plan_notice: 'Plan terms apply', sign_in_label: 'Sign in with Example',
-      status: { email: 'user@example.com', expired: true, logged_in: false }, subtitle: 'Using Example'
+      status: { email: 'test@gmail.com', expired: true, logged_in: false }, subtitle: 'Using Example'
     }), provider('other', false)] })
     await renderProvidersSettings()
     expect(await screen.findByText('Session expired')).toBeTruthy()
-    for (const text of ['user@example.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
+    for (const text of ['test@gmail.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
       expect(screen.getByText(text)).toBeTruthy()
     }
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Example' }))

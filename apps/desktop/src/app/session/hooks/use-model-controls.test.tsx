@@ -347,7 +347,7 @@ describe('useModelControls', () => {
 
   it('offers sign-in on the original owner after a refused switch', async () => {
     $activeSessionId.set('session-1')
-    const detail = 'Session expired for user@example.com (invalid_grant).'
+    const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
     const reason = 'provider_reauth_required'
     const error = Object.assign(new Error(reason), { data: { detail, field: 'google-ai-ultra', reason } })
     const { result } = renderHook(() => useModelControls({

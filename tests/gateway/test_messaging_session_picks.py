@@ -151,7 +151,7 @@ async def test_messaging_pick_keeps_the_resolved_provider_on_failure(tmp_path, m
             success=False, target_provider=slug, provider_label='Google AI Ultra', error_message='No login'))
         reply = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'alias'}, 'pick'))
         assert reply['error']['data'] == {'reason': 'provider_reauth_required', 'field': slug,
-                                         'detail': 'Google AI Ultra session expired. Sign in again.'}
+                                         'detail': 'Your session expired. Reconnect to resume.'}
         assert not runner.session_store.get_model_override(route)
     finally:
         await viewer.close()

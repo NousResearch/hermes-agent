@@ -73,6 +73,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
   ...keep(
     'sign-in session',
     'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',

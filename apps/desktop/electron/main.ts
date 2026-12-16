@@ -226,7 +226,7 @@ import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
-import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
+import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
   createDesktopProfilePreferences,
   DESKTOP_PROFILE_NAME_RE,
@@ -473,7 +473,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
-import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
+import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -618,6 +618,7 @@ import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
+import { requireTransferRoute } from './transfer-destination'
 import {
   applyWindowsBackdrop,
   defaultTranslucencyState,
@@ -11465,8 +11466,12 @@ const minimizeToTray = createMinimizeToTray({
 })
 registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBackend, cwd: resolveHermesCwd, home: HERMES_HOME,
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
-  remoteRouteFor: profile => resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
-    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() }) })
+  remoteRouteFor })
+
+function remoteRouteFor(profile) {
+  return resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
+    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() })
+}
 
 function focusWindow(win) {
   if (!win || win.isDestroyed()) {
@@ -13679,6 +13684,7 @@ ipcMain.handle('hermes:local-backend:probe', async () => {
 
   return { bootstrapNeeded: backend?.kind === 'bootstrap-needed' }
 })
+ipcMain.handle('hermes:transfer-source', async (_event, profile) => backupSource(profile, profileRouteOptions, remoteRouteFor))
 ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
   sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile)
 )
@@ -15106,6 +15112,9 @@ async function dispatchRegistryApiRequest(
 
   const authHost = nousAuthHostRequest(request, registryConnectionId)
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
+    expectedTransferSource: request?.expectedTransferSource,
+    expectedTransferUrl: request?.expectedTransferUrl,
+    savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
       : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
@@ -15168,6 +15177,7 @@ async function handleHermesApiRequest(request) {
 
 // Every request the launched-profile host does not answer itself.
 async function forwardHermesApiRequest(request, registryConnectionId) {
+  requireTransferRoute(request?.expectedTransferUrl, registryConnectionId)
   if (registryConnectionId) {
     if (isAllProfilesSessionListRequest(request?.method, request?.path)) {
       const aggregate = await interceptSessionRequestForRemote(request, registryConnectionId)
@@ -15229,7 +15239,10 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     const sent = await sendProfileApiRequest({
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
-      fetch: (current, reqPath, fetchOpts) => fetchJsonForBackend(current, reqPath, fetchOpts),
+      fetch: (current, reqPath, fetchOpts) => {
+        checkTransferBackend(request?.expectedTransferSource, current)
+        return fetchJsonForBackend(current, reqPath, fetchOpts)
+      },
       forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
       method: request?.method,
       passive: request?.passive,
@@ -15263,20 +15276,6 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   }
 
   return response
-}
-
-// Format an api-request failure for desktop.log. The renderer only ever sees
-// the invoke rejection; the real stack lives here in main, so persist it
-// before rethrowing. Clamp: paths and error detail must not bloat the log.
-function formatApiRequestFailure(
-  request: { method?: string; path?: string } | null | undefined,
-  error: unknown
-): string {
-  const method = String(request?.method ?? 'GET').toUpperCase()
-  const path = String(request?.path ?? '(no path)').slice(0, 500)
-  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
-
-  return `[hermes:api ${method} ${path}] ${detail}`.slice(0, 6000)
 }
 
 ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {

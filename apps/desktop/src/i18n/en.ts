@@ -5196,6 +5196,7 @@ export const en: Translations = {
     newChatsProfile: name => `New chats will use profile ${name}.`,
     setProfileFailed: 'Failed to set profile',
     sttDisabled: 'Speech-to-text is disabled in settings.',
+    sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
     stopRetry: 'Retry',
     regenerateFailed: 'Regenerate failed',

@@ -250,6 +250,9 @@ declare global {
       }
       getBootProgress: () => Promise<DesktopBootProgress>
       getConnectionConfig: (profile?: null | string) => Promise<DesktopConnectionConfig>
+      // What a source without a saved connection resolves to now: 'local', its URL, or its SSH target.
+      // Desktop only: the Webapp's own source is the gateway serving it.
+      transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
@@ -1833,6 +1836,10 @@ export type DesktopBootstrapEvent =
     }
 
 export interface HermesApiRequest {
+  /** Transfer-only pin checked against the resolved registry backend on each send. */
+  expectedTransferUrl?: string
+  /** Transfer-only pin for an SSH source, checked against its saved row on each send. */
+  expectedTransferSource?: string
   path: string
   method?: string
   body?: unknown

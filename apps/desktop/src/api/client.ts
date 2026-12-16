@@ -886,6 +886,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
     super({
       ...options,
+      replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
@@ -1071,7 +1072,13 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
-  if (method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
+  // A transfer poll must not share an unpinned request for the same mutable connection ID.
+  if (
+    method !== 'GET' ||
+    resolved.body !== undefined ||
+    resolved.upload !== undefined ||
+    resolved.expectedTransferUrl !== undefined
+  ) {
     return transport<T>(resolved)
   }
 

@@ -10393,6 +10393,23 @@
             "title": "Text",
             "type": "string"
           },
+          "surface": {
+            "anyOf": [
+              {
+                "enum": [
+                  "desktop",
+                  "tui",
+                  "cli"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -20710,6 +20727,18 @@
             ],
             "default": null,
             "title": "Session Authority"
+          },
+          "reply_surface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Surface"
           },
           "skin_etag": {
             "default": "",
@@ -36528,10 +36557,15 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "remembered": {
+            "title": "Remembered",
+            "type": "boolean"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "remembered"
         ],
         "title": "PromptHistoryAddResult",
         "type": "object"
@@ -55044,7 +55078,7 @@
     },
     {
       "name": "prompt.history.add",
-      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape).",
       "params": [
         {
           "name": "params",
@@ -55062,7 +55096,7 @@
     },
     {
       "name": "prompt.history.list",
-      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out.",
       "params": [
         {
           "name": "params",

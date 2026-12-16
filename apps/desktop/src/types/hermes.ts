@@ -672,6 +672,8 @@ export interface SessionInfo {
    *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
   project_id?: null | string
   ended_at: null | number
+  /** Why the row ended (`compression`, `session_reset`, …); absent on older backends. */
+  end_reason?: null | string
   id: string
   /** Original root id of a compression chain, when this entry is a projected
    *  continuation tip. Stable across compressions — used as the durable id for

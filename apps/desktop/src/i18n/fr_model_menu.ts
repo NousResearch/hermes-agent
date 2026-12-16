@@ -39,6 +39,8 @@ export const frModelMenu = {
   poolLimited: (limited: number, total: number) => `${limited}/${total} comptes limités`,
   poolAccount: (number: number) => `Compte ${number}`,
   poolUnknown: 'Utilisation indisponible',
+  sessionExpired: 'Session expirée',
+  signInExpired: (provider: string) => (provider ? `Connexion à ${provider} expirée` : 'Connexion expirée'),
   poolUnavailable: 'Reconnectez-vous',
   usageTip: (provider: string) => `${provider} approche de sa limite d’utilisation.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

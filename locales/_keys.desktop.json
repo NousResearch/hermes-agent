@@ -6455,6 +6455,8 @@
     "shell.modelMenu.refreshModels",
     "shell.modelMenu.removeFavorite",
     "shell.modelMenu.search",
+    "shell.modelMenu.sessionExpired",
+    "shell.modelMenu.signInExpired",
     "shell.modelMenu.usageLastKnown",
     "shell.modelMenu.usageLeft",
     "shell.modelMenu.usageTip",

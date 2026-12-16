@@ -119,7 +119,6 @@ def cmd_tools(args):
 
 def cmd_insights(args):
     try:
-        from agent.insights import InsightsEngine
         from hermes_cli.config import get_hermes_home
         from persistence_assembly import open_persistence_reader, profile_scope, store_exists
         scope = profile_scope(home=get_hermes_home())
@@ -127,6 +126,7 @@ def cmd_insights(args):
             from agent.i18n import t
             print(f"  {t('cli.insights.no_session_data')}")
             return
+        from agent.insights import InsightsEngine
         with open_persistence_reader(scope.profile_dir) as reader:
             engine = InsightsEngine(None, persistence=reader)
             report = engine.generate(days=args.days, source=args.source)

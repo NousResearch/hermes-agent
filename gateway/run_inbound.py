@@ -1345,9 +1345,17 @@ class GatewayInboundMixin(
             return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
-        if notice is not None:  # sent now: the admission below waits until this follow-up has run
-            await self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice)
-        return True, await admit_message(authority, event)
+        if notice is None:
+            return True, await admit_message(authority, event)
+        # Enter admission on this task without yielding to the transport: _route_turn
+        # takes the stop fence and FIFO position before its first suspension. The ack
+        # can run while we wait for the turn, but must not outlive it.
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))
+        try:
+            return True, await admit_message(authority, event)
+        finally:
+            ack.cancel()
+            await asyncio.gather(ack, return_exceptions=True)
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent

@@ -346,7 +346,7 @@ def test_a_mute_racing_a_rewrite_never_reports_the_opposite_of_the_next_chat(hom
     import os
     import subprocess
     import sys
-    import time
+    from tests.waiting import wait_until
     from pathlib import Path
 
     node_id = _journey_id(home, "beta")
@@ -364,10 +364,8 @@ def test_a_mute_racing_a_rewrite_never_reports_the_opposite_of_the_next_chat(hom
         result: dict = {}
         worker = threading.Thread(target=lambda: result.update(lm.mute_node(node_id, mute)), daemon=True)
         worker.start()
-        deadline = time.monotonic() + 10
-        while worker.is_alive() and not _blocked_on(lock_path):
-            assert time.monotonic() < deadline, "mute neither finished nor waited on the held lock"
-            time.sleep(0.01)
+        wait_until(lambda: not worker.is_alive() or _blocked_on(lock_path),
+                   timeout=10, what="mute finished or waited on the held lock")
         proc.stdin.write("go\n")
         proc.stdin.flush()
         assert proc.stdout.readline().strip() == "reworded"

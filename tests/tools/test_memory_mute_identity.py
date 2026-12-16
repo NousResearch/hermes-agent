@@ -13,7 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
+from tests.waiting import wait_until
 from pathlib import Path
 
 import pytest
@@ -113,7 +113,8 @@ def test_identity_unaware_closure_carries_only_an_unambiguous_in_place_edit(mem_
 
 
 _CHILD = textwrap.dedent("""
-    import sys, time
+    import sys
+    from tests.waiting import wait_until
     from pathlib import Path
     import tools.memory_tool_store as mts
     from tools import memory_tool
@@ -123,8 +124,7 @@ _CHILD = textwrap.dedent("""
     def paused(path, *a, **k):
         if Path(path).name == "muted.json" and not (mem / "paused").exists():
             (mem / "paused").write_text("1")
-            while not (mem / "go").exists():
-                time.sleep(0.02)
+            wait_until((mem / "go").exists, timeout=60, what="parent released write")
         return real(path, *a, **k)
     mts.atomic_write_text = paused
     store = mts.MemoryStore()
@@ -147,10 +147,9 @@ def test_other_process_never_sees_the_rewrite_unmuted_while_a_mute_update_is_pau
                              env={**env, "PYTHONPATH": str(REPO)}, stderr=subprocess.PIPE, text=True,
                              encoding="utf-8")
     try:
-        deadline = time.monotonic() + 60
-        while not (mem_dir / "paused").exists():
-            assert child.poll() is None and time.monotonic() < deadline, child.stderr.read() if child.stderr else ""
-            time.sleep(0.02)
+        wait_until(lambda: (mem_dir / "paused").exists() or child.poll() is not None,
+                   timeout=60, what="child paused or exited")
+        assert child.poll() is None, child.communicate(timeout=5)[1]
         out: dict = {}
         work = (lambda: out.update(snap=_snapshot())) if child_op == "rewrite" else (
             lambda: out.update(res=store.patch("memory", "dog", "cat")))
@@ -164,5 +163,6 @@ def test_other_process_never_sees_the_rewrite_unmuted_while_a_mute_update_is_pau
     finally:
         if child.poll() is None:
             child.kill()
+        child.communicate(timeout=5)
     snap = out.get("snap", "") if child_op == "rewrite" else _snapshot()
     assert "walks the cat" not in snap and "walks the dog" not in snap and "likes tea" in snap

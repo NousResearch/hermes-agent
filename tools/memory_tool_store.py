@@ -420,12 +420,12 @@ class MemoryStore:
         whose mute has since moved to the new text."""
         if entries is None:
             entries, muted = self._read_entries_and_mutes(target, self._path_for(target))
-            visible = [e for e in entries if memory_fingerprint(e) not in muted]
         else:
-            visible = self.visible_entries(target, entries)
+            muted = self._muted_or_none(target)
+        visible = [] if muted is None else [e for e in entries if memory_fingerprint(e) not in muted]
         if not (hidden := len(entries) - len(visible)):
             return message, {"current_entries": visible}
-        if self._muted_or_none(target) is None:
+        if muted is None:
             return (f"{message} All {hidden} entries are hidden: the user's mute list ({MUTES_FILE}) "
                     f"could not be read, so only the user can manage memory until it is repaired."), {
                 "current_entries": [], "muted_entries_hidden": hidden}

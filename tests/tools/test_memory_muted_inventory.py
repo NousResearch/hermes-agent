@@ -53,7 +53,8 @@ def test_inventory_after_another_store_rewrites_a_muted_entry(mem_dir):
     assert json.loads(out)["muted_entries_hidden"] == 1
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a POSIX read-only dir")
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="needs non-root permissions")
 def test_failed_write_leaves_no_proposed_text_for_the_next_inventory(mem_dir):
     secret = "walks the dog at 6am"
     agent = _store(mem_dir, secret, "likes tea", muted=(secret,))

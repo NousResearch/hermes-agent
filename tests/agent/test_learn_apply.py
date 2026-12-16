@@ -41,11 +41,11 @@ def _snapshot(*roots: Path) -> dict:
             if p.is_file() and ".locks" not in p.parts}
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions as non-root")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX permissions as non-root")
 def test_a_write_failure_on_a_later_file_leaves_every_file_untouched(env):
     """Rule first, then a skill whose directory refuses writes: nothing may be saved, not even the rule."""
     home, repo, _, approve = env
-    (repo / "AGENTS.md").write_text("# Rules\n")
+    (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
     blocked = home / "skills" / "deploy-notes"
     blocked.mkdir()
     blocked.chmod(0o555)
@@ -63,14 +63,14 @@ def test_a_write_failure_on_a_later_file_leaves_every_file_untouched(env):
 def test_a_target_edited_after_verification_aborts_the_whole_save(env):
     """The writer re-checks each target itself: a stale second file keeps the first one unwritten too."""
     _, repo, scope, _ = env
-    (repo / "AGENTS.md").write_text("# A\n")
-    (repo / "CLAUDE.md").write_text("# C edited meanwhile\n")
+    (repo / "AGENTS.md").write_text("# A\n", encoding="utf-8")
+    (repo / "CLAUDE.md").write_text("# C edited meanwhile\n", encoding="utf-8")
     changes = (StagedChange(LessonKind.RULE, "AGENTS.md", "# A\n", "# A2\n", False),
                StagedChange(LessonKind.RULE, "CLAUDE.md", "# C\n", "# C2\n", False))
     with pytest.raises(ValueError, match="changed"):
         learn_review_turn._applier(scope)(changes)
-    assert (repo / "AGENTS.md").read_text() == "# A\n"
-    assert (repo / "CLAUDE.md").read_text() == "# C edited meanwhile\n"
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# A\n"
+    assert (repo / "CLAUDE.md").read_text(encoding="utf-8-sig") == "# C edited meanwhile\n"
 
 
 def test_saved_bytes_are_exactly_the_reviewed_text_keeping_bom_and_line_endings(env):
@@ -86,17 +86,17 @@ def test_saved_bytes_are_exactly_the_reviewed_text_keeping_bom_and_line_endings(
 @pytest.mark.parametrize("case", ["valid", "no_frontmatter", "write_approval_on"])
 def test_skill_lessons_pass_the_skill_write_gates_or_nothing_is_saved(env, case):
     home, repo, _, approve = env
-    (repo / "AGENTS.md").write_text("# Rules\n")
+    (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
     skill_after = "# Deploy\nno frontmatter here\n" if case == "no_frontmatter" else SKILL
     if case == "write_approval_on":
-        (home / "config.yaml").write_text("skills:\n  write_approval: true\n")
+        (home / "config.yaml").write_text("skills:\n  write_approval: true\n", encoding="utf-8")
     result = approve(_lesson("rule", "AGENTS.md", "# Rules\n", "# Rules\n- new\n"),
                      _lesson("skill", "deploy-notes", "", skill_after))
     skill_md = home / "skills" / "deploy-notes" / "SKILL.md"
     if case == "valid":
         assert result.startswith("Saved Proposal"), result
-        assert (repo / "AGENTS.md").read_text() == "# Rules\n- new\n" and skill_md.read_text() == SKILL
+        assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# Rules\n- new\n" and skill_md.read_text(encoding="utf-8-sig") == SKILL
         return
     assert result.startswith("Not saved"), result
-    assert (repo / "AGENTS.md").read_text() == "# Rules\n"
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# Rules\n"
     assert not (home / "skills" / "deploy-notes").exists()

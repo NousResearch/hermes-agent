@@ -147,7 +147,7 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
 
 def _reader(scope: ProposalScope):
     def read(kind: LessonKind, destination: str) -> Optional[str]:
-        return learn_apply.read_text(_target(scope, kind, destination))
+        return learn_apply.read_current(_target(scope, kind, destination))
     return read
 
 

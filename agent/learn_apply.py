@@ -13,7 +13,7 @@ Under normal operation either every file ends up holding exactly the reviewed te
    never clobber a file that appeared meanwhile. A failure rolls back every rename already done.
 4. **Scan.** Skills then get the agent-created security scan; a block rolls everything back.
 
-:func:`read_text` is the matching reader: strict UTF-8, BOM stripped, line endings kept.
+:func:`read_current` is the matching reader: strict UTF-8, BOM stripped, line endings kept.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def _decode(raw: bytes, path: Path) -> str:
         raise ProposalError(f"{path} is not UTF-8 text") from exc
 
 
-def read_text(path: Path) -> Optional[str]:
+def read_current(path: Path) -> Optional[str]:
     """Current text exactly as it would be rewritten (only a leading BOM is set aside)."""
     raw = _read_bytes(path)
     return None if raw is None else _decode(raw, path)

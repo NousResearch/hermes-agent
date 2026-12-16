@@ -132,20 +132,20 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
     return waiting_on_resume(entry)
 
 
-def _release_unstarted_child(batch: _Batch, child: Any) -> None:
+def _release_unstarted_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it)."""
     from agent.subagents.resumable import release_unstarted
-    release_unstarted(child)
+    release_unstarted(child, admission_failed=admission_failed)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
 
-def _release_refused_child(batch: _Batch, child: Any) -> None:
+def _release_refused_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Release a child whose dispatch was refused. The scheduler refunds an automatic continue's refusal against
     its still-claimed row, so a hand-back must not clear that claim first; a recorded stop still ends it."""
     if batch.detached_only and getattr(child, "_delegate_stop_requested", False) is not True:
         child._delegate_claim = None
-    _release_unstarted_child(batch, child)
+    _release_unstarted_child(batch, child, admission_failed=admission_failed)
 
 def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
@@ -634,7 +634,7 @@ def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, comple
             entry.pop("_child_role", None)
             entry["reason"] = ADMISSION_FAILED
             entries.append(entry)
-            _release_refused_child(batch, child)
+            _release_refused_child(batch, child, admission_failed=True)
     _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)
     finish_delegation_unit(batch.task_list, entries, background=True)
     batch.refused = sorted([*batch.refused, *entries], key=lambda r: r["task_index"])

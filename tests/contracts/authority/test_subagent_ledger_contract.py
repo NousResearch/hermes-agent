@@ -219,6 +219,17 @@ def test_limits_expire_delete_and_cap(coord):
 # ── continue ──────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("promised", [False, True, None])
+def test_claim_rejects_a_changed_promise_even_if_state_matches(coord, promised):
+    row = seed(coord, **({} if promised is None else {"auto_promised": promised}))
+    claim = dict(subagent_id="sa-1", expected_state=S.RESUMABLE, owner_pid=7, owner_started_at=8, now=T0 + 1)
+    # CONTRACT: a debt that changed since the caller read the row refuses the claim and leaves the row alone;
+    # a missing auto_promised counts as false.
+    assert not coord.claim_subagent(**claim, expected_promised=not promised)
+    assert coord.get_subagent(subagent_id="sa-1") == row
+    assert coord.claim_subagent(**claim, expected_promised=bool(promised))
+
+
 def test_claim_moves_an_expected_state_once_and_clears_the_debt(coord):
     seed(coord, state=S.RESUMABLE, now=T0, auto_promised=True)
     assert coord.claim_subagent(subagent_id="sa-1", expected_state=S.STOPPED, owner_pid=7, owner_started_at=8, now=T0 + 1) is False

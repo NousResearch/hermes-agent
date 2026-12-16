@@ -200,12 +200,14 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
                        mtp_capable: bool = False,
                        fixed_overhead: int = RUNTIME_OVERHEAD_BYTES,
                        prefill_only: bool = False) -> LaunchPlan:
-    """Narrow a resident capacity plan to the window the card's free memory holds now.
+    """Narrow a resident capacity plan to what the card's free memory holds now.
 
-    Only the window moves, and only down to the floor. A plan that already spills keeps its
-    placement, and so does a card too busy to hold even the floor: moving weights to the CPU on a
-    live reading is how a launch once pinned a fitting model to the CPU, because the reading still
-    counted memory the outgoing server was about to free.
+    The window moves down, to the floor at most. At the planned window the microbatch follows the
+    free-memory plan, so a launch planned at the larger one takes llama.cpp's default where other
+    programs leave room for that alone. A plan that already spills keeps its placement, and so
+    does a card too busy to hold even the floor: moving weights to the CPU on a live reading is
+    how a launch once pinned a fitting model to the CPU, because the reading still counted memory
+    the outgoing server was about to free.
     """
     decision = plan.decision
     if not isinstance(decision, WindowDecision) or decision.spilled:

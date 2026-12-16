@@ -814,7 +814,12 @@ def _apply_replacements(content: str, matches: list[Span],
                 start -= 1
             # The match on the right may already own the CR at this end.
             # Never splice into its replacement or restore that CR here.
-            end = min(end, right_start)
+            if end > right_start:
+                end = right_start
+                # A retained trailing CR and the next replacement's leading
+                # LF share one ending. The right side already restored it.
+                if result.startswith("\r\n", end):
+                    adjusted = adjusted.removesuffix("\r")
             right_start = start
             adjusted = _with_local_line_endings(content, start, end, adjusted)
         result = result[:start] + adjusted + result[end:]

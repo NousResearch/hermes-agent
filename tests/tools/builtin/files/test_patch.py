@@ -172,11 +172,16 @@ def test_removing_leading_newline_consumes_both_crlf_bytes(tmp_path, mode, repla
     assert target.read_bytes() == (b"a" + replacement.encode() + b"\r\nc\r\n") * copies
 
 
-def test_adjacent_replacements_share_a_crlf_without_eating_inserted_text(tmp_path):
+@pytest.mark.parametrize(("replacement", "expected"), [
+    ("XYZ", b"aXYZXYZXYZ\r\nc\r\n"),
+    ("\nx\r", b"a\r\nx\r\nx\r\nx\r\nc\r\n"),
+    ("\nx\r\r", b"a\r\nx\r\r\nx\r\r\nx\r\r\nc\r\n"),
+])
+def test_adjacent_replacements_share_a_crlf_without_eating_inserted_text(tmp_path, replacement, expected):
     target = tmp_path / "f.txt"
-    target.write_bytes(b"a\r\nb\r\nb\r\nc\r\n")
-    _edit("replace_all", target, "\nb\r", "XYZ")
-    assert target.read_bytes() == b"aXYZXYZ\r\nc\r\n"
+    target.write_bytes(b"a\r\nb\r\nb\r\nb\r\nc\r\n")
+    _edit("replace_all", target, "\nb\r", replacement)
+    assert target.read_bytes() == expected
 
 
 _DISTANT_V4A = """*** Begin Patch

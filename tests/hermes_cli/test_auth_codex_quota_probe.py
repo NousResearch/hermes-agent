@@ -386,7 +386,7 @@ def _fake_refresh(monkeypatch, fresh_token, calls):
     monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", _refresh)  # the pool's refresh path
 
 
-@pytest.mark.parametrize("via_pool", [False, True])
+@pytest.mark.parametrize("via_pool", [False, True, "setup"])
 @pytest.mark.parametrize("retry_status", [200, 401, 429])
 def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch, via_pool, retry_status):
     """The second GET, not token expiry or the old cooldown, decides whether the row can serve."""
@@ -396,7 +396,16 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
     home = tmp_path / "hermes"
     store = _expired_jwt_pool_store(now)
     old, fresh = _jwt({"exp": now + 3600}), _jwt({"exp": now + 7200})
-    store["credential_pool"]["openai-codex"][0].update(access_token=old, source="manual:device_code")
+    row = store["credential_pool"]["openai-codex"][0]
+    row.update(access_token=old, source="manual:device_code")
+    resolve = resolve_codex_runtime_credentials
+    if via_pool == "setup":
+        from functools import partial
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+
+        row["source"] = "device_code"
+        store["providers"]["openai-codex"] = {"tokens": {"access_token": old, "refresh_token": "rf-old"}}
+        resolve = partial(resolve_runtime_provider, requested="openai-codex")
     _write_auth_store(home, store)
     monkeypatch.setenv("HERMES_HOME", str(home))
     rotations = []
@@ -404,16 +413,16 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
     calls = []
     replies = iter([_StubResponse(401, {}), _StubResponse(retry_status, _usage_payload(0, 0))])
     monkeypatch.setattr(auth_mod.httpx, "Client", lambda **kw: _StubClient(calls, next(replies)))
-    if via_pool:
+    if via_pool is True:
         selected = load_pool("openai-codex").select()
         assert (selected.access_token if selected else None) == (fresh if retry_status == 200 else None)
         assert rotations == ["rf-old"]
     for _ in range(2):
         if retry_status == 200:
-            assert resolve_codex_runtime_credentials()["api_key"] == fresh
+            assert resolve()["api_key"] == fresh
         else:
             with pytest.raises(AuthError) as err:
-                resolve_codex_runtime_credentials()
+                resolve()
             assert err.value.relogin_required == (retry_status == 401)
             assert ("429" in str(err.value)) == (retry_status == 429)
     assert rotations == ["rf-old"]
@@ -421,6 +430,23 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
     row = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
     assert row["refresh_token"] == "rf-new"
     assert row.get("last_error_code") == (None if retry_status == 200 else 429)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_newer_quota_wall_wins_during_probe_rotation(monkeypatch, success):
+    token = _jwt({"exp": time.time() - 7200})
+
+    def rotate(access_token, refresh_token):
+        auth_codex._record_codex_quota_exhausted(SimpleNamespace(access_token=access_token, last_error_code=429))
+        if not success:
+            raise AuthError("sign-in rejected", relogin_required=True)
+        return {"access_token": token, "refresh_token": "rf-new"}
+
+    monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", rotate)
+    calls = _patch_httpx(monkeypatch, _StubResponse(200, _usage_payload(0, 0)))
+    auth_codex._refresh_expired_codex_probe_token(token, "rf-old")
+    assert _probe_codex_quota_restored(token) is False
+    assert not calls
 
 
 def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):

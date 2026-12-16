@@ -759,3 +759,53 @@ def test_home_scoped_reset_preserves_sibling_snapshot(tmp_path, monkeypatch, _fr
     assert env_loader.get_secret_source_values(home) == {}
     assert env_loader.get_secret_source_values(sibling) == {"GLM_API_KEY": "vault-b"}
     assert hermes_home_key(sibling) in env_loader._APPLIED_HOMES
+
+
+def test_dbus_session_bus_address_is_global_env():
+    """family/home#1213 (first fix) / #1223 (residual edge): DBUS_SESSION_BUS_ADDRESS is
+    a unix socket PATH with no secret value — a process/deployment setting, same class as
+    PATH. DBUS_SESSION_BUS_PID is deliberately NOT global: per-launch, would go stale."""
+    from hermes_cli import profile_env
+
+    assert profile_env.is_global_env("DBUS_SESSION_BUS_ADDRESS")
+    assert not profile_env.is_global_env("DBUS_SESSION_BUS_PID")
+
+
+def test_cold_profile_hydration_keeps_dbus_session_bus_address(
+    tmp_path, monkeypatch, _fresh_registry
+):
+    """family/home#1223 residual edge: the cold-profile secret-source filter (the
+    env_loader ``local_env`` comprehension) must carry DBUS_SESSION_BUS_ADDRESS
+    through to the source env view. Dropping it made every op call served through
+    a cold profile spawn a fresh dbus-daemon that outlived the call."""
+    from agent.secret_sources import registry as reg_module
+    from agent.secret_sources.base import FetchResult, SecretSource, get_source_environment
+
+    captured = {}
+
+    class _Fake(SecretSource):
+        name = "fakebulk"
+        label = "Fake"
+        shape = "bulk"
+
+        def fetch(self, cfg, home_path):
+            captured["dbus"] = get_source_environment().get("DBUS_SESSION_BUS_ADDRESS")
+            result = FetchResult()
+            result.secrets = {"GLM_API_KEY": "vault-value"}
+            return result
+
+    reg_module.register_source(_Fake(), replace=True)
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "secrets:\n  fakebulk:\n    enabled: true\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("GLM_API_KEY", raising=False)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+
+    assert env_loader.hydrate_profile_secret_sources(home) == {
+        "GLM_API_KEY": "vault-value"
+    }
+    assert captured["dbus"] == "unix:path=/run/user/1000/bus"

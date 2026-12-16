@@ -26,7 +26,7 @@ class _Child:
         self.model = "test-model"
         self._subagent_id = f"sa-{i}"
         self._delegate_role = "leaf"
-        self._delegate_claim = (None, f"sa-{i}", "finished")
+        self._delegate_claim = (None, f"sa-{i}", "finished", False)
         self.close_count = 0
 
     def close(self):
@@ -331,3 +331,12 @@ def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest
         _assert_released(parent, children[i], writers[i], harness)
     assert sorted(p[1] for p in harness["hand_backs"]) == ["sa-2", "sa-3"]
     assert [r["task_index"] for r in harness["telemetry"][0]] == [2, 3]
+
+
+def test_missing_start_write_alone_does_not_rearm_a_manual_continue(harness):
+    child = _Child(0)
+    child._delegate_run_origin = "continue"
+    child._delegate_durable = {"pending": object()}
+    resumable.hold_claim(child, _Parent(), "sa-0", {"state": "resumable", "auto_promised": True})
+    assert resumable.release_unstarted(child)
+    assert harness["hand_backs"][0][-1] is None

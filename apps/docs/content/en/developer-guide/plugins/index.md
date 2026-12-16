@@ -683,9 +683,11 @@ The rules:
   an HTTPS staging override works but a plaintext one does not. A plaintext
   localhost request ignores `HTTP_PROXY`/`ALL_PROXY`, so the token is never sent
   to a proxy in clear text; HTTPS requests still use your proxy settings. The
-  same holds for the Nous token refresh Hermes may run first, inside the same
-  call: against a plaintext localhost Portal that request (it carries the
-  refresh token) goes straight to the Portal too. An agent whose Codex credential
+  same holds for the Nous token refresh or free-tier token mint Hermes may run
+  first, inside the same call: against a plaintext Portal on `localhost`,
+  `127.0.0.1` or `[::1]` that request (it carries the refresh token or the
+  free-tier credential) goes straight to the Portal too. Hermes's other Nous
+  requests to any other plaintext or HTTPS origin keep your proxy settings. An agent whose Codex credential
   routes to a custom gateway is refused too, because that key belongs to the
   gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so

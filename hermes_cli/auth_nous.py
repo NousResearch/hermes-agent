@@ -19,6 +19,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
+from agent.proxy_bypass import LOOPBACK_HOSTS
 from hermes_cli import hosting
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
@@ -1000,15 +1001,19 @@ def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:
     return url or DEFAULT_NOUS_INFERENCE_URL
 
 
-def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
-    """Client for Portal token, mint and account calls.
+# Plaintext loopback hosts: ``None`` picks the direct transport, outranking env-proxy patterns.
+_LOOPBACK_DIRECT_MOUNTS = {f"http://{f'[{h}]' if ':' in h else h}": None for h in LOOPBACK_HOSTS}
 
-    Plaintext ``http://`` (a local dev Portal) is always dialed directly: these requests carry a
-    refresh token, guest secret or bearer, and an environment proxy would receive them in clear
-    text. HTTPS keeps the environment's proxy settings, where a proxy only tunnels the bytes."""
+
+def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
+    """Client for Nous Portal and inference calls (refresh, device login, guest mint, challenge poll,
+    handoff claim, runtime credentials, model list). Plaintext ``http://`` to ``localhost``,
+    ``127.0.0.1`` or ``[::1]`` is dialed directly, since the request carries a refresh token, guest
+    secret or bearer an env proxy would see in clear text. Every other origin, HTTPS or an operator's
+    remote plaintext endpoint, keeps the environment's proxy settings."""
     return httpx.Client(
         timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"},
-        verify=verify, mounts={"http://": None})
+        verify=verify, mounts=_LOOPBACK_DIRECT_MOUNTS)
 
 
 def _model_priority(mid: str) -> tuple:

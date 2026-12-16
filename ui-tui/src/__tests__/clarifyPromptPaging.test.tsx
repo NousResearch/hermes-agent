@@ -38,60 +38,97 @@ class FakeInput extends EventEmitter {
 
 const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
 
-describe('ClarifyPrompt long questions', () => {
-  it('keeps the choices on a short screen and pages the question with PgDn/PgUp', async () => {
-    const question = [
-      ...Array.from({ length: 30 }, (_, i) => `q${String(i + 1).padStart(2, '0')} detail`),
-      'Which colour?'
-    ].join('\n')
-    const onQuestionAnswer = vi.fn()
-    const stdin = new FakeInput()
-    const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
-    const frames: string[] = []
-    stdout.on('data', chunk => frames.push(chunk.toString()))
+const renderClarify = (question: string, choices: string[], rows = 24) => {
+  const onQuestionAnswer = vi.fn()
+  const stdin = new FakeInput()
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows })
+  const frames: string[] = []
+  stdout.on('data', chunk => frames.push(chunk.toString()))
 
-    const instance = renderSync(
-      <ClarifyPrompt
-        cols={80}
-        onCancel={vi.fn()}
-        onQuestionAnswer={onQuestionAnswer}
-        req={{ questions: [{ choices: ['red', 'blue'], qid: 'q1', question }], requestId: 'r1' } as never}
-        t={DEFAULT_THEME}
-      />,
-      {
-        patchConsole: false,
-        stdin: stdin as unknown as NodeJS.ReadStream,
-        stdout: stdout as unknown as NodeJS.WriteStream
-      }
-    )
+  const instance = renderSync(
+    <ClarifyPrompt
+      cols={80}
+      onCancel={vi.fn()}
+      onQuestionAnswer={onQuestionAnswer}
+      req={{ questions: [{ choices, qid: 'q1', question }], requestId: 'r1' } as never}
+      t={DEFAULT_THEME}
+    />,
+    {
+      patchConsole: false,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    }
+  )
+
+  const take = () => {
+    const text = stripAnsi(frames.join(''))
+    frames.length = 0
+
+    return text
+  }
+
+  return { instance, onQuestionAnswer, stdin, take }
+}
+
+const LONG_QUESTION = [
+  ...Array.from({ length: 30 }, (_, i) => `q${String(i + 1).padStart(2, '0')} detail`),
+  'Which colour?'
+].join('\n')
+
+describe('ClarifyPrompt long questions', () => {
+  it('keeps the choices on a short screen and pages the question with Alt+PgDn/PgUp and v', async () => {
+    const { instance, onQuestionAnswer, stdin, take } = renderClarify(LONG_QUESTION, ['red', 'blue'])
 
     await settle()
-    const first = stripAnsi(frames.join(''))
+    const first = take()
     expect(first).toContain('1. red')
     expect(first).toContain('2. blue')
     expect(first).toContain('q01 detail')
     expect(first).not.toContain('Which colour?')
-    expect(first).toMatch(/question lines 1–\d+ of 31 · PgUp\/PgDn to read the rest/)
+    expect(first).toMatch(/question lines 1–\d+ of 31 · v or Alt\+PgDn for the rest/)
 
-    frames.length = 0
-    stdin.send('\u001b[6~') // PgDn
-    stdin.send('\u001b[6~')
+    // Plain PgDn belongs to the transcript behind the prompt, not the question.
     stdin.send('\u001b[6~')
     await settle()
-    const last = stripAnsi(frames.join(''))
+    expect(take()).not.toContain('Which colour?')
+
+    for (let i = 0; i < 4; i++) {
+      stdin.send('\u001b[6;3~') // Alt+PgDn, clamped at the last page
+    }
+
+    await settle()
+    const last = take()
     expect(last).toContain('Which colour?')
     expect(last).not.toContain('q01 detail')
 
-    frames.length = 0
-    stdin.send('\u001b[5~') // PgUp
-    stdin.send('\u001b[5~')
-    stdin.send('\u001b[5~')
+    stdin.send('\u001b[5;3~') // Alt+PgUp moves back one page from the last
     await settle()
-    expect(stripAnsi(frames.join(''))).toContain('q01 detail')
+    expect(take()).not.toContain('Which colour?')
+
+    stdin.send('v') // v steps forward to the last page...
+    stdin.send('v') // ...and wraps back to the top
+
+    await settle()
+    expect(take()).toContain('q01 detail')
 
     stdin.send('2')
     await settle()
     expect(onQuestionAnswer).toHaveBeenCalledWith('q1', 'blue')
+
+    instance.unmount()
+    instance.cleanup()
+  })
+
+  it('sizes the question page around choices that wrap, so the whole panel fits the terminal', async () => {
+    const longChoice = (tag: string) => `${tag} ${'with a long explanation of the trade-off '.repeat(4)}`
+    const { instance, take } = renderClarify(LONG_QUESTION, [longChoice('alpha'), longChoice('beta')])
+
+    await settle()
+    const frame = take()
+    const rows = frame.split('\n').filter(line => line.trim()).length
+    expect(frame).toContain('3. Other')
+    // 24 terminal rows minus the composer/status rows the panel shares the screen with.
+    expect(rows).toBeLessThanOrEqual(24 - 7)
 
     instance.unmount()
     instance.cleanup()

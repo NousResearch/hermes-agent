@@ -262,9 +262,19 @@ pub(crate) fn resolve_server_url(base: &Url, raw: &str, allow_loopback: bool) ->
 
 /// Read at most `limit` response bytes, rejecting an oversized payload.
 pub(crate) async fn read_bounded_response(
+    response: Response,
+    limit: usize,
+    label: &str,
+) -> HermesResult<Vec<u8>> {
+    read_bounded_response_with_secret(response, limit, label, None).await
+}
+
+/// Read at most `limit` response bytes, scrubbing `secret` and request URLs on stream errors.
+pub(crate) async fn read_bounded_response_with_secret(
     mut response: Response,
     limit: usize,
     label: &str,
+    secret: Option<&str>,
 ) -> HermesResult<Vec<u8>> {
     if let Some(length) = response.content_length()
         && length > u64::try_from(limit).unwrap_or(u64::MAX)
@@ -275,9 +285,11 @@ pub(crate) async fn read_bounded_response(
     }
     let mut payload = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
+        let stripped = error.without_url().to_string();
+        let sanitized = sanitize_secret_text(&stripped, secret);
         HermesError::Provider(format!(
             "{label} body stream failed: {}",
-            Redactor::redact_text(&error.to_string(), None)
+            truncate_chars(sanitized.trim(), MAX_ERROR_TEXT_CHARS)
         ))
     })? {
         if payload.len().saturating_add(chunk.len()) > limit {
@@ -321,22 +333,54 @@ pub(crate) fn status_error(
     ))
 }
 
-/// Redact known secret shapes and one explicit secret value from `text`.
+/// Redact one explicit secret value before applying known secret-shape redaction.
 pub(crate) fn sanitize_secret_text(text: &str, secret: Option<&str>) -> String {
-    let mut sanitized = Redactor::redact_text(text, None);
-    if let Some(secret) = secret
+    let scrubbed = if let Some(secret) = secret
         && secret.len() >= 4
+        && !secret.trim().is_empty()
     {
-        sanitized = sanitized.replace(secret, "[REDACTED]");
-    }
-    sanitized
+        std::borrow::Cow::Owned(text.replace(secret, "[REDACTED]"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    Redactor::redact_text(&scrubbed, None)
 }
 
-/// Convert a reqwest transport failure into a redacted provider error.
+/// Strip Unicode control characters from short metadata fields.
+pub(crate) fn strip_control_chars(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
+/// Convert a reqwest transport failure into a URL-stripped, redacted provider error.
 pub(crate) fn transport_error(provider: &str, error: &reqwest::Error) -> HermesError {
+    let mut message = error.to_string();
+    if let Some(url) = error.url() {
+        message = message
+            .replace(&format!(" for url ({url})"), "")
+            .replace(url.as_str(), "[REDACTED_URL]");
+    }
+    let sanitized = sanitize_secret_text(&message, None);
     HermesError::Provider(format!(
         "{provider} request failed: {}",
-        Redactor::redact_text(&error.to_string(), None)
+        truncate_chars(sanitized.trim(), MAX_ERROR_TEXT_CHARS)
+    ))
+}
+
+/// Convert a reqwest transport failure into a redacted provider error, calling
+/// [`reqwest::Error::without_url`] and scrubbing an explicit `secret`.
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn transport_error_with_secret(
+    provider: &str,
+    error: reqwest::Error,
+    secret: Option<&str>,
+) -> HermesError {
+    let stripped = error.without_url().to_string();
+    let sanitized = sanitize_secret_text(&stripped, secret);
+    HermesError::Provider(format!(
+        "{provider} request failed: {}",
+        truncate_chars(sanitized.trim(), MAX_ERROR_TEXT_CHARS)
     ))
 }
 
@@ -355,7 +399,69 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
-    let mut truncated: String = text.chars().take(max_chars).collect();
+    if max_chars <= 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let mut truncated: String = text.chars().take(max_chars - 3).collect();
     truncated.push_str("...");
     truncated
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_secret_text_scrubs_explicit_secret_before_redactor() {
+        // If Redactor ran first and replaced only an inner substring, the suffix would survive.
+        let secret = "sk-proj-1234567890abcdefghij-tailmarker";
+        let scrubbed = sanitize_secret_text(&format!("failed with {secret} now"), Some(secret));
+        assert!(!scrubbed.contains("tailmarker"), "{scrubbed}");
+        assert!(!scrubbed.contains(secret), "{scrubbed}");
+        assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+
+        // Whitespace-only secrets are ignored.
+        assert_eq!(sanitize_secret_text("a    b", Some("    ")), "a    b");
+    }
+
+    #[test]
+    fn truncate_chars_respects_max_chars() {
+        assert_eq!(truncate_chars("abcdef", 6), "abcdef");
+        assert_eq!(truncate_chars("abcdefg", 6), "abc...");
+        assert_eq!(truncate_chars("abcdefg", 3), "abc");
+        assert_eq!(truncate_chars("abcdefg", 0), "");
+        assert_eq!(truncate_chars(&"é".repeat(50), 10).chars().count(), 10);
+    }
+
+    #[tokio::test]
+    async fn transport_error_with_secret_strips_url_and_scrubs_secret() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let url = format!("http://{addr}/secret-path?api_key=custom_url_secret_999");
+        let err = Client::new().get(&url).send().await.unwrap_err();
+        assert!(err.url().is_some());
+
+        let ref_rendered = transport_error("Test", &err).to_string();
+        assert!(
+            !ref_rendered.contains("custom_url_secret_999"),
+            "{ref_rendered}"
+        );
+        assert!(!ref_rendered.contains("secret-path"), "{ref_rendered}");
+
+        let owned_rendered =
+            transport_error_with_secret("Test", err, Some("error sending")).to_string();
+        assert!(
+            !owned_rendered.contains("custom_url_secret_999"),
+            "{owned_rendered}"
+        );
+        assert!(!owned_rendered.contains("secret-path"), "{owned_rendered}");
+        assert!(
+            !owned_rendered.contains("error sending"),
+            "{owned_rendered}"
+        );
+        assert!(owned_rendered.contains("[REDACTED]"), "{owned_rendered}");
+    }
 }

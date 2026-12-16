@@ -23,6 +23,7 @@ use crate::generation::{
     FalImageProvider, FalVideoProvider, ImageGenProvider, ImageGenRequest, OpenAiImageProvider,
     PollConfig, VideoGenProvider, VideoGenRequest, write_generated_image,
 };
+use crate::http::truncate_chars;
 use crate::process::read_open_file_bounded;
 use crate::stt::{CommandSttProvider, OpenAiSttProvider, SttProvider, SttRequest, SttResponse};
 use crate::tts::{
@@ -32,6 +33,9 @@ use crate::tts::{
 
 /// Maximum bytes of a transcript exposed in one tool result.
 const MAX_TOOL_TRANSCRIPT_BYTES: usize = 256 * 1024;
+
+/// Maximum Unicode scalar values retained for a provider-revised image prompt.
+const MAX_REVISED_PROMPT_CHARS: usize = 4_096;
 
 /// Session handles required by the media tools.
 ///
@@ -700,7 +704,7 @@ impl ImageGenerationTool {
         let revised = image
             .revised_prompt
             .as_deref()
-            .map(|text| redact_for_tool(text, context));
+            .map(|text| truncate_chars(&redact_for_tool(text, context), MAX_REVISED_PROMPT_CHARS));
         let metadata = json!({
             "status": "ok",
             "provider": response.provider,
@@ -979,5 +983,54 @@ mod tests {
             b"original"
         );
         assert!(!directory.path().join("missing.wav").exists());
+    }
+
+    #[tokio::test]
+    async fn image_generation_tool_redacts_and_truncates_revised_prompt() {
+        use axum::Router;
+        use axum::routing::post;
+        use base64::Engine as _;
+
+        let secret = "top_secret_revised_prompt_token_42";
+        // Place the secret directly across the 4,096-char truncation boundary.
+        let revised = format!("{}{secret}{}", "p".repeat(4_085), "q".repeat(500));
+        let png_b64 = base64::engine::general_purpose::STANDARD
+            .encode([0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+        let app = Router::new().route(
+            "/v1/images/generations",
+            post(move || {
+                let revised = revised.clone();
+                let png_b64 = png_b64.clone();
+                async move {
+                    axum::Json(json!({
+                        "data": [{"b64_json": png_b64, "revised_prompt": revised}]
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "sk-test-openai-key").unwrap();
+        secrets.set("EXTRA_SECRET", secret).unwrap();
+        let context = MediaToolContext::new(&policy, &secrets);
+
+        let tool = ImageGenerationTool::new().with_base_url(format!("http://{addr}"), true);
+        let result = tool
+            .run(json!({"prompt": "cat", "path": "cat.png"}), &context)
+            .await
+            .unwrap();
+        handle.abort();
+
+        let returned = result.metadata["revised_prompt"].as_str().unwrap();
+        assert_eq!(returned.chars().count(), MAX_REVISED_PROMPT_CHARS);
+        assert!(!returned.contains("top_secret"), "{returned}");
+        assert!(returned.ends_with("..."), "{returned}");
     }
 }

@@ -22,12 +22,25 @@ use zeroize::Zeroizing;
 
 use crate::http::{
     build_pinned_client, ensure_same_origin, join_endpoint, parse_json_response,
-    read_bounded_response, read_error_body, resolve_media_endpoint, resolve_server_url,
-    sanitize_secret_text, status_error, transport_error, validate_media_endpoint,
+    read_bounded_response_with_secret, read_error_body, resolve_media_endpoint, resolve_server_url,
+    sanitize_secret_text, status_error, transport_error_with_secret, validate_media_endpoint,
 };
 
 /// Hard upper bound for one generated image (20 MiB).
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Hard upper bound for cumulative image bytes accepted across one response (40 MiB).
+const MAX_TOTAL_IMAGE_BYTES: usize = MAX_IMAGE_BYTES.saturating_mul(2);
+
+/// Safe raster MIME types permitted when magic bytes are not recognized.
+const ALLOWED_RASTER_IMAGE_MIMES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/avif",
+];
 
 /// Upper bound for a JSON image-generation response containing base64 payloads.
 pub const MAX_IMAGE_RESPONSE_BYTES: usize = MAX_IMAGE_BYTES * 4 / 3 + 2 * 1024 * 1024;
@@ -261,20 +274,38 @@ fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// Sanitize a provider-supplied MIME type into a short `image/*` label.
+/// Return the remaining byte budget for the next image in a multi-image response.
+fn remaining_image_budget(total_bytes: usize, label: &str) -> HermesResult<usize> {
+    let remaining = MAX_TOTAL_IMAGE_BYTES.saturating_sub(total_bytes);
+    if remaining == 0 {
+        return Err(HermesError::Provider(format!(
+            "{label} exceeded the {MAX_TOTAL_IMAGE_BYTES}-byte total image limit"
+        )));
+    }
+    Ok(remaining.min(MAX_IMAGE_BYTES))
+}
+
+/// Record `added` image bytes against `MAX_TOTAL_IMAGE_BYTES`.
+fn record_image_bytes(total_bytes: &mut usize, added: usize, label: &str) -> HermesResult<()> {
+    let updated = total_bytes.saturating_add(added);
+    if updated > MAX_TOTAL_IMAGE_BYTES {
+        return Err(HermesError::Provider(format!(
+            "{label} of {updated} cumulative bytes exceeds the {MAX_TOTAL_IMAGE_BYTES}-byte total image limit"
+        )));
+    }
+    *total_bytes = updated;
+    Ok(())
+}
+
+/// Sanitize a provider-supplied MIME type into an allowlisted raster `image/*` label.
 fn sanitize_image_mime(declared: Option<&str>, bytes: &[u8]) -> String {
     if let Some(detected) = detect_image_mime(bytes) {
         return detected.to_owned();
     }
     if let Some(declared) = declared {
-        let trimmed = declared.trim();
-        if trimmed.len() <= 128
-            && trimmed
-                .chars()
-                .all(|character| character.is_ascii_graphic() || character == ' ')
-            && trimmed.starts_with("image/")
-        {
-            return trimmed.to_ascii_lowercase();
+        let normalized = declared.trim().to_ascii_lowercase();
+        if ALLOWED_RASTER_IMAGE_MIMES.contains(&normalized.as_str()) {
+            return normalized;
         }
     }
     "application/octet-stream".to_owned()
@@ -347,16 +378,15 @@ impl OpenAiImageProvider {
         &self,
         url: &str,
         revised_prompt: Option<String>,
+        max_bytes: usize,
     ) -> HermesResult<GeneratedImage> {
         let (validated, client) =
             build_pinned_client(url, self.allow_loopback, IMAGE_TIMEOUT).await?;
         // Provider credentials are scoped to the API origin only; CDN downloads are
         // unauthenticated and still DNS-pinned and SSRF-checked.
-        let response = client
-            .get(validated)
-            .send()
-            .await
-            .map_err(|error| transport_error("OpenAI image download", &error))?;
+        let response = client.get(validated).send().await.map_err(|error| {
+            transport_error_with_secret("OpenAI image download", error, Some(self.api_key.as_str()))
+        })?;
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response).await;
@@ -372,8 +402,13 @@ impl OpenAiImageProvider {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let bytes =
-            read_bounded_response(response, MAX_IMAGE_BYTES, "OpenAI image download").await?;
+        let bytes = read_bounded_response_with_secret(
+            response,
+            max_bytes,
+            "OpenAI image download",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         validate_image_bytes(&bytes, "downloaded image")?;
         Ok(GeneratedImage {
             mime_type: sanitize_image_mime(declared.as_deref(), &bytes),
@@ -414,7 +449,9 @@ impl ImageGenProvider for OpenAiImageProvider {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|error| transport_error("OpenAI image", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("OpenAI image", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let error_body = read_error_body(response).await;
@@ -425,8 +462,13 @@ impl ImageGenProvider for OpenAiImageProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let payload =
-            read_bounded_response(response, MAX_IMAGE_RESPONSE_BYTES, "OpenAI image").await?;
+        let payload = read_bounded_response_with_secret(
+            response,
+            MAX_IMAGE_RESPONSE_BYTES,
+            "OpenAI image",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         let value = parse_json_response(&payload, "OpenAI image")?;
         let entries = value.get("data").and_then(Value::as_array).ok_or_else(|| {
             HermesError::Provider("OpenAI image response is missing the data array".to_owned())
@@ -436,8 +478,11 @@ impl ImageGenProvider for OpenAiImageProvider {
                 "OpenAI image response contained no images".to_owned(),
             ));
         }
+        let max_images = usize::from(request.count).clamp(1, MAX_IMAGES_PER_RESPONSE);
         let mut images = Vec::new();
-        for entry in entries.iter().take(MAX_IMAGES_PER_RESPONSE) {
+        let mut total_bytes = 0usize;
+        for entry in entries.iter().take(max_images) {
+            let budget = remaining_image_budget(total_bytes, "OpenAI image response")?;
             let revised = entry
                 .get("revised_prompt")
                 .and_then(Value::as_str)
@@ -450,12 +495,13 @@ impl ImageGenProvider for OpenAiImageProvider {
                     revised_prompt: revised,
                 }
             } else if let Some(url) = entry.get("url").and_then(Value::as_str) {
-                self.fetch_image_url(url, revised).await?
+                self.fetch_image_url(url, revised, budget).await?
             } else {
                 return Err(HermesError::Provider(
                     "OpenAI image entry has neither b64_json nor url".to_owned(),
                 ));
             };
+            record_image_bytes(&mut total_bytes, image.bytes.len(), "OpenAI image response")?;
             images.push(image);
         }
         Ok(ImageGenResponse {
@@ -573,7 +619,9 @@ impl FalImageProvider {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|error| transport_error("FAL image submit", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("FAL image submit", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let error_body = read_error_body(response).await;
@@ -584,8 +632,13 @@ impl FalImageProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let payload =
-            read_bounded_response(response, MAX_JOB_METADATA_BYTES, "FAL image submit").await?;
+        let payload = read_bounded_response_with_secret(
+            response,
+            MAX_JOB_METADATA_BYTES,
+            "FAL image submit",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         let value = parse_json_response(&payload, "FAL image submit")?;
         let request_id = required_string(&value, "request_id")?;
         let status_url = resolve_server_url(
@@ -610,7 +663,11 @@ impl FalImageProvider {
     }
 
     /// Poll one status endpoint and collect the result once complete.
-    async fn poll_once(&self, job: &VideoGenResponse) -> HermesResult<FalImagePoll> {
+    async fn poll_once(
+        &self,
+        job: &VideoGenResponse,
+        max_images: usize,
+    ) -> HermesResult<FalImagePoll> {
         let status_url = validate_media_endpoint(&job.status_url, self.allow_loopback)?;
         ensure_same_origin(&self.base, &status_url, "FAL image status URL")?;
         let (status_url, client) =
@@ -620,7 +677,9 @@ impl FalImageProvider {
             .header("authorization", format!("Key {}", self.api_key.as_str()))
             .send()
             .await
-            .map_err(|error| transport_error("FAL image status", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("FAL image status", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response).await;
@@ -631,8 +690,13 @@ impl FalImageProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let payload =
-            read_bounded_response(response, MAX_JOB_METADATA_BYTES, "FAL image status").await?;
+        let payload = read_bounded_response_with_secret(
+            response,
+            MAX_JOB_METADATA_BYTES,
+            "FAL image status",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         let value = parse_json_response(&payload, "FAL image status")?;
         let state = job_state(&value)?;
         if state == VideoJobStatus::Completed {
@@ -646,7 +710,13 @@ impl FalImageProvider {
                 .header("authorization", format!("Key {}", self.api_key.as_str()))
                 .send()
                 .await
-                .map_err(|error| transport_error("FAL image result", &error))?;
+                .map_err(|error| {
+                    transport_error_with_secret(
+                        "FAL image result",
+                        error,
+                        Some(self.api_key.as_str()),
+                    )
+                })?;
             let result_status = result_response.status();
             if !result_status.is_success() {
                 let body = read_error_body(result_response).await;
@@ -657,14 +727,15 @@ impl FalImageProvider {
                     Some(self.api_key.as_str()),
                 ));
             }
-            let result_payload = read_bounded_response(
+            let result_payload = read_bounded_response_with_secret(
                 result_response,
                 MAX_IMAGE_RESPONSE_BYTES,
                 "FAL image result",
+                Some(self.api_key.as_str()),
             )
             .await?;
             let result_value = parse_json_response(&result_payload, "FAL image result")?;
-            let images = self.collect_images(&result_value).await?;
+            let images = self.collect_images(&result_value, max_images).await?;
             return Ok(FalImagePoll {
                 state,
                 images,
@@ -678,8 +749,12 @@ impl FalImageProvider {
         })
     }
 
-    /// Extract and download every image reference in a FAL result payload.
-    async fn collect_images(&self, value: &Value) -> HermesResult<Vec<GeneratedImage>> {
+    /// Extract and download up to `max_images` references in a FAL result payload.
+    async fn collect_images(
+        &self,
+        value: &Value,
+        max_images: usize,
+    ) -> HermesResult<Vec<GeneratedImage>> {
         let entries = value
             .get("images")
             .and_then(Value::as_array)
@@ -692,37 +767,42 @@ impl FalImageProvider {
                 "FAL image result contained no images".to_owned(),
             ));
         }
+        let limit = max_images.clamp(1, MAX_IMAGES_PER_RESPONSE);
         let mut images = Vec::new();
-        for entry in entries.iter().take(MAX_IMAGES_PER_RESPONSE) {
+        let mut total_bytes = 0usize;
+        for entry in entries.iter().take(limit) {
+            let budget = remaining_image_budget(total_bytes, "FAL image result")?;
             let revised = entry
                 .get("revised_prompt")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if let Some(encoded) = entry.get("b64_json").and_then(Value::as_str) {
+            let image = if let Some(encoded) = entry.get("b64_json").and_then(Value::as_str) {
                 let bytes = decode_base64_image(encoded)?;
-                images.push(GeneratedImage {
+                GeneratedImage {
                     mime_type: sanitize_image_mime(None, &bytes),
                     bytes,
                     revised_prompt: revised,
-                });
-                continue;
-            }
-            let Some(url) = entry.get("url").and_then(Value::as_str) else {
-                return Err(HermesError::Provider(
-                    "FAL image entry has neither b64_json nor url".to_owned(),
-                ));
+                }
+            } else {
+                let Some(url) = entry.get("url").and_then(Value::as_str) else {
+                    return Err(HermesError::Provider(
+                        "FAL image entry has neither b64_json nor url".to_owned(),
+                    ));
+                };
+                if url.starts_with("data:") {
+                    let bytes = decode_base64_image(url)?;
+                    GeneratedImage {
+                        mime_type: sanitize_image_mime(None, &bytes),
+                        bytes,
+                        revised_prompt: revised,
+                    }
+                } else {
+                    let declared = entry.get("content_type").and_then(Value::as_str);
+                    self.download_image(url, declared, revised, budget).await?
+                }
             };
-            if url.starts_with("data:") {
-                let bytes = decode_base64_image(url)?;
-                images.push(GeneratedImage {
-                    mime_type: sanitize_image_mime(None, &bytes),
-                    bytes,
-                    revised_prompt: revised,
-                });
-                continue;
-            }
-            let declared = entry.get("content_type").and_then(Value::as_str);
-            images.push(self.download_image(url, declared, revised).await?);
+            record_image_bytes(&mut total_bytes, image.bytes.len(), "FAL image result")?;
+            images.push(image);
         }
         Ok(images)
     }
@@ -733,16 +813,15 @@ impl FalImageProvider {
         url: &str,
         declared: Option<&str>,
         revised: Option<String>,
+        max_bytes: usize,
     ) -> HermesResult<GeneratedImage> {
         let (validated, client) =
             build_pinned_client(url, self.allow_loopback, IMAGE_TIMEOUT).await?;
         // Media CDN URLs are unauthenticated by design: the FAL key never leaves the
         // provider origin, while the download remains DNS-pinned and SSRF-checked.
-        let response = client
-            .get(validated)
-            .send()
-            .await
-            .map_err(|error| transport_error("FAL image download", &error))?;
+        let response = client.get(validated).send().await.map_err(|error| {
+            transport_error_with_secret("FAL image download", error, Some(self.api_key.as_str()))
+        })?;
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response).await;
@@ -753,7 +832,13 @@ impl FalImageProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let bytes = read_bounded_response(response, MAX_IMAGE_BYTES, "FAL image download").await?;
+        let bytes = read_bounded_response_with_secret(
+            response,
+            max_bytes,
+            "FAL image download",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         validate_image_bytes(&bytes, "downloaded image")?;
         Ok(GeneratedImage {
             mime_type: sanitize_image_mime(declared, &bytes),
@@ -772,11 +857,12 @@ impl ImageGenProvider for FalImageProvider {
     async fn generate(&self, request: &ImageGenRequest) -> HermesResult<ImageGenResponse> {
         request.validate()?;
         self.poll.validate()?;
+        let max_images = usize::from(request.count).clamp(1, MAX_IMAGES_PER_RESPONSE);
         let model = request.model.as_deref().unwrap_or(FAL_DEFAULT_IMAGE_MODEL);
         validate_model_path(model)?;
         let job = self.submit(request, model).await?;
         for attempt in 0..self.poll.max_attempts {
-            let polled = self.poll_once(&job).await?;
+            let polled = self.poll_once(&job, max_images).await?;
             if polled.state == VideoJobStatus::Completed {
                 return Ok(ImageGenResponse {
                     images: polled.images,
@@ -998,7 +1084,9 @@ impl FalVideoProvider {
             .header("authorization", format!("Key {}", self.api_key.as_str()))
             .send()
             .await
-            .map_err(|error| transport_error(label, &error))?;
+            .map_err(|error| {
+                transport_error_with_secret(label, error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response).await;
@@ -1009,7 +1097,13 @@ impl FalVideoProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let payload = read_bounded_response(response, MAX_JOB_METADATA_BYTES, label).await?;
+        let payload = read_bounded_response_with_secret(
+            response,
+            MAX_JOB_METADATA_BYTES,
+            label,
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         parse_json_response(&payload, label)
     }
 }
@@ -1045,7 +1139,9 @@ impl VideoGenProvider for FalVideoProvider {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|error| transport_error("FAL video submit", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("FAL video submit", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let error_body = read_error_body(response).await;
@@ -1056,8 +1152,13 @@ impl VideoGenProvider for FalVideoProvider {
                 Some(self.api_key.as_str()),
             ));
         }
-        let payload =
-            read_bounded_response(response, MAX_JOB_METADATA_BYTES, "FAL video submit").await?;
+        let payload = read_bounded_response_with_secret(
+            response,
+            MAX_JOB_METADATA_BYTES,
+            "FAL video submit",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         let value = parse_json_response(&payload, "FAL video submit")?;
         let request_id = required_string(&value, "request_id")?;
         let status_url = resolve_server_url(
@@ -1248,5 +1349,119 @@ mod tests {
             b"original"
         );
         assert!(!directory.path().join("missing.png").exists());
+    }
+
+    #[test]
+    fn sanitize_image_mime_allows_only_safe_raster_types() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        assert_eq!(
+            sanitize_image_mime(Some("image/svg+xml"), &png),
+            "image/png"
+        );
+        assert_eq!(
+            sanitize_image_mime(Some("image/svg+xml"), b"<svg/>"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            sanitize_image_mime(Some("image/png; charset=utf-8"), b"unknown"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            sanitize_image_mime(Some("image/x-custom"), b"unknown"),
+            "application/octet-stream"
+        );
+        for allowed in [
+            "image/png",
+            "IMAGE/JPEG",
+            "image/gif",
+            "image/webp",
+            "image/bmp",
+            " image/avif ",
+        ] {
+            assert_eq!(
+                sanitize_image_mime(Some(allowed), b"unknown"),
+                allowed.trim().to_ascii_lowercase()
+            );
+        }
+    }
+
+    #[test]
+    fn image_byte_budget_enforces_cumulative_cap() {
+        let mut total = 0;
+        assert_eq!(
+            remaining_image_budget(total, "test").unwrap(),
+            MAX_IMAGE_BYTES
+        );
+        record_image_bytes(&mut total, MAX_IMAGE_BYTES, "test").unwrap();
+        assert_eq!(
+            remaining_image_budget(total, "test").unwrap(),
+            MAX_TOTAL_IMAGE_BYTES - MAX_IMAGE_BYTES
+        );
+        record_image_bytes(&mut total, MAX_TOTAL_IMAGE_BYTES - MAX_IMAGE_BYTES, "test").unwrap();
+        assert!(remaining_image_budget(total, "test").is_err());
+        assert!(record_image_bytes(&mut total, 1, "test").is_err());
+    }
+
+    #[tokio::test]
+    async fn openai_and_fal_cap_image_downloads_to_requested_count() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::Router;
+        use axum::routing::{get, post};
+
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let img_url = format!("http://{addr}/img.png");
+        let img_url_for_post = img_url.clone();
+        let downloads_for_get = Arc::clone(&downloads);
+        let app = Router::new()
+            .route(
+                "/v1/images/generations",
+                post(move || {
+                    let u = img_url_for_post.clone();
+                    async move {
+                        axum::Json(json!({
+                            "data": [{"url": u}, {"url": u}, {"url": u}, {"url": u}, {"url": u}]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/img.png",
+                get(move || {
+                    let counter = Arc::clone(&downloads_for_get);
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        (
+                            [("content-type", "image/png")],
+                            vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+                        )
+                    }
+                }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let openai =
+            OpenAiImageProvider::new_with_loopback("sk-test-key", &format!("http://{addr}"))
+                .unwrap();
+        let mut req = ImageGenRequest::new("sunset");
+        req.count = 1;
+        let resp = openai.generate(&req).await.unwrap();
+        assert_eq!(resp.images.len(), 1);
+        assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
+        let fal =
+            FalImageProvider::new_with_loopback("fal-test-key", &format!("http://{addr}")).unwrap();
+        let fal_payload = json!({
+            "images": [{"url": img_url}, {"url": img_url}, {"url": img_url}, {"url": img_url}]
+        });
+        let fal_images = fal.collect_images(&fal_payload, 2).await.unwrap();
+        handle.abort();
+        assert_eq!(fal_images.len(), 2);
+        assert_eq!(downloads.load(Ordering::SeqCst), 3);
     }
 }

@@ -749,8 +749,9 @@ impl Default for SkillsHubClient {
 }
 
 impl SkillsHubClient {
-    /// Construct a client pre-configured with all four default remote index sources
-    /// and strict SSRF enforcement (`allow_private = false`).
+    /// Construct a client pre-configured with all four default remote index sources,
+    /// HTTPS-only remote downloads (`require_https_downloads = true`), and strict
+    /// SSRF enforcement (`allow_private = false`).
     pub fn new() -> Self {
         let mut sources = BTreeMap::new();
         for source in SkillHubSource::ALL {
@@ -759,7 +760,7 @@ impl SkillsHubClient {
         Self {
             sources,
             allow_private: false,
-            require_https_downloads: false,
+            require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
             max_skill_bytes: DEFAULT_MAX_SKILL_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -772,7 +773,7 @@ impl SkillsHubClient {
         Self {
             sources,
             allow_private: false,
-            require_https_downloads: false,
+            require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
             max_skill_bytes: DEFAULT_MAX_SKILL_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -1615,5 +1616,30 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+    }
+
+    #[tokio::test]
+    async fn skills_hub_requires_https_by_default_and_allows_opt_out() {
+        let default_client = SkillsHubClient::new();
+        assert!(default_client.require_https_downloads);
+
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            SkillHubSource::Official,
+            "http://192.0.2.10/index.json".to_owned(),
+        );
+        let client = SkillsHubClient::with_sources(sources);
+        assert!(client.require_https_downloads);
+        let err = client
+            .fetch_index(SkillHubSource::Official)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, HermesError::Security(msg) if msg.contains("non-https") && msg.contains("require_https_downloads")),
+            "{err:?}"
+        );
+
+        let opted_out = client.with_require_https_downloads(false);
+        assert!(!opted_out.require_https_downloads);
     }
 }

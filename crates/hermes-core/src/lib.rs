@@ -93,17 +93,19 @@ mod tests {
     }
 
     #[test]
-    fn https_download_policy_is_opt_in_and_roundtrips() {
+    fn https_download_policy_is_enabled_by_default_and_roundtrips() {
         let mut cfg = HermesConfig::default();
-        assert!(!cfg.security.require_https_downloads);
-        cfg.set_dot_path("security.require_https_downloads", "true")
-            .unwrap();
         assert!(cfg.security.require_https_downloads);
+        cfg.set_dot_path("security.require_https_downloads", "false")
+            .unwrap();
+        assert!(!cfg.security.require_https_downloads);
         let serialized = serde_yaml_ng::to_string(&cfg).unwrap();
         let restored: HermesConfig = serde_yaml_ng::from_str(&serialized).unwrap();
-        assert!(restored.security.require_https_downloads);
+        assert!(!restored.security.require_https_downloads);
         let legacy: HermesConfig = serde_yaml_ng::from_str("model: gpt-4o\n").unwrap();
-        assert!(!legacy.security.require_https_downloads);
+        assert!(legacy.security.require_https_downloads);
+        let empty_section: HermesConfig = serde_yaml_ng::from_str("security: {}\n").unwrap();
+        assert!(empty_section.security.require_https_downloads);
     }
 
     #[test]

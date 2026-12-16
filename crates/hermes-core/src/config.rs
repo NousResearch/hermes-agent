@@ -112,14 +112,28 @@ impl Default for HermesConfig {
     }
 }
 
+/// Serde default helper for security-hardened boolean options.
+const fn default_true() -> bool {
+    true
+}
+
 /// Security controls for externally retrieved artifacts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SecurityConfig {
     /// Require HTTPS for remote downloads, while retaining HTTP loopback access
-    /// for local mirrors and test infrastructure. Disabled by default for backwards
-    /// compatibility with explicitly configured internal mirrors.
+    /// for local mirrors and test infrastructure. Enabled by default; set to
+    /// `false` only when explicitly opting into plaintext internal mirrors.
+    #[serde(default = "default_true")]
     pub require_https_downloads: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            require_https_downloads: true,
+        }
+    }
 }
 
 /// UI, theme, and localization configuration.

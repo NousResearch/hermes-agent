@@ -205,14 +205,15 @@ pub struct UpdateChecker {
 impl UpdateChecker {
     /// Construct an update checker anchored at `current_version` and `manifest_url`.
     ///
-    /// Defaults to `allow_downgrade = false` and strict public-only SSRF validation.
+    /// Defaults to `allow_downgrade = false`, `require_https_downloads = true`,
+    /// and strict public-only SSRF validation.
     pub fn new(current_version: SemVer, manifest_url: impl Into<String>) -> Self {
         Self {
             current_version,
             manifest_url: manifest_url.into(),
             allow_downgrade: false,
             allow_private: false,
-            require_https_downloads: false,
+            require_https_downloads: true,
             max_manifest_bytes: DEFAULT_MAX_MANIFEST_BYTES,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -337,5 +338,25 @@ impl UpdateChecker {
             staged_path,
             bytes_written: artifact_bytes.len(),
         }))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn updater_requires_https_by_default_and_allows_opt_out() {
+        let checker = UpdateChecker::new(SemVer::new(1, 0, 0), "http://192.0.2.10/release.json");
+        assert!(checker.require_https_downloads);
+        let err = checker.check().await.unwrap_err();
+        assert!(
+            matches!(&err, HermesError::Security(msg) if msg.contains("non-https") && msg.contains("require_https_downloads")),
+            "{err:?}"
+        );
+
+        let opted_out = checker.with_require_https_downloads(false);
+        assert!(!opted_out.require_https_downloads);
     }
 }

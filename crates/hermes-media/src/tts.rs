@@ -19,8 +19,9 @@ use zeroize::Zeroizing;
 
 use crate::audio::{AudioFormat, MAX_AUDIO_BYTES, ensure_audio_size};
 use crate::http::{
-    build_pinned_client, join_endpoint, read_bounded_response, read_error_body,
-    sanitize_secret_text, status_error, transport_error, truncate_chars, validate_media_endpoint,
+    build_pinned_client, join_endpoint, read_bounded_response_with_secret, read_error_body,
+    sanitize_secret_text, status_error, strip_control_chars, transport_error_with_secret,
+    truncate_chars, validate_media_endpoint,
 };
 use crate::process::{
     CommandPlan, TempMediaFile, contains_placeholder, read_file_bounded, render_args, run_command,
@@ -32,6 +33,12 @@ pub const MAX_TTS_TEXT_CHARS: usize = 4_096;
 
 /// Request deadline for remote TTS providers.
 const TTS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Maximum characters retained for ElevenLabs error `code` and `request_id` fields.
+const MAX_ELEVENLABS_META_CHARS: usize = 256;
+
+/// Maximum characters retained for ElevenLabs error `message` fields.
+const MAX_ELEVENLABS_MESSAGE_CHARS: usize = 1_024;
 
 /// Default OpenAI speech model.
 const OPENAI_DEFAULT_MODEL: &str = "tts-1";
@@ -268,7 +275,9 @@ impl TtsProvider for OpenAiTtsProvider {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|error| transport_error("OpenAI TTS", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("OpenAI TTS", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let error_body = read_error_body(response).await;
@@ -282,7 +291,13 @@ impl TtsProvider for OpenAiTtsProvider {
         let sample_rate = (request.format == AudioFormat::Pcm16)
             .then(|| response_sample_rate(&response).unwrap_or(24_000));
         let content_type = header_string(&response, CONTENT_TYPE);
-        let audio = read_bounded_response(response, MAX_AUDIO_BYTES, "OpenAI TTS").await?;
+        let audio = read_bounded_response_with_secret(
+            response,
+            MAX_AUDIO_BYTES,
+            "OpenAI TTS",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         ensure_audio_size(audio.len())?;
         Ok(TtsResponse {
             audio,
@@ -382,10 +397,18 @@ impl From<ElevenLabsError> for HermesError {
 
 /// Parse an ElevenLabs error body into a structured, credential-free error.
 ///
+/// Scrub secrets, strip control characters, and truncate a short ElevenLabs metadata field.
+fn sanitize_elevenlabs_field(raw: &str, api_key: Option<&str>, max_chars: usize) -> Option<String> {
+    let scrubbed = sanitize_secret_text(raw, api_key);
+    let cleaned = strip_control_chars(&scrubbed);
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| truncate_chars(trimmed, max_chars))
+}
+
 /// Supports the documented `{"detail":{"status":...,"message":...}}` shape, plain
-/// `detail` strings, `{"error":{...}}`, and flat `message`/`code` objects. The raw
-/// body is only used as a fallback and always passes through both shape-based and
-/// exact-value redaction.
+/// `detail` strings, `{"error":{...}}`, and flat `message`/`code` objects. All
+/// extracted fields and the fallback raw body pass through exact-value and
+/// shape-based redaction plus length truncation.
 #[must_use]
 pub fn parse_elevenlabs_error(status: u16, body: &str, api_key: Option<&str>) -> ElevenLabsError {
     let parsed = serde_json::from_str::<Value>(body).ok();
@@ -411,7 +434,15 @@ pub fn parse_elevenlabs_error(status: u16, body: &str, api_key: Option<&str>) ->
         })
         .map(|text| sanitize_secret_text(text, api_key))
         .filter(|text| !text.trim().is_empty())
-        .unwrap_or_else(|| truncate_chars(&sanitize_secret_text(body.trim(), api_key), 2_048));
+        .map_or_else(
+            || {
+                truncate_chars(
+                    &sanitize_secret_text(body.trim(), api_key),
+                    MAX_ELEVENLABS_MESSAGE_CHARS,
+                )
+            },
+            |text| truncate_chars(&text, MAX_ELEVENLABS_MESSAGE_CHARS),
+        );
     let code = detail
         .and_then(|value| value.get("status"))
         .and_then(Value::as_str)
@@ -431,7 +462,7 @@ pub fn parse_elevenlabs_error(status: u16, body: &str, api_key: Option<&str>) ->
                 .and_then(|value| value.get("code"))
                 .and_then(Value::as_str)
         })
-        .map(str::to_owned);
+        .and_then(|value| sanitize_elevenlabs_field(value, api_key, MAX_ELEVENLABS_META_CHARS));
     let request_id = parsed
         .as_ref()
         .and_then(|value| value.get("request_id"))
@@ -441,7 +472,7 @@ pub fn parse_elevenlabs_error(status: u16, body: &str, api_key: Option<&str>) ->
                 .and_then(|value| value.get("request_id"))
                 .and_then(Value::as_str)
         })
-        .map(str::to_owned);
+        .and_then(|value| sanitize_elevenlabs_field(value, api_key, MAX_ELEVENLABS_META_CHARS));
     ElevenLabsError {
         status,
         code,
@@ -537,7 +568,9 @@ impl TtsProvider for ElevenLabsTtsProvider {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|error| transport_error("ElevenLabs TTS", &error))?;
+            .map_err(|error| {
+                transport_error_with_secret("ElevenLabs TTS", error, Some(self.api_key.as_str()))
+            })?;
         let status = response.status();
         if !status.is_success() {
             let request_id = header_string(
@@ -548,12 +581,24 @@ impl TtsProvider for ElevenLabsTtsProvider {
             let mut structured =
                 parse_elevenlabs_error(status.as_u16(), &error_body, Some(self.api_key.as_str()));
             if structured.request_id.is_none() {
-                structured.request_id = request_id;
+                structured.request_id = request_id.as_deref().and_then(|value| {
+                    sanitize_elevenlabs_field(
+                        value,
+                        Some(self.api_key.as_str()),
+                        MAX_ELEVENLABS_META_CHARS,
+                    )
+                });
             }
             return Err(structured.into());
         }
         let content_type = header_string(&response, CONTENT_TYPE);
-        let audio = read_bounded_response(response, MAX_AUDIO_BYTES, "ElevenLabs TTS").await?;
+        let audio = read_bounded_response_with_secret(
+            response,
+            MAX_AUDIO_BYTES,
+            "ElevenLabs TTS",
+            Some(self.api_key.as_str()),
+        )
+        .await?;
         ensure_audio_size(audio.len())?;
         Ok(TtsResponse {
             audio,
@@ -682,5 +727,91 @@ impl TtsProvider for CommandTtsProvider {
             sample_rate: None,
             provider: self.name().to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    #[test]
+    fn parse_elevenlabs_error_scrubs_strips_controls_and_truncates_fields() {
+        let key = "xi-secret-value-987654321";
+        let long_msg = format!("{}{key}{}", "m".repeat(1_018), "z".repeat(400));
+        let long_code = format!("err\r\n_{key}\x07_{}", "c".repeat(400));
+        let long_req = format!("req\t_{key}\x1b[31m_{}", "r".repeat(400));
+        let body = json!({
+            "detail": {
+                "status": long_code,
+                "message": long_msg,
+                "request_id": long_req,
+            }
+        })
+        .to_string();
+
+        let parsed = parse_elevenlabs_error(429, &body, Some(key));
+        assert!(parsed.message.chars().count() <= MAX_ELEVENLABS_MESSAGE_CHARS);
+        assert!(!parsed.message.contains("xi-secret"), "{}", parsed.message);
+
+        let code = parsed.code.as_deref().unwrap();
+        assert!(code.chars().count() <= MAX_ELEVENLABS_META_CHARS);
+        assert!(!code.contains("xi-secret"), "{code}");
+        assert!(!code.chars().any(char::is_control), "{code:?}");
+        assert!(code.contains("[REDACTED]"), "{code}");
+
+        let request_id = parsed.request_id.as_deref().unwrap();
+        assert!(request_id.chars().count() <= MAX_ELEVENLABS_META_CHARS);
+        assert!(!request_id.contains("xi-secret"), "{request_id}");
+        assert!(!request_id.chars().any(char::is_control), "{request_id:?}");
+        assert!(request_id.contains("[REDACTED]"), "{request_id}");
+
+        let control_only = parse_elevenlabs_error(
+            400,
+            &json!({"code": "\r\n\t ", "request_id": "\x00\x1f", "message": "ok"}).to_string(),
+            None,
+        );
+        assert_eq!(control_only.code, None);
+        assert_eq!(control_only.request_id, None);
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_header_request_id_is_scrubbed_and_truncated() {
+        let key = "xi-header-secret-112233";
+        let header_val = format!("hdr-{key}\t-{}", "x".repeat(400));
+        let app = Router::new().route(
+            "/v1/text-to-speech/{voice}",
+            post(move || {
+                let header_val = header_val.clone();
+                async move {
+                    let mut resp = (StatusCode::BAD_REQUEST, r#"{"detail":"bad"}"#).into_response();
+                    resp.headers_mut()
+                        .insert("request-id", HeaderValue::from_str(&header_val).unwrap());
+                    resp
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let provider =
+            ElevenLabsTtsProvider::new_with_loopback(key, &format!("http://{addr}")).unwrap();
+        let err = provider
+            .synthesize(&TtsRequest::new("hello"))
+            .await
+            .unwrap_err();
+        handle.abort();
+
+        let rendered = err.to_string();
+        assert!(!rendered.contains("xi-header-secret"), "{rendered}");
+        assert!(!rendered.contains('\t'), "{rendered:?}");
+        assert!(rendered.len() < 400, "{rendered}");
     }
 }

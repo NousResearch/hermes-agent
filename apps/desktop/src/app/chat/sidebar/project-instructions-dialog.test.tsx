@@ -294,7 +294,7 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     // The connection is removed or pointed elsewhere: every agent's drafts on it go, the local
     // machine's stay.
     disk['work:p_local'] = result(folder('/local', 'local rules', 'x1'))
-    await open('p_local', '/local', { connectionId: null, profile: 'work' })
+    await open('p_local', '/local', { connectionId: 'local', profile: 'work' })
     type('/local', 'local draft')
     forgetInstructionDrafts('box')
     await open('p_keep', '/keep', home)

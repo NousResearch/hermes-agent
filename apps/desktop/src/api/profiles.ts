@@ -1,5 +1,6 @@
 import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
 import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
+import { concreteInstructionsConnection } from '@/store/project-instruction-owner'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -40,6 +41,7 @@ export async function createProfile(
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
   const owner = deviceAgent(body.name, scope)
+  const drafts = draftOwner(owner, scope)
   const created = await hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
@@ -51,7 +53,7 @@ export async function createProfile(
   if (created.ok) {
     // A fresh agent under a name that may have existed before (deleted elsewhere, or by an older
     // window): nothing the old one left unsaved belongs to it.
-    forgetInstructionDrafts(owner.connectionId, created.name || owner.profile)
+    forgetInstructionDrafts(drafts, created.name || owner.profile)
   }
 
   return created
@@ -64,6 +66,15 @@ export async function createProfile(
 // so this is a plain alias kept for the call sites' self-documenting name.
 function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; profile?: string } {
   return capabilityScoped(scope)
+}
+
+/** The machine whose unsaved project instructions a profile change on *owner* invalidates: the
+ *  same concrete owner the instructions dialog pinned. An unpinned request travels the legacy route
+ *  of the profile it names (else the active one), which may be a remote override, never assumed local. */
+function draftOwner(owner: { connectionId: null | string | undefined }, scope?: ProfileScope): null | string {
+  const routed = typeof scope === 'string' && scope.trim() ? scope : $apiRequestScope.get().profile
+
+  return concreteInstructionsConnection(owner.connectionId, routed)
 }
 
 /** The agent *name* on the machine *scope* reaches, as "Execution on this computer" keys it. */
@@ -80,6 +91,7 @@ export async function renameProfile(
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
   const owner = deviceAgent(name, scope)
+  const drafts = draftOwner(owner, scope)
   const transfer = transferOwner(owner)
   const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
@@ -89,7 +101,7 @@ export async function renameProfile(
   })
 
   if (renamed.ok) {
-    forgetInstructionDrafts(owner.connectionId, owner.profile)
+    forgetInstructionDrafts(drafts, owner.profile)
     updateTransferOwner(transfer, renamed.name || newName)
     await forgetUserDeviceAgent(owner, renamed.name || newName)
   }
@@ -110,6 +122,7 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   }
 
   const owner = deviceAgent(normalized, scope)
+  const drafts = draftOwner(owner, scope)
   const transfer = transferOwner(owner)
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
@@ -118,7 +131,7 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   })
 
   if (deleted.ok) {
-    forgetInstructionDrafts(owner.connectionId, owner.profile)
+    forgetInstructionDrafts(drafts, owner.profile)
     updateTransferOwner(transfer)
     await forgetUserDeviceAgent(owner)
   }

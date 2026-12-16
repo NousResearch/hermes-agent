@@ -7,6 +7,7 @@ import { atom } from 'nanostores'
 import { activeGatewayConnectionId, requestGatewayForAgent } from './gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { onInstructionOwnerLost } from './project-instruction-drafts'
+import { concreteInstructionsConnection } from './project-instruction-owner'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
@@ -23,11 +24,9 @@ export interface ProjectInstructionsOwner {
 /** The window's active gateway and profile: the owner of a classic sidebar project. Pin it when the
  *  dialog opens, so a later profile or connection switch cannot redirect its reads and saves. */
 export function activeProjectInstructionsOwner(): ProjectInstructionsOwner {
-  return {
-    connectionId: activeGatewayConnectionId(),
-    profile: normalizeProfileKey($activeGatewayProfile.get()),
-    window: true
-  }
+  const profile = normalizeProfileKey($activeGatewayProfile.get())
+
+  return { connectionId: concreteInstructionsConnection(activeGatewayConnectionId(), profile), profile, window: true }
 }
 
 export interface ProjectInstructionsDialogState {

@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 import { instructionDraftSlot, keepInstructionDraft, readInstructionDraft } from '@/store/project-instruction-drafts'
+import { activeProjectInstructionsOwner } from '@/store/project-instructions'
 
-import { setApiRequestConnection, setApiRequestLocalMode } from './client'
+import { $apiRequestScope, setApiRequestConnection, setApiRequestLocalMode } from './client'
 import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile } from './profiles'
 
 vi.mock('@/store/user-device', () => ({ forgetUserDeviceAgent: vi.fn() }))
@@ -168,6 +171,48 @@ describe('profile lifecycle and unsaved project instructions', () => {
       expect(readInstructionDraft(slot('one', 'work'))).toBeUndefined()
     } finally {
       setApiRequestConnection(null)
+    }
+  })
+
+  // The untagged (legacy) route is this machine only while it is local and `work` has no remote
+  // override of its own; there it must meet the explicit 'local' owner, anywhere else stay apart.
+  it.each([
+    { route: 'local', localMode: true, override: false, same: true },
+    { route: 'global remote', localMode: false, override: false, same: false },
+    { route: 'per-profile remote override', localMode: true, override: true, same: false }
+  ])('a $route untagged route owns drafts as this machine: $same', async ({ localMode, override, same }) => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
+    setApiRequestLocalMode(localMode)
+    $apiRequestScope.setKey('profile', 'work')
+    $activeGatewayProfile.set('work')
+    $profileRemoteOverrides.set(override ? { work: { host: 'box', url: 'https://box.example' } } : {})
+    try {
+      const owner = activeProjectInstructionsOwner()
+      const windowSlot = instructionDraftSlot(owner, 'p', '/f')
+      keepInstructionDraft(windowSlot, draft)
+      expect(owner.connectionId).toBe(same ? 'local' : null)
+      // The fleet rail's "This device" row reopens the classic window's draft only on the same machine.
+      expect(readInstructionDraft(slot('local', 'work'))).toEqual(same ? draft : undefined)
+
+      keepInstructionDraft(slot('local', 'work'), { ...draft, content: 'this device' })
+      await deleteProfile('work', 'work')
+      expect(readInstructionDraft(slot('local', 'work'))).toEqual(
+        same ? undefined : { ...draft, content: 'this device' }
+      )
+      expect(readInstructionDraft(slot(owner.connectionId, 'work'))).toBeUndefined()
+
+      if (!same) {
+        // That other machine's agent of the same name is untouched by a change on this one.
+        keepInstructionDraft(slot(null, 'work'), draft)
+        await deleteProfile('work', { connectionId: 'local', profile: 'work' })
+        expect(readInstructionDraft(slot(null, 'work'))).toEqual(draft)
+      }
+    } finally {
+      setApiRequestLocalMode(false)
+      setApiRequestConnection(null)
+      $apiRequestScope.setKey('profile', null)
+      $activeGatewayProfile.set('default')
+      $profileRemoteOverrides.set({})
     }
   })
 

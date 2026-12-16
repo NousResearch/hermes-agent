@@ -54,6 +54,7 @@ import {
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
+import { concreteInstructionsConnection } from '@/store/project-instruction-owner'
 import { openProjectInstructions } from '@/store/project-instructions'
 import {
   $activeProjectId,
@@ -190,7 +191,10 @@ function PortalProjectMenuItems({
       {project.backend && project.path ? (
         <kit.Item
           onSelect={() =>
-            openProjectInstructions(project, { connectionId: owner.connectionId ?? null, profile: owner.profile })
+            openProjectInstructions(project, {
+              connectionId: concreteInstructionsConnection(owner.connectionId, owner.profile),
+              profile: owner.profile
+            })
           }
         >
           <Codicon aria-hidden name="book" size="0.875rem" />

@@ -31,9 +31,12 @@ const drafts = new Map<string, InstructionDraft>()
 let tick = 0
 const forgotten = new Map<string, number>()
 
-// The local machine is spelled both `null` and `'local'` across the app; a blank profile is
-// 'default' (normalizeProfileKey).
-const connectionOf = (connectionId: null | string | undefined) => connectionId?.trim() || 'local'
+// Same split as registryBackendScopeKey: `'local'` is this machine, while a missing connection is
+// the legacy profile route, which a global remote mode or a per-profile remote override points at
+// another machine. Owners pin `'local'` at their source when that route is provably this machine
+// (concreteInstructionsConnection), so the two meet exactly when they reach the same files. A blank
+// profile is 'default' (normalizeProfileKey).
+const connectionOf = (connectionId: null | string | undefined) => connectionId?.trim() || ''
 const profileOf = (profile: null | string | undefined) => profile?.trim() || 'default'
 
 export function instructionDraftSlot(

@@ -680,8 +680,9 @@ def delegate_task(
     max_children = _get_max_concurrent_children()
     task_list, err = _normalize_task_list(
         goal, context, tasks, output_schema, top_role, max_children, delegate_tool_config._get_max_tasks_per_call())
-    if not err:
-        task_schemas, err = _coerce_task_schemas(task_list, output_schema)
+    if task_list is None or err:
+        return tool_error(err or "No tasks to delegate.")
+    task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:

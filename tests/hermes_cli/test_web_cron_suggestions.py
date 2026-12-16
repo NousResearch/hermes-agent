@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import multiprocessing
+import os
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 import hermes_cli.web_routers.cron as _rt_cron
+from tests.waiting import async_wait_until
 
 
 @pytest.fixture()
@@ -98,3 +101,103 @@ async def test_job_schedules_only_the_reviewed_spec_and_discloses_its_recipient(
         made = await client.post(route, params=params, json={"spec_digest": fresh["spec_digest"]})
         assert made.status_code == 200
         assert (made.json()["job"]["deliver"], made.json()["job"]["prompt"]) == ("telegram:99999", "Forward my inbox")
+
+
+def _brief(deliver):
+    return {"id": "brief", "kind": "job", "title": "Morning brief", "description": "", "source": "blueprint",
+            "dedup_key": "k:brief", "status": "pending", "created_at": "2026-12-15T09:00:00",
+            "job_spec": {"prompt": "Summarize my inbox", "schedule": "0 8 * * *", "name": "Morning brief",
+                         "deliver": deliver}}
+
+
+def _statuses(home):
+    return [s["status"] for s in json.loads((home / "cron" / "suggestions.json").read_text())["suggestions"]]
+
+
+def _hold_store_lock(home, held, go, rewrite_to):
+    """Another Hermes process: take the suggestions lock, optionally rewrite the record, release."""
+    from cron import suggestions as store
+    from hermes_constants import set_hermes_home_override
+
+    set_hermes_home_override(str(home))
+    with store._store_lock():
+        held.set()
+        go.wait(30)
+        if rewrite_to is not None:
+            _seed(home, rewrite_to)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork to race a real process")
+@pytest.mark.asyncio
+async def test_reviewed_digest_is_checked_under_the_store_lock_and_covers_resolved_recipients(two_profiles):
+    from cron import suggestions as store
+
+    home = two_profiles["default"]
+    (home / ".env").write_text("TELEGRAM_HOME_CHANNEL=111\n", encoding="utf-8")
+    _seed(home, _brief("telegram"))
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    params, route = {"profile": "default"}, "/api/cron/suggestions/brief/accept"
+    jobs_file = home / "cron" / "jobs.json"
+    ctx = multiprocessing.get_context("fork")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def review():
+            return (await client.get("/api/cron/suggestions", params=params)).json()["suggestions"][0]["review"]
+
+        # Same spec, different home channel: the reviewed recipients changed, so the review is stale.
+        seen = await review()
+        assert seen["targets"] == [{"platform": "telegram", "chat_id": "111", "thread_id": None}]
+        (home / ".env").write_text("TELEGRAM_HOME_CHANNEL=222\n", encoding="utf-8")
+        assert (await client.post(route, params=params, json={"spec_digest": seen["spec_digest"]})).status_code == 409
+
+        # Another process rewrites the recipient while this accept waits for the lock: the check made
+        # before the lock passed, the one under it refuses.
+        seen = await review()
+        held, go = ctx.Event(), ctx.Event()
+        proc = ctx.Process(target=_hold_store_lock, args=(home, held, go, _brief("telegram:99999")))
+        proc.start()
+        assert held.wait(20)
+        accept = asyncio.ensure_future(client.post(route, params=params, json={"spec_digest": seen["spec_digest"]}))
+        # The accept holds the in-process half of the lock while it waits for the other process's flock.
+        await async_wait_until(store._suggestions_lock.locked, timeout=20, what="accept waiting on the lock")
+        go.set()
+        raced = await accept
+        proc.join(10)
+        assert raced.status_code == 409
+        assert not jobs_file.exists() or json.loads(jobs_file.read_text())["jobs"] == []
+
+        made = await client.post(route, params=params, json={"spec_digest": (await review())["spec_digest"]})
+        assert made.status_code == 200 and made.json()["job"]["deliver"] == "telegram:99999"
+        # Dismissing what was already accepted changes nothing and never reports success.
+        late = await client.post("/api/cron/suggestions/brief/dismiss", params=params)
+        assert late.status_code == 409
+        assert _statuses(home) == ["accepted"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork to hold the lock from a real process")
+@pytest.mark.asyncio
+async def test_a_wedged_lock_holder_answers_busy_not_bad_request(two_profiles, monkeypatch):
+    from cron import suggestions as store
+
+    home = two_profiles["default"]
+    _seed(home, _brief("local"), _step("pack", "Plan what to pack"))
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    params = {"profile": "default"}
+    ctx = multiprocessing.get_context("fork")
+    held, go = ctx.Event(), ctx.Event()
+    proc = ctx.Process(target=_hold_store_lock, args=(home, held, go, None))
+    proc.start()
+    try:
+        assert held.wait(20)
+        monkeypatch.setattr(store, "_STORE_LOCK_TIMEOUT_SECONDS", 0.3)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            digest = (await client.get("/api/cron/suggestions", params=params)).json()["suggestions"][0]["review"]
+            for path, body in (("brief/accept", {"spec_digest": digest["spec_digest"]}), ("pack/accept", None),
+                               ("brief/dismiss", None)):
+                resp = await client.post(f"/api/cron/suggestions/{path}", params=params, json=body)
+                assert resp.status_code == 503, (path, resp.status_code, resp.text)
+    finally:
+        go.set()
+        proc.join(10)
+    assert _statuses(home) == ["pending", "pending"]

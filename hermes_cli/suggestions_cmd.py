@@ -6,6 +6,7 @@ so the two surfaces can never drift. Subcommands are listed in ``_USAGE``.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Any, Callable, Optional
 
@@ -104,9 +105,19 @@ def _open_draft(store, ref: str, on_draft: Optional[Callable[[str], str]]) -> st
             "or ignore it to cancel. Nothing has run.\n\n" + result["draft"])
 
 
-def _preview(record: dict, origin) -> str:
+def _review_code(store, record: dict, origin) -> str:
+    """Short code for exactly what a preview showed: the spec plus where it resolves to from THIS chat
+    (``store.job_review``). Confirm must echo it, so a confirm never skips the preview, and a changed
+    spec, home channel or accepting chat makes it stale instead of scheduling something unseen."""
+    return store.job_review(record, origin=origin)["spec_digest"][:_CODE_LEN]
+
+
+_CODE_LEN = 8
+
+
+def _preview(store, record: dict, origin) -> str:
     """Everything the job will do, shown before it exists: the exact instructions and where its
-    reports go. The confirm line names the same id, so it schedules exactly this record."""
+    reports go. The confirm line carries this preview's code, so it schedules exactly what was shown."""
     spec = record.get("job_spec") or {}
     lines = [f"Before I schedule '{record.get('title', '(untitled)')}':",
              f"  Schedule: {spec.get('schedule', '?')}",
@@ -121,14 +132,19 @@ def _preview(record: dict, origin) -> str:
     prompt = str(spec.get("prompt") or "").strip()
     lines.append("  Instructions it runs with, every time:" if prompt else "  Instructions: none")
     lines += [f"    {line}" for line in prompt.splitlines()]
-    lines.append(f"\nTo schedule it: /suggestions accept {record['id']} confirm\nNothing is scheduled yet.")
+    code = _review_code(store, record, origin)
+    lines.append(f"\nTo schedule it: /suggestions accept {record['id']} confirm {code}\nNothing is scheduled yet.")
     return "\n".join(lines)
+
+
+_BUSY = ("Suggestions are busy in another Hermes process, so nothing was changed. "
+         "Try again in a moment.")
 
 
 def _accept(store, rest: str, origin, surface: str, on_draft=None) -> str:
     parts = rest.split()
-    if not parts or len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "confirm"):
-        return "Usage: /suggestions accept <id> [confirm]"
+    if not parts or len(parts) > 3 or (len(parts) >= 2 and parts[1].lower() != "confirm"):
+        return "Usage: /suggestions accept <id> [confirm <code>]"
     ref = parts[0]
     record = _find(store, ref)
     if record is None:
@@ -139,11 +155,25 @@ def _accept(store, rest: str, origin, surface: str, on_draft=None) -> str:
         return _open_draft(store, ref, on_draft)
     if record.get("status") != "pending":
         return f"'{record.get('title')}' was already {record.get('status')}. Nothing was changed."
-    if len(parts) == 1:
-        return _preview(record, origin)
+    if len(parts) < 3:
+        # A bare confirm never schedules: it has not seen a preview, so show one.
+        return _preview(store, record, origin)
+    code = parts[2].lower()
+
+    def reviewed(locked: dict) -> None:  # runs under the store lock, right before create_job
+        if not hmac.compare_digest(code, _review_code(store, locked, origin)):
+            raise store.SuggestionChanged(locked.get("title") or ref)
+
     from cron.scheduler import CronSchedulerRegistrationError
     try:
-        job = store.accept_suggestion(ref, origin=origin)
+        job = store.accept_suggestion(ref, origin=origin, guard=reviewed)
+    except store.SuggestionChanged:
+        current = _find(store, ref)
+        if current is None or current.get("status") != "pending":
+            return _unknown(ref)
+        return ("That confirm code does not match this suggestion as it stands now: its instructions, "
+                "schedule or destination changed, or you confirmed from a different chat than the preview. "
+                "Nothing was scheduled.\n\n" + _preview(store, current, origin))
     except CronSchedulerRegistrationError as e:
         return e.user_message()
     if job is None:
@@ -163,7 +193,8 @@ def _dismiss(store, rest: str, origin, surface: str, on_draft=None) -> str:
         return _unknown(rest)
     if store.dismiss_suggestion(rest):
         return f"Dismissed '{record.get('title')}'. Won't suggest that again."
-    return _unknown(rest)
+    now = _find(store, rest) or record
+    return f"'{now.get('title')}' was already {now.get('status')}. Nothing was changed."
 
 
 def _catalog(store, rest: str, origin, surface: str, on_draft=None) -> str:
@@ -194,7 +225,7 @@ _USAGE = (
     "Usage:\n"
     "  /suggestions                     list pending, each with its id\n"
     "  /suggestions accept <id>         show what it would schedule, or open a step's draft\n"
-    "  /suggestions accept <id> confirm schedule it\n"
+    "  /suggestions accept <id> confirm <code>  schedule exactly what that preview showed\n"
     "  /suggestions dismiss <id>        dismiss it\n"
     "  /suggestions catalog             add curated starter automations\n"
     "  /suggestions clear               housekeeping")
@@ -208,7 +239,8 @@ def handle_suggestions_command(
     an accepted step's draft to the surface's input line and returns ``placed`` (editable, unsent),
     ``occupied`` (unsent text is there; left untouched) or ``unavailable``; anything but ``placed``
     shows the draft in the reply. Actions take a suggestion's id; accepting a job first shows its
-    instructions and destination, and ``accept <id> confirm`` schedules it."""
+    instructions and destination, and ``accept <id> confirm <code>`` (the preview's code) schedules it.
+    A store held by a wedged process answers that nothing changed."""
     if origin is None:
         origin = _resolve_origin()
     try:
@@ -220,4 +252,7 @@ def handle_suggestions_command(
     handler = _SUBCOMMANDS.get(parts[0].lower() if parts else "")
     if handler is None:
         return _USAGE
-    return handler(store, " ".join(parts[1:]).strip(), origin, surface, on_draft)
+    try:
+        return handler(store, " ".join(parts[1:]).strip(), origin, surface, on_draft)
+    except store.SuggestionStoreBusy:
+        return _BUSY

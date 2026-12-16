@@ -7,9 +7,7 @@ late-binding seam so ``monkeypatch.setattr(web_server_cron, ...)`` keeps working
 
 import asyncio
 import functools
-import hashlib
 import hmac
-import json
 import math
 import re
 import time
@@ -1091,31 +1089,29 @@ def _suggestion_not_pending() -> HTTPException:
     return HTTPException(status_code=404, detail="No pending suggestion with that id")
 
 
-def _suggestion_spec_digest(record: dict) -> str:
-    """Fingerprint of the exact ``job_spec`` accept hands to create_job (``origin`` included)."""
-    blob = json.dumps(record.get("job_spec") or {}, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
 def _suggestion_review(name: str, record: dict) -> dict:
-    """What scheduling a job suggestion does, for the card's review: the spec digest accept must
-    echo back, the deliver value create_job will store, and where that delivers today (``targets``
-    is None when it cannot be resolved here, [] when results stay local)."""
-    from cron.job_args import _normalize_deliver_param
+    """What scheduling a job suggestion does, for the card's review (``cron.suggestions.job_review``
+    resolved in the owning profile): the deliver value, where it delivers today, and the
+    ``spec_digest`` over both that accept must echo back."""
+    from cron.suggestions import job_review
 
-    spec = record.get("job_spec") or {}
-    deliver = _normalize_deliver_param(spec.get("deliver")) or ("origin" if spec.get("origin") else "local")
-    targets = None
-    try:
-        from cron.scheduler_delivery import _resolve_delivery_targets
+    with _config_profile_scope(name):
+        return job_review(record)
 
-        with _config_profile_scope(name):
-            resolved = _resolve_delivery_targets({**spec, "deliver": deliver}, skipped=[])
-        targets = [{"platform": str(t.get("platform") or ""), "chat_id": str(t.get("chat_id") or ""),
-                    "thread_id": t.get("thread_id")} for t in resolved]
-    except Exception:  # health: allow BLE001 -- review shows the raw deliver value instead
-        _log.debug("could not resolve suggestion delivery for %s", record.get("id"), exc_info=True)
-    return {"spec_digest": _suggestion_spec_digest(record), "deliver": deliver, "targets": targets}
+
+def _reviewed_guard(name: str, spec_digest: str):
+    """Runs under the suggestions store lock (``accept_suggestion(guard=...)``): the record about to be
+    scheduled must still match the reviewed digest (spec AND resolved recipients) and pass the
+    dashboard's prompt/delivery guards, so nothing can change between this check and create_job."""
+    from cron.suggestions import SuggestionChanged
+
+    def guard(record: dict) -> None:
+        if not spec_digest or not hmac.compare_digest(spec_digest, _suggestion_review(name, record)["spec_digest"]):
+            raise SuggestionChanged("This suggestion changed since it was reviewed")
+        _validate_dashboard_cron_security(
+            name, {k: v for k, v in (record.get("job_spec") or {}).items() if k != "origin"})
+
+    return guard
 
 
 def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = "", spec_digest: str = ""):
@@ -1133,7 +1129,9 @@ def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = 
         if record is None:
             raise _suggestion_not_pending()
         if action == "dismiss":
-            store.dismiss_suggestion(suggestion_id)
+            if not store.dismiss_suggestion(suggestion_id):
+                # Only pending records move: an accepted job or opened draft stays exactly as it is.
+                raise HTTPException(status_code=409, detail="This suggestion is no longer pending; nothing was dismissed")
             return {"ok": True, "id": suggestion_id}
         if store.suggestion_kind(record) == store.KIND_STEP:
             opened = store.open_step_draft(suggestion_id)
@@ -1143,15 +1141,22 @@ def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = 
                     "opened": opened["opened"], "goal": record.get("goal")}
         if record.get("status") != "pending":
             raise _suggestion_not_pending()
-        # A job is created only from the spec the person reviewed: its digest must match the stored one.
-        if not spec_digest or not hmac.compare_digest(spec_digest, _suggestion_spec_digest(record)):
-            raise HTTPException(status_code=409, detail="This suggestion changed since it was reviewed")
-        spec = {k: v for k, v in (record.get("job_spec") or {}).items() if k != "origin"}
-        _validate_dashboard_cron_security(name, spec)
-        job = store.accept_suggestion(suggestion_id)
+        try:
+            job = store.accept_suggestion(suggestion_id, guard=_reviewed_guard(name, spec_digest))
+        except store.SuggestionChanged as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if job is None:
             raise _suggestion_not_pending()
         return {"kind": "job", "id": suggestion_id, "job": job}
+
+
+def _suggestion_busy(exc: Exception) -> Optional[HTTPException]:
+    """A wedged lock holder in another process: retryable, nothing changed (503, not a bad request)."""
+    from cron.suggestions import SuggestionStoreBusy
+
+    if isinstance(exc, SuggestionStoreBusy):
+        return HTTPException(status_code=503, detail="Suggestions are busy in another Hermes process; nothing was changed. Try again.")
+    return None
 
 
 @router.get("/api/cron/suggestions")
@@ -1172,6 +1177,9 @@ async def accept_cron_suggestion(
     except HTTPException:
         raise
     except Exception as e:  # health: allow BLE001 -- route boundary: logs the traceback, answers 400
+        busy = _suggestion_busy(e)
+        if busy is not None:
+            raise busy from e
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/suggestions/accept failed")
         raise HTTPException(status_code=400, detail=str(e))
@@ -1182,5 +1190,14 @@ async def accept_cron_suggestion(
 
 @router.post("/api/cron/suggestions/{suggestion_id}/dismiss")
 async def dismiss_cron_suggestion(suggestion_id: str, profile: Optional[str] = None):
-    """Dismiss one suggestion in this profile only; it is never offered again."""
-    return await _run_cron_dashboard_io(_suggestions_sync, profile, "dismiss", suggestion_id)
+    """Dismiss one PENDING suggestion in this profile only; it is never offered again (409 once it
+    was accepted or dismissed: nothing changes, so success is never claimed)."""
+    try:
+        return await _run_cron_dashboard_io(_suggestions_sync, profile, "dismiss", suggestion_id)
+    except HTTPException:
+        raise
+    except Exception as e:  # health: allow BLE001 -- route boundary: busy store is 503, else re-raised
+        busy = _suggestion_busy(e)
+        if busy is not None:
+            raise busy from e
+        raise

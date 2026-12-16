@@ -23,13 +23,14 @@ opened draft, one durable job. Only ``pending`` records move; a dismiss never to
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -55,6 +56,10 @@ _STORE_LOCK_TIMEOUT_SECONDS = 30.0
 
 class SuggestionStoreBusy(TimeoutError):
     """Another process held the suggestions lock past the timeout; nothing was changed."""
+
+
+class SuggestionChanged(ValueError):
+    """The job a person reviewed is not what accepting would schedule now; nothing was changed."""
 
 # Cap pending suggestions so the list never becomes a nag wall; when full, new ones are dropped.
 MAX_PENDING = 5
@@ -309,7 +314,48 @@ def _job_from_dead_claim(record: dict[str, Any], spec: dict[str, Any]) -> Option
     return None
 
 
-def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+def _effective_spec(record: dict[str, Any], origin: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The exact kwargs accept hands to create_job: the stored spec, plus ``origin`` unless it has one."""
+    spec = dict(record.get("job_spec") or {})
+    if origin is not None and "origin" not in spec:
+        spec["origin"] = origin
+    return spec
+
+
+def job_review(record: dict[str, Any], *, origin: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """What accepting a job suggestion schedules, for a review shown before it exists: the deliver
+    value create_job stores, the chats that value resolves to right now (None when it cannot be
+    resolved here, [] when results stay local), and ``spec_digest`` over the exact spec AND those
+    resolved chats, so a changed home channel invalidates a review just like a changed prompt.
+    Resolution reads the CURRENT profile's delivery config: call it inside the owning profile's scope."""
+    from cron.job_args import _normalize_deliver_param
+
+    spec = _effective_spec(record, origin)
+    deliver = _normalize_deliver_param(spec.get("deliver")) or ("origin" if spec.get("origin") else "local")
+    targets: Optional[list[dict[str, Any]]] = None
+    try:
+        from cron.scheduler_delivery import _resolve_delivery_targets
+
+        resolved = _resolve_delivery_targets({**spec, "deliver": deliver}, skipped=[])
+        targets = [{"platform": str(t.get("platform") or ""), "chat_id": str(t.get("chat_id") or ""),
+                    "thread_id": t.get("thread_id")} for t in resolved]
+    except Exception:  # health: allow BLE001 -- the review shows the raw deliver value instead
+        logger.debug("could not resolve suggestion delivery for %s", record.get("id"), exc_info=True)
+    # The accepting chat counts by where it routes (a renamed chat is the same destination).
+    origin_now = spec.get("origin")
+    route = ({k: origin_now.get(k) for k in ("platform", "chat_id", "thread_id")}
+             if isinstance(origin_now, dict) else origin_now)
+    blob = json.dumps({"job_spec": record.get("job_spec") or {}, "origin": route, "deliver": deliver,
+                       "targets": targets},
+                      sort_keys=True, separators=(",", ":"), default=str)
+    return {"spec_digest": hashlib.sha256(blob.encode("utf-8")).hexdigest(), "deliver": deliver,
+            "targets": targets}
+
+
+def accept_suggestion(
+    ref: str, *, origin: Optional[dict[str, Any]] = None,
+    guard: Optional[Callable[[dict[str, Any]], None]] = None,
+) -> Optional[dict[str, Any]]:
     """Accept a job suggestion: create the real cron job from its ``job_spec``. Returns the job dict,
     or None if not found / not pending / a step (steps open a draft via :func:`open_step_draft` and
     never become jobs). ``origin`` (platform/chat) is merged so "origin" delivery routes back to the
@@ -318,7 +364,12 @@ def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> O
     The claim, the job creation and the outcome all happen under the cross-process store lock, so
     concurrent accepts (REST, CLI, gateway; any process) create exactly one durable job and a dismiss
     waits for the outcome. ``accepting_at`` is persisted before creating so a holder that dies
-    mid-accept is reconciled against jobs.json by the next accept instead of duplicated."""
+    mid-accept is reconciled against jobs.json by the next accept instead of duplicated.
+
+    ``guard`` is called with the locked record (a copy) before anything is claimed; it raises (for
+    example :class:`SuggestionChanged` when the record no longer matches what was reviewed) to refuse,
+    and nothing is written. Checking here, not before the call, means no other process can change the
+    record between the check and the job it creates."""
     from cron.scheduler import (
         CronSchedulerRegistrationError, create_job_with_scheduler_registration,
     )
@@ -328,9 +379,9 @@ def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> O
         s = _resolve(suggestions, ref)
         if not s or s.get("status") != _STATUS_PENDING or suggestion_kind(s) != KIND_JOB:
             return None
-        spec = dict(s.get("job_spec") or {})
-        if origin is not None and "origin" not in spec:
-            spec["origin"] = origin
+        if guard is not None:
+            guard(json.loads(json.dumps(s, default=str)))
+        spec = _effective_spec(s, origin)
 
         if s.get("accepting_at"):
             job = _job_from_dead_claim(s, spec)

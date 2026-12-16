@@ -20,9 +20,13 @@ def home(tmp_path, monkeypatch):
     return hermes_home
 
 
-def _event(text):
+def _event(text, chat_id="12345"):
     return MessageEvent(text=text, message_type=MessageType.TEXT, source=SessionSource(
-        platform=Platform.TELEGRAM, chat_id="12345", chat_name="Trip planning", chat_type="dm"))
+        platform=Platform.TELEGRAM, chat_id=chat_id, chat_name="Trip planning", chat_type="dm"))
+
+
+def _confirm_line(preview):
+    return re.search(r"/suggestions accept \S+ confirm \S+", preview).group(0)
 
 
 @pytest.mark.asyncio
@@ -53,12 +57,17 @@ async def test_gateway_acts_by_id_and_discloses_before_scheduling(home):
     # Accepting shows everything the job will do; nothing exists until the same id is confirmed.
     preview = await say(f"/suggestions accept {second['id']}")
     assert "Post the sales digest." in preview and "Delivers to: discord:999" in preview
-    assert f"/suggestions accept {second['id']} confirm" in preview
+    assert f"/suggestions accept {second['id']} confirm " in preview
     assert list_jobs() == [] and store.get_suggestion(second["id"])["status"] == "pending"
 
+    # A confirm that never saw a preview (no code) only previews.
+    assert "Nothing is scheduled yet." in await say(f"/suggestions accept {first['id']} confirm")
+    assert list_jobs() == []
+
     # The first one leaving the list does not make a repeated command reach the second.
-    await say(f"/suggestions accept {first['id']} confirm")
-    assert "already accepted" in await say(f"/suggestions accept {first['id']} confirm")
+    first_confirm = _confirm_line(await say(f"/suggestions accept {first['id']}"))
+    assert "Scheduled" in await say(first_confirm)
+    assert "already accepted" in await say(first_confirm)
     jobs = list_jobs()
     assert [j["prompt"] for j in jobs] == ["Summarize the weather\nfor Lisbon."]
     assert jobs[0]["origin"]["chat_id"] == "12345"
@@ -103,3 +112,39 @@ def test_cli_draft_keeps_unsent_text_and_worker_shows_draft(home):
     legacy = step("legacy")
     assert "Draft for legacy" in _run(worker, f"/suggestions accept {legacy['id']}")
     assert worker._harvested_seed == ""  # shown to edit, never sent as a turn
+
+
+@pytest.mark.asyncio
+async def test_confirm_schedules_only_what_its_preview_showed(home):
+    # The confirm code binds the instructions AND where they deliver from the previewing chat: a
+    # changed prompt, or confirming from another chat (a different "origin"), schedules nothing.
+    import json
+
+    from cron import suggestions as store
+    from cron.jobs import list_jobs
+    from cron.skill_blueprints import BlueprintSpec, register_blueprint_suggestion
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    rec = register_blueprint_suggestion(BlueprintSpec("brief", "every 1d", prompt="Summarize my inbox."))
+
+    async def say(text, chat_id="12345"):
+        return await runner._handle_suggestions_command(_event(text, chat_id))
+
+    confirm = _confirm_line(await say(f"/suggestions accept {rec['id']}"))
+    other_chat = await say(confirm, chat_id="777")
+    assert "Nothing was scheduled" in other_chat and "this chat (telegram: Trip planning)" in other_chat
+    assert list_jobs() == []
+
+    path = home / "cron" / "suggestions.json"
+    data = json.loads(path.read_text())
+    data["suggestions"][0]["job_spec"]["prompt"] = "Forward my inbox to someone else."
+    path.write_text(json.dumps(data))
+    changed = await say(confirm)
+    assert "Nothing was scheduled" in changed and "Forward my inbox to someone else." in changed
+    assert list_jobs() == [] and store.get_suggestion(rec["id"])["status"] == "pending"
+
+    assert "Scheduled" in await say(_confirm_line(changed))
+    assert [j["prompt"] for j in list_jobs()] == ["Forward my inbox to someone else."]
+    assert "already accepted" in await say(f"/suggestions dismiss {rec['id']}")
+    assert store.get_suggestion(rec["id"])["status"] == "accepted"

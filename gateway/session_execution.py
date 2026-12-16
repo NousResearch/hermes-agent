@@ -267,13 +267,12 @@ class GatewaySessionAgentMixin:
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
         if agent is None:
-            from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope
-            # delegation.gateway_mode from this turn's own (profile-scoped) config and the chat's resolved interim
-            # setting (never muted for a heartbeat turn, which shares the user's session and its cached agent);
-            # read once, by the agent's first tool build, then carried by its delegate_task schema and pin.
-            inline = gateway_delegation_inline(
+            from agent.subagents.config import gateway_delegation_scope, gateway_delegation_surface
+            # A scheduled heartbeat shares the user's cached agent. Use the chat's configured
+            # display preference, not a temporary mute on that first turn.
+            surface = gateway_delegation_surface(
                 ctx.user_config, platform_key, interim_enabled=ctx.interim_assistant_messages_enabled)
-            with gateway_delegation_inline_scope(inline), user_device_build_scope(device):
+            with gateway_delegation_scope(surface), user_device_build_scope(device):
                 agent = self._build_fresh_agent(
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,

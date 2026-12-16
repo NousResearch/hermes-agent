@@ -242,8 +242,8 @@ class GatewayConfigLoadersMixin:
         final in a shared chat stays silent instead. Never in a DM: there the notice is the only
         answer a direct question gets, and suppression predates this rule (legacy default).
         """
-        from gateway.response_filters import silence_allowed
-        if silence_allowed(display_kind, reply_expected):
+        from gateway.response_filters import is_quiet_dispatch, silence_allowed
+        if is_quiet_dispatch(agent_result) or silence_allowed(display_kind, reply_expected):
             return True
         allow = self._room_allow_silence(source)
         shared = str(getattr(source, "chat_type", "") or "").strip().lower() not in _DM_CHAT_TYPES

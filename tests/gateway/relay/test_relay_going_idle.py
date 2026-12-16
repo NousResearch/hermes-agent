@@ -253,6 +253,35 @@ async def test_reply_waits_for_reconnect_and_target_descriptor(server, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_partial_wake_ends_on_next_unexpected_close(server):
+    # This connector answers Discord only. A missing Slack descriptor keeps
+    # the wake open on that socket, not across subsequent restart outages.
+    t = WebSocketRelayTransport(
+        server.url, "discord", "bot", reconnect=True, outbound_timeout_s=0.05,
+        identities=[("discord", "bot"), ("slack", "other")],
+    )
+    t._dormant_redial_s = 0
+    await t.connect()
+    try:
+        await t.handshake()
+        assert await t.go_dormant()
+        await async_wait_until(lambda: server.connections >= 2 and t.is_platform_ready("discord"), timeout=5)
+        t.hold_redial()
+        pending = asyncio.create_task(t.send_outbound({"op": "send"}, platform="slack"))
+        await asyncio.sleep(0)
+        assert not pending.done() and not t._pending
+        await t._ws.close(code=1012)
+        await async_wait_until(lambda: t._ws is None, timeout=5)
+        results = await asyncio.wait_for(asyncio.gather(
+            pending, t.send_outbound({"op": "typing"}), t.send_outbound({"op": "send"}),
+        ), 2)
+        assert results == [{"success": False, "error": "relay transport not connected"}] * 3
+        assert not t._pending
+    finally:
+        await t.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_dormant_reply_timeout_is_a_definite_failure(server, monkeypatch):
     from tests.waiting import async_wait_until
 

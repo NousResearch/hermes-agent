@@ -838,7 +838,8 @@ class WebSocketRelayTransport:
         if self._bot_id_for(platform) is None:
             platform = self._identities[0][0]
         wait_s = _WAKE_RECONNECT_WAIT_S
-        if not self._wake_pending:
+        waking = self._wake_pending
+        if not waking:
             op = str(action.get("op") or "")
             if op not in _RECONNECT_DELIVERY_OPS and not (op == "draft" and action.get("final")):
                 return True
@@ -851,6 +852,10 @@ class WebSocketRelayTransport:
                     if (self._ws is not None and self._dial_generation != self._dormant_generation
                             and platform in self._descriptors_by_platform):
                         return True
+                    # A partial wake ended without this identity. Don't carry
+                    # its wait budget into a subsequent ordinary reconnect.
+                    if waking and not self._wake_pending:
+                        return False
                     self._wake_progress.clear()
                     await self._wake_progress.wait()
         except TimeoutError:
@@ -1008,13 +1013,22 @@ class WebSocketRelayTransport:
             # exits that arm NO supervisor (terminal 4401, reconnect=False) a send
             # would otherwise register a future nothing can resolve. disconnect()
             # owns the handle during deliberate teardown.
-            if self._ws is ws and not self._closing:
-                self._ws = None
+            self._detach_reader_socket(ws)
             # The reader is the ONLY thing that resolves pending futures; once it
             # exits every waiter would block the full outbound timeout. Fail them
             # NOW with the dict shape callers expect (never an exception); a
             # send_media one is marked ambiguous (_AMBIGUOUS_ON_READER_EXIT_OPS).
             self._fail_pending(self._settle_connection_lost)
+
+    def _detach_reader_socket(self, ws: Any) -> None:
+        if self._ws is not ws or self._closing:
+            return
+        self._ws = None
+        # A wake can span failed dials until the first descriptor.
+        # After that, any missing identities belong to this socket only.
+        if self._wake_pending and not self._dormant:
+            self._wake_pending = False
+            self._wake_progress.set()
 
     def _note_connection_ended(self, ws: Any, generation: int) -> None:
         """Tell the re-dial ladder this connection ended and with which close code.

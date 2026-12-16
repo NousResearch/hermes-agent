@@ -600,7 +600,7 @@ terminal:
 #   # Cloud-metadata endpoints stay blocked even when true.
 #   allow_private_urls: false
 #   # Narrower: excuse private answers only inside these IPs/CIDR blocks (checked
-#   # again at connect for Hermes' own fetches). Loopback, link-local and
+#   # again at connect by Hermes' guarded HTTP client). Loopback, link-local and
 #   # cloud-metadata addresses can never be listed.
 #   allowed_private_networks:
 #     - 192.168.1.20/32

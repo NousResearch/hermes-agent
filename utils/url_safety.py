@@ -21,10 +21,9 @@ import socket
 import asyncio
 import re
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
-from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_constants import get_hermes_home_override
 from utils import is_truthy_value
 
@@ -86,7 +85,11 @@ _METADATA_V4 = (
 _ALWAYS_BLOCKED_IPS = frozenset(
     {ipaddress.ip_address(ip) for ip in _METADATA_V4}
     | {ipaddress.ip_address("::ffff:" + ip) for ip in _METADATA_V4}
-    | {ipaddress.ip_address("fd00:ec2::254")}  # AWS metadata (IPv6)
+    | {ipaddress.ip_address(ip) for ip in (
+        "fd00:ec2::254",  # AWS EC2 metadata (IPv6)
+        "fd00:ec2::23",   # AWS EKS Pod Identity Agent (IPv6; 169.254.170.23 is link-local)
+        "fd20:ce::254",   # GCP metadata (IPv6-only instances)
+    )}
 )
 # Entire link-local range (no legit agent target), plus its IPv4-mapped form.
 _ALWAYS_BLOCKED_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("169.254.0.0/16", "::ffff:169.254.0.0/112"))
@@ -154,15 +157,34 @@ _ALLOWLIST_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "64:ff9b:1::/48", "2002::/16", "2001::/32", "::/96",  # local-use NAT64, 6to4, Teredo, IPv4-compatible
 ))
 
-# Global toggle cache (process lifetime; see _global_allow_private_urls).
+# Process-lifetime caches (see _global_allow_private_urls and _global_policy).
 _allow_private_resolved, _cached_allow_private = False, False
-_fake_ip_resolved, _cached_fake_ip_ranges = False, ()
-_allowlist_resolved, _cached_allowed_private_networks = False, ()
-_pins_resolved, _cached_private_host_pins = False, ()
+_cached_policy: Optional["_Policy"] = None
+# Policy warnings already logged, so a malformed entry warns once, not on every check (bounded).
+_warned_policy_messages: set[str] = set()
+_MAX_WARNED_POLICY_MESSAGES = 256
 
+_HOSTS_KEY = "security.allowed_private_hosts"
 # A pinned name: letters, digits, ``-`` and ``_`` in dot-separated labels, optionally led by ``*.``
 # (any name under that suffix, never the suffix itself).
 _PIN_NAME_RE = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$")
+# A last label a resolver reads as part of an IPv4 address (``3232248340``, ``0xc0a83214``,
+# ``192.168.1``): such a "name" is an address, which a pin may not open.
+_NUMERIC_LABEL_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)$")
+# Characters IDNA 2003 (Python's codec, used here) and IDNA 2008 (httpx at connect) encode
+# differently: ``straße`` is ``strasse`` to one and ``xn--strae-oqa`` to the other, so a pin on
+# such a name would be checked under one name and dialed under another.
+_IDNA_DEVIATION_CHARS = frozenset("ßς‌‍")
+
+
+def _warn_once(msg: str, *args: Any) -> None:
+    text = msg % args
+    if text in _warned_policy_messages:
+        return
+    if len(_warned_policy_messages) >= _MAX_WARNED_POLICY_MESSAGES:
+        _warned_policy_messages.clear()
+    _warned_policy_messages.add(text)
+    logger.warning("%s", text)
 
 
 def _global_allow_private_urls() -> bool:
@@ -204,20 +226,9 @@ def _resolve_allow_private_urls() -> bool:
     return False
 
 
-def _managed_allow_private_urls() -> Optional[bool]:
-    """The managed scope's own value for the toggle, or None when it pins neither spelling.
-
-    Read apart from the profile so a pin is resolved before everything the user controls:
-    ``HERMES_ALLOW_PRIVATE_URLS`` (shell or profile ``.env``) and the profile's two keys, either of
-    which opts in. ``security.allow_private_urls`` first, then the legacy
-    ``browser.allow_private_urls``; a null value pins nothing.
-    """
-    try:
-        # health: allow HX018 -- a managed pin of allow_private_urls outranks the env and the profile
-        from hermes_cli.managed_scope import apply_managed_overlay
-    except ImportError:
-        return None  # managed scope unavailable (early import): nothing is pinned
-    managed = apply_managed_overlay({})  # fail-open: {} without a scope or when its file cannot be read
+def _toggle_pinned_in(managed: dict) -> Optional[bool]:
+    """The managed scope's own ``allow_private_urls`` (``security`` first, then the legacy
+    ``browser`` spelling), or None when it pins neither; a null value pins nothing."""
     for section in ("security", "browser"):  # preferred, then legacy
         block = managed.get(section)
         value = block.get("allow_private_urls") if isinstance(block, dict) else None
@@ -226,148 +237,170 @@ def _managed_allow_private_urls() -> Optional[bool]:
     return None
 
 
-def _policy_config(*, include_profile: bool = True) -> dict:
-    """config.yaml with ``${VAR}`` refs expanded and the managed scope laid on top, as
-    ``load_config()`` lays it; with ``include_profile=False``, the managed scope's own keys alone.
+def _managed_allow_private_urls() -> Optional[bool]:
+    """The managed scope's own value for the toggle, or None when it pins neither spelling.
 
-    A config.yaml that exists but cannot be read or parsed raises instead of reading as ``{}``: an
-    empty read would silently drop the operator's ``allowed_private_hosts`` pins (and cache that).
-    The callers decide what failing closed means for their key.
+    Read apart from the profile so a pin is resolved before everything the user controls:
+    ``HERMES_ALLOW_PRIVATE_URLS`` (shell or profile ``.env``) and the profile's two keys, either of
+    which opts in.
     """
-    # health: allow HX018, PLC0415 -- the SSRF policy keys live in config.yaml; hermes_cli.config stays lazy (~40ms import)
-    from hermes_cli.config import _expand_env_vars, read_raw_config
-    # health: allow HX018 -- managed scope is laid over those policy keys as load_config() lays it
-    from hermes_cli.managed_scope import apply_managed_overlay
+    try:
+        # health: allow HX018 -- a managed pin of allow_private_urls outranks the env and the profile
+        from hermes_cli.managed_scope import apply_managed_overlay
+    except ImportError:
+        return None  # managed scope unavailable (early import): nothing is pinned
+    return _toggle_pinned_in(apply_managed_overlay({}))  # fail-open: {} without a scope or unreadable
 
-    if not include_profile:
-        return apply_managed_overlay({})
-    profile = read_raw_config()
-    if isinstance(profile, FailedConfigRead):  # an existing file that could not be read or parsed
-        raise SSRFConnectionBlocked("Blocked request - config.yaml cannot be read, so the "
-                                    "private-network policy is unknown")
-    return apply_managed_overlay(_expand_env_vars(profile))
+
+class _PinLayer(NamedTuple):
+    """One scope's ``security.allowed_private_hosts``: ``(servers, exact names, suffixes)`` entries.
+    ``grants``: an answer at a listed server is dialable; otherwise the layer only restricts (an
+    answer elsewhere is refused, one at a listed server still meets the ordinary private verdict)."""
+    entries: tuple
+    grants: bool
+
+    def servers_for(self, hostname: str) -> Optional[frozenset]:
+        matched = [servers for servers, exact, suffixes in self.entries
+                   if hostname in exact or any(hostname.endswith(s) for s in suffixes)]
+        return frozenset().union(*matched) if matched else None
+
+
+class _Pin(NamedTuple):
+    """Where a pinned name may land: *servers* (empty: nowhere) and whether landing there opens it."""
+    servers: frozenset
+    grants: bool
+
+
+class _Policy(NamedTuple):
+    """The ``security.*`` URL policy one check applies, read once for the whole check.
+
+    ``unknown``: the config could not be read (no last good copy), so pins and lists are unknown;
+    the guard then refuses only where losing them could open something, i.e. with
+    ``allow_private_urls`` in effect. ``malformed``: a pin setting is present but unusable, so every
+    request is refused until it is fixed (a pin the operator wrote must never silently vanish)."""
+    fake_ip_ranges: tuple = ()
+    allowed_networks: tuple = ()
+    pin_layers: tuple = ()
+    unknown: str = ""
+    malformed: str = ""
+
+    def pin_for(self, hostname: str) -> Optional[_Pin]:
+        """None when *hostname* is pinned in no layer (or is a literal IP). Pinned in several
+        layers, it must satisfy each (servers intersect) and opens when any of them grants."""
+        if not hostname or _parse_ip(hostname) is not None:
+            return None
+        servers: Optional[frozenset] = None
+        grants = False
+        for layer in self.pin_layers:
+            found = layer.servers_for(hostname)
+            if found is not None:
+                servers = found if servers is None else servers & found
+                grants = grants or layer.grants
+        return None if servers is None else _Pin(servers, grants)
+
+    def refusal(self, allow_private: bool) -> str:
+        return self.malformed or (self.unknown if allow_private else "")
 
 
 def _reset_allow_private_cache() -> None:
-    """Reset the cached toggle, fake-ip ranges and private-network allowlist — only for tests."""
-    global _allow_private_resolved, _cached_allow_private, _fake_ip_resolved, _cached_fake_ip_ranges
-    global _allowlist_resolved, _cached_allowed_private_networks, _pins_resolved, _cached_private_host_pins
-    _allow_private_resolved = _cached_allow_private = _fake_ip_resolved = _allowlist_resolved = False
-    _pins_resolved = False
-    _cached_fake_ip_ranges = _cached_allowed_private_networks = _cached_private_host_pins = ()
+    """Reset the cached toggle, the cached policy and the warn-once memory — only for tests."""
+    global _allow_private_resolved, _cached_allow_private, _cached_policy
+    _allow_private_resolved = _cached_allow_private = False
+    _cached_policy = None
+    _warned_policy_messages.clear()
 
 
-def _parse_network_entries(raw: Any, key: str, undeclarable: tuple) -> tuple:
+def _is_set(value: Any) -> bool:
+    """A key that names something: not absent, null or an empty string/list/mapping (``save_config``
+    can leave ``{}`` where a stripped managed value was)."""
+    return value is not None and value not in ("", [], (), {})
+
+
+def _security_section(config: Any, label: str) -> dict:
+    block = config.get("security") if isinstance(config, dict) else None
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        _warn_once("Ignoring %s security section: expected a mapping, got %s", label, type(block).__name__)
+        return {}
+    return block
+
+
+def _has_no_host_bits(text: str) -> bool:
+    try:
+        ipaddress.ip_network(text)  # strict: refuses a block written with host bits set
+    except ValueError:
+        return False
+    return True
+
+
+def _parse_network_entries(raw: Any, key: str, undeclarable: tuple, *, exact: bool = False) -> tuple:
     """CIDR entries of ``security.<key>`` (a string or a list), minus unparseable ones and ones
-    that overlap a network in *undeclarable*; each dropped entry is logged, none widens the guard."""
+    that overlap a network in *undeclarable*; each dropped entry is logged, none widens the guard.
+    *exact* also drops (and logs) a value of the wrong type and an entry with host bits set
+    (``192.168.50.20/24``: the host or the /24?) instead of widening it to its network."""
     entries = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
+    if exact and _is_set(raw) and not entries:
+        _warn_once("Ignoring security.%s: expected a list of CIDR blocks, got %s", key, type(raw).__name__)
     networks = []
     for entry in entries:
+        text = str(entry).strip()
         try:
-            net = ipaddress.ip_network(str(entry).strip(), strict=False)
+            net = ipaddress.ip_network(text, strict=False)
         except ValueError:
-            logger.warning("Ignoring unparseable security.%s entry: %r", key, entry)
+            _warn_once("Ignoring unparseable security.%s entry: %r", key, entry)
+            continue
+        if exact and not _has_no_host_bits(text):
+            _warn_once("Ignoring security.%s entry %r: host bits are set; write %s for the block or %s for "
+                       "the one host", key, entry, net, ipaddress.ip_interface(text).ip)
             continue
         clash = next((r for r in undeclarable if r.version == net.version and net.overlaps(r)), None)
         if clash is not None:
-            logger.warning("Ignoring security.%s entry %r: it overlaps %s, which stays blocked", key, entry, clash)
+            _warn_once("Ignoring security.%s entry %r: it overlaps %s, which stays blocked", key, entry, clash)
             continue
         networks.append(net)
     return tuple(networks)
 
 
-def _resolve_fake_ip_ranges() -> tuple:
-    """CIDR blocks this host's local proxy answers DNS with (``security.fake_ip_ranges``).
-
-    A TUN proxy in fake-ip mode answers every non-filtered name with an address from its own
-    block; that answer is the proxy's sentinel, not an internal host's, so treating it as a
-    private target blocks every outbound fetch on such a host (web_extract, platform attachment
-    downloads, the browser relay). Empty by default: no host gets the exemption unless it
-    declares one, and the sentinel range keeps the ordinary private-address verdict otherwise.
-    """
-    try:
-        block = _policy_config().get("security", {})
-        raw = block.get("fake_ip_ranges") if isinstance(block, dict) else None
-    except Exception:
-        return ()  # config unavailable (tests, early import) — keep the secure default
-    return _parse_network_entries(raw, "fake_ip_ranges", _FAKE_IP_UNDECLARABLE_NETWORKS)
-
-
-def _global_fake_ip_ranges() -> tuple:
-    """Process-lifetime cache with the same profile-scope bypass as ``_global_allow_private_urls``:
-    a multiplex gateway must not apply the first profile's declaration to later ones."""
-    global _fake_ip_resolved, _cached_fake_ip_ranges
-    if get_hermes_home_override() is not None:
-        return _resolve_fake_ip_ranges()
-    if not _fake_ip_resolved:
-        _fake_ip_resolved, _cached_fake_ip_ranges = True, _resolve_fake_ip_ranges()
-    return _cached_fake_ip_ranges
-
-
-def _resolve_allowed_private_networks() -> tuple:
-    """CIDR blocks the operator trusts despite the private-address verdict
-    (``security.allowed_private_networks``), e.g. one LAN server, a NAS or a tailnet.
-
-    The narrow form of ``allow_private_urls``: an answer that would be blocked as private is
-    excused only inside a listed block, at pre-flight and again at connect. A
-    managed pin of ``allow_private_urls: false`` closes private space to the profile, so only a list
-    the managed scope sets itself applies then; otherwise a managed list replaces the profile's.
-    """
-    # An unreadable config.yaml raises (see _policy_config); that fails closed, because this list is
-    # consulted only for an answer that is already blocked as private.
-    raw = _policy_value("allowed_private_networks")
-    return _parse_network_entries(raw, "allowed_private_networks", _ALLOWLIST_UNDECLARABLE_NETWORKS)
-
-
-def _global_allowed_private_networks() -> tuple:
-    """Process-lifetime cache with the same profile-scope bypass as ``_global_allow_private_urls``:
-    a multiplex gateway must not apply the first profile's list to later ones."""
-    global _allowlist_resolved, _cached_allowed_private_networks
-    if get_hermes_home_override() is not None:
-        return _resolve_allowed_private_networks()
-    if not _allowlist_resolved:
-        _allowlist_resolved, _cached_allowed_private_networks = True, _resolve_allowed_private_networks()
-    return _cached_allowed_private_networks
-
-
-def _policy_value(key: str) -> Any:
-    """``security.<key>`` as the guard applies it: the managed scope's own value when it sets one
-    (replacing the profile's, never deep-merged into it); none when a managed
-    ``allow_private_urls: false`` pin closes private space to the profile; else the profile's."""
-    managed = _policy_config(include_profile=False).get("security")
-    if isinstance(managed, dict) and managed.get(key) is not None:
-        return managed[key]
-    if _managed_allow_private_urls() is False:
-        return None
-    block = _policy_config().get("security")
-    return block.get(key) if isinstance(block, dict) else None
-
-
 def _parse_pin_server(server: Any) -> Optional[_IPAddress]:
-    """The address of one ``security.allowed_private_hosts`` entry's ``server``, or None (logged)."""
+    """The address of one ``allowed_private_hosts`` entry's ``server``, or None (logged): the
+    entry's names are then pinned to no server, so they stay blocked until it is fixed."""
     try:
         ip = _embedded_ipv4(ipaddress.ip_address(str(server).strip()))
     except ValueError:
-        logger.warning("Ignoring security.allowed_private_hosts server %r: not a single IP address", server)
+        _warn_once("Blocking the names under %s server %r: not a single IP address", _HOSTS_KEY, server)
         return None
-    if _is_always_blocked_ip(ip) or any(ip in net for net in _ALLOWLIST_UNDECLARABLE_NETWORKS):
-        logger.warning("Ignoring security.allowed_private_hosts server %r: that address stays blocked", server)
+    if (_is_always_blocked_ip(ip) or ip.is_multicast or ip.is_reserved
+            or any(ip in net for net in _ALLOWLIST_UNDECLARABLE_NETWORKS)):
+        _warn_once("Blocking the names under %s server %r: that address cannot be a pin server", _HOSTS_KEY, server)
         return None
     return ip
+
+
+def _pin_name(raw: Any) -> str:
+    """*raw* as ``_url_hostname()`` reads a URL's host (IDNA-encoded, lowercased), or "" if it is not
+    a name a pin can hold: not a string, an IDNA deviation, an IP address in any spelling."""
+    if not isinstance(raw, str) or _IDNA_DEVIATION_CHARS.intersection(raw):
+        return ""
+    name = _normalize_hostname(raw)
+    star, bare = ("*.", name[2:]) if name.startswith("*.") else ("", name)
+    try:
+        name = star + bare.encode("idna").decode("ascii")
+    except UnicodeError:
+        return ""
+    if (not _PIN_NAME_RE.match(name) or _parse_ip(bare) is not None
+            or _NUMERIC_LABEL_RE.match(name.rsplit(".", 1)[-1])):
+        return ""
+    return name
 
 
 def _parse_pin_names(server: Any, names: Any) -> tuple[frozenset, tuple]:
     """(exact names, ``*.`` suffixes) listed under one server; invalid names are logged and dropped."""
     exact, suffixes = set(), []
     for raw in [names] if isinstance(names, str) else names if isinstance(names, (list, tuple)) else ():
-        name = _normalize_hostname(str(raw))
-        star, bare = ("*.", name[2:]) if name.startswith("*.") else ("", name)
-        try:
-            name = star + bare.encode("idna").decode("ascii")  # as _url_hostname() reads the URL's host
-        except UnicodeError:
-            name = ""
-        if not _PIN_NAME_RE.match(name) or _parse_ip(name.removeprefix("*.")) is not None:
-            logger.warning("Ignoring security.allowed_private_hosts name %r under %s: not a hostname", raw, server)
+        name = _pin_name(raw)
+        if not name:
+            _warn_once("Ignoring %s name %r under %s: not a hostname", _HOSTS_KEY, raw, server)
         elif name.startswith("*."):
             suffixes.append(name[1:])  # ".lan": matches a.lan, never lan itself
         else:
@@ -375,48 +408,110 @@ def _parse_pin_names(server: Any, names: Any) -> tuple[frozenset, tuple]:
     return frozenset(exact), tuple(suffixes)
 
 
-def _resolve_private_host_pins() -> tuple:
-    """``security.allowed_private_hosts``: a list of ``{server: <IP>, names: [...]}`` entries.
-
-    A pinned name is dialable only at the servers that list it; any other answer, private or
-    public, is refused and logged as possible DNS spoofing, even with ``allow_private_urls`` on.
-    A list, not a server -> names map: ``save_config`` strips managed keys by dotted path, which an
-    IPv4 map key would split, so a managed map would be copied into the profile on save.
-    Raises like ``_policy_config()`` (callers fail closed); unusable entries are dropped, logged.
-    """
-    raw = _policy_value("allowed_private_hosts")
-    entries = [raw] if isinstance(raw, dict) else raw if isinstance(raw, (list, tuple)) else ()
-    if raw not in (None, [], ()) and not entries:
-        logger.warning("Ignoring security.allowed_private_hosts: expected a list of {server, names} entries")
-    pins = []
-    for entry in entries:
-        if not isinstance(entry, dict) or "server" not in entry:
-            logger.warning("Ignoring security.allowed_private_hosts entry %r: expected {server, names}", entry)
-            continue
-        server = entry["server"]
-        ip = _parse_pin_server(server)
-        exact, suffixes = _parse_pin_names(server, entry.get("names"))
-        if ip is not None and (exact or suffixes):
-            pins.append((ip, exact, suffixes))
-    return tuple(pins)
+def _parse_pin_entry(entry: dict) -> Optional[tuple]:
+    """``(servers, exact, suffixes)`` for one ``{server, names}`` entry; None when it pins no name."""
+    stray = sorted(str(k) for k in entry if k not in ("server", "names"))
+    if stray:
+        _warn_once("Ignoring unknown keys %s in a %s entry (expected server and names)", stray, _HOSTS_KEY)
+    server = entry.get("server")
+    exact, suffixes = _parse_pin_names(server, entry.get("names"))
+    if not exact and not suffixes:
+        _warn_once("Ignoring the %s entry for server %r: it lists no names", _HOSTS_KEY, server)
+        return None
+    ip = _parse_pin_server(server)
+    return (frozenset() if ip is None else frozenset({ip}), exact, suffixes)
 
 
-def _global_private_host_pins() -> tuple:
-    """Process-lifetime cache with the same profile-scope bypass as ``_global_allow_private_urls``."""
-    global _pins_resolved, _cached_private_host_pins
+def _parse_pin_layer(raw: Any, *, grants: bool, label: str) -> tuple[Optional[_PinLayer], str]:
+    """One scope's pins, or ``(None, why)`` when the value's shape is unusable (refuse all)."""
+    if not isinstance(raw, (list, tuple)):
+        _warn_once("%s %s must be a list of {server, names} entries, got %s", label, _HOSTS_KEY, type(raw).__name__)
+        return None, f"{_HOSTS_KEY} in {label} is not a list of {{server, names}} entries"
+    entries = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            _warn_once("%s %s entry %r is not a {server, names} mapping", label, _HOSTS_KEY, entry)
+            return None, f"{_HOSTS_KEY} in {label} has an entry that is not a {{server, names}} mapping"
+        parsed = _parse_pin_entry(entry)
+        if parsed is not None:
+            entries.append(parsed)
+    return _PinLayer(tuple(entries), grants), ""
+
+
+def _read_policy_sources() -> tuple[dict, dict, dict, str]:
+    """(managed config, managed ``security``, profile ``security`` with ``${VAR}`` expanded, why the
+    policy is unknown or ""). An unreadable profile config.yaml serves its last good copy."""
+    # health: allow HX018, PLC0415 -- the SSRF policy keys live in config.yaml; hermes_cli.config stays lazy (~40ms import)
+    from hermes_cli.config import _expand_env_vars, read_raw_config
+    # health: allow HX018, PLC0415 -- the last good copy of an unreadable config.yaml, as load_config() serves it
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+    # health: allow HX018, PLC0415 -- tells an unreadable config.yaml from an empty one
+    from hermes_cli.config_read_errors import FailedConfigRead
+    # health: allow HX018, PLC0415 -- the managed scope's own policy keys, read strictly
+    from hermes_cli.managed_scope import apply_managed_overlay
+
+    unknown = ""
+    try:
+        managed = apply_managed_overlay({}, strict=True)
+    # health: allow BLE001 -- any read or parse failure of the managed file leaves its policy unknown (logged, fails closed)
+    except Exception as exc:
+        _warn_once("Managed config.yaml cannot be read (%s): private-network policy unknown", type(exc).__name__)
+        managed, unknown = {}, "the managed config.yaml cannot be read, so the private-network policy is unknown"
+    profile = read_raw_config()
+    if isinstance(profile, FailedConfigRead):
+        profile = load_user_config_raw_last_good()
+        if not profile:
+            unknown = unknown or "config.yaml cannot be read and has no last good copy, so the private-network policy is unknown"
+    return (managed, _security_section(managed, "managed"),
+            _expand_env_vars(_security_section(profile, "config.yaml")), unknown)
+
+
+def _load_policy() -> _Policy:
+    """Build the policy from the managed scope and the profile, once per check.
+
+    A managed value of a list replaces the profile's. A managed ``allow_private_urls: false`` closes
+    private space to the profile, so its ``allowed_private_networks`` no longer apply and its pins
+    only restrict; a managed ``allowed_private_hosts`` likewise leaves the profile's pins
+    restrict-only (both bind: a name pinned in both must reach a server both list)."""
+    managed_full, managed, profile, unknown = _read_policy_sources()
+    closed = _toggle_pinned_in(managed_full) is False
+
+    def layered(key: str, *, closable: bool) -> Any:
+        if managed.get(key) is not None:
+            return managed[key]
+        return None if closable and closed else profile.get(key)
+
+    layers, malformed = [], ""
+    for raw, grants, label in ((managed.get("allowed_private_hosts"), True, "the managed config"),
+                               (profile.get("allowed_private_hosts"),
+                                not closed and not _is_set(managed.get("allowed_private_hosts")), "config.yaml")):
+        if _is_set(raw):
+            layer, why = _parse_pin_layer(raw, grants=grants, label=label)
+            malformed = malformed or why
+            if layer is not None:
+                layers.append(layer)
+    return _Policy(
+        fake_ip_ranges=_parse_network_entries(layered("fake_ip_ranges", closable=False), "fake_ip_ranges",
+                                              _FAKE_IP_UNDECLARABLE_NETWORKS),
+        allowed_networks=_parse_network_entries(layered("allowed_private_networks", closable=True),
+                                                "allowed_private_networks", _ALLOWLIST_UNDECLARABLE_NETWORKS,
+                                                exact=True),
+        pin_layers=tuple(layers), unknown=unknown, malformed=malformed)
+
+
+def _global_policy() -> _Policy:
+    """Process-lifetime cache with the same profile-scope bypass as ``_global_allow_private_urls``:
+    a multiplex gateway must not apply the first profile's policy to later ones. A policy that is
+    unknown or malformed is not cached, so a fixed config.yaml applies without a restart."""
+    global _cached_policy
     if get_hermes_home_override() is not None:
-        return _resolve_private_host_pins()
-    if not _pins_resolved:
-        _pins_resolved, _cached_private_host_pins = True, _resolve_private_host_pins()
-    return _cached_private_host_pins
-
-
-def _pinned_servers(hostname: str) -> frozenset:
-    """The servers *hostname* is pinned to (empty when it is not pinned, or is a literal IP)."""
-    if not hostname or _parse_ip(hostname) is not None:
-        return frozenset()
-    return frozenset(ip for ip, exact, suffixes in _global_private_host_pins()
-                     if hostname in exact or any(hostname.endswith(s) for s in suffixes))
+        return _load_policy()
+    if _cached_policy is None:
+        policy = _load_policy()
+        if policy.unknown or policy.malformed:
+            return policy
+        _cached_policy = policy
+    return _cached_policy
 
 
 def _normalize_hostname(host: Optional[str]) -> str:
@@ -597,7 +692,7 @@ def _is_always_blocked_ip(ip: _IPAddress) -> bool:
     )
 
 
-def _is_declared_fake_ip(ip: _IPAddress) -> bool:
+def _is_declared_fake_ip(ip: _IPAddress, policy: Optional[_Policy] = None) -> bool:
     """True when *ip* falls in a block declared in ``security.fake_ip_ranges``. The dial still goes
     to the local proxy, which resolves and connects to the real target, so a declared block grants
     no reach an attacker lacks through the proxy's own DNS; undeclared ranges keep the private verdict."""
@@ -607,15 +702,16 @@ def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     readings = [embedded]
     if ip in _NAT64_WELL_KNOWN_NETWORK and not any(embedded in net for net in _FAKE_IP_UNDECLARABLE_NETWORKS):
         readings.append(ip)
-    return any(addr in net for addr in readings for net in _global_fake_ip_ranges())
+    ranges = (_global_policy() if policy is None else policy).fake_ip_ranges  # None: the browser router
+    return any(addr in net for addr in readings for net in ranges)
 
 
-def _is_allowed_private_network(ip: _IPAddress) -> bool:
+def _is_allowed_private_network(ip: _IPAddress, policy: _Policy) -> bool:
     """True when *ip* falls in a block listed in ``security.allowed_private_networks``. An IPv6
     wrapper matches by the IPv4 it carries only, so an entry over a wrapper prefix (such as
     ``64:ff9b::/96``) cannot excuse whatever address is embedded in it."""
     embedded = _embedded_ipv4(ip)
-    return any(embedded in net for net in _global_allowed_private_networks())
+    return any(embedded in net for net in policy.allowed_networks)
 
 
 def _is_blocked_ip(ip: _IPAddress) -> bool:
@@ -678,24 +774,30 @@ def _allows_private_ip_resolution(hostname: str, scheme: str) -> bool:
     return scheme == "https" and hostname in _TRUSTED_PRIVATE_IP_HOSTS
 
 
-def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool, hostname: str = "",
-                              servers: frozenset = frozenset()) -> Optional[str]:
+def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool, policy: _Policy, hostname: str = "",
+                              pin: Optional[_Pin] = None) -> Optional[str]:
     """Why a resolved answer for *hostname* must be rejected, or None if it may be dialed. The
-    metadata floor ignores everything else; a name pinned in ``allowed_private_hosts`` (*servers*,
-    from ``_pinned_servers`` once per resolution) may land only on its servers, whatever
-    ``allow_private`` says; otherwise ordinary private/internal classes are blocked only when
-    ``allow_private`` is False and the answer is neither a declared fake-ip sentinel nor inside an
-    allowed private network."""
+    metadata floor ignores everything else; a name pinned in ``allowed_private_hosts`` (*pin*, from
+    ``policy.pin_for`` once per resolution) may land only on its servers, whatever ``allow_private``
+    says, and a pin that grants opens them; otherwise ordinary private/internal classes are blocked
+    only when ``allow_private`` is False and the answer is neither a declared fake-ip sentinel nor
+    inside an allowed private network."""
     if _is_always_blocked_ip(ip):
         return "cloud metadata address"
-    if servers:
-        if _embedded_ipv4(ip) in servers:
-            return None
+    if pin is not None and _embedded_ipv4(ip) not in pin.servers:
+        if _is_declared_fake_ip(ip, policy):
+            # The local proxy dials the real target; its answer is not visible here to check.
+            logger.warning("Blocked pinned host %s: it resolved to %s, a security.fake_ip_ranges address, "
+                           "so its pin cannot be checked", hostname, ip)
+            return "pinned host behind a fake-ip proxy (pin cannot be checked)"
         logger.warning("Possible DNS spoofing: %s is pinned to %s in security.allowed_private_hosts "
-                       "but resolved to %s", hostname, ", ".join(sorted(map(str, servers))), ip)
+                       "but resolved to %s", hostname,
+                       ", ".join(sorted(map(str, pin.servers))) or "no usable server", ip)
         return "pinned host outside its listed servers (possible DNS spoofing)"
+    if pin is not None and pin.grants:
+        return None
     if (not allow_private and _is_blocked_ip(ip)
-            and not _is_declared_fake_ip(ip) and not _is_allowed_private_network(ip)):
+            and not _is_declared_fake_ip(ip, policy) and not _is_allowed_private_network(ip, policy)):
         return "private/internal address"
     return None
 
@@ -726,11 +828,16 @@ def is_safe_url(url: str) -> bool:
         allow_all_private = _global_allow_private_urls()
         allow_private_ip = _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
-        servers = _pinned_servers(hostname)
+        policy = _global_policy()
+        refusal = policy.refusal(allow_all_private)
+        if refusal:
+            logger.warning("Blocked request — %s", refusal)
+            return False
+        pin = policy.pin_for(hostname)
         try:
             addr_info = _getaddrinfo(hostname)
         except socket.gaierror:
-            if servers:
+            if pin is not None:
                 # A proxy would resolve the name where no pin check can see the answer.
                 logger.warning("Blocked request — DNS resolution failed for pinned host: %s", hostname)
                 return False
@@ -749,7 +856,7 @@ def is_safe_url(url: str) -> bool:
             if ip is None:
                 logger.warning("Blocked request — unparseable IP address %r for hostname %s", raw, hostname)
                 return False
-            reason = _resolved_ip_block_reason(ip, allow_private, hostname, servers)
+            reason = _resolved_ip_block_reason(ip, allow_private, policy, hostname, pin)
             if reason is not None:
                 logger.warning("Blocked request to %s: %s -> %s", reason, hostname, ip_str)
                 return False
@@ -782,8 +889,13 @@ def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only
         raise SSRFConnectionBlocked("Blocked request with empty hostname")
     if hostname in _BLOCKED_HOSTNAMES:
         raise SSRFConnectionBlocked(f"Blocked request to internal hostname: {hostname}")
-    allow_private = not public_only and (_global_allow_private_urls() or _allows_private_ip_resolution(hostname, scheme))
-    servers = _pinned_servers(hostname)
+    allow_all_private = not public_only and _global_allow_private_urls()
+    allow_private = allow_all_private or (not public_only and _allows_private_ip_resolution(hostname, scheme))
+    policy = _global_policy()
+    refusal = policy.refusal(allow_all_private)
+    if refusal:
+        raise SSRFConnectionBlocked(f"Blocked request - {refusal}")
+    pin = policy.pin_for(hostname)
     try:
         addr_info = _getaddrinfo(hostname, port)
     except socket.gaierror as exc:
@@ -796,7 +908,7 @@ def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only
             ) from ValueError(f"{ip_str!r} does not appear to be an IPv4 or IPv6 address")
         if public_only and any(_is_blocked_ip(addr) or not addr.is_global for addr in _floor_ipv4_readings(ip)):
             raise SSRFConnectionBlocked("File transfers require public addresses")
-        reason = _resolved_ip_block_reason(ip, allow_private, hostname, servers)
+        reason = _resolved_ip_block_reason(ip, allow_private, policy, hostname, pin)
         if reason is not None:
             raise SSRFConnectionBlocked(f"Blocked request to {reason} during connect: {hostname} -> {ip_str}")
         if ip_str not in safe_ips and len(safe_ips) < _MAX_SSRF_CONNECT_IPS:

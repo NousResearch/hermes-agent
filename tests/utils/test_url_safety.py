@@ -370,6 +370,8 @@ class TestAllowPrivateUrlsIntegration:
 
     @pytest.mark.parametrize("ip, url", [
         ("fd00:ec2::254", "http://[fd00:ec2::254]/latest/"),          # AWS IPv6 IMDS
+        ("fd00:ec2::23", "http://[fd00:ec2::23]/v1/credentials"),     # AWS EKS Pod Identity (IPv6)
+        ("fd20:ce::254", "http://[fd20:ce::254]/computeMetadata/v1/"),  # GCP IPv6 metadata
         ("100.100.100.200", "http://100.100.100.200/latest/meta-data/"),  # Alibaba
     ])
     def test_metadata_ip_blocked_even_with_toggle(self, monkeypatch, ip, url):

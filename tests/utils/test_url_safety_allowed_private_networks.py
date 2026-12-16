@@ -8,6 +8,7 @@ keeps the profile's own list from opening anything. Each test reads a real ``con
 temporary profile home; only DNS is mocked.
 """
 
+import logging
 import socket
 from pathlib import Path
 from unittest.mock import patch
@@ -107,6 +108,8 @@ def test_every_answer_must_be_listed(profile):
 @pytest.mark.parametrize(("entries", "ip"), [
     (["100.64.0.0/10"], "100.100.100.200"),  # Alibaba metadata sits inside CGNAT
     (["fd00::/8"], "fd00:ec2::254"),  # AWS IPv6 IMDS sits inside ULA
+    (["fd00::/8"], "fd00:ec2::23"),  # AWS EKS Pod Identity Agent (IPv6)
+    (["fd20::/16"], "fd20:ce::254"),  # GCP metadata on IPv6-only instances
     (["169.254.0.0/16"], "169.254.169.254"),  # link-local entry is dropped
     (["127.0.0.0/8"], "127.0.0.1"),  # loopback entry is dropped
     (["0.0.0.0/0"], "10.1.2.3"),  # catch-all overlaps the unspecified address
@@ -152,12 +155,62 @@ def test_public_only_clients_ignore_the_list(profile):
         _resolved_http_connect_ips(HOST, 443, "https", public_only=True)
 
 
-def test_profiles_keep_their_own_lists(profile):
-    # One process serves many profiles: the first profile's list must not open hosts for the next.
-    profile(_allowlist(f"{LISTED}/32"), name="lab")
-    assert _verdicts(LISTED) == (True, True)
-    profile("security: {}\n", name="public-bot")
-    assert _verdicts(LISTED) == (False, False)
+def test_profiles_keep_their_own_lists(managed_dir, tmp_path):
+    """One process serves many profiles: switching the bound home with no cache reset in between,
+    the first profile's list must not open hosts for the next (nor the next's close them for it)."""
+    homes = {}
+    for name, body in (("lab", _allowlist(f"{LISTED}/32")), ("public-bot", "security: {}\n")):
+        homes[name] = tmp_path / name
+        homes[name].mkdir()
+        (homes[name] / "config.yaml").write_text(body, encoding="utf-8")
+    results = []
+    for name in ("lab", "public-bot", "lab"):
+        token = set_hermes_home_override(homes[name])
+        try:
+            results.append(_verdicts(LISTED))
+        finally:
+            reset_hermes_home_override(token)
+    assert results == [(True, True), (False, False), (True, True)]
+
+
+def test_an_entry_with_host_bits_set_is_refused(profile, caplog):
+    """``192.168.50.20/24`` could mean the host or its /24: it opens neither, and says so."""
+    with caplog.at_level(logging.WARNING, logger="utils.url_safety"):
+        profile(_allowlist("192.168.50.20/24"))
+        assert _verdicts("192.168.50.7") == (False, False)
+        assert _verdicts(LISTED) == (False, False)
+    assert "host bits are set" in caplog.text and "192.168.50.0/24" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["{192.168.50.0/24: true}", "3232248340"])
+def test_a_list_of_the_wrong_type_is_warned(profile, caplog, value):
+    with caplog.at_level(logging.WARNING, logger="utils.url_safety"):
+        profile(f"security:\n  allowed_private_networks: {value}\n")
+        assert _verdicts(LISTED) == (False, False)
+    assert "expected a list of CIDR blocks" in caplog.text
+
+
+def test_a_security_section_that_is_not_a_mapping_is_warned(profile, caplog):
+    with caplog.at_level(logging.WARNING, logger="utils.url_safety"):
+        profile("security:\n  - allowed_private_networks\n")
+        assert _verdicts(LISTED) == (False, False)
+    assert "expected a mapping" in caplog.text
+
+
+def test_a_dropped_entry_is_warned_once_not_on_every_check(profile, caplog):
+    with caplog.at_level(logging.WARNING, logger="utils.url_safety"):
+        profile(_allowlist("not-a-cidr", f"{LISTED}/32"))
+        for _ in range(3):
+            assert _verdicts(LISTED) == (True, True)
+    assert caplog.text.count("not-a-cidr") == 1
+
+
+def test_the_check_expands_only_the_security_section(profile, caplog):
+    """A ref elsewhere in config.yaml is not the guard's to expand (or to warn about on every fetch)."""
+    with caplog.at_level(logging.WARNING):
+        profile(_allowlist(f"{LISTED}/32") + "model:\n  api_key: '${vault:pin-test/key}'\n")
+        assert _verdicts(LISTED) == (True, True)
+    assert "pin-test/key" not in caplog.text
 
 
 def test_env_false_does_not_disable_the_list(profile, monkeypatch):

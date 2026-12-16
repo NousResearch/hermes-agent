@@ -154,7 +154,8 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
     for error, shown in (  # refusals with no output, URL or body keep their cause and fix
         ("Interpreter not found: ~/venvs/report/bin/python3", "Interpreter not found: ~/venvs/report/bin/python3."),
         ("monitor_url blocked: private/internal or unsafe destination (intranet monitors need "
-         "security.allow_private_urls: true)", "security.allow_private_urls: true"),
+         "security.allowed_private_networks, security.allowed_private_hosts or "
+         "security.allow_private_urls: true)", "security.allowed_private_hosts"),
     ):
         msg = _summarize_cron_failure_for_delivery(JOB, error)
         assert shown in msg and "secret-token" not in msg, msg

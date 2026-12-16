@@ -107,7 +107,8 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
             for _ in range(MAX_URL_REDIRECTS + 1):
                 if not is_safe_url(current_url):
                     return False, ("monitor_url blocked: private/internal or unsafe destination "
-                                   "(intranet monitors need security.allow_private_urls: true)")
+                                   "(intranet monitors need security.allowed_private_networks, "
+                                   "security.allowed_private_hosts or security.allow_private_urls: true)")
                 with client.stream("GET", current_url) as resp:
                     if resp.is_redirect:
                         location = resp.headers.get("location")

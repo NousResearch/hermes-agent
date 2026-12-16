@@ -54,9 +54,10 @@ first-party module: not at module top, not inside a function, not under `TYPE_CH
 Take the value or a callable as a parameter instead, or keep the helper in the package that owns
 the knowledge.
 
-A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are eight:
-three in the config writer's round-trip YAML functions in `files.py`, four in `url_safety.py`,
-which reads its policy keys from config with the managed scope laid on top, and one in
+A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are ten:
+three in the config writer's round-trip YAML functions in `files.py`, six in `url_safety.py`,
+which reads its policy keys from the profile's config (or its last good copy) and the managed
+scope, and one in
 `spill_safety.py`, which creates directories through `hermes_dir_acl`.
 
 "A and B import each other" is not a reason to move code here. Move it to the lower of the two

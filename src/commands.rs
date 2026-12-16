@@ -946,6 +946,7 @@ pub(crate) async fn serve_gateway(
         }
         _ => None,
     };
+    drop(pairing_secret);
     let state = Arc::new(GatewayState {
         agent: Arc::clone(&runtime.agent),
         store: Arc::clone(&runtime.store),

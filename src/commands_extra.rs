@@ -575,7 +575,7 @@ pub(crate) fn read_regular_bytes_bounded(
             path.display()
         )));
     }
-    let capacity = usize::try_from(meta.len()).unwrap_or(0);
+    let capacity = usize::try_from(meta.len().min(64 * 1024)).unwrap_or(0);
     let mut bytes = Vec::with_capacity(capacity);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;

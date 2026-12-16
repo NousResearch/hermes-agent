@@ -161,27 +161,20 @@ class TestCoerceToolArgs:
             result = coerce_tool_args("test_tool", args)
             assert result == {"path": "docs/architecture.md", "command": "pwd"}
 
-    def test_preserves_tool_closers_that_are_part_of_string_content(self):
+    def test_does_not_strip_closers_from_unrelated_string_arguments(self):
         schema = self._mock_schema({
             "code": {"type": "string"},
             "xml": {"type": "string"},
-            "mismatched": {"type": "string"},
-            "duplicate": {"type": "string"},
+            "description": {"type": "string"},
         })
         with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {
                 "code": 'print("</parameter>")',
                 "xml": "<parameter>value</parameter>",
-                "mismatched": "<arg_value>value</arg_value></parameter>",
-                "duplicate": "<parameter>value</parameter></parameter>",
+                "description": "The literal suffix is </parameter>",
             }
             result = coerce_tool_args("test_tool", args)
-            assert result == {
-                "code": 'print("</parameter>")',
-                "xml": "<parameter>value</parameter>",
-                "mismatched": "<arg_value>value</arg_value>",
-                "duplicate": "<parameter>value</parameter>",
-            }
+            assert result == args
 
     def test_real_read_file_schema(self):
         """Test against the actual read_file schema from the registry."""

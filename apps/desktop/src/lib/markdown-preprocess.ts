@@ -1,12 +1,13 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import {
-  CITATION_MARKER_RE,
   citationMarkerIds,
   citationMarkerMarkdown,
   type CitationSource,
   collectCitationSources,
-  markdownCodeLines
+  markdownCodeLines,
+  replaceProseCitationMarkers,
+  splitInlineCode
 } from '@/lib/citation-sources'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
@@ -526,17 +527,40 @@ function scrubBacktickNoise(text: string): string {
 
   protectedRanges.sort((a, b) => a.start - b.start)
 
-  const fenceNoiseRe = /`{3,}/g
   let out = ''
   let cursor = 0
 
   for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
+    out += scrubProseBacktickNoise(text.slice(cursor, range.start))
     out += text.slice(range.start, range.end)
     cursor = range.end
   }
 
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+  return out + scrubProseBacktickNoise(text.slice(cursor))
+}
+
+// A double-backtick code span with content (`` ``a` b`` ``): how Markdown
+// quotes a backtick, never noise.
+const isDoubleBacktickSpan = (span: string) => /^``[^`]/.test(span) && Boolean(span.slice(2, -2).trim())
+
+function scrubProseBacktickNoise(text: string): string {
+  let out = ''
+  let prose = ''
+
+  splitInlineCode(text).forEach((part, index) => {
+    if (index % 2 === 1 && isDoubleBacktickSpan(part)) {
+      out += scrubBacktickRuns(prose) + part
+      prose = ''
+    } else {
+      prose += part
+    }
+  })
+
+  return out + scrubBacktickRuns(prose)
+}
+
+function scrubBacktickRuns(text: string): string {
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
     // Match EXACTLY 2 backticks (not part of a longer run) on each side.
@@ -757,14 +781,14 @@ function rewriteProseSegment(segment: string, sources: CitationSources): string 
       autoLinkRawUrls(
         routeFileLinksToPreview(
           escapeUnknownHtmlLikeTags(
-            segment
-              .replace(/`{3,}/g, '')
-              .replace(CITATION_TRANSPORT_MARKER_RE, '')
-              .replace(CITATION_MARKER_RE, marker => {
+            replaceProseCitationMarkers(
+              segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
+              marker => {
                 const ids = citationMarkerIds(marker)
 
                 return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
-              })
+              }
+            )
           )
         )
       )
@@ -833,10 +857,9 @@ function parkIndentedCodeMarkers(text: string): string {
  * dollar can't be mistaken for math.
  */
 function normalizeVisibleProseParts(text: string, sources: CitationSources): string {
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part =>
-      part.startsWith('`')
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1
         ? part
         : part
             .split(MATH_SPAN_SPLIT_RE)

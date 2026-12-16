@@ -18,6 +18,16 @@ import {
 
 it('strips the same prose citations as the reader without changing inline code', () => {
   expect(cleanVisibleText('**Ice**[1] rose 5%[2]…[3] `items[1]`')).toBe('**Ice** rose 5%… `items[1]`')
+
+  for (const kept of [
+    'values_[1] = 3',
+    'a = b*[1]',
+    '``a` items[1]``',
+    '    items[1]',
+    '- Example:\n\n      items[1] = 3'
+  ]) {
+    expect(cleanVisibleText(kept)).toBe(kept)
+  }
 })
 
 const part = (overrides: Partial<ToolPart>): ToolPart => ({

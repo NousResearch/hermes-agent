@@ -178,7 +178,9 @@ export function retrievalsBySource(
         const text = outcome.content && squash(outcome.content)
 
         for (const source of listed) {
-          const quoteFound = Boolean(text && source.excerpt && text.includes(squash(source.excerpt.replace(/…$/, ''))))
+          const quote = squash(source.excerpt?.replace(/…$/, '') ?? '')
+          // A quote with no words (`"…"`) is in every page: it proves nothing.
+          const quoteFound = Boolean(text && /[\p{L}\p{N}]/u.test(quote) && text.includes(quote))
 
           found.set(source.id, [
             ...(found.get(source.id) ?? []),

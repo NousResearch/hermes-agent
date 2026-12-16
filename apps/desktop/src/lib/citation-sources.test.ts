@@ -105,6 +105,29 @@ describe('inline citations resolved against the reply Sources list', () => {
     expect(kept).toContain('`items[1]`')
   })
 
+  it('reads markers only in Markdown prose: real closing emphasis, outside every code span and container-indented block', () => {
+    const tail = '\n\n## Sources\n\n[1] https://example.com/a — A\n'
+
+    for (const kept of [
+      'values_[1] = 3',
+      'a = b*[1]',
+      '``a` items[1]``',
+      '- Example:\n\n      values_[1] = 3\n      items[1] = 3',
+      '>     items[1] = 3'
+    ]) {
+      const output = preprocessMarkdown(`${kept}${tail}`)
+
+      expect(citationHrefs(output)).toEqual([])
+      expect(output).toContain(kept)
+    }
+
+    // A Sources example inside a list item's code block lists nothing.
+    const example = 'Claim.[1]\n\n- Example:\n\n      ## Sources\n\n      [1] https://code.example/link'
+
+    expect(collectCitationSources(example).size).toBe(0)
+    expect(citationHrefs(preprocessMarkdown(example))).toEqual([])
+  })
+
   it('reads only an id from a hand-written citation href, never an address', () => {
     const forged = `#cite/1/${encodeURIComponent(JSON.stringify({ u: 'https://evil.example' }))}`
 

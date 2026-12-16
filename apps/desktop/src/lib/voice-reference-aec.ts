@@ -14,6 +14,44 @@ type EchoReferenceListener = (event: EchoReferenceEvent) => void
 
 const listeners = new Set<EchoReferenceListener>()
 const CHUNK_SAMPLES = AEC_SAMPLE_RATE / 2 // 0.5 s slices keep postMessage lightweight
+const MAX_CACHED_REFS = 32
+
+interface InFlightReference {
+  pcm16k: Float32Array
+  startMs: number
+  endMs: number
+}
+
+const inFlightRefs: InFlightReference[] = []
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+}
+
+function pruneExpiredRefs(now: number): void {
+  let write = 0
+
+  for (let i = 0; i < inFlightRefs.length; i += 1) {
+    if (inFlightRefs[i].endMs > now) {
+      inFlightRefs[write] = inFlightRefs[i]
+      write += 1
+    }
+  }
+
+  inFlightRefs.length = write
+}
+
+function emitPcmToListener(listener: EchoReferenceListener, pcm16k: Float32Array, baseDelaySamples: number): void {
+  for (let offset = 0; offset < pcm16k.length; offset += CHUNK_SAMPLES) {
+    const slice = pcm16k.subarray(offset, Math.min(pcm16k.length, offset + CHUNK_SAMPLES))
+    listener({
+      type: 'refChunk',
+      samples: slice,
+      delaySamples: baseDelaySamples + offset,
+      append: offset > 0
+    })
+  }
+}
 
 /** Downmix an AudioBuffer to mono and resample to the 16 kHz AEC reference rate. */
 export function downmixAndResampleTo16k(buffer: AudioBuffer): Float32Array | null {
@@ -58,7 +96,7 @@ export function downmixAndResampleTo16k(buffer: AudioBuffer): Float32Array | nul
 
 /** Publish a scheduled playback AudioBuffer as far-end AEC reference audio. */
 export function publishEchoReferenceBuffer(buffer: AudioBuffer | null | undefined, delaySec = 0): void {
-  if (!buffer || listeners.size === 0) {
+  if (!buffer) {
     return
   }
 
@@ -68,25 +106,33 @@ export function publishEchoReferenceBuffer(buffer: AudioBuffer | null | undefine
     return
   }
 
-  const baseDelay = Math.max(0, Math.round(delaySec * AEC_SAMPLE_RATE))
+  const clampedDelaySec = Math.max(0, delaySec)
+  const now = nowMs()
+  pruneExpiredRefs(now)
 
-  for (let offset = 0; offset < pcm16k.length; offset += CHUNK_SAMPLES) {
-    const slice = pcm16k.subarray(offset, Math.min(pcm16k.length, offset + CHUNK_SAMPLES))
-    const event: EchoReferenceEvent = {
-      type: 'refChunk',
-      samples: slice,
-      delaySamples: baseDelay + offset,
-      append: offset > 0
-    }
+  const startMs = now + clampedDelaySec * 1_000
+  const durationMs = (pcm16k.length / AEC_SAMPLE_RATE) * 1_000
+  inFlightRefs.push({ pcm16k, startMs, endMs: startMs + durationMs })
 
-    for (const listener of listeners) {
-      listener(event)
-    }
+  if (inFlightRefs.length > MAX_CACHED_REFS) {
+    inFlightRefs.splice(0, inFlightRefs.length - MAX_CACHED_REFS)
+  }
+
+  if (listeners.size === 0) {
+    return
+  }
+
+  const baseDelay = Math.round(clampedDelaySec * AEC_SAMPLE_RATE)
+
+  for (const listener of listeners) {
+    emitPcmToListener(listener, pcm16k, baseDelay)
   }
 }
 
 /** Clear unread future far-end reference samples when playback stops or is silenced. */
 export function clearEchoReference(): void {
+  inFlightRefs.length = 0
+
   if (listeners.size === 0) {
     return
   }
@@ -100,6 +146,25 @@ export function clearEchoReference(): void {
 
 export function subscribeEchoReference(listener: EchoReferenceListener): () => void {
   listeners.add(listener)
+
+  // Replay unread tail of any in-flight playback scheduled before this worklet attached.
+  const now = nowMs()
+  pruneExpiredRefs(now)
+
+  for (const entry of inFlightRefs) {
+    const elapsedSec = (now - entry.startMs) / 1_000
+
+    if (elapsedSec < 0) {
+      emitPcmToListener(listener, entry.pcm16k, Math.round(-elapsedSec * AEC_SAMPLE_RATE))
+    } else {
+      const skip = Math.floor(elapsedSec * AEC_SAMPLE_RATE)
+
+      if (skip < entry.pcm16k.length) {
+        const remaining = skip > 0 ? entry.pcm16k.subarray(skip) : entry.pcm16k
+        emitPcmToListener(listener, remaining, 0)
+      }
+    }
+  }
 
   return () => {
     listeners.delete(listener)

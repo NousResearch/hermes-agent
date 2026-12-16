@@ -196,6 +196,7 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
 
   let frameCounter = 0
   let refTailFrames = 0
+  let refRunFrames = 0
   let refPowerBroad = 0
   let micPowerBroad = 0
   let errMainPowerBroad = 0
@@ -242,6 +243,7 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
     }
 
     refTailFrames = 0
+    refRunFrames = 0
     refPowerBroad = 0
     micPowerBroad = 0
     errMainPowerBroad = 0
@@ -270,8 +272,11 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
     if (refRms > REF_RMS_THRESHOLD) {
       // Keep AEC tail active across the full room reverb window after far-end drops.
       refTailFrames = partitions + 6
+      refRunFrames = Math.min(partitions, refRunFrames + 1)
     } else if (refTailFrames > 0) {
       refTailFrames -= 1
+    } else {
+      refRunFrames = 0
     }
 
     // Drive refActive strictly from real far-end audio energy so a missed playback-stop
@@ -488,6 +493,9 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
     const activeYRe = useShadowErr ? yShadRe : yMainRe
     const activeYIm = useShadowErr ? yShadIm : yMainIm
     const floor = doubleTalk ? MIN_DOUBLE_TALK_GAIN : ECHO_ONLY_FLOOR
+    const coldWarmup = !echoConverged && !doubleTalk
+    const leakCoeff = coldWarmup ? Math.max(LEAK_BETA, 2.5) : LEAK_BETA
+    const activePartitions = coldWarmup ? Math.max(1, refRunFrames) : partitions
 
     for (let k = 0; k < AEC_BINS; k += 1) {
       const ePow = resRe[k] * resRe[k] + resIm[k] * resIm[k]
@@ -496,9 +504,12 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
       ePowerSmooth[k] = 0.55 * ePowerSmooth[k] + 0.45 * ePow
       yPowerSmooth[k] = 0.65 * yPowerSmooth[k] + 0.35 * yPow
 
-      const resEchoPow = RES_ALPHA * yPowerSmooth[k] + (LEAK_BETA * xPowerSmooth[k]) / partitions
+      // Before the adaptive filter converges on a cold session (yPowerSmooth ~ 0),
+      // normalize over activePartitions rather than full partitions so the first
+      // 320 ms of speaker playback cannot trigger false barge-in while weights warm up.
+      const resEchoPow = RES_ALPHA * yPowerSmooth[k] + (leakCoeff * xPowerSmooth[k]) / activePartitions
       const targetGain = Math.max(floor, Math.min(1, 1 - resEchoPow / (ePowerSmooth[k] + 1e-7)))
-      const alpha = targetGain > gainSmooth[k] ? 0.55 : 0.25
+      const alpha = targetGain > gainSmooth[k] ? 0.55 : coldWarmup ? 0.65 : 0.25
       gainSmooth[k] += alpha * (targetGain - gainSmooth[k])
 
       resRe[k] *= gainSmooth[k]

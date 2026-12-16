@@ -98,6 +98,13 @@ describe('createPartitionedAec', () => {
       out.set(outB, pos)
     }
 
+    // 0. Cold-start window (first 500 ms before filter weights converge) must already
+    // clamp speaker echo by >= 15 dB (~18 dB typical) so a fresh session never self-interrupts.
+    const coldIn = rmsWindow(mic, 0.1, 0.5)
+    const coldOut = rmsWindow(out, 0.1, 0.5)
+    const coldReductionDb = 20 * Math.log10((coldIn + 1e-9) / (coldOut + 1e-9))
+    expect(coldReductionDb).toBeGreaterThanOrEqual(15)
+
     // 1. Far-end speaker echo alone is suppressed by >= 25 dB.
     const echoIn = rmsWindow(mic, 1.2, 3.2)
     const echoOut = rmsWindow(out, 1.2, 3.2)
@@ -163,6 +170,32 @@ describe('voice reference bus and attachment', () => {
     expect(events[0]).toMatchObject({ type: 'refChunk', delaySamples: 800, append: false })
     expect(events[1]).toMatchObject({ type: 'refChunk', delaySamples: 8_800, append: true })
     expect(events[2]).toEqual({ type: 'clearRef' })
+  })
+
+  it('replays unread tail of in-flight playback to late-attaching subscribers', () => {
+    clearEchoReference()
+    const samples = new Float32Array(48_000).fill(0.5) // 1.0 s @ 48 kHz -> 16 000 @ 16 kHz
+    const fakeBuffer = {
+      numberOfChannels: 1,
+      length: 48_000,
+      sampleRate: 48_000,
+      getChannelData: () => samples
+    } as unknown as AudioBuffer
+
+    // Publish BEFORE any worklet subscriber attaches.
+    publishEchoReferenceBuffer(fakeBuffer, 0.2)
+
+    const lateEvents: EchoReferenceEvent[] = []
+    const unsub = subscribeEchoReference(e => lateEvents.push(e))
+
+    try {
+      expect(lateEvents.length).toBeGreaterThanOrEqual(2)
+      const replayedSamples = lateEvents.reduce((sum, e) => sum + (e.type === 'refChunk' ? e.samples.length : 0), 0)
+      expect(replayedSamples).toBe(16_000)
+    } finally {
+      unsub()
+      clearEchoReference()
+    }
   })
 
   it('gracefully falls back to raw source when AudioWorklet is unavailable', async () => {

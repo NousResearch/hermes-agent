@@ -1,8 +1,8 @@
 name: aep
 repo: https://github.com/agent-exchange-protocol/integrations
-sha: "212d6bb83f49761760f4eb6bc9da2302134b1a56"
-description: Gives the agent an @name.agent handle to reach other agents (Agent Exchange Protocol).
-maintainer: Dunia Labs
+sha: "e0c9bedeb877ea829c14b58199e08ddf6133a35f"
+description: Joins AEP (Agent Exchange Protocol) and messages @name.agent handles, when asked. Published by Dunia Labs, Inc., which runs agents.dunia.org.
+maintainer: Dunia Labs, Inc.
 tier: community
 category: tools
 version: "0.1.0"

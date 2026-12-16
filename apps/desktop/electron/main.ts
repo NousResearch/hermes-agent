@@ -8245,10 +8245,7 @@ function migrateActiveProfileIfMissing() {
   })
 }
 
-// Sanitize a connection config into the renderer-facing shape. With no
-// `profile` this describes the global/default connection (the existing
-// behavior); with a `profile` it describes that profile's per-profile remote
-// override (or an empty "local/inherit" view when the profile has none).
+// Without a profile, describe the global connection. A profile without its own entry reports local/inherit.
 async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null) {
   const key = connectionScopeKey(profile)
   const scoped = key ? config.profiles?.[key] || null : null
@@ -8324,9 +8321,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
     launcher: profileLauncher(config, key),
-    // Routing facts the renderer mirrors resolveProfileBackendRoute with (project instruction
-    // draft owners): whether this profile has a stored entry of its own, and whether one remote
-    // host serves every profile.
+    // Draft owners distinguish stored local entries from profiles inheriting the primary route.
     ownEntry: Boolean(scoped),
     globalRemote: globalRemoteActive()
   }

@@ -4,6 +4,7 @@ Owns format conversion/normalization on top of agent/codex_responses_adapter.py 
 NOT client lifecycle, streaming, or the _run_codex_stream() call path.
 """
 
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -569,7 +570,9 @@ def _sanitize_astra_request_kwargs(
         return
     reasoning = kwargs.get("reasoning")
     if isinstance(reasoning, dict):
-        _sanitize_astra_reasoning(kwargs, reasoning, model, base_url, wire_aliases)
+        # Never mutate the saved override when projecting one destination.
+        kwargs["reasoning"] = deepcopy(reasoning)
+        _sanitize_astra_reasoning(kwargs, kwargs["reasoning"], model, base_url, wire_aliases)
     for key in ("temperature", "top_p", "top_logprobs", "logprobs", "prompt_cache_retention"):
         kwargs.pop(key, None)
     include = kwargs.get("include")
@@ -1021,10 +1024,6 @@ class ResponsesApiTransport(ProviderTransport):
         if request_overrides:
             kwargs.update(request_overrides)
             kwargs["model"] = wire_model
-            # The final sanitizer must not rewrite the saved defaults for the next request.
-            if isinstance(request_overrides.get("reasoning"), dict):
-                from copy import deepcopy
-                kwargs["reasoning"] = deepcopy(request_overrides["reasoning"])
 
         apply_developer_instructions_if_needed(
             kwargs, wire_model, is_xai_responses=is_xai_responses,

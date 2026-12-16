@@ -35,6 +35,7 @@ def test_a_transfer_and_its_undo_are_recorded_so_a_second_undo_is_refused(homes,
 
     assert run_recorded_import(Namespace(zipfile=str(undo), force=True, keep_host=True)) is None
     assert [entry.exit_code for entry in read_record(dst)] == [0, 0]
+    assert read_record(dst)[-1].source == str(undo.resolve())
     assert undo_superseded(dst, str(undo))
 
 

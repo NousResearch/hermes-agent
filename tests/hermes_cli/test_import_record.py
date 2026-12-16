@@ -33,7 +33,7 @@ def test_an_import_is_running_while_it_runs_and_ends_with_its_exit_code_and_undo
 
     def run(_args):
         seen["running"] = import_record.running(home)
-        import_record.record_undo_point(Path("/backups/undo.zip"))
+        import_record.record_undo_point(Path("/backups/undo.zip"), Path("/source.zip"))
 
     assert _recorded(monkeypatch, run) is None
 
@@ -102,6 +102,23 @@ def test_an_undo_point_is_superseded_only_by_an_import_that_changed_the_agent(ho
     assert import_record.undo_superseded(home, "/b/A.zip") is superseded
 
 
+def test_only_the_unfinished_undo_can_continue(home):
+    _write(home, {"undo_archive": "A.zip", **DONE}, {"undo_archive": "U.zip", "source": "A.zip", "exit_code": 1})
+    marker = home / "backups" / ".transfer-unfinished"
+    marker.write_text("U.zip")
+    assert not import_record.undo_superseded(home, "A.zip")
+    marker.unlink()
+    assert import_record.undo_superseded(home, "A.zip")
+
+
+def test_external_provider_cannot_restore_import_state(home, tmp_path):
+    from hermes_cli.backup_restore import ExternalRestoreRoots
+
+    roots = ExternalRestoreRoots(tmp_path, frozenset({home}), home)
+    members = ["_external/hermes/Backups/Imports.json", "_external/hermes/backups/imports.json"]
+    assert roots.plan(members, "_external/").skipped == set(members)
+
+
 def test_an_import_never_replaces_the_record_of_the_home_it_runs_in(home, tmp_path, monkeypatch):
     """A crafted archive carrying a record (backups/ is never backed up) leaves the live one."""
     from hermes_cli.backup import run_import
@@ -111,9 +128,12 @@ def test_an_import_never_replaces_the_record_of_the_home_it_runs_in(home, tmp_pa
     archive = tmp_path / "crafted.zip"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("config.yaml", "model: {}\n")
+        zf.writestr("Backups/Imports.json", "[]")
         zf.writestr("backups/imports.json", json.dumps([{"pid": 1, "action_id": "f" * 32, "keep_host": True}]))
     _write(home, {"action_id": ACTION, **DONE})
 
     run_import(Namespace(zipfile=str(archive), force=True))
 
     assert [entry.action_id for entry in import_record.read_record(home)] == [ACTION]
+    alias = home / "Backups" / "Imports.json"
+    assert not alias.exists() or alias.samefile(import_record.record_path(home))

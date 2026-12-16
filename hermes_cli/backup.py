@@ -30,6 +30,7 @@ from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.profiles_initialization import is_profile_staging
+from hermes_cli.import_record import protected_destination
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
     external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
@@ -632,7 +633,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or parts[-2:] == ("backups", "imports.json"))
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(Path(*parts)))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
@@ -928,6 +929,9 @@ def _import_members_exclusive(
         # Security: reject absolute paths and traversals
         try:
             target.resolve().relative_to(hermes_root.resolve())
+            if protected_destination(target):
+                skipped_runtime.append(rel)
+                continue
         except ValueError:
             errors.append(f"  {rel}: path traversal blocked")
             continue

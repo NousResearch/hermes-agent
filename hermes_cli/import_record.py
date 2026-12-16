@@ -16,17 +16,33 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
 from gateway.status import get_process_start_time
 from hermes_cli._subprocess_compat import pid_exists_stdlib
+from hermes_cli.auth import _file_lock
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write
 
 RECORD_NAME = "imports.json"
 _KEPT = 20
+UNFINISHED_MARKER = ".transfer-unfinished"
+_LOCK_NAME = "imports.lock"
+
+
+def protected_destination(target: Path) -> bool:
+    """Neither ordinary nor provider restores may publish over local import state."""
+    if target.name.casefold() not in {RECORD_NAME, _LOCK_NAME, UNFINISHED_MARKER}:
+        return False
+    parent = target.parent.resolve() if target.is_absolute() else target.parent
+    return parent.name.casefold() == "backups"
+
+
+def _record_lock(home: Path):
+    return _file_lock(home / "backups" / _LOCK_NAME, threading.local(), 10, "Import record busy")
 
 
 @dataclass(frozen=True)
@@ -37,16 +53,17 @@ class ImportEntry:
     keep_host: bool
     undo_archive: Optional[str] = None
     exit_code: Optional[int] = None
+    source: Optional[str] = None
 
     @classmethod
     def parse(cls, raw: Any) -> Optional[ImportEntry]:
         if not isinstance(raw, dict) or not isinstance(raw.get("pid"), int):
             return None
-        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int}
+        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int, "source": str}
         if any(raw.get(key) is not None and not isinstance(raw[key], kind) for key, kind in optional.items()):
             return None
         return cls(raw.get("action_id"), raw["pid"], raw.get("start_time"), bool(raw.get("keep_host")),
-                   raw.get("undo_archive"), raw.get("exit_code"))
+                   raw.get("undo_archive"), raw.get("exit_code"), raw.get("source"))
 
     @property
     def finished(self) -> bool:
@@ -102,7 +119,16 @@ def undo_superseded(home: Path, archive: str) -> bool:
         return False
     latest = next((entry for entry in reversed(entries)
                    if not (entry.keep_host and entry.undo_archive is None and not entry.live())), None)
-    return latest is not None and not _same_archive(latest.undo_archive, archive)
+    if latest is None or _same_archive(latest.undo_archive, archive):
+        return False
+    # Only continue the same incomplete restore, never a completed undo or an older source.
+    if latest.keep_host and latest.exit_code != 0 and not latest.live() and _same_archive(latest.source, archive):
+        try:
+            pending = (home / "backups" / UNFINISHED_MARKER).read_text(encoding="utf-8-sig").strip()
+        except (OSError, ValueError):
+            return True
+        return not _same_archive(latest.undo_archive, pending)
+    return True
 
 
 def _write(home: Path, entries: list[ImportEntry]) -> None:
@@ -112,12 +138,13 @@ def _write(home: Path, entries: list[ImportEntry]) -> None:
 def _update_own(change: dict[str, Any]) -> None:
     """Apply *change* to this process's unfinished entry in the current home's record."""
     home = get_hermes_home()
-    entries = list(read_record(home))
-    for index in range(len(entries) - 1, -1, -1):
-        if entries[index].pid == os.getpid() and not entries[index].finished:
-            entries[index] = replace(entries[index], **change)
-            _write(home, entries)
-            return
+    with _record_lock(home):
+        entries = list(read_record(home))
+        for index in range(len(entries) - 1, -1, -1):
+            if entries[index].pid == os.getpid() and not entries[index].finished:
+                entries[index] = replace(entries[index], **change)
+                _write(home, entries)
+                return
 
 
 def _warn(exc: OSError) -> None:
@@ -125,10 +152,10 @@ def _warn(exc: OSError) -> None:
           file=sys.stderr)
 
 
-def record_undo_point(archive: Path) -> None:
+def record_undo_point(archive: Path, source: Path) -> None:
     """Called by the ``--keep-host`` import once it has its undo point."""
     try:
-        _update_own({"undo_archive": str(archive)})
+        _update_own({"undo_archive": str(archive), "source": str(source)})
     except OSError as exc:
         _warn(exc)
 
@@ -140,7 +167,8 @@ def run_recorded_import(args) -> Optional[int]:
     entry = ImportEntry(os.environ.get("HERMES_ACTION_ID") or None, os.getpid(),
                         get_process_start_time(os.getpid()), bool(getattr(args, "keep_host", False)))
     try:
-        _write(home, [*read_record(home), entry])
+        with _record_lock(home):
+            _write(home, [*read_record(home), entry])
     except OSError as exc:
         _warn(exc)
     code = 1

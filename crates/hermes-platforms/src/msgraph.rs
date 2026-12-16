@@ -52,8 +52,11 @@ const MAX_TENANT_ID_CHARS: usize = 128;
 /// Maximum channel/chat resource id length, in characters.
 const MAX_CHANNEL_ID_CHARS: usize = 512;
 
-/// Maximum secret/token length, in characters.
+/// Maximum short secret length, in characters.
 const MAX_SECRET_CHARS: usize = 1024;
+
+/// Maximum Graph access-token length, in characters.
+const MAX_ACCESS_TOKEN_CHARS: usize = 16_384;
 
 /// Configuration for the Microsoft Graph adapter.
 ///
@@ -120,10 +123,12 @@ impl MsGraphConfig {
         let access_token = Zeroizing::new(validate_secret(
             "Microsoft Graph access token",
             &access_token.into(),
+            MAX_ACCESS_TOKEN_CHARS,
         )?);
         let client_state = Zeroizing::new(validate_secret(
             "Microsoft Graph client state",
             &client_state.into(),
+            MAX_SECRET_CHARS,
         )?);
         Ok(Self {
             api_base,
@@ -193,8 +198,8 @@ fn validate_tenant_id(raw: &str) -> HermesResult<String> {
 }
 
 /// Validate a non-empty, bounded, control-character-free secret.
-fn validate_secret(kind: &str, raw: &str) -> HermesResult<String> {
-    validate_identity_field(kind, raw, MAX_SECRET_CHARS)?;
+fn validate_secret(kind: &str, raw: &str, max_chars: usize) -> HermesResult<String> {
+    validate_identity_field(kind, raw, max_chars)?;
     Ok(raw.to_owned())
 }
 
@@ -269,8 +274,9 @@ impl MsGraphAdapter {
     ///
     /// Every item under `value[]` must carry a `clientState` matching the
     /// configured secret (constant-time); any missing or mismatched state
-    /// aborts the whole batch with a security refusal. For each trusted item
-    /// the channel (`chatId`, `channelId`, or `conversationId`), sender
+    /// aborts the whole batch with a security refusal. Items with a missing or
+    /// mismatched `tenantId` are skipped. For each trusted item the channel
+    /// (`chatId`, `channelId`, or `conversationId`), sender
     /// (`from.user.id`, `from.id`, or `senderId`), and text (`body.content` or
     /// `content`) are extracted from `resourceData`; items without a channel,
     /// sender, or text are skipped.
@@ -292,6 +298,19 @@ impl MsGraphAdapter {
                 return Err(HermesError::Security(
                     "Microsoft Graph notification rejected: clientState mismatch".to_owned(),
                 ));
+            }
+            let Some(tenant_id) = notification_str(item, &["tenantId", "tenant_id"])
+                .filter(|tenant_id| !tenant_id.is_empty())
+            else {
+                tracing::warn!("skipping Microsoft Graph notification with missing tenantId");
+                continue;
+            };
+            if tenant_id != self.config.tenant_id {
+                tracing::warn!(
+                    expected = self.config.tenant_id,
+                    "skipping Microsoft Graph notification for another tenant"
+                );
+                continue;
             }
             let resource = item.get("resourceData").unwrap_or(item);
             let Some(channel) =
@@ -432,10 +451,10 @@ fn notification_timestamp(raw: Option<&Value>) -> DateTime<Utc> {
 
 /// Validate a Teams chat/channel resource id used inside the request path.
 ///
-/// The id must be non-empty, bounded, free of control characters, URL-path
-/// safe (a fixed allowlist that includes the `:`, `@`, `.`, `_`, `-`, `;`,
-/// `=`, `,`, `/` characters Teams ids use), free of `..` traversal, and free
-/// of leading or trailing slashes.
+/// Accepts either one slash-free Teams id segment or exactly
+/// `teams/{team-id}/channels/{channel-id}`. Each id segment is bounded by the
+/// overall length limit and restricted to URL-path-safe ASCII without
+/// traversal, whitespace, query, or fragment characters.
 fn validate_channel_id(raw: &str) -> HermesResult<&str> {
     let channel = raw.trim();
     if channel.is_empty() {
@@ -458,23 +477,40 @@ fn validate_channel_id(raw: &str) -> HermesResult<&str> {
             "Microsoft Graph channel id must not contain path traversal".to_owned(),
         ));
     }
-    if !channel.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b':' | b'@' | b'.' | b'_' | b'-' | b';' | b'=' | b',' | b'/'
-            )
-    }) {
-        return Err(HermesError::Validation(
-            "Microsoft Graph channel id contains unsupported characters".to_owned(),
-        ));
+    if is_valid_channel_id_segment(channel) {
+        return Ok(channel);
     }
-    if channel.starts_with('/') || channel.ends_with('/') {
-        return Err(HermesError::Validation(
-            "Microsoft Graph channel id must not start or end with '/'".to_owned(),
-        ));
+
+    let mut segments = channel.split('/');
+    match (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        (Some("teams"), Some(team_id), Some("channels"), Some(channel_id), None)
+            if is_valid_channel_id_segment(team_id)
+                && is_valid_channel_id_segment(channel_id) =>
+        {
+            Ok(channel)
+        }
+        _ => Err(HermesError::Validation(
+            "Microsoft Graph channel id must be a single id segment or teams/{team-id}/channels/{channel-id}"
+                .to_owned(),
+        )),
     }
-    Ok(channel)
+}
+
+/// Whether one Teams id segment can be safely embedded in a URL path.
+fn is_valid_channel_id_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && !segment.contains("..")
+        && segment.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b':' | b'@' | b'.' | b'_' | b'-' | b';' | b'=' | b',')
+        })
 }
 
 #[cfg(test)]
@@ -516,6 +552,10 @@ mod tests {
         assert!(MsGraphConfig::new("tenant", "t", "").is_err());
         assert!(MsGraphConfig::new("bad tenant!", "t", "c").is_err());
         assert!(MsGraphConfig::new("tenant", "bad\n token", "c").is_err());
+        assert!(MsGraphConfig::new("tenant", "a".repeat(2_500), "c").is_ok());
+        assert!(MsGraphConfig::new("tenant", "a".repeat(MAX_ACCESS_TOKEN_CHARS), "c").is_ok());
+        assert!(MsGraphConfig::new("tenant", "a".repeat(MAX_ACCESS_TOKEN_CHARS + 1), "c").is_err());
+        assert!(MsGraphConfig::new("tenant", "t", "c".repeat(MAX_SECRET_CHARS + 1)).is_err());
         assert!(MsGraphConfig::with_api_base("http://127.0.0.1:9", "tenant", "t", "c").is_err());
         assert!(
             MsGraphConfig::with_private_access("http://127.0.0.1:9", "tenant", "t", "c", true)
@@ -596,6 +636,7 @@ mod tests {
         let ok = json!({
             "value": [{
                 "clientState": "client-state-secret",
+                "tenantId": "11111111-2222-3333-4444-555555555555",
                 "resourceData": {
                     "chatId": "19:a@thread.tacv2",
                     "from": { "user": { "id": "user-1" } },
@@ -609,6 +650,7 @@ mod tests {
             "value": [
                 {
                     "clientState": "client-state-secret",
+                    "tenantId": "11111111-2222-3333-4444-555555555555",
                     "resourceData": {
                         "chatId": "19:a@x",
                         "from": { "user": { "id": "u" } },
@@ -642,6 +684,7 @@ mod tests {
                 {
                     "subscriptionId": "sub-1",
                     "clientState": "client-state-secret",
+                    "tenantId": "11111111-2222-3333-4444-555555555555",
                     "resource": "/chats/19:a@thread.tacv2/messages/1",
                     "resourceData": {
                         "@odata.type": "#Microsoft.Graph.chatMessage",
@@ -654,6 +697,7 @@ mod tests {
                 },
                 {
                     "clientState": "client-state-secret",
+                    "tenantId": "11111111-2222-3333-4444-555555555555",
                     "resourceData": {
                         "channelId": "19:channel@thread.tacv2",
                         "from": { "id": "user-2" },
@@ -662,6 +706,7 @@ mod tests {
                 },
                 {
                     "clientState": "client-state-secret",
+                    "tenantId": "11111111-2222-3333-4444-555555555555",
                     "resourceData": { "chatId": "19:c@x" }
                 }
             ]
@@ -689,6 +734,55 @@ mod tests {
     }
 
     #[test]
+    fn parse_notifications_skip_missing_or_mismatched_tenant_ids() {
+        let adapter = default_adapter();
+        let payload = json!({
+            "value": [
+                {
+                    "clientState": "client-state-secret",
+                    "tenantId": "99999999-8888-7777-6666-555555555555",
+                    "resourceData": {
+                        "chatId": "19:wrong@thread.tacv2",
+                        "from": { "user": { "id": "user-1" } },
+                        "body": { "content": "wrong tenant" }
+                    }
+                },
+                {
+                    "clientState": "client-state-secret",
+                    "resourceData": {
+                        "chatId": "19:missing@thread.tacv2",
+                        "from": { "user": { "id": "user-1" } },
+                        "body": { "content": "missing tenant" }
+                    }
+                },
+                {
+                    "clientState": "client-state-secret",
+                    "tenantId": "",
+                    "resourceData": {
+                        "chatId": "19:empty@thread.tacv2",
+                        "from": { "user": { "id": "user-1" } },
+                        "body": { "content": "empty tenant" }
+                    }
+                },
+                {
+                    "clientState": "client-state-secret",
+                    "tenant_id": "11111111-2222-3333-4444-555555555555",
+                    "resourceData": {
+                        "chatId": "19:expected@thread.tacv2",
+                        "from": { "user": { "id": "user-1" } },
+                        "body": { "content": "expected tenant" }
+                    }
+                }
+            ]
+        });
+
+        let messages = adapter.parse_notification_messages(&payload).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].channel_id, "19:expected@thread.tacv2");
+        assert_eq!(messages[0].text, "expected tenant");
+    }
+
+    #[test]
     fn pairing_gate_authorizes_senders() {
         let adapter = default_adapter();
         assert!(!adapter.is_authorized("user-1"));
@@ -713,8 +807,15 @@ mod tests {
         assert!(validate_channel_id("19:a@x#frag").is_err());
         assert!(validate_channel_id("has space").is_err());
         assert!(validate_channel_id("../escape").is_err());
+        assert!(validate_channel_id("../x").is_err());
         assert!(validate_channel_id("/leading").is_err());
         assert!(validate_channel_id("trailing/").is_err());
+        assert!(validate_channel_id(".").is_err());
+        assert!(validate_channel_id("users/victim").is_err());
+        assert!(validate_channel_id("teams/a/b/c").is_err());
+        assert!(validate_channel_id("teams//channels/x").is_err());
+        assert!(validate_channel_id("teams/a/channels/x/extra").is_err());
+        assert!(validate_channel_id("teams/a/channels/").is_err());
         assert!(validate_channel_id(&"x".repeat(MAX_CHANNEL_ID_CHARS + 1)).is_err());
         assert!(validate_channel_id("19:ok@thread.tacv2").is_ok());
         assert!(validate_channel_id("19:x@thread.tacv2;messageid=123").is_ok());

@@ -48,6 +48,9 @@ const WHATSAPP_MAX_TEXT_CHARS: usize = 4_096;
 /// Maximum accepted `hub.challenge` length, in characters.
 const MAX_WEBHOOK_CHALLENGE_CHARS: usize = 512;
 
+/// Maximum `hub.mode` length echoed in a validation error, in characters.
+const MAX_WEBHOOK_MODE_CHARS: usize = 64;
+
 /// Maximum phone number id length, in characters.
 const MAX_PHONE_NUMBER_ID_CHARS: usize = 128;
 
@@ -255,8 +258,13 @@ impl WhatsAppAdapter {
         challenge: &str,
     ) -> HermesResult<String> {
         if !mode.trim().eq_ignore_ascii_case("subscribe") {
+            let sanitized_mode: String = mode
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(MAX_WEBHOOK_MODE_CHARS)
+                .collect();
             return Err(HermesError::Security(format!(
-                "webhook verification rejected hub.mode '{mode}'"
+                "webhook verification rejected hub.mode '{sanitized_mode}'"
             )));
         }
         if !Redactor::constant_time_eq(token.as_bytes(), self.config.verify_token.as_bytes()) {
@@ -268,6 +276,9 @@ impl WhatsAppAdapter {
         if challenge.is_empty()
             || challenge.chars().count() > MAX_WEBHOOK_CHALLENGE_CHARS
             || challenge.chars().any(char::is_control)
+            || challenge
+                .chars()
+                .any(|ch| matches!(ch, '<' | '>' | '&' | '"' | '\'' | '`'))
         {
             return Err(HermesError::Security(
                 "webhook hub.challenge is missing or malformed".to_owned(),
@@ -284,12 +295,16 @@ impl WhatsAppAdapter {
     /// comparison is constant time.
     pub fn verify_signature(&self, body: &[u8], header_x_hub_signature_256: &str) -> bool {
         let header = header_x_hub_signature_256.trim();
-        if header.len() < SIGNATURE_PREFIX.len()
-            || !header[..SIGNATURE_PREFIX.len()].eq_ignore_ascii_case(SIGNATURE_PREFIX)
-        {
+        let Some(prefix) = header.get(..SIGNATURE_PREFIX.len()) else {
+            return false;
+        };
+        if !prefix.eq_ignore_ascii_case(SIGNATURE_PREFIX) {
             return false;
         }
-        let Ok(provided) = hex::decode(&header[SIGNATURE_PREFIX.len()..]) else {
+        let Some(signature) = header.get(SIGNATURE_PREFIX.len()..) else {
+            return false;
+        };
+        let Ok(provided) = hex::decode(signature) else {
             return false;
         };
         let Ok(mut mac) = HmacSha256::new_from_slice(self.config.app_secret.as_bytes()) else {
@@ -306,7 +321,7 @@ impl WhatsAppAdapter {
     /// [`InboundMessage`] per text message; the sender's WhatsApp id (`from`)
     /// is used both as sender id and as channel id because it is the reply
     /// destination for outbound sends. Non-text messages (images, audio,
-    /// locations, ...) and changes reported for a different
+    /// locations, ...) and changes with a missing, empty, or different
     /// `metadata.phone_number_id` are skipped.
     pub fn parse_webhook_messages(&self, payload: &Value) -> HermesResult<Vec<InboundMessage>> {
         let mut messages = Vec::new();
@@ -325,9 +340,13 @@ impl WhatsAppAdapter {
                     .get("metadata")
                     .and_then(|metadata| metadata.get("phone_number_id"))
                     .and_then(Value::as_str);
-                if let Some(reporting_phone) = reporting_phone
-                    && reporting_phone != self.config.phone_number_id
-                {
+                let Some(reporting_phone) =
+                    reporting_phone.filter(|phone_number_id| !phone_number_id.is_empty())
+                else {
+                    tracing::warn!("skipping WhatsApp webhook change with missing phone number id");
+                    continue;
+                };
+                if reporting_phone != self.config.phone_number_id {
                     tracing::warn!(
                         reporting_phone,
                         expected = self.config.phone_number_id,
@@ -622,6 +641,31 @@ mod tests {
                 .verify_webhook_challenge("subscribe", "test-verify-token", "bad\nchallenge")
                 .is_err()
         );
+        for challenge in ["<script>", "a&b", "a>b", "a\"b", "a'b", "a`b"] {
+            assert!(
+                adapter
+                    .verify_webhook_challenge("subscribe", "test-verify-token", challenge)
+                    .is_err(),
+                "challenge was accepted: {challenge:?}"
+            );
+        }
+
+        let oversized_mode = format!("deny\n{}", "m".repeat(MAX_WEBHOOK_MODE_CHARS + 32));
+        let error = adapter
+            .verify_webhook_challenge(&oversized_mode, "test-verify-token", "115")
+            .unwrap_err()
+            .to_string();
+        let sanitized_mode: String = oversized_mode
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(MAX_WEBHOOK_MODE_CHARS)
+            .collect();
+        assert!(
+            error.contains(&format!("hub.mode '{sanitized_mode}'")),
+            "{error}"
+        );
+        assert!(!error.contains('\n'), "{error}");
+        assert_eq!(sanitized_mode.chars().count(), MAX_WEBHOOK_MODE_CHARS);
     }
 
     #[test]
@@ -639,6 +683,8 @@ mod tests {
         assert!(!adapter.verify_signature(body, "sha256=not-hex"));
         assert!(!adapter.verify_signature(body, "md5=abcdef"));
         assert!(!adapter.verify_signature(body, ""));
+        assert!(!adapter.verify_signature(body, "sha256"));
+        assert!(!adapter.verify_signature(body, "sha256é"));
         assert!(!adapter.verify_signature(br#"{"object":"tampered"}"#, &format!("sha256={tag}")));
     }
 
@@ -715,6 +761,42 @@ mod tests {
                 }]
             }]
         });
+        assert!(adapter.parse_webhook_messages(&payload).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parse_webhook_messages_skips_missing_or_empty_phone_number_ids() {
+        let adapter = default_adapter();
+        let payload = json!({
+            "entry": [{
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": { "display_phone_number": "15550001111" },
+                            "messages": [
+                                { "from": "15551234567", "text": { "body": "missing" } }
+                            ]
+                        }
+                    },
+                    {
+                        "value": {
+                            "messages": [
+                                { "from": "15551234567", "text": { "body": "no metadata" } }
+                            ]
+                        }
+                    },
+                    {
+                        "value": {
+                            "metadata": { "phone_number_id": "" },
+                            "messages": [
+                                { "from": "15551234567", "text": { "body": "empty" } }
+                            ]
+                        }
+                    }
+                ]
+            }]
+        });
+
         assert!(adapter.parse_webhook_messages(&payload).unwrap().is_empty());
     }
 

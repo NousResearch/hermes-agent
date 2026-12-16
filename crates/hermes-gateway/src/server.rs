@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -446,30 +446,20 @@ impl RuntimeState {
     fn whatsapp_app_secret(&self) -> Option<Zeroizing<String>> {
         self.whatsapp_app_secret
             .clone()
-            .or_else(|| env_secret("WHATSAPP_APP_SECRET"))
             .or_else(|| self.webhook_secret.clone())
     }
 
     fn whatsapp_verify_token(&self) -> Option<Zeroizing<String>> {
         self.whatsapp_verify_token
             .clone()
-            .or_else(|| env_secret("WHATSAPP_VERIFY_TOKEN"))
             .or_else(|| self.webhook_secret.clone())
     }
 
     fn msgraph_client_state(&self) -> Option<Zeroizing<String>> {
         self.msgraph_client_state
             .clone()
-            .or_else(|| env_secret("MSGRAPH_CLIENT_STATE"))
             .or_else(|| self.webhook_secret.clone())
     }
-}
-
-fn env_secret(name: &str) -> Option<Zeroizing<String>> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(Zeroizing::new)
 }
 
 /// Result of an agent turn, normalized for all gateway wire formats.
@@ -669,6 +659,23 @@ impl TurnControls {
             return false;
         };
         slot.cancel.send(true).is_ok()
+    }
+
+    fn cancel_generation(&self, session_id: &SessionId, generation: u64) -> bool {
+        let Ok(active) = self.active.lock() else {
+            return false;
+        };
+        let Some(slot) = active.get(session_id) else {
+            return false;
+        };
+        slot.generation == generation && slot.cancel.send(true).is_ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_turn(&self, session_id: &SessionId) -> bool {
+        self.active
+            .lock()
+            .map_or(true, |active| active.contains_key(session_id))
     }
 
     fn steer(&self, session_id: SessionId, text: String) -> HermesResult<()> {
@@ -1260,30 +1267,70 @@ fn stream_chat(
     model: &str,
     response_id: &str,
 ) -> Response {
+    let immediate_control = matches!(
+        control_action(&prompt),
+        ControlAction::Stop | ControlAction::Approve(_)
+    );
+    let prebooked = if immediate_control {
+        None
+    } else {
+        match state.controls.begin(session_id.clone()) {
+            Ok(prebooked) => Some(prebooked),
+            Err(error) => return hermes_error(&error),
+        }
+    };
+    let generation = prebooked.as_ref().map(|(_, active)| active.generation);
     let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let (result_tx, result_rx) = mpsc::unbounded_channel::<HermesResult<TurnOutput>>();
-    tokio::spawn(async move {
-        let result = run_controlled_turn_with_broker(
-            state.agent.clone(),
-            state.controls.clone(),
-            state.approval_broker.clone(),
-            session_id,
-            prompt,
-            Some(events_tx),
-        )
-        .await;
-        let _ = result_tx.send(result);
-    });
+    let turn_completed = Arc::new(AtomicBool::new(false));
+    let controls = Arc::clone(&state.controls);
+    let turn_task = {
+        let turn_session_id = session_id.clone();
+        let turn_completed = Arc::clone(&turn_completed);
+        tokio::spawn(async move {
+            let result = if let Some(prebooked) = prebooked {
+                run_controlled_turn_prebooked_with_broker(
+                    state.agent.clone(),
+                    state.controls.clone(),
+                    state.approval_broker.clone(),
+                    turn_session_id,
+                    prompt,
+                    Some(events_tx),
+                    prebooked,
+                )
+                .await
+            } else {
+                run_controlled_turn_with_broker(
+                    state.agent.clone(),
+                    state.controls.clone(),
+                    state.approval_broker.clone(),
+                    turn_session_id,
+                    prompt,
+                    Some(events_tx),
+                )
+                .await
+            };
+            turn_completed.store(true, Ordering::Release);
+            let _ = result_tx.send(result);
+        })
+    };
     let (done_tx, done_rx) = mpsc::unbounded_channel::<String>();
-    let stream_id = response_id.to_owned();
-    let stream_model = model.to_owned();
-    tokio::spawn(forward_openai_events(
+    let forward_task = tokio::spawn(forward_openai_events(
         events_rx,
         result_rx,
         done_tx,
-        stream_id,
-        stream_model,
+        response_id.to_owned(),
+        model.to_owned(),
     ));
+    let guard = SseStreamGuard {
+        controls,
+        session_id,
+        generation,
+        turn: turn_task.abort_handle(),
+        forward: forward_task.abort_handle(),
+        turn_completed,
+        completed: false,
+    };
     let initial = Some(openai_chunk(
         response_id,
         model,
@@ -1292,27 +1339,55 @@ fn stream_chat(
         None,
     ));
     let body = stream::unfold(
-        (initial, done_rx, false),
-        |(initial, mut receiver, finished)| async move {
+        (initial, done_rx, false, guard),
+        |(initial, mut receiver, finished, mut guard)| async move {
             if finished {
                 return None;
             }
             if let Some(initial) = initial {
                 return Some((
                     Ok::<Event, Infallible>(sse(initial)),
-                    (None, receiver, false),
+                    (None, receiver, false, guard),
                 ));
             }
             receiver.recv().await.map(|data| {
                 let finished = data == "[DONE]";
+                guard.completed = finished;
                 (
                     Ok::<Event, Infallible>(sse(data)),
-                    (None, receiver, finished),
+                    (None, receiver, finished, guard),
                 )
             })
         },
     );
     Sse::new(body).into_response()
+}
+
+struct SseStreamGuard {
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    generation: Option<u64>,
+    turn: tokio::task::AbortHandle,
+    forward: tokio::task::AbortHandle,
+    turn_completed: Arc<AtomicBool>,
+    completed: bool,
+}
+
+impl Drop for SseStreamGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if !self.turn_completed.load(Ordering::Acquire) {
+            if let Some(generation) = self.generation {
+                let _ = self
+                    .controls
+                    .cancel_generation(&self.session_id, generation);
+            }
+            self.turn.abort();
+        }
+        self.forward.abort();
+    }
 }
 
 async fn forward_openai_events(

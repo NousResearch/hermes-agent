@@ -70,6 +70,9 @@ pub const FILE_BACKED_ENV_KEYS: &[&str] = &[
     "TELEGRAM_ALLOWED_USERS",
     "TELEGRAM_ALLOWED_CHATS",
     "HERMES_GATEWAY_WEBHOOK_SECRET",
+    "WHATSAPP_APP_SECRET",
+    "WHATSAPP_VERIFY_TOKEN",
+    "MSGRAPH_CLIENT_STATE",
     "RS_WORCH_TOKEN",
 ];
 
@@ -1033,6 +1036,16 @@ mod tests {
             "SLACK_BOT_TOKEN",
         ] {
             assert!(KNOWN_ENV_SECRET_KEYS.contains(&key), "missing {key}");
+        }
+        for key in [
+            "WHATSAPP_APP_SECRET",
+            "WHATSAPP_VERIFY_TOKEN",
+            "MSGRAPH_CLIENT_STATE",
+        ] {
+            assert!(
+                super::FILE_BACKED_ENV_KEYS.contains(&key),
+                "missing file-backed {key}"
+            );
         }
     }
 

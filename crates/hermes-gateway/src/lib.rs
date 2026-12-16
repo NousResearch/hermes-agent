@@ -138,6 +138,65 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct StreamingTestAgent {
+        started: mpsc::UnboundedSender<String>,
+        dropped: mpsc::UnboundedSender<String>,
+    }
+
+    struct NotifyTurnDropped {
+        prompt: String,
+        dropped: mpsc::UnboundedSender<String>,
+    }
+
+    impl Drop for NotifyTurnDropped {
+        fn drop(&mut self) {
+            let _ = self.dropped.send(self.prompt.clone());
+        }
+    }
+
+    #[async_trait]
+    impl GatewayAgent for StreamingTestAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            prompt: &str,
+            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            mut cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            if prompt.starts_with("park") {
+                let _notify_drop = NotifyTurnDropped {
+                    prompt: prompt.to_owned(),
+                    dropped: self.dropped.clone(),
+                };
+                let _ = self.started.send(prompt.to_owned());
+                loop {
+                    if *cancel.borrow() || cancel.changed().await.is_err() {
+                        return Err(HermesError::Cancelled("test turn cancelled".to_owned()));
+                    }
+                }
+            }
+            Ok(TurnOutput {
+                content: format!("completed: {prompt}"),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    fn streaming_test_agent() -> (
+        StreamingTestAgent,
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedReceiver<String>,
+    ) {
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let (dropped, dropped_rx) = mpsc::unbounded_channel();
+        (
+            StreamingTestAgent { started, dropped },
+            started_rx,
+            dropped_rx,
+        )
+    }
+
     #[allow(dead_code)]
     struct Fixture {
         router: Router,
@@ -498,6 +557,110 @@ mod tests {
         );
         assert!(response.body.contains("gateway test response"));
         assert!(response.body.contains("data: [DONE]"));
+    }
+
+    #[tokio::test]
+    async fn dropping_stream_cancels_turn_and_releases_exact_session_generation() {
+        let (agent, mut started_rx, mut dropped_rx) = streaming_test_agent();
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"sse-drop-pairing").unwrap()));
+        let (router, _store, controls) = build_router_for_test(
+            Arc::new(agent),
+            pairing,
+            None,
+            None,
+            GatewayConfig::default(),
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let session_id = "sse-drop-generation";
+
+        let mut response = openai_http_request(address, session_id, "park-first", true).await;
+        assert!(response.status().is_success());
+        let _initial = timeout(Duration::from_secs(2), response.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(2), started_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-first".to_owned())
+        );
+
+        drop(response);
+        assert_eq!(
+            timeout(Duration::from_secs(2), dropped_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-first".to_owned())
+        );
+        let session = SessionId(session_id.to_owned());
+        timeout(Duration::from_secs(2), async {
+            while controls.has_active_turn(&session) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let next = openai_http_request(address, session_id, "next", false).await;
+        assert!(next.status().is_success());
+        assert!(next.text().await.unwrap().contains("completed: next"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn completed_stream_drop_does_not_cancel_a_subsequent_turn() {
+        let (agent, mut started_rx, mut dropped_rx) = streaming_test_agent();
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"sse-done-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test(
+            Arc::new(agent),
+            pairing,
+            None,
+            None,
+            GatewayConfig::default(),
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let session_id = "sse-completed-generation";
+
+        let mut first = openai_http_request(address, session_id, "complete", true).await;
+        assert!(first.status().is_success());
+        while timeout(Duration::from_secs(2), first.chunk())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+        {}
+        drop(first);
+
+        let mut second = openai_http_request(address, session_id, "park-second", true).await;
+        assert!(second.status().is_success());
+        let _initial = timeout(Duration::from_secs(2), second.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(2), started_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-second".to_owned())
+        );
+        assert!(
+            timeout(Duration::from_millis(200), dropped_rx.recv())
+                .await
+                .is_err(),
+            "completed SSE guard cancelled the newer turn"
+        );
+
+        drop(second);
+        assert_eq!(
+            timeout(Duration::from_secs(2), dropped_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-second".to_owned())
+        );
+        server.abort();
     }
 
     #[tokio::test]
@@ -956,6 +1119,28 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         (address, task)
+    }
+
+    async fn openai_http_request(
+        address: SocketAddr,
+        session_id: &str,
+        prompt: &str,
+        stream: bool,
+    ) -> reqwest::Response {
+        timeout(
+            Duration::from_secs(5),
+            reqwest::Client::new()
+                .post(format!("http://{address}/v1/chat/completions"))
+                .header("x-hermes-session-id", session_id)
+                .json(&json!({
+                    "messages": [{ "role": "user", "content": prompt }],
+                    "stream": stream
+                }))
+                .send(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
     }
 
     struct WsClient {
@@ -1766,6 +1951,86 @@ mod tests {
         let head = String::from_utf8_lossy(&head[..read]);
         assert!(head.starts_with("HTTP/1.1 101"), "{head}");
         server.abort();
+    }
+
+    const RAW_ENV_FALLBACK_CHILD: &str = "HERMES_TEST_RAW_ENV_FALLBACK_CHILD";
+
+    #[test]
+    fn connector_secrets_do_not_fall_back_to_the_parent_process_environment() {
+        if std::env::var_os(RAW_ENV_FALLBACK_CHILD).is_some() {
+            return;
+        }
+        let test_binary = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(test_binary)
+            .args([
+                "--exact",
+                "tests::connector_secret_process_environment_child",
+                "--nocapture",
+            ])
+            .env(RAW_ENV_FALLBACK_CHILD, "1")
+            .env("WHATSAPP_APP_SECRET", "process-only-app-secret")
+            .env("WHATSAPP_VERIFY_TOKEN", "process-only-verify-token")
+            .env("MSGRAPH_CLIENT_STATE", "process-only-graph-state")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated connector secret fallback test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_secret_process_environment_child() {
+        if std::env::var_os(RAW_ENV_FALLBACK_CHILD).is_none() {
+            return;
+        }
+        let agent = MockAgent::new("must not run");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"raw-env-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing,
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+
+        let body = r#"{"object":"whatsapp_business_account","entry":[]}"#;
+        let app_signature = format!(
+            "sha256={}",
+            signature(&std::env::var("WHATSAPP_APP_SECRET").unwrap(), body)
+        );
+        let app_response = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            body,
+            &[("X-Hub-Signature-256", app_signature)],
+        )
+        .await;
+        assert_eq!(app_response.status, 503);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 0);
+
+        let verify_token = std::env::var("WHATSAPP_VERIFY_TOKEN").unwrap();
+        let verify_response = request(
+            router.clone(),
+            "GET",
+            &format!(
+                "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token={verify_token}&hub.challenge=echo"
+            ),
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(verify_response.status, 503);
+
+        let graph_body = format!(
+            "{{\"value\":[{{\"clientState\":{:?}}}]}}",
+            std::env::var("MSGRAPH_CLIENT_STATE").unwrap()
+        );
+        let graph_response = request(router, "POST", "/webhooks/msgraph", &graph_body, &[]).await;
+        assert_eq!(graph_response.status, 503);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

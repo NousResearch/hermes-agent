@@ -92,10 +92,11 @@ def _announced(conversation_history: Any) -> _Delta:
     for msg in reversed(conversation_history or []):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
-        sidecar = msg.get("api_content")
-        text = (sidecar if isinstance(sidecar, str) else "") + "\n" + flatten_message_text(msg.get("content"))
-        if _NOTE_PREFIX in text:
-            return _parse(text.rsplit(_NOTE_PREFIX, 1)[1])
+        # api_content already includes the user's text before the note. Appending it again
+        # lets indented bullets or removal headings extend the note on transcript replay.
+        for text in (msg.get("api_content"), flatten_message_text(msg.get("content"))):
+            if isinstance(text, str) and _NOTE_PREFIX in text:
+                return _parse(text.rsplit(_NOTE_PREFIX, 1)[1])
     return frozenset(), frozenset()
 
 

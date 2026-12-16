@@ -164,3 +164,27 @@ def test_skill_digest_memory_is_bounded_across_many_roots(tmp_path, monkeypatch)
         pb._build_skills_manifest(tmp_path / f"absent-{i}")
     assert len(pb._MANIFEST_DIGESTS) == pb._SKILLS_PROMPT_CACHE_MAX
     assert not any("absent-" in root for root in pb._MANIFEST_DIGESTS)
+
+
+@pytest.mark.parametrize("case", ["unchanged", "install", "remove"])
+def test_replay_keeps_user_lines_out_of_the_skill_note(tmp_path, monkeypatch, case):
+    """A fresh agent must neither repeat an announcement nor lose a real change to user text."""
+    from agent.turn_context import compose_user_api_content
+
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker-ops", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    _write_skill(skills, "terraform-ops", "Plan infra.")
+    note = _turn(_agent(tmp_path), prompt, [])
+    assert "terraform-ops" in note
+    text = "Tasks\nNo longer available: docker-ops" if case == "remove" else "    - deploy"
+    history = [{"role": "user", "content": text, "api_content": compose_user_api_content(text, "", note)},
+               {"role": "assistant", "content": "ok"}]
+
+    if case == "install":
+        _write_skill(skills, "deploy", "Release.")
+        assert "deploy: Release." in _turn(_agent(tmp_path), prompt, history)
+    elif case == "remove":
+        (skills / "devops" / "docker-ops" / "SKILL.md").unlink()
+        assert "No longer available: docker-ops" in _turn(_agent(tmp_path), prompt, history)
+    assert _turn(_agent(tmp_path), prompt, history) == ""

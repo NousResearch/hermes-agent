@@ -289,12 +289,18 @@ impl Tool for MemoryTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let action = action(&args)?;
+        if ctx.delegation_depth > 0 && matches!(action, "upsert" | "delete") {
+            return Err(HermesError::Security(format!(
+                "subagents cannot modify persistent memory with '{action}'"
+            )));
+        }
         if !ctx.store.memory_enabled() {
             return Err(HermesError::Tool(
                 "persistent memory is disabled by configuration".to_owned(),
             ));
         }
-        match action(&args)? {
+        match action {
             "list" => {
                 let scope = optional_scope(&args)?;
                 let limit = optional_usize(
@@ -651,7 +657,13 @@ impl Tool for CronTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        match action(&args)? {
+        let action = action(&args)?;
+        if ctx.delegation_depth > 0 && matches!(action, "create" | "delete") {
+            return Err(HermesError::Security(format!(
+                "subagents cannot modify cron jobs with '{action}'"
+            )));
+        }
+        match action {
             "list" => {
                 let jobs = ctx
                     .store
@@ -753,6 +765,9 @@ impl Tool for CronTool {
     }
 }
 
+const MAX_CLARIFY_QUESTION_BYTES: usize = 4_096;
+const MAX_CLARIFY_CONTEXT_BYTES: usize = 16_384;
+
 /// Emit a structured question for a user clarification interaction.
 #[derive(Debug, Clone, Default)]
 pub struct ClarifyTool;
@@ -783,9 +798,9 @@ impl Tool for ClarifyTool {
         json!({
             "type": "object",
             "properties": {
-                "question": {"type": "string"},
-                "options": {"type": "array", "items": {"type": "string"}},
-                "context": {"type": "string"}
+                "question": {"type": "string", "maxLength": MAX_CLARIFY_QUESTION_BYTES},
+                "options": {"type": "array", "maxItems": MAX_STRING_ARRAY_ITEMS, "items": {"type": "string", "maxLength": MAX_STRING_ARRAY_ITEM_BYTES}},
+                "context": {"type": "string", "maxLength": MAX_CLARIFY_CONTEXT_BYTES}
             },
             "required": ["question"],
             "additionalProperties": false
@@ -793,9 +808,23 @@ impl Tool for ClarifyTool {
     }
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
-        let question = required_string(&args, "question")?;
+        let raw_question = raw_required_string(&args, "question")?;
+        validate_multiline_text(
+            "clarify",
+            "question",
+            raw_question,
+            MAX_CLARIFY_QUESTION_BYTES,
+        )?;
+        let question = raw_question.trim();
         let options = string_array(args.get("options"))?;
-        let context = optional_string(&args, "context")?;
+        let context = match raw_optional_string(&args, "context")? {
+            Some(raw) => {
+                validate_multiline_text("clarify", "context", raw, MAX_CLARIFY_CONTEXT_BYTES)?;
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            None => None,
+        };
         json_output(json!({
             "type": "clarification",
             "question": question,
@@ -1402,5 +1431,96 @@ mod delegate_tracker_tests {
             tracker.record_child_at(&SessionId("root-257".to_owned()), at_expiry),
             Err(HermesError::Validation(_))
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod state_tool_security_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn test_context(root: &Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(hermes_core::SecretScope::in_memory()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn subagents_cannot_mutate_memory_or_cron_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        ctx.delegation_depth = 1;
+
+        let memory = MemoryTool::new();
+        for action_name in ["upsert", "delete"] {
+            let error = memory
+                .execute(json!({"action": action_name}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)), "{error}");
+            assert!(error.to_string().contains(action_name));
+        }
+        let memories = memory
+            .execute(json!({"action": "list"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(memories.metadata["action"], "list");
+
+        let cron = CronTool::new();
+        for action_name in ["create", "delete"] {
+            let error = cron
+                .execute(json!({"action": action_name}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)), "{error}");
+            assert!(error.to_string().contains(action_name));
+        }
+        let jobs = cron.execute(json!({"action": "list"}), &ctx).await.unwrap();
+        assert_eq!(jobs.metadata["action"], "list");
+    }
+
+    #[tokio::test]
+    async fn clarify_rejects_oversized_and_control_character_inputs() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = ClarifyTool::new();
+
+        for args in [
+            json!({"question": "q".repeat(MAX_CLARIFY_QUESTION_BYTES + 1)}),
+            json!({
+                "question": "q?",
+                "context": "c".repeat(MAX_CLARIFY_CONTEXT_BYTES + 1)
+            }),
+            json!({"question": "bad\0question"}),
+        ] {
+            let error = tool.execute(args.clone(), &ctx).await.unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Validation(_)),
+                "{args}: {error}"
+            );
+        }
     }
 }

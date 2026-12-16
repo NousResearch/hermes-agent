@@ -959,35 +959,76 @@ impl McpStdioClient {
             Some(session) => session,
             None => self.spawn()?,
         };
-        let response = stdio_round_trip(&mut session, &encoded, self.timeout).await?;
+        let response = stdio_round_trip(&mut session, &encoded, id, self.timeout).await?;
         let result = response.into_result(id)?;
         *guard = Some(session);
         Ok(result)
     }
 }
 
+const MAX_STDIO_NOTIFICATIONS: usize = 256;
+const MAX_STDIO_EXCHANGE_BYTES: usize = MAX_MCP_RESPONSE_BYTES * 8;
+
+fn is_jsonrpc_notification(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        !object.contains_key("id") && object.get("method").and_then(Value::as_str).is_some()
+    })
+}
+
 async fn stdio_round_trip(
     session: &mut StdioSession,
     encoded: &[u8],
+    expected_id: u64,
     timeout: Duration,
 ) -> HermesResult<JsonRpcResponse> {
     tokio::time::timeout(timeout, async {
         session.stdin.write_all(encoded).await?;
         session.stdin.flush().await?;
         let mut line = Vec::new();
-        let mut bounded = (&mut session.stdout).take((MAX_MCP_RESPONSE_BYTES + 1) as u64);
-        let read = bounded.read_until(b'\n', &mut line).await?;
-        if read == 0 {
-            return Err(HermesError::Protocol(
-                "MCP stdio server closed stdout".to_owned(),
-            ));
+        let mut skipped_lines = 0_usize;
+        let mut total_bytes = 0_usize;
+        loop {
+            line.clear();
+            let mut bounded = (&mut session.stdout).take((MAX_MCP_RESPONSE_BYTES + 1) as u64);
+            let read = bounded.read_until(b'\n', &mut line).await?;
+            if read == 0 {
+                return Err(HermesError::Protocol(
+                    "MCP stdio server closed stdout".to_owned(),
+                ));
+            }
+            if line.len() > MAX_MCP_RESPONSE_BYTES {
+                return Err(HermesError::Protocol(format!(
+                    "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(line.len());
+            if total_bytes > MAX_STDIO_EXCHANGE_BYTES {
+                return Err(HermesError::Protocol(format!(
+                    "MCP stdio exchange exceeds {MAX_STDIO_EXCHANGE_BYTES} bytes"
+                )));
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                skipped_lines = skipped_lines.saturating_add(1);
+            } else {
+                let value: Value = serde_json::from_slice(&line)?;
+                if !is_jsonrpc_notification(&value) {
+                    let response: JsonRpcResponse = serde_json::from_value(value)?;
+                    if response.id != json!(expected_id) {
+                        return Err(HermesError::Protocol(format!(
+                            "MCP response id {} does not match request id {expected_id}",
+                            sanitize_mcp_error_text(&response.id.to_string())
+                        )));
+                    }
+                    return Ok(response);
+                }
+                skipped_lines = skipped_lines.saturating_add(1);
+            }
+            if skipped_lines > MAX_STDIO_NOTIFICATIONS {
+                return Err(HermesError::Protocol(format!(
+                    "MCP stdio notification limit of {MAX_STDIO_NOTIFICATIONS} lines exceeded"
+                )));
+            }
         }
-        if line.len() > MAX_MCP_RESPONSE_BYTES {
-            return Err(HermesError::Protocol(format!(
-                "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
-            )));
-        }
-        Ok(serde_json::from_slice(&line)?)
     })
     .await
     .map_err(|_| HermesError::Timeout("MCP stdio request timed out".to_owned()))?
@@ -2852,5 +2893,51 @@ mod tests {
                 "unpinned={unpinned}: {rendered}"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod stdio_notification_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stdio_client_skips_notifications_and_blank_lines_before_response() {
+        let script = r#"
+read -r _request
+printf '%s\n' \
+  '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}' \
+  '' \
+  '   ' \
+  '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"working"}}' \
+  '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'
+"#;
+        let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), script.to_owned()])
+            .with_timeout(Duration::from_secs(2));
+
+        let result = client.request("test/notify", json!({})).await.unwrap();
+
+        assert_eq!(result, json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn stdio_client_rejects_excessive_notifications() {
+        let script = format!(
+            r#"read -r _request
+i=0
+while [ "$i" -le {MAX_STDIO_NOTIFICATIONS} ]; do
+    printf '%s\n' '{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"progress":1}}}}'
+    i=$((i + 1))
+done
+printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"ok":true}}}}'
+"#
+        );
+        let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), script])
+            .with_timeout(Duration::from_secs(2));
+
+        let error = client.request("test/notify", json!({})).await.unwrap_err();
+
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert!(error.to_string().contains("notification limit"));
     }
 }

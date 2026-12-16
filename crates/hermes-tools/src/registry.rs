@@ -93,7 +93,7 @@ impl ToolRegistry {
     }
 
     /// Execute a registered tool after approval screening and with redaction
-    /// applied to both [`ToolResult::output`] and [`ToolResult::metadata`].
+    /// applied to returned errors, [`ToolResult::output`], and [`ToolResult::metadata`].
     ///
     /// An [`ApprovalDecision::Deny`] short-circuits with [`ToolError::Denied`].
     /// [`ApprovalDecision::RequireApproval`] is left for the interactive caller
@@ -122,11 +122,63 @@ impl ToolRegistry {
             .into());
         }
 
-        let mut result = tool.execute(args, ctx).await?;
         let secrets = Some(ctx.secrets.as_ref());
+        let mut result = tool
+            .execute(args, ctx)
+            .await
+            .map_err(|error| redact_hermes_error(error, secrets))?;
         result.output = Redactor::redact_text(&result.output, secrets);
         redact_json_value(&mut result.metadata, secrets);
         Ok(result)
+    }
+}
+
+fn redact_hermes_error(
+    error: hermes_core::HermesError,
+    secrets: Option<&SecretScope>,
+) -> hermes_core::HermesError {
+    use hermes_core::HermesError;
+
+    match error {
+        HermesError::Config(message) => {
+            HermesError::Config(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Io(error) => {
+            let kind = error.kind();
+            let message = Redactor::redact_text(&error.to_string(), secrets);
+            HermesError::Io(std::io::Error::new(kind, message))
+        }
+        HermesError::Serialization(message) => {
+            HermesError::Serialization(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::NotFound(message) => {
+            HermesError::NotFound(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Security(message) => {
+            HermesError::Security(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Provider(message) => {
+            HermesError::Provider(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Tool(message) => HermesError::Tool(Redactor::redact_text(&message, secrets)),
+        HermesError::Storage(message) => {
+            HermesError::Storage(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Conflict(message) => {
+            HermesError::Conflict(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Cancelled(message) => {
+            HermesError::Cancelled(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Timeout(message) => {
+            HermesError::Timeout(Redactor::redact_text(&message, secrets))
+        }
     }
 }
 
@@ -215,4 +267,109 @@ fn toolset_matches(configured: &str, actual: &str) -> bool {
     configured.eq_ignore_ascii_case(actual)
         || (actual.eq_ignore_ascii_case("filesystem")
             && (configured.eq_ignore_ascii_case("file") || configured.eq_ignore_ascii_case("fs")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod error_redaction_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const TEST_SECRET: &str = "synthetic-registry-secret-123456";
+
+    #[derive(Clone, Copy)]
+    enum FailureKind {
+        Validation,
+        Tool,
+    }
+
+    struct FailingTool {
+        kind: FailureKind,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for FailingTool {
+        fn name(&self) -> &str {
+            "failing"
+        }
+
+        fn description(&self) -> &str {
+            "Returns an error containing a scoped secret."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            let message = format!("backend failed with {TEST_SECRET}");
+            match self.kind {
+                FailureKind::Validation => Err(hermes_core::HermesError::Validation(message)),
+                FailureKind::Tool => Err(hermes_core::HermesError::Tool(message)),
+            }
+        }
+    }
+
+    fn test_context(root: &Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: hermes_core::SessionId::generate(),
+            secrets: Arc::new(SecretScope::in_memory()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_redacts_errors_and_preserves_variants() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("REGISTRY_TEST_SECRET", TEST_SECRET).unwrap();
+        ctx.secrets = Arc::new(secrets);
+
+        for kind in [FailureKind::Validation, FailureKind::Tool] {
+            let mut registry = ToolRegistry::new();
+            registry.register(Arc::new(FailingTool { kind }));
+            let error = registry
+                .execute("failing", json!({}), &ctx)
+                .await
+                .unwrap_err();
+
+            match kind {
+                FailureKind::Validation => {
+                    assert!(matches!(&error, hermes_core::HermesError::Validation(_)));
+                }
+                FailureKind::Tool => {
+                    assert!(matches!(&error, hermes_core::HermesError::Tool(_)));
+                }
+            }
+            assert!(!error.to_string().contains(TEST_SECRET));
+            assert!(error.to_string().contains("[REDACTED]"));
+        }
+    }
 }

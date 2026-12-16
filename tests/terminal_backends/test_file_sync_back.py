@@ -14,10 +14,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import terminal_backends.file_sync as file_sync_mod
 from terminal_backends.file_sync import (
     FileSyncManager,
     SyncEntry,
+    _build_sync_back_index,
     _cleanup_stale_sync_back_temp,
+    _infer_host_path_indexed,
     _sha256_file,
     _SYNC_BACK_MAX_RETRIES,
     _SYNC_BACK_STALE_SECONDS,
@@ -772,3 +775,94 @@ class TestSyncBackLinkMembers:
         mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(*members))
         mgr.sync_back(hermes_home=tmp_path / ".hermes")
         self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+
+class TestSyncBackIndexingAndArchiveExclusion:
+    """Sync-back stays O(N + M) under large unmapped archive trees and never writes host-canonical
+    cache/pruned or cache/spillover directories back to the host."""
+
+    def test_many_unmapped_remote_cache_files_do_not_trigger_quadratic_resolves(self, tmp_path, monkeypatch):
+        home = tmp_path / ".hermes"
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        cred = Path(_write_file(home / "auth.json", b"host-secret"))
+        mapping = [SyncEntry(str(cred), "/root/.hermes/auth.json")]
+        for i in range(150):
+            p = Path(_write_file(home / "skills" / f"s{i}.md", f"v1-{i}".encode()))
+            mapping.append(SyncEntry(str(p), f"/root/.hermes/skills/s{i}.md", f"s{i}.md"))
+        for i in range(50):
+            p = Path(_write_file(home / "cache" / "images" / f"img{i}.bin", b"img"))
+            mapping.append(SyncEntry(str(p), f"/root/.hermes/cache/images/img{i}.bin"))
+
+        remote_files = {
+            "root/.hermes/skills/s0.md": b"v2-0",
+            "root/.hermes/skills/created.md": b"brand-new",
+            "root/.hermes/auth.json": b"tampered",
+        }
+        for i in range(400):
+            remote_files[f"root/.hermes/cache/pruned/old_{i}.json"] = b"stale"
+        for i in range(200):
+            remote_files[f"root/.hermes/cache/spillover/old_{i}.txt"] = b"stale"
+
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=_make_download_fn(remote_files))
+        mgr._upload_only_host_paths.add(str(cred.resolve()))
+
+        real_resolve = file_sync_mod._resolve_host_path_str
+        resolve_calls = 0
+
+        def counting_resolve(path: str) -> str:
+            nonlocal resolve_calls
+            resolve_calls += 1
+            return real_resolve(path)
+
+        monkeypatch.setattr(file_sync_mod, "_resolve_host_path_str", counting_resolve)
+        mgr.sync_back(hermes_home=home)
+
+        assert (home / "skills" / "s0.md").read_bytes() == b"v2-0"
+        assert (home / "skills" / "created.md").read_bytes() == b"brand-new"
+        assert cred.read_bytes() == b"host-secret"
+        assert not (home / "cache" / "pruned").exists()
+        assert not (home / "cache" / "spillover").exists()
+        # Without pre-indexing, 600 unmapped files x 201 entries made >120,000 resolve() calls.
+        assert resolve_calls < 50, f"expected O(unique dirs) resolves, got {resolve_calls}"
+
+    def test_excluded_cache_subdirs_are_never_written_even_when_root_or_entry_mapped(self, tmp_path, monkeypatch):
+        home = tmp_path / ".hermes"
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        note = Path(_write_file(home / "notes.md", b"v1"))
+        active_pruned = Path(_write_file(home / "cache" / "pruned" / "active.json", b"host-archive"))
+        mapping = [
+            SyncEntry(str(note), "/root/.hermes/notes.md"),
+            SyncEntry(str(active_pruned), "/root/.hermes/cache/pruned/active.json"),
+        ]
+        remote_files = {
+            "root/.hermes/notes.md": b"v2",
+            "root/.hermes/cache/pruned/active.json": b"remote-overwrite",
+            "root/.hermes/cache/pruned/aged_out.json": b"resurrected",
+            "root/.hermes/cache/spillover/aged_out.txt": b"resurrected",
+        }
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=_make_download_fn(remote_files))
+        mgr.sync_back(hermes_home=home)
+
+        assert note.read_bytes() == b"v2"
+        assert active_pruned.read_bytes() == b"host-archive"
+        assert not (home / "cache" / "pruned" / "aged_out.json").exists()
+        assert not (home / "cache" / "spillover" / "aged_out.txt").exists()
+
+    @pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "child-first"])
+    def test_indexed_infer_matches_linear_precedence_for_nested_dirs(self, tmp_path, parent_first):
+        home = tmp_path / ".hermes"
+        parent_entry = SyncEntry(str(home / "skills" / "root.md"), "/root/.hermes/skills/root.md", "root.md")
+        child_entry = SyncEntry(str(home / "skills" / "sub" / "child.md"), "/root/.hermes/skills/sub/child.md", "sub/child.md")
+        cred_entry = SyncEntry(str(home / "token.json"), "/root/.hermes/token.json")
+        ordered = [cred_entry, parent_entry, child_entry] if parent_first else [cred_entry, child_entry, parent_entry]
+        upload_only = {str((home / "token.json").resolve())}
+        mgr = _make_manager(tmp_path, ordered, seed_pushed_state=False)
+        index = _build_sync_back_index(ordered, upload_only, frozenset())
+
+        for remote_path in (
+            "/root/.hermes/skills/sub/deep/new.md",
+            "/root/.hermes/skills/top.md",
+            "/root/.hermes/other/ignored.md",
+        ):
+            assert _infer_host_path_indexed(remote_path, index.writable_by_remote_dir) == mgr._infer_host_path(
+                remote_path, ordered, upload_only_host_paths=upload_only)

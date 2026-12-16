@@ -19,7 +19,7 @@ def _members(ctx: StepContext) -> Iterator[Member]:
     root = ctx.root
     # The migration reproduces the local native gateway start, not a dashboard-only run.
     if (
-        gateway_start(root) is True
+        gateway_start(root, ctx.target) is True
         and root.info(SOURCE, follow_symlinks=False) is not None
         and root.store_exists(TARGET)
         and root.location(SOURCE) != root.location(TARGET)

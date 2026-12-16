@@ -193,10 +193,10 @@ def test_later_fresh_has_no_shared_startup_placement(tmp_path):
     root = harness.stage("fresh-1.0.2", "1.0.2", tmp_path)
     reporter, result = execute(root, "0.23.1")
     assert not result.owed
-    # The fresh image has a delivery ledger: that proves the native gateway,
-    # but does not choose a standalone shared placement.
-    assert [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list] == [False]
-    assert query(root / "state.db", "SELECT room_id FROM hosted_rooms") == []
+    # The fresh image has a delivery ledger but no gateway mirror: from 0.21.1 a ledger has non-gateway
+    # writers, so it does not establish a boot (gateway.md:299); nothing is opened or created.
+    assert [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list] == [True]
+    assert query(root / "state.db", "SELECT name FROM sqlite_master WHERE name='hosted_rooms'") == []
     assert not (root / "shared-state.db").exists()
 
 

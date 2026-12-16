@@ -48,13 +48,21 @@ def fixture(root):
                 CREATE TABLE hosted_room_retired_ids(room_id TEXT PRIMARY KEY, retired_at REAL);
             """)
     sql(dest, "CREATE TABLE state_meta(key TEXT PRIMARY KEY, value TEXT)")
-    sql(dest, "CREATE TABLE delivery_obligations(id INTEGER)")
+    mirror(root)
     sql(
         source,
         "CREATE TABLE hosted_room_legacy_imports(source TEXT PRIMARY KEY, imported_at REAL, rooms INT)",
     )
     sql(source, "INSERT INTO hosted_room_legacy_imports VALUES('state.db', 4, 0)")
     return source, dest
+
+
+def mirror(root, text=None):
+    """The gateway's own routing mirror: the launch evidence of gateway.md:299 (round 15)."""
+    (root / "sessions").mkdir(exist_ok=True)
+    (root / "sessions/sessions.json").write_text(text or (
+        '{"k":{"session_key":"k","session_id":"s","created_at":"2026-01-01T00:00:00",'
+        '"updated_at":"2026-01-01T00:00:00"}}'), encoding="utf-8")
 
 
 def add(path, room, gateway=LOCAL, *, epoch=1, disbanded=None):
@@ -153,7 +161,7 @@ def test_source_fence_target_claim_and_common_receipt(tmp_path, target):
 def test_desired_state_alone_does_not_fence_source(tmp_path):
     source, dest = fixture(tmp_path)
     add(source, "untouched")
-    sql(dest, "DROP TABLE delivery_obligations")
+    (tmp_path / "sessions/sessions.json").unlink()
     (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
     before = source.read_bytes(), dest.read_bytes()
     execute(tmp_path, "1.0.2")  # The test clock must not be read.
@@ -280,3 +288,36 @@ def test_claim_of_missing_copy_follows_persistence_split(tmp_path, target, recei
     assert bool(owed) is not receipted
     assert sql(source, "SELECT room_id FROM hosted_room_gateway_handoffs") == ([("a",)] if receipted else [])
     assert sql(dest, "SELECT * FROM state_meta") == []
+
+
+@pytest.mark.parametrize("target", ["0.22.6", "1.0.2"])
+@pytest.mark.parametrize(
+    "evidence", ["ledger", "routing-rows", "metadata-only-mirror", "unsafe-mirror", "bom-ok"])
+def test_launch_premise_evidence(tmp_path, target, evidence):
+    """gateway.md:299 (round 15): a ledger (from 0.21.1) or routing rows that repair-profiles can move
+    (from 0.22.1) do not establish a gateway boot alone; only a recognized mirror entry does."""
+    source, dest = fixture(tmp_path)
+    (tmp_path / "sessions/sessions.json").unlink()
+    add(source, "live")
+    if evidence == "ledger":
+        sql(dest, "CREATE TABLE delivery_obligations(id INTEGER)")
+        sql(dest, "INSERT INTO delivery_obligations VALUES (1)")
+    elif evidence == "routing-rows":
+        sql(dest, "CREATE TABLE gateway_routing(scope TEXT, session_key TEXT, entry_json TEXT,"
+                  " updated_at REAL)")
+        sql(dest, "INSERT INTO gateway_routing VALUES ('', 'agent:main:x:dm:1', '{}', 1)")
+    elif evidence == "metadata-only-mirror":
+        mirror(tmp_path, '{"_README":{"session_key":"k","session_id":"s","created_at":"2026-01-01T00:00:00",'
+                         '"updated_at":"2026-01-01T00:00:00"}}')
+    elif evidence == "unsafe-mirror":
+        mirror(tmp_path, '{"k":{"session_key":"k","session_id":"../s","created_at":"2026-01-01T00:00:00",'
+                         '"updated_at":"2026-01-01T00:00:00"}}')
+    else:
+        mirror(tmp_path, "\ufeff" + '{"k":{"session_key":"k","session_id":"s",'
+                         '"created_at":"2026-01-01T00:00:00","updated_at":"2026-01-01T00:00:00"}}')
+    before = source.read_bytes(), dest.read_bytes()
+    execute(tmp_path, target, ticks=iter(range(100, 200)) if evidence == "bom-ok" else None)
+    fenced = sql(source, "SELECT authority_gateway_id FROM hosted_rooms WHERE room_id='live'") == [(FENCE,)]
+    assert fenced == (evidence == "bom-ok")
+    if evidence != "bom-ok":
+        assert (source.read_bytes(), dest.read_bytes()) == before

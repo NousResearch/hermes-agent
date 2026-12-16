@@ -413,7 +413,8 @@ def test_only_gateway_surface_establishes_launch(tmp_path, witness):
     before = physical(path)
     _, result = execute(tmp_path, "0.21.0")
     assert not result.owed
-    if witness in {"routing", "ledger", "mirror"}:
+    # gateway.md:299 (round 15): routing rows never count alone; the ledger counts only before 0.21.1.
+    if witness in {"ledger", "mirror"}:
         assert query(path, "SELECT room_id FROM hosted_rooms") == []
     else:
         assert physical(path) == before

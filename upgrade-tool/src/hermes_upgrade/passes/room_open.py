@@ -52,7 +52,7 @@ VARIANTS = (
 def _members(ctx: StepContext) -> Iterator[Member]:
     # v2026.8.31:gateway/hosted_rooms.py:269-275; v2026.9.11:gateway/hosted_rooms.py:398-413.
     root = ctx.root
-    served = gateway_start(root) is True
+    served = gateway_start(root, ctx.target) is True
     if not since(ctx.target, "0.21.2"):
         if root.store_exists(STATE_DB) and served:
             yield Member(root, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
@@ -145,7 +145,7 @@ def _open_work(
     try:
         # Shared startup runs in root scope first; canonical home opens use their own config.
         write_open = key == STATE_DB or (
-            gateway_start(ctx.root) is True and (
+            gateway_start(ctx.root, ctx.target) is True and (
                 _standalone_configured(ctx.root, ctx.target)
                 or not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6")
             )

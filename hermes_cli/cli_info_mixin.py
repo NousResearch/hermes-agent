@@ -20,7 +20,8 @@ from hermes_constants import is_termux as _is_termux_environment
 from rich.markup import escape as _escape
 from utils import base_url_hostname
 
-from hermes_cli.cli_modal_mixin import _gated_confirm
+from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice
+from hermes_cli.cli_modal_mixin import _gated_confirm, _persist_always
 from hermes_cli.colors import Colors as _Colors
 
 CONFIG_WATCH_INTERVAL = 5.0  # seconds between config.yaml stat() calls
@@ -1017,19 +1018,30 @@ class CLIInfoMixin:
         """Interactive /reload mcp — confirm (Approve Once / Always Approve / Cancel, gated by
         ``approvals.mcp_reload_confirm``, default on), then reload. The config watcher's
         auto-reload calls ``_reload_mcp`` directly. Reloading invalidates the provider prompt cache
-        (tool schemas are baked into the system prompt), hence the warning."""
-        choice = _gated_confirm(
-            self, "reload mcp", "mcp_reload_confirm",
-            title=t("cli.reload_mcp.title"),
-            detail=t("cli.reload_mcp.detail"),
-            choices=_reload_mcp_choices(),
-            unchanged=t("cli.reload_mcp.unchanged"),
-            always_msg=t("cli.reload_mcp.always_msg"),
-            once_verb=t("cli.reload_mcp.once_verb"))
+        (tool schemas are baked into the system prompt), hence the warning. A word typed after it
+        (``/reload mcp now|always|cancel``) is that answer, as on the gateway; "always" is saved once the
+        reload has run."""
+        typed = (cmd_original.split(maxsplit=2) + ["", ""])[2]
+        choice = mcp_reload_choice({"answer": typed})
+        if choice == "cancel":
+            print(t("cli.modal.cancelled", command="reload mcp", unchanged=t("cli.reload_mcp.unchanged")))
+            return
+        if choice is None:
+            choice = _gated_confirm(
+                self, "reload mcp", MCP_RELOAD_GATE,
+                title=t("cli.reload_mcp.title"),
+                detail=t("cli.reload_mcp.detail"),
+                choices=_reload_mcp_choices(),
+                unchanged=t("cli.reload_mcp.unchanged"),
+                always_msg=t("cli.reload_mcp.always_msg"),
+                save_always=False)
         if choice is None:
             return
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._reload_mcp()
+        if choice == "always":
+            _persist_always(MCP_RELOAD_GATE, always_msg=t("cli.reload_mcp.always_msg"),
+                            once_verb=t("cli.reload_mcp.once_verb"))
 
     def _reload_gateway_mcp(self, connection):
         """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's

@@ -142,6 +142,17 @@ class TestSkillCreate:
 
 
 class TestSkillUpdate:
+    def test_identical_save_preserves_update_response(self, client, isolated_profiles):
+        payload = {
+            "name": "dashboard-skill",
+            "content": SKILL_MD.format(name="dashboard-skill") + "\nAnother step.\n",
+        }
+        changed = client.put("/api/skills/content", json=payload)
+        repeated = client.put("/api/skills/content", json=payload)
+
+        assert changed.status_code == repeated.status_code == 200
+        assert repeated.json() == changed.json()
+
     def test_update_rewrites_skill_md(self, client, isolated_profiles):
         new_content = SKILL_MD.format(name="dashboard-skill").replace(
             "Do the thing.", "Do the NEW thing."

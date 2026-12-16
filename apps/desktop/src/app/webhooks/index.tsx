@@ -26,6 +26,7 @@ import {
   enableWebhooks,
   getWebhooks,
   setWebhookEnabled,
+  WebhookFiltersUnsupportedError,
   type WebhookRoute,
   type WebhookSignature,
   type WebhooksResponse
@@ -312,7 +313,13 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
       resetForm()
       void reload(true)
     } catch (err) {
-      if (ownerActive.current) {
+      if (!ownerActive.current) {
+        return
+      }
+
+      if (err instanceof WebhookFiltersUnsupportedError) {
+        notify({ kind: 'error', message: w.filters.updateRequired })
+      } else {
         notifyError(err, w.createFailed(''))
       }
     } finally {
@@ -601,7 +608,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                 </Field>
               </div>
 
-              <WebhookFilterEditor onChange={setFilterRows} rows={filterRows} />
+              <WebhookFilterEditor onChange={setFilterRows} profile={backendProfile} rows={filterRows} />
 
               <div className="grid items-start gap-4 sm:grid-cols-2">
                 <Field htmlFor="webhook-deliver" label={w.fieldDeliver}>

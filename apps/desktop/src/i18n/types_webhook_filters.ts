@@ -13,6 +13,8 @@ export interface WebhookFiltersCopy {
   preview: string
   previewHint: string
   previewFailed: string
+  /** Create refused: the destination runtime is too old to enforce filters. */
+  updateRequired: string
   wouldRun: string
   wouldIgnore: string
   count: (n: number) => string

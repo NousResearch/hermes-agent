@@ -13,6 +13,7 @@ export const arWebhookFilters: WebhookFiltersCopy = {
   preview: 'اختبار على النموذج',
   previewHint: 'يشغّل فحص التصفية نفسه الذي تمر به الأحداث الحية على نموذج منقّح. لا يعمل أي سكربت أو وكيل أو أداة، ولا يُحفظ شيء.',
   previewFailed: 'تعذّرت معاينة عوامل التصفية',
+  updateRequired: 'حدّث Hermes على هذه الواجهة الخلفية لحفظ عوامل التصفية. لم يتم إنشاء الاشتراك.',
   wouldRun: 'يطابق عوامل التصفية',
   wouldIgnore: 'لا يطابق عوامل التصفية',
   count: (n: number) => `عوامل التصفية: ${n}`,

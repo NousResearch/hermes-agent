@@ -13,6 +13,7 @@ export const jaWebhookFilters: WebhookFiltersCopy = {
   preview: 'サンプルでテスト',
   previewHint: '実際のイベントと同じフィルター判定を、伏せ字のサンプルで実行します。スクリプト・エージェント・ツールは実行されず、何も保存されません。',
   previewFailed: 'フィルターをプレビューできませんでした',
+  updateRequired: 'フィルターを保存するには、このバックエンドの Hermes を更新してください。サブスクリプションは作成されていません。',
   wouldRun: 'フィルターに一致',
   wouldIgnore: 'フィルターに不一致',
   count: (n: number) => `フィルター ${n} 件`,

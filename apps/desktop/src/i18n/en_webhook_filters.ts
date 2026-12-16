@@ -13,6 +13,7 @@ export const enWebhookFilters: WebhookFiltersCopy = {
   preview: 'Test against sample',
   previewHint: 'Runs the same filter check live events get, on a redacted sample. No script, agent or tool runs, and nothing is saved.',
   previewFailed: 'Could not preview filters',
+  updateRequired: 'Update Hermes on this backend to save filters. The subscription was not created.',
   wouldRun: 'Matches filters',
   wouldIgnore: 'Does not match filters',
   count: (n: number) => `${n} filter${n === 1 ? '' : 's'}`,

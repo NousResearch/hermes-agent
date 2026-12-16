@@ -13,6 +13,7 @@ export const zhHantWebhookFilters: WebhookFiltersCopy = {
   preview: '用範例測試',
   previewHint: '在遮蔽後的範例上執行與即時事件相同的篩選檢查。不會執行任何指令碼、代理或工具，也不會儲存任何內容。',
   previewFailed: '無法預覽篩選條件',
+  updateRequired: '請更新此後端上的 Hermes 以儲存篩選條件。訂閱未建立。',
   wouldRun: '符合篩選條件',
   wouldIgnore: '不符合篩選條件',
   count: (n: number) => `${n} 個篩選條件`,

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -43,13 +43,15 @@ function SizedValue({ children, labels }: { children: string; labels: readonly s
 
 interface WebhookFilterEditorProps {
   onChange: (rows: FilterRow[]) => void
+  /** The backend owner the route will be created on; the preview runs against the same one. */
+  profile: string
   rows: FilterRow[]
 }
 
 // Typed route filters plus a dry run against a redacted sample. The preview goes
 // through the gateway's own pure matcher; it stores nothing and never runs a
 // script, agent or tool.
-export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps) {
+export function WebhookFilterEditor({ onChange, profile, rows }: WebhookFilterEditorProps) {
   const { t } = useI18n()
   const f = t.webhooks.filters
   const preset = SLACK_MESSAGE_PRESET
@@ -59,6 +61,20 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
   // Bumped on every edit: a verdict is only shown for the exact rows and sample it was computed on,
   // so an edit clears it and a preview still in flight when the rows change is dropped.
   const generation = useRef(0)
+  const mounted = useRef(true)
+
+  // Closing the dialog or switching profiles unmounts the editor: a preview still in flight must
+  // not paint a verdict or post an error over the next screen. Set in setup too, so StrictMode's
+  // rehearsal (mount, cleanup, mount) leaves the editor live.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle ownership flag, not an atom mirror
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+      generation.current += 1
+    }
+  }, [])
 
   const setRows = useCallback(
     (next: FilterRow[]) => {
@@ -87,7 +103,10 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
     setPreviewing(true)
 
     try {
-      const next = await previewWebhookFilters({ filters: rowsToSpecs(rows), sample: preset.samples[sample] })
+      const next = await previewWebhookFilters(
+        { filters: rowsToSpecs(rows), sample: preset.samples[sample] },
+        profile
+      )
 
       if (run === generation.current) {
         setResult(next)
@@ -97,9 +116,11 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
         notifyError(err, f.previewFailed)
       }
     } finally {
-      setPreviewing(false)
+      if (mounted.current) {
+        setPreviewing(false)
+      }
     }
-  }, [f.previewFailed, preset, rows, sample])
+  }, [f.previewFailed, preset, profile, rows, sample])
 
   const fieldLabel = (path: string) => {
     const key = FIELD_KEYS.find(k => preset.fields[k] === path)

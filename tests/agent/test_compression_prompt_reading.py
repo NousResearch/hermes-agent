@@ -152,3 +152,40 @@ def test_host_keeps_waiting_while_the_deadline_moves():
     threading.Timer(3.0, lambda: future.set_result(("summary", ""))).start()
     settled, result = _await_worker_within_budget(future, fence, idle=10.0, ceiling=2.0, wait_started=wait_started)
     assert settled and result == ("summary", "")
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "192.168.1.2"])
+def test_only_loopback_compression_pauses_budgets_during_suspend(clock, monkeypatch, host):
+    from agent import sleep_clock
+
+    awake = [10.0]
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake[0])
+    fence = CompressionCommitFence(total_ceiling_seconds=600)
+
+    def chunks():
+        clock[0] += 3600
+        if host == "127.0.0.1":
+            assert not fence.deadline_exceeded
+            assert fence.seconds_since_progress() == 0
+        yield _token("first")
+        clock[0] += 3610
+        awake[0] += 10
+        yield _progress(100)
+        yield _token("last")
+
+    client = SimpleNamespace(base_url=f"http://{host}:8080/v1", chat=SimpleNamespace(
+        completions=SimpleNamespace(create=lambda **kw: chunks())))
+    with compression_deadline_scope(fence):
+        def request():
+            return auxiliary_client._create_with_progress_once(
+                client, {"model": "test", "timeout": 300}, task="compression", force_stream=True)
+
+        if host != "127.0.0.1":
+            with pytest.raises(TimeoutError):
+                request()
+            assert fence.deadline_exceeded
+            return
+        assert request().choices[0].message.content == "firstlast"
+    # Prompt reading and suspend must not both credit the same interval.
+    assert fence.deadline_monotonic == pytest.approx(clock[0] + 600)
+    clock[0] += 601
+    assert fence.deadline_exceeded

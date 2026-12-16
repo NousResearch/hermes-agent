@@ -231,18 +231,29 @@ def test_an_unscoped_model_driving_child_under_multiplex_is_the_launch_profiles(
     assert served_model_cli_env().get("FIRECRAWL_API_KEY") == "a-fc"
 
 
-def test_a_scope_stamped_for_another_profile_names_the_home_without_an_override(mux_homes):
+@pytest.mark.parametrize("override", [False, True])
+def test_a_scope_stamped_for_another_profile_names_the_home_and_its_scrub_policy(mux_homes, override):
+    # B renames its vault token: B's policy, not the launch profile's, decides what is Tier-1.
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from terminal_backends.local import served_model_cli_env
 
     _a, b = mux_homes
+    (b / "config.yaml").write_text("secrets:\n  onepassword:\n    service_account_token_env: CUSTOM_VAULT_TOKEN\n",
+                                   encoding="utf-8")
+    with (b / ".env").open("a", encoding="utf-8") as f:
+        f.write("CUSTOM_VAULT_TOKEN=b-vault\n")
+    home = set_hermes_home_override(str(b)) if override else None
     token = set_secret_scope(build_profile_secret_scope(b), profile_home=str(b))
     try:
         env = served_model_cli_env()
     finally:
         reset_secret_scope(token)
+        if home is not None:
+            reset_hermes_home_override(home)
 
     assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("A_MARKER")) == (str(b), "b-fc", None)
+    assert env.get("CUSTOM_VAULT_TOKEN") is None
 
 
 def test_the_acp_help_probe_runs_with_the_acp_childs_env(mux_homes, monkeypatch):

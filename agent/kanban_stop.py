@@ -96,8 +96,9 @@ def build_kanban_stop_nudge(
         "you can't resolve stops the work, call `kanban_block(reason=...)` and name it. "
         "Reviewers approve with `kanban_complete` or send the card back with "
         "`kanban_request_changes(reason=...)`.\n\n"
-        "If a run ends with no handoff call, the dispatcher records a protocol violation and "
-        "restarts the card in a fresh run, which loses this session's context.]"
+        "If you exit cleanly without handing off the card, the dispatcher records a protocol "
+        "violation. It blocks the card at the retry limit; otherwise it requeues the card for "
+        "a fresh run without this session's context.]"
     )
 
 

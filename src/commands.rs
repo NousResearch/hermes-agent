@@ -14,7 +14,7 @@ use hermes_core::{
 use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
     GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter, TelegramPoller,
-    TelegramPollerConfig,
+    TelegramPollerConfig, TurnControls,
 };
 use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::PairingGate;
@@ -790,10 +790,14 @@ pub(crate) fn apply_telegram_poller_env_settings(
         "TELEGRAM_REJECT_FORWARDED",
         config.reject_forwarded,
     )?;
+    let bot_username = secrets
+        .get("TELEGRAM_BOT_USERNAME")
+        .map(|value| value.as_str().to_owned());
     Ok(config
         .with_private_only(private_only)
         .with_allow_pairing(allow_pairing)
-        .with_reject_forwarded(reject_forwarded))
+        .with_reject_forwarded(reject_forwarded)
+        .with_bot_username(bot_username))
 }
 
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
@@ -834,6 +838,8 @@ pub(crate) async fn serve_gateway(
             .with_secret_scope((*environment.secrets).clone()),
     );
     let pairing = Arc::new(Mutex::new(build_pairing_gate(&environment)?));
+    let coordinator = Arc::new(SessionTurnCoordinator::new());
+    let controls = Arc::new(TurnControls::default());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let telegram_poller = match environment.secrets.get("TELEGRAM_BOT_TOKEN") {
         Some(token) if !token.trim().is_empty() => {
@@ -860,14 +866,18 @@ pub(crate) async fn serve_gateway(
                 token.as_str(),
                 build_pairing_gate(&environment)?,
             )?);
-            let poller = Arc::new(TelegramPoller::new(
-                adapter,
-                Arc::clone(&runtime.agent),
-                Arc::clone(&runtime.store),
-                Arc::clone(&pairing),
-                Arc::clone(&approval_broker),
-                poller_config,
-            ));
+            let poller = Arc::new(
+                TelegramPoller::new(
+                    adapter,
+                    Arc::clone(&runtime.agent),
+                    Arc::clone(&runtime.store),
+                    Arc::clone(&pairing),
+                    Arc::clone(&approval_broker),
+                    poller_config,
+                )
+                .with_turn_controls(Arc::clone(&controls))
+                .with_coordinator(Arc::clone(&coordinator)),
+            );
             poller.validate_offset_store().await?;
             Some(poller)
         }
@@ -877,7 +887,8 @@ pub(crate) async fn serve_gateway(
         agent: Arc::clone(&runtime.agent),
         store: Arc::clone(&runtime.store),
         cron: Arc::clone(&cron),
-        coordinator: Arc::new(SessionTurnCoordinator::new()),
+        coordinator,
+        controls,
         pairing: Arc::clone(&pairing),
         bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
         webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),

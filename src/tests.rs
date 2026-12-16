@@ -1416,9 +1416,10 @@ mod driver_tests {
             &secrets,
         )
         .unwrap();
-        assert!(!defaults.private_only);
+        assert!(defaults.private_only);
         assert!(!defaults.allow_pairing);
         assert!(defaults.reject_forwarded);
+        assert!(defaults.bot_username.is_none());
         assert!(
             commands::apply_telegram_poller_env_settings(
                 commands::build_telegram_poller_config("", "", false).unwrap(),
@@ -1429,17 +1430,19 @@ mod driver_tests {
         );
 
         let mut secrets = SecretScope::in_memory();
-        secrets.set("TELEGRAM_PRIVATE_ONLY", "TrUe").unwrap();
+        secrets.set("TELEGRAM_PRIVATE_ONLY", "FaLsE").unwrap();
         secrets.set("TELEGRAM_ALLOW_PAIRING", "1").unwrap();
         secrets.set("TELEGRAM_REJECT_FORWARDED", "FALSE").unwrap();
+        secrets.set("TELEGRAM_BOT_USERNAME", "@Hermes_Bot").unwrap();
         let configured = commands::apply_telegram_poller_env_settings(
             commands::build_telegram_poller_config("42", "", false).unwrap(),
             &secrets,
         )
         .unwrap();
-        assert!(configured.private_only);
+        assert!(!configured.private_only);
         assert!(configured.allow_pairing);
         assert!(!configured.reject_forwarded);
+        assert_eq!(configured.bot_username.as_deref(), Some("hermes_bot"));
 
         secrets.set("TELEGRAM_PRIVATE_ONLY", "yes").unwrap();
         assert!(
@@ -1616,7 +1619,7 @@ mod r5_remediation_tests {
     };
     use hermes_cron::{CronScheduler, MissedRunPolicy};
     use hermes_gateway::{
-        DASHBOARD_CSP, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator,
+        DASHBOARD_CSP, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TurnControls,
     };
     use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
     use hermes_security::PairingGate;
@@ -1900,6 +1903,7 @@ mod r5_remediation_tests {
             store: Arc::clone(&store),
             cron,
             coordinator: Arc::new(SessionTurnCoordinator::new()),
+            controls: Arc::new(TurnControls::default()),
             pairing: Arc::new(Mutex::new(PairingGate::new(b"e2e-pairing").unwrap())),
             bearer_token: Some(Zeroizing::new("e2e-ws-token".to_owned())),
             webhook_secret: None,

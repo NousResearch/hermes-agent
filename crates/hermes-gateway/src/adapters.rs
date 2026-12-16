@@ -14,7 +14,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,9 +26,20 @@ use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::stream::PrefixStableStreamer;
+
+/// Maximum number of concurrent blocking DNS lookups permitted across adapters.
+const MAX_CONCURRENT_DNS_LOOKUPS: usize = 16;
+
+/// Hard upper bound (including slot wait) on a single blocking DNS lookup.
+const DNS_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Global semaphore bounding OS threads parked inside blocking `getaddrinfo` calls.
+static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DNS_LOOKUPS)));
 
 /// HMAC-SHA256 hasher used for webhook signatures.
 type HmacSha256 = Hmac<Sha256>;
@@ -285,6 +296,9 @@ pub struct TelegramIncomingMessage {
     /// Chat on whose behalf the message was sent, when not sent by a user directly.
     #[serde(default)]
     pub sender_chat: Option<serde_json::Value>,
+    /// Bot through which an inline-query message was sent, when applicable.
+    #[serde(default)]
+    pub via_bot: Option<serde_json::Value>,
     /// Forward origin metadata used by current Bot API versions.
     #[serde(default)]
     pub forward_origin: Option<serde_json::Value>,
@@ -983,6 +997,65 @@ fn pinned_http_client(domain: Option<&str>, addrs: &[SocketAddr]) -> HermesResul
     })
 }
 
+/// Resolve and SSRF-validate `target` on the blocking pool under a bounded
+/// concurrency semaphore and timeout.
+///
+/// The acquired [`tokio::sync::OwnedSemaphorePermit`] moves into the blocking
+/// closure so that a caller-side timeout still caps concurrently parked OS
+/// threads inside `getaddrinfo`.
+async fn resolve_and_validate_url_bounded(
+    target: &str,
+    allow_private: bool,
+    label: &str,
+) -> HermesResult<(reqwest::Url, Vec<SocketAddr>)> {
+    let owned_target = target.to_owned();
+    run_bounded_dns_lookup(
+        &DNS_LOOKUP_SEMAPHORE,
+        DNS_RESOLUTION_TIMEOUT,
+        label,
+        move || SsrfPolicy::resolve_and_validate_url(&owned_target, allow_private),
+    )
+    .await
+}
+
+async fn run_bounded_dns_lookup<T, F>(
+    semaphore: &Arc<Semaphore>,
+    timeout: Duration,
+    label: &str,
+    lookup: F,
+) -> HermesResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> HermesResult<T> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            HermesError::Timeout(format!("{label} DNS resolution timeout overflowed clock"))
+        })?;
+    let permit = tokio::time::timeout_at(deadline, Arc::clone(semaphore).acquire_owned())
+        .await
+        .map_err(|_| {
+            HermesError::Timeout(format!(
+                "{label} DNS resolution timed out waiting for a lookup slot"
+            ))
+        })?
+        .map_err(|_| HermesError::Protocol(format!("{label} DNS semaphore closed unexpectedly")))?;
+    let handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        lookup()
+    });
+    tokio::time::timeout_at(deadline, handle)
+        .await
+        .map_err(|_| {
+            HermesError::Timeout(format!(
+                "{label} DNS resolution timed out after {} ms",
+                timeout.as_millis()
+            ))
+        })?
+        .map_err(|error| HermesError::Protocol(format!("{label} DNS task failed: {error}")))?
+}
+
 /// Resolve, validate, pin, and POST a JSON payload to an outbound URL.
 async fn post_validated_json<B: Serialize>(
     target: &str,
@@ -990,12 +1063,7 @@ async fn post_validated_json<B: Serialize>(
     payload: &B,
     operation: &str,
 ) -> HermesResult<()> {
-    let owned_target = target.to_owned();
-    let (url, addrs) = tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&owned_target, allow_private)
-    })
-    .await
-    .map_err(|error| HermesError::Protocol(format!("DNS resolution task failed: {error}")))??;
+    let (url, addrs) = resolve_and_validate_url_bounded(target, allow_private, "Gateway").await?;
     let client = pinned_http_client(url.domain(), &addrs)?;
     post_json(&client, url.as_str(), payload, operation).await
 }
@@ -1133,12 +1201,7 @@ where
     R: serde::de::DeserializeOwned,
     B: Serialize + ?Sized,
 {
-    let owned_target = target.to_owned();
-    let (url, addrs) = tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&owned_target, allow_private)
-    })
-    .await
-    .map_err(|error| HermesError::Protocol(format!("Telegram DNS task failed: {error}")))??;
+    let (url, addrs) = resolve_and_validate_url_bounded(target, allow_private, "Telegram").await?;
     let request_timeout = Duration::from_secs(u64::from(long_poll_secs.min(50)) + 15);
     let client = telegram_http_client(url.domain(), &addrs, request_timeout)?;
     let response = client
@@ -1258,5 +1321,57 @@ fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
         HermesError::Validation(message) => HermesError::Validation(scrub(message, token)),
         HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message, token)),
         HermesError::Timeout(message) => HermesError::Timeout(scrub(message, token)),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use hermes_core::HermesError;
+    use tokio::sync::Semaphore;
+
+    use super::run_bounded_dns_lookup;
+
+    #[tokio::test]
+    async fn bounded_dns_lookup_times_out_and_keeps_permit_until_thread_exits() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let timed_out = run_bounded_dns_lookup(
+            &semaphore,
+            Duration::from_millis(50),
+            "Telegram",
+            move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                Ok(42_u8)
+            },
+        )
+        .await;
+        assert!(matches!(timed_out, Err(HermesError::Timeout(_))));
+        tokio::time::timeout(Duration::from_secs(1), started_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(semaphore.available_permits(), 0);
+
+        let saturated =
+            run_bounded_dns_lookup(&semaphore, Duration::from_millis(30), "Telegram", || {
+                Ok(7_u8)
+            })
+            .await;
+        assert!(matches!(saturated, Err(HermesError::Timeout(_))));
+
+        release_tx.send(()).unwrap();
+        let recovered =
+            run_bounded_dns_lookup(&semaphore, Duration::from_secs(2), "Telegram", || Ok(99_u8))
+                .await
+                .unwrap();
+        assert_eq!(recovered, 99);
+        assert_eq!(semaphore.available_permits(), 1);
     }
 }

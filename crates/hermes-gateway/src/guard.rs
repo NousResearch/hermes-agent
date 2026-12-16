@@ -239,16 +239,12 @@ impl SessionTurnCoordinator {
         Self::default()
     }
 
-    /// Acquire the active-turn lock for `session_id` and return a fresh
-    /// cancellation receiver.
-    ///
-    /// Starting a turn resets the cancellation flag to `false`.  If another turn
-    /// already owns this session, a [`GatewayError::Protocol`] is returned; the
-    /// caller should queue the work in Layer 2 and retry later.
-    pub fn begin_turn(
+    /// Acquire the active-turn lock for `session_id` and return both a fresh
+    /// cancellation receiver and the slot's monotonic generation counter.
+    pub fn begin_turn_with_generation(
         &self,
         session_id: impl Into<String>,
-    ) -> GatewayResult<watch::Receiver<bool>> {
+    ) -> GatewayResult<(watch::Receiver<bool>, u64)> {
         let session_id = session_id.into();
         validate_session_id(&session_id)?;
 
@@ -275,7 +271,21 @@ impl SessionTurnCoordinator {
                 approval_tx: None,
             },
         );
-        Ok(cancel_rx)
+        Ok((cancel_rx, generation))
+    }
+
+    /// Acquire the active-turn lock for `session_id` and return a fresh
+    /// cancellation receiver.
+    ///
+    /// Starting a turn resets the cancellation flag to `false`.  If another turn
+    /// already owns this session, a [`GatewayError::Protocol`] is returned; the
+    /// caller should queue the work in Layer 2 and retry later.
+    pub fn begin_turn(
+        &self,
+        session_id: impl Into<String>,
+    ) -> GatewayResult<watch::Receiver<bool>> {
+        self.begin_turn_with_generation(session_id)
+            .map(|(cancel_rx, _)| cancel_rx)
     }
 
     /// Alias for [`SessionTurnCoordinator::begin_turn`].
@@ -284,6 +294,23 @@ impl SessionTurnCoordinator {
         session_id: impl Into<String>,
     ) -> GatewayResult<watch::Receiver<bool>> {
         self.begin_turn(session_id)
+    }
+
+    /// Release a session's turn lock only if its generation matches `generation`,
+    /// preventing a late-exiting turn from resetting a newer turn's active slot.
+    pub fn finish_turn_for_generation(&self, session_id: &str, generation: u64) -> bool {
+        let mut sessions = self.lock_sessions();
+        let Some(slot) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        if slot.generation != generation {
+            return false;
+        }
+        let was_active = slot.state.is_active();
+        slot.state = TurnState::Idle;
+        slot.approval_tx = None;
+        let _ = slot.cancel_tx.send_replace(false);
+        was_active
     }
 
     /// Release a session's turn lock.

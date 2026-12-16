@@ -481,6 +481,8 @@ pub struct GatewayState {
     pub cron: Arc<CronScheduler>,
     /// Cross-surface turn coordinator.
     pub coordinator: Arc<crate::guard::SessionTurnCoordinator>,
+    /// Shared per-session active-turn cancellation registry across HTTP, WS, and connectors.
+    pub controls: Arc<TurnControls>,
     /// Pairing registry for messaging-platform senders.
     pub pairing: Arc<Mutex<PairingGate>>,
     /// Optional bearer credential for HTTP and WebSocket clients.
@@ -501,6 +503,13 @@ pub struct GatewayState {
     pub web_dist_dir: Option<PathBuf>,
     /// Listener and platform configuration.
     pub config: GatewayConfig,
+}
+
+impl GatewayState {
+    /// Clone the shared per-session active-turn cancellation registry.
+    pub fn turn_controls(&self) -> Arc<TurnControls> {
+        Arc::clone(&self.controls)
+    }
 }
 
 struct RuntimeState {
@@ -709,8 +718,9 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
     }
 }
 
+/// Shared per-session active-turn cancellation and steering registry.
 #[derive(Default)]
-pub(crate) struct TurnControls {
+pub struct TurnControls {
     active: Mutex<HashMap<SessionId, ActiveTurnSlot>>,
     shutting_down: AtomicBool,
     next_generation: AtomicU64,
@@ -792,7 +802,7 @@ impl TurnControls {
         }
     }
 
-    fn cancel_generation(&self, session_id: &SessionId, generation: u64) -> bool {
+    pub(crate) fn cancel_generation(&self, session_id: &SessionId, generation: u64) -> bool {
         let Ok(active) = self.active.lock() else {
             return false;
         };
@@ -861,6 +871,12 @@ pub(crate) struct ActiveTurn {
     controls: Arc<TurnControls>,
     session_id: SessionId,
     generation: u64,
+}
+
+impl ActiveTurn {
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl Drop for ActiveTurn {
@@ -934,7 +950,7 @@ pub(crate) async fn run_controlled_turn_prebooked(
     .await
 }
 
-async fn run_controlled_turn_prebooked_with_broker(
+pub(crate) async fn run_controlled_turn_prebooked_with_broker(
     agent: Arc<dyn GatewayAgent>,
     controls: Arc<TurnControls>,
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
@@ -1196,7 +1212,7 @@ fn runtime_from_gateway(
         telegram_health: state.telegram_health.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
-        controls: Arc::new(TurnControls::default()),
+        controls: Arc::clone(&state.controls),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
@@ -1209,6 +1225,11 @@ fn runtime_from_gateway(
         #[cfg(test)]
         ws_read_hook: None,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn runtime_controls_for_gateway(state: &Arc<GatewayState>) -> Arc<TurnControls> {
+    Arc::clone(&runtime_from_gateway(state, None).controls)
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {

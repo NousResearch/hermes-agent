@@ -2,33 +2,38 @@
 
 //! Outbound-only Telegram Bot API long-polling with fail-closed authorization.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::fs::{File, OpenOptions};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use hermes_agent::AIAgent;
 use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult, SessionId};
-use hermes_security::PairingGate;
+use hermes_security::{PairingGate, PathPolicy};
 use hermes_storage::StateStore;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::adapters::{
     TELEGRAM_PLATFORM, TelegramAdapter, TelegramIncomingMessage, TelegramUpdate,
 };
+use crate::guard::SessionTurnCoordinator;
 use crate::server::{
     GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
-    run_controlled_turn_with_broker,
+    run_controlled_turn_prebooked_with_broker,
 };
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
+const MIN_MAX_BACKOFF: Duration = Duration::from_millis(100);
+const MIN_INITIAL_BACKOFF: Duration = Duration::from_millis(1);
 const MAX_UPDATE_TASKS: usize = 32;
 const MAX_OOB_TASKS: usize = 32;
+const MAX_RESET_TASKS: usize = 32;
 const MAX_PAIR_TASKS: usize = 4;
 const MAX_PAIR_ATTEMPTS_PER_SENDER_PER_BATCH: usize = 5;
 const MAX_PENDING_CHATS: usize = 128;
@@ -203,6 +208,10 @@ pub struct TelegramPollerConfig {
     pub allow_pairing: bool,
     /// Optional durable path storing the next Telegram update offset.
     pub offset_path: Option<PathBuf>,
+    /// Optional normalized lowercase bot username (without leading `@`) used to
+    /// match `@mention`-qualified commands. When unset, `@mention` commands are
+    /// ignored fail-closed.
+    pub bot_username: Option<String>,
 }
 
 impl Default for TelegramPollerConfig {
@@ -213,9 +222,10 @@ impl Default for TelegramPollerConfig {
             poll_timeout_secs: 30,
             max_backoff: DEFAULT_BACKOFF_CAP,
             reject_forwarded: true,
-            private_only: false,
+            private_only: true,
             allow_pairing: true,
             offset_path: None,
+            bot_username: None,
         }
     }
 }
@@ -256,6 +266,17 @@ impl TelegramPollerConfig {
         self.allow_pairing = v;
         self
     }
+
+    /// Return this configuration with an optional normalized bot username.
+    pub fn with_bot_username(mut self, username: Option<String>) -> Self {
+        self.bot_username = username.and_then(|raw| normalize_bot_username(&raw));
+        self
+    }
+}
+
+fn normalize_bot_username(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('@').trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
 }
 
 fn parse_id_list(raw: &str, setting: &str, positive: bool) -> HermesResult<BTreeSet<String>> {
@@ -368,111 +389,188 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
             )
         ),
     )))]
-    const FLAGS: i32 = 0;
+    compile_error!("O_NOFOLLOW/O_NONBLOCK flags are not configured for this Unix target");
 
     FLAGS
 }
 
-fn open_offset_file_readonly(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let flags = unix_nofollow_nonblock_flags();
-        if flags != 0 {
-            options.custom_flags(flags);
-        }
-    }
-    options.open(path)
-}
-
-fn validate_offset_path(path: &Path) -> HermesResult<()> {
-    if path.file_name().is_none() {
+fn split_offset_path(path: &Path) -> HermesResult<(PathBuf, OsString)> {
+    if path.as_os_str().is_empty() {
         return Err(HermesError::Validation(
             "Telegram offset path must name a file".to_owned(),
         ));
     }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        match std::fs::symlink_metadata(parent) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(HermesError::Security(
-                    "refusing symlinked parent directory for Telegram offset file".to_owned(),
-                ));
-            }
-            Ok(meta) if !meta.file_type().is_dir() => {
-                return Err(HermesError::Security(
-                    "Telegram offset parent path must be a directory".to_owned(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
-struct TempFileGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn load_persisted_offset(path: &Path) -> HermesResult<Option<i64>> {
-    validate_offset_path(path)?;
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    if meta.file_type().is_symlink() {
-        return Err(HermesError::Security(
-            "refusing symlink for Telegram offset file".to_owned(),
-        ));
-    }
-    if !meta.file_type().is_file() {
-        return Err(HermesError::Security(
-            "Telegram offset path must be a regular file".to_owned(),
-        ));
-    }
-    if meta.len() > MAX_OFFSET_FILE_BYTES {
-        return Err(HermesError::Validation(format!(
-            "Telegram offset file exceeds maximum size of {MAX_OFFSET_FILE_BYTES} bytes"
-        )));
-    }
-
-    let file = open_offset_file_readonly(path)?;
-    let file_meta = file.metadata()?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != file_meta.dev() || meta.ino() != file_meta.ino() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.contains(&0) {
             return Err(HermesError::Security(
-                "Telegram offset file changed between metadata check and open".to_owned(),
+                "Telegram offset path must not contain NUL bytes".to_owned(),
+            ));
+        }
+        if bytes.ends_with(b"/") || bytes.ends_with(b"/.") || bytes == b"." {
+            return Err(HermesError::Validation(
+                "Telegram offset path must name a file".to_owned(),
             ));
         }
     }
+    #[cfg(not(unix))]
+    {
+        let lossy = path.to_string_lossy();
+        if lossy.contains('\0') {
+            return Err(HermesError::Security(
+                "Telegram offset path must not contain NUL bytes".to_owned(),
+            ));
+        }
+        if lossy.ends_with('/') || lossy.ends_with('\\') || lossy == "." {
+            return Err(HermesError::Validation(
+                "Telegram offset path must name a file".to_owned(),
+            ));
+        }
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(HermesError::Security(
+            "refusing parent-directory traversal in Telegram offset path".to_owned(),
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .map(OsStr::to_os_string)
+        .ok_or_else(|| {
+            HermesError::Validation("Telegram offset path must name a file".to_owned())
+        })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok((parent, file_name))
+}
+
+fn anchor_policy_for(parent: &Path) -> HermesResult<(PathPolicy, PathBuf)> {
+    let (anchor, relative) = hermes_core::paths::split_trusted_os_prefix(parent);
+    let policy = PathPolicy::new(&anchor).map_err(map_offset_open_error)?;
+    Ok((policy, relative))
+}
+
+fn is_symlink_loop_io_error(error: &std::io::Error) -> bool {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    const ELOOP: i32 = 40;
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const ELOOP: i32 = 90;
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "sparc", target_arch = "sparc64")
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const ELOOP: i32 = 62;
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        ))
+    ))]
+    compile_error!("ELOOP errno is not configured for this Unix target");
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn map_offset_open_error(error: HermesError) -> HermesError {
+    match error {
+        HermesError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                ErrorKind::NotADirectory | ErrorKind::IsADirectory
+            ) || is_symlink_loop_io_error(&io_err) =>
+        {
+            HermesError::Security(format!("invalid Telegram offset path: {io_err}"))
+        }
+        other => other,
+    }
+}
+
+fn map_offset_io_error(error: std::io::Error) -> HermesError {
+    if matches!(
+        error.kind(),
+        ErrorKind::NotADirectory | ErrorKind::IsADirectory
+    ) || is_symlink_loop_io_error(&error)
+    {
+        HermesError::Security(format!("invalid Telegram offset path: {error}"))
+    } else {
+        error.into()
+    }
+}
+
+fn map_ensure_dir_error(error: HermesError) -> HermesError {
+    match error {
+        HermesError::Validation(message) if message.starts_with("expected directory") => {
+            HermesError::Security(message)
+        }
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_proc_dir_path(parent_dir: &File) -> HermesResult<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let fd_meta = parent_dir.metadata()?;
+    if !fd_meta.is_dir() {
+        return Err(HermesError::Security(
+            "pinned Telegram offset parent descriptor is not a directory".to_owned(),
+        ));
+    }
+    let proc_path = PathBuf::from(format!("/proc/self/fd/{}", parent_dir.as_raw_fd()));
+    let proc_meta = std::fs::metadata(&proc_path).map_err(map_offset_io_error)?;
+    if !proc_meta.is_dir() || proc_meta.dev() != fd_meta.dev() || proc_meta.ino() != fd_meta.ino() {
+        return Err(HermesError::Security(
+            "pinned Telegram offset parent descriptor no longer matches /proc/self/fd".to_owned(),
+        ));
+    }
+    Ok(proc_path)
+}
+
+fn read_offset_from_file(file: File) -> HermesResult<i64> {
+    let file_meta = file.metadata()?;
     if !file_meta.is_file() {
         return Err(HermesError::Security(
             "Telegram offset path must be a regular file".to_owned(),
@@ -501,100 +599,286 @@ fn load_persisted_offset(path: &Path) -> HermesResult<Option<i64>> {
             "Telegram offset file must contain an unsigned base-10 integer".to_owned(),
         ));
     }
-    let offset = trimmed.parse::<i64>().map_err(|error| {
+    trimmed.parse::<i64>().map_err(|error| {
         HermesError::Validation(format!(
             "Telegram offset file contains an invalid integer: {error}"
         ))
-    })?;
-    Ok(Some(offset))
+    })
 }
 
+fn open_offset_file_readonly_in(dir: &Path, file_name: &OsStr) -> HermesResult<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(unix_nofollow_nonblock_flags());
+    }
+    match options.open(dir.join(file_name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(map_offset_io_error(error)),
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Exclusive single-writer lock guarding a Telegram offset file and pinning its
+/// parent directory descriptor on Unix.
+struct OffsetWriteLock {
+    file_name: OsString,
+    #[cfg(unix)]
+    parent_dir: File,
+    #[cfg(not(target_os = "linux"))]
+    parent_path: PathBuf,
+    _lock_file: File,
+}
+
+impl OffsetWriteLock {
+    fn acquire(path: &Path) -> HermesResult<Self> {
+        let (parent, file_name) = split_offset_path(path)?;
+        hermes_core::ensure_private_dir(&parent).map_err(map_ensure_dir_error)?;
+        #[cfg(unix)]
+        let (parent_dir, parent_path) = {
+            let (policy, rel_parent) = anchor_policy_for(&parent)?;
+            let rel_dir = if rel_parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                rel_parent.as_path()
+            };
+            let (fd, resolved) = policy.open_dir(rel_dir).map_err(map_offset_open_error)?;
+            (File::from(fd), resolved)
+        };
+        #[cfg(not(unix))]
+        let parent_path = {
+            let (policy, rel_parent) = anchor_policy_for(&parent)?;
+            let rel_dir = if rel_parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                rel_parent.as_path()
+            };
+            policy.check_read(rel_dir).map_err(map_offset_open_error)?
+        };
+        #[cfg(target_os = "linux")]
+        let dir_access = {
+            let _ = parent_path;
+            linux_proc_dir_path(&parent_dir)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let dir_access = parent_path.clone();
+
+        let lock_name = format!(".{}.lock", file_name.to_string_lossy());
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(unix_nofollow_nonblock_flags());
+        }
+        let lock_file = options
+            .open(dir_access.join(&lock_name))
+            .map_err(map_offset_io_error)?;
+        if !lock_file.metadata()?.is_file() {
+            return Err(HermesError::Security(
+                "Telegram offset lock path must be a regular file".to_owned(),
+            ));
+        }
+        match lock_file.try_lock() {
+            Ok(()) => Ok(Self {
+                file_name,
+                #[cfg(unix)]
+                parent_dir,
+                #[cfg(not(target_os = "linux"))]
+                parent_path,
+                _lock_file: lock_file,
+            }),
+            Err(TryLockError::WouldBlock) => Err(HermesError::Conflict(
+                "Telegram offset file is locked by another writer".to_owned(),
+            )),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn dir_access_path(&self) -> HermesResult<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            linux_proc_dir_path(&self.parent_dir)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(self.parent_path.clone())
+        }
+    }
+
+    fn read_current(&self) -> HermesResult<Option<i64>> {
+        let dir_access = self.dir_access_path()?;
+        let Some(file) = open_offset_file_readonly_in(&dir_access, &self.file_name)? else {
+            return Ok(None);
+        };
+        read_offset_from_file(file).map(Some)
+    }
+
+    fn write_monotonic(&self, next_offset: i64) -> HermesResult<()> {
+        if next_offset < 0 {
+            return Err(HermesError::Validation(
+                "Telegram offset must be non-negative".to_owned(),
+            ));
+        }
+        let dir_access = self.dir_access_path()?;
+        let target_path = dir_access.join(&self.file_name);
+        if let Some(on_disk) = self.read_current()?
+            && next_offset <= on_disk
+        {
+            return Err(HermesError::Conflict(format!(
+                "refusing non-monotonic Telegram offset {next_offset} (on-disk offset is {on_disk})"
+            )));
+        }
+        ensure_target_is_not_symlink_or_nonregular(&target_path)?;
+
+        let mut created = None;
+        for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
+            let temp_id = NEXT_OFFSET_TEMP_ID.fetch_add(1, AtomicOrdering::Relaxed);
+            let candidate = dir_access.join(format!(
+                ".{}.tmp.{}.{temp_id}",
+                self.file_name.to_string_lossy(),
+                std::process::id()
+            ));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options
+                    .mode(0o600)
+                    .custom_flags(unix_nofollow_nonblock_flags());
+            }
+            match options.open(&candidate) {
+                Ok(file) => {
+                    created = Some((candidate, file));
+                    break;
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(map_offset_io_error(error)),
+            }
+        }
+        let Some((tmp_path, mut file)) = created else {
+            return Err(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                "exhausted temporary file names while saving Telegram offset",
+            )
+            .into());
+        };
+
+        let mut guard = TempFileGuard::new(tmp_path.clone());
+        file.write_all(format!("{next_offset}\n").as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        ensure_target_is_not_symlink_or_nonregular(&target_path)?;
+        std::fs::rename(&tmp_path, &target_path).map_err(map_offset_io_error)?;
+        guard.disarm();
+
+        #[cfg(unix)]
+        {
+            if let Err(error) = self.parent_dir.sync_all()
+                && !matches!(
+                    error.kind(),
+                    ErrorKind::InvalidInput | ErrorKind::Unsupported
+                )
+            {
+                tracing::warn!(
+                    %error,
+                    "Telegram offset committed, but parent directory sync failed"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ensure_target_is_not_symlink_or_nonregular(target: &Path) -> HermesResult<()> {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(HermesError::Security(
+            "refusing symlink for Telegram offset file".to_owned(),
+        )),
+        Ok(meta) if !meta.file_type().is_file() => Err(HermesError::Security(
+            "Telegram offset path must be a regular file".to_owned(),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(map_offset_io_error(error)),
+    }
+}
+
+fn load_persisted_offset(path: &Path) -> HermesResult<Option<i64>> {
+    let (parent, file_name) = split_offset_path(path)?;
+    #[cfg(not(unix))]
+    {
+        let mut cursor = PathBuf::new();
+        for component in parent.components() {
+            cursor.push(component.as_os_str());
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(HermesError::Security(
+                        "refusing symlinked parent directory for Telegram offset file".to_owned(),
+                    ));
+                }
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(HermesError::Security(
+                        "Telegram offset parent path must be a directory".to_owned(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    let (policy, rel_parent) = anchor_policy_for(&parent)?;
+    let lookup_path = if rel_parent.as_os_str().is_empty() {
+        PathBuf::from(&file_name)
+    } else {
+        rel_parent.join(&file_name)
+    };
+    let file = match policy.open_read(&lookup_path) {
+        Ok(file) => file,
+        Err(HermesError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(map_offset_open_error(error)),
+    };
+    read_offset_from_file(file).map(Some)
+}
+
+#[cfg(test)]
 fn save_persisted_offset(path: &Path, next_offset: i64) -> HermesResult<()> {
     if next_offset < 0 {
         return Err(HermesError::Validation(
             "Telegram offset must be non-negative".to_owned(),
         ));
     }
-    validate_offset_path(path)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        hermes_core::ensure_private_dir(parent)?;
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(HermesError::Security(
-                "refusing symlink for Telegram offset file".to_owned(),
-            ));
-        }
-        Ok(meta) if !meta.file_type().is_file() => {
-            return Err(HermesError::Security(
-                "Telegram offset path must be a regular file".to_owned(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-
-    let file_name = path.file_name().ok_or_else(|| {
-        HermesError::Validation("Telegram offset path must name a file".to_owned())
-    })?;
-    let mut created = None;
-    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-        let temp_id = NEXT_OFFSET_TEMP_ID.fetch_add(1, AtomicOrdering::Relaxed);
-        let candidate = path.with_file_name(format!(
-            ".{}.tmp.{}.{temp_id}",
-            file_name.to_string_lossy(),
-            std::process::id()
-        ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&candidate) {
-            Ok(file) => {
-                created = Some((candidate, file));
-                break;
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let Some((tmp_path, mut file)) = created else {
-        return Err(std::io::Error::new(
-            ErrorKind::AlreadyExists,
-            "exhausted temporary file names while saving Telegram offset",
-        )
-        .into());
-    };
-
-    // Only the single TelegramPoller::run loop drives this write, and only when
-    // its next offset strictly increases, so atomic replacement stays monotonic.
-    let mut guard = TempFileGuard::new(tmp_path.clone());
-    file.write_all(format!("{next_offset}\n").as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp_path, path)?;
-    guard.disarm();
-
-    if let Some(parent) = parent
-        && let Err(error) = File::open(parent).and_then(|directory| directory.sync_all())
-        && !matches!(
-            error.kind(),
-            ErrorKind::InvalidInput | ErrorKind::Unsupported
-        )
-    {
-        tracing::warn!(
-            %error,
-            "Telegram offset committed, but parent directory sync failed"
-        );
-    }
-    Ok(())
+    let lock = OffsetWriteLock::acquire(path)?;
+    lock.write_monotonic(next_offset)
 }
 
 async fn load_persisted_offset_async(path: PathBuf) -> HermesResult<Option<i64>> {
@@ -605,8 +889,23 @@ async fn load_persisted_offset_async(path: PathBuf) -> HermesResult<Option<i64>>
         })?
 }
 
-async fn save_persisted_offset_async(path: PathBuf, next_offset: i64) -> HermesResult<()> {
-    tokio::task::spawn_blocking(move || save_persisted_offset(&path, next_offset))
+async fn acquire_offset_lock_async(
+    path: PathBuf,
+) -> HermesResult<(Arc<OffsetWriteLock>, Option<i64>)> {
+    tokio::task::spawn_blocking(move || {
+        let lock = OffsetWriteLock::acquire(&path)?;
+        let current = lock.read_current()?;
+        Ok((Arc::new(lock), current))
+    })
+    .await
+    .map_err(|error| HermesError::Protocol(format!("Telegram offset lock task failed: {error}")))?
+}
+
+async fn save_locked_offset_async(
+    lock: Arc<OffsetWriteLock>,
+    next_offset: i64,
+) -> HermesResult<()> {
+    tokio::task::spawn_blocking(move || lock.write_monotonic(next_offset))
         .await
         .map_err(|error| {
             HermesError::Protocol(format!("Telegram offset save task failed: {error}"))
@@ -621,10 +920,13 @@ pub struct TelegramPoller {
     pairing: Arc<Mutex<PairingGate>>,
     approval_broker: Arc<GatewayApprovalBroker>,
     controls: Arc<TurnControls>,
+    coordinator: Option<Arc<SessionTurnCoordinator>>,
     chat_locks: Arc<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>>,
     chat_queues: Mutex<HashMap<i64, mpsc::Sender<TelegramUpdate>>>,
+    pending_resets: Arc<Mutex<HashSet<i64>>>,
     task_limit: Arc<Semaphore>,
     oob_task_limit: Arc<Semaphore>,
+    reset_task_limit: Arc<Semaphore>,
     pair_task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
     health: Arc<TelegramPollerHealth>,
@@ -671,14 +973,29 @@ impl TelegramPoller {
             pairing,
             approval_broker,
             controls: Arc::new(TurnControls::default()),
+            coordinator: None,
             chat_locks: Arc::new(Mutex::new(HashMap::new())),
             chat_queues: Mutex::new(HashMap::new()),
+            pending_resets: Arc::new(Mutex::new(HashSet::new())),
             task_limit: Arc::new(Semaphore::new(MAX_UPDATE_TASKS)),
             oob_task_limit: Arc::new(Semaphore::new(MAX_OOB_TASKS)),
+            reset_task_limit: Arc::new(Semaphore::new(MAX_RESET_TASKS)),
             pair_task_limit: Arc::new(Semaphore::new(MAX_PAIR_TASKS)),
             config,
             health: Arc::new(TelegramPollerHealth::default()),
         }
+    }
+
+    /// Share a [`TurnControls`] registry with another gateway surface.
+    pub fn with_turn_controls(mut self, controls: Arc<TurnControls>) -> Self {
+        self.controls = controls;
+        self
+    }
+
+    /// Share the gateway's [`SessionTurnCoordinator`] for cross-surface cancellation.
+    pub fn with_coordinator(mut self, coordinator: Arc<SessionTurnCoordinator>) -> Self {
+        self.coordinator = Some(coordinator);
+        self
     }
 
     /// Shared lock-free health state for connector-aware readiness probes.
@@ -722,18 +1039,23 @@ impl TelegramPoller {
         let stop_guard = StopGuard(Arc::clone(&self.health));
         async move {
             let _stop_guard = stop_guard;
-            let mut offset = if let Some(path) = self.config.offset_path.clone() {
-                match load_persisted_offset_async(path).await {
-                    Ok(offset) => offset,
+            let (offset_lock, mut offset) = if let Some(path) = self.config.offset_path.clone() {
+                if let Err(error) = load_persisted_offset_async(path.clone()).await {
+                    tracing::error!(%error, "failed to load persisted Telegram offset");
+                    return Err(error);
+                }
+                match acquire_offset_lock_async(path).await {
+                    Ok((lock, current)) => (Some(lock), current),
                     Err(error) => {
-                        tracing::error!(%error, "failed to load persisted Telegram offset");
+                        tracing::error!(%error, "failed to acquire exclusive Telegram offset lock");
                         return Err(error);
                     }
                 }
             } else {
-                None
+                (None, None)
             };
-            let base_backoff = initial_backoff.min(self.config.max_backoff);
+            let (base_backoff, max_backoff) =
+                effective_backoff_bounds(initial_backoff, self.config.max_backoff);
             let mut backoff = base_backoff;
             let mut tasks = JoinSet::new();
             let mut pending_chats = VecDeque::new();
@@ -800,36 +1122,31 @@ impl TelegramPoller {
                             if !self.should_admit_update(&update) {
                                 continue;
                             }
-                            if is_pair_update(&update) {
+                            if self.is_pair_update(&update) {
                                 pair_updates.push(update);
-                            } else if is_out_of_band_update(&update) {
+                            } else if self.is_out_of_band_update(&update) {
                                 oob_updates.push(update);
                             } else {
                                 chat_updates.push(update);
                             }
                         }
                         if batch_offset != prev_offset {
-                            if let (Some(next), Some(path)) =
-                                (batch_offset, self.config.offset_path.clone())
-                                && let Err(error) = save_persisted_offset_async(path, next).await
+                            if let (Some(next), Some(lock)) = (batch_offset, offset_lock.as_ref())
+                                && let Err(error) =
+                                    save_locked_offset_async(Arc::clone(lock), next).await
                             {
                                 self.health.record_failure();
+                                let delay = jittered_backoff(backoff, max_backoff);
                                 tracing::error!(
                                     %error,
                                     next_offset = next,
-                                    backoff_ms = backoff.as_millis(),
+                                    backoff_ms = delay.as_millis(),
                                     "failed to persist Telegram offset; deferring batch"
                                 );
-                                let sleep = tokio::time::sleep(backoff);
-                                tokio::pin!(sleep);
-                                tokio::select! {
-                                    () = &mut sleep => {}
-                                    () = wait_for_shutdown(&mut shutdown) => break,
+                                if sleep_or_shutdown(delay, &mut shutdown).await {
+                                    break;
                                 }
-                                backoff = backoff
-                                    .checked_mul(2)
-                                    .unwrap_or(self.config.max_backoff)
-                                    .min(self.config.max_backoff);
+                                backoff = next_backoff(backoff, max_backoff);
                                 continue;
                             }
                             offset = batch_offset;
@@ -837,7 +1154,11 @@ impl TelegramPoller {
                         backoff = base_backoff;
                         self.health.mark_ready();
                         for update in oob_updates {
-                            self.spawn_oob_update(update, &mut tasks);
+                            if self.is_reset_update(&update) {
+                                self.spawn_reset_update(update, &mut tasks);
+                            } else {
+                                self.spawn_oob_update(update, &mut tasks);
+                            }
                         }
                         self.dispatch_pair_updates(pair_updates, &mut tasks);
                         for update in chat_updates {
@@ -853,17 +1174,12 @@ impl TelegramPoller {
                     }
                     Err(error) => {
                         self.health.record_failure();
-                        tracing::warn!(%error, backoff_ms = backoff.as_millis(), "Telegram polling failed; retrying");
-                        let sleep = tokio::time::sleep(backoff);
-                        tokio::pin!(sleep);
-                        tokio::select! {
-                            () = &mut sleep => {}
-                            () = wait_for_shutdown(&mut shutdown) => break,
+                        let delay = jittered_backoff(backoff, max_backoff);
+                        tracing::warn!(%error, backoff_ms = delay.as_millis(), "Telegram polling failed; retrying");
+                        if sleep_or_shutdown(delay, &mut shutdown).await {
+                            break;
                         }
-                        backoff = backoff
-                            .checked_mul(2)
-                            .unwrap_or(self.config.max_backoff)
-                            .min(self.config.max_backoff);
+                        backoff = next_backoff(backoff, max_backoff);
                     }
                 }
             }
@@ -897,6 +1213,52 @@ impl TelegramPoller {
             let _permit = permit;
             if let Err(error) = worker.process_update(&update).await {
                 tracing::warn!(%error, "Telegram control update failed");
+            }
+        });
+    }
+
+    fn spawn_reset_update(self: &Arc<Self>, update: TelegramUpdate, tasks: &mut JoinSet<()>) {
+        let Some(message) = update.message.as_ref() else {
+            return;
+        };
+        let chat = message.chat.id;
+        let sender_id = message.from.as_ref().map(|sender| sender.id);
+        {
+            let mut pending = match self.pending_resets.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !pending.insert(chat) {
+                tracing::debug!(
+                    chat_id = chat,
+                    sender_id = ?sender_id,
+                    update_id = update.update_id,
+                    "coalescing duplicate pending Telegram /new reset for chat"
+                );
+                return;
+            }
+        }
+        let guard = PendingResetGuard {
+            chat,
+            pending: Arc::clone(&self.pending_resets),
+        };
+        let Ok(permit) = Arc::clone(&self.reset_task_limit).try_acquire_owned() else {
+            drop(guard);
+            tracing::warn!(
+                chat_id = chat,
+                sender_id = ?sender_id,
+                update_id = update.update_id,
+                task_limit = MAX_RESET_TASKS,
+                "Telegram /new reset dropped because the reset task limit is full"
+            );
+            return;
+        };
+        let worker = Arc::clone(self);
+        tasks.spawn(async move {
+            let _guard = guard;
+            let _permit = permit;
+            if let Err(error) = worker.process_update(&update).await {
+                tracing::warn!(%error, chat_id = chat, "Telegram /new reset failed");
             }
         });
     }
@@ -1113,6 +1475,15 @@ impl TelegramPoller {
             );
             return false;
         }
+        if message.via_bot.is_some() {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = ?message.from.as_ref().map(|sender| sender.id),
+                message_id = message.message_id,
+                "Telegram inline-bot (via_bot) message dropped"
+            );
+            return false;
+        }
         let Some(sender) = message.from.as_ref() else {
             tracing::debug!(
                 chat_id = message.chat.id,
@@ -1166,7 +1537,29 @@ impl TelegramPoller {
             return false;
         }
 
-        if let Some((_, code)) = command(text).filter(|(name, _)| *name == "pair") {
+        let parsed_command = parse_command(text);
+        if let Some(parsed) = parsed_command
+            && !self.command_targets_this_bot(parsed.target_bot)
+        {
+            tracing::debug!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                operator = parsed.operator,
+                "Telegram command addressed to a different or unconfigured bot dropped"
+            );
+            return false;
+        }
+
+        if let Some(parsed) = parsed_command.filter(|parsed| parsed.operator == "pair") {
+            if !message.is_private_chat() {
+                tracing::warn!(
+                    chat_id = message.chat.id,
+                    sender_id = sender.id,
+                    message_id = message.message_id,
+                    "Telegram pairing command outside a private chat dropped"
+                );
+                return false;
+            }
             if !self.config.allow_pairing {
                 tracing::warn!(
                     chat_id = message.chat.id,
@@ -1177,7 +1570,7 @@ impl TelegramPoller {
                 return false;
             }
             let sender_id = sender.id.to_string();
-            if code.is_empty()
+            if parsed.argument.is_empty()
                 || self
                     .pairing_lock()
                     .is_sender_locked(TELEGRAM_PLATFORM, &sender_id)
@@ -1221,7 +1614,10 @@ impl TelegramPoller {
         };
         let chat_id = message.chat.id.to_string();
 
-        if command(text).is_some_and(|(name, _)| name == "pair") {
+        if self
+            .command_for_text(text)
+            .is_some_and(|(name, _)| name == "pair")
+        {
             return self.handle_pair(message, text).await;
         }
         self.process_authorized(message, text, &chat_id).await
@@ -1243,11 +1639,22 @@ impl TelegramPoller {
     }
 
     fn evaluate_pair(&self, message: &TelegramIncomingMessage, text: &str) -> bool {
+        if message.via_bot.is_some()
+            || message.sender_chat.is_some()
+            || !self.config.allow_pairing
+            || !message.is_private_chat()
+        {
+            return false;
+        }
         let Some(user) = message.from.as_ref() else {
             return false;
         };
-        let Some((_, code)) =
-            command(text).filter(|(name, code)| *name == "pair" && !code.is_empty())
+        if user.is_bot {
+            return false;
+        }
+        let Some((_, code)) = self
+            .command_for_text(text)
+            .filter(|(name, code)| *name == "pair" && !code.is_empty())
         else {
             return false;
         };
@@ -1292,7 +1699,7 @@ impl TelegramPoller {
         chat_id: &str,
     ) -> HermesResult<()> {
         let session_id = telegram_session_id(message.chat.id);
-        if let Some((operator, argument)) = command(text) {
+        if let Some((operator, argument)) = self.command_for_text(text) {
             match operator {
                 "start" | "help" if argument.is_empty() => {
                     return self.adapter.send_chunked(chat_id, HELP_TEXT).await;
@@ -1341,11 +1748,15 @@ impl TelegramPoller {
     async fn stop_session_turn(&self, session_id: &SessionId, chat_id: &str) -> HermesResult<()> {
         let stopped_result = cancel_session(&self.agent, &self.controls, session_id);
         let denied = self.approval_broker.deny_for_session(session_id.as_str());
+        let coord_stopped = self
+            .coordinator
+            .as_ref()
+            .is_some_and(|coordinator| coordinator.stop(session_id.as_str()));
         let stopped = stopped_result?;
         self.adapter
             .send_chunked(
                 chat_id,
-                if stopped || denied {
+                if stopped || denied || coord_stopped {
                     "Active turn stopped."
                 } else {
                     "No active turn is running."
@@ -1356,10 +1767,17 @@ impl TelegramPoller {
 
     async fn reset_session(&self, session_id: &SessionId) -> HermesResult<()> {
         let chat = session_chat_id(session_id)?;
-        cancel_session(&self.agent, &self.controls, session_id)?;
+        let cancel_result = cancel_session(&self.agent, &self.controls, session_id);
         let _ = self.approval_broker.deny_for_session(session_id.as_str());
+        if let Some(coordinator) = &self.coordinator {
+            let _ = coordinator.stop(session_id.as_str());
+        }
+        let _ = cancel_result?;
         let chat_mutex = self.chat_lock(chat);
         let _guard = chat_mutex.lock().await;
+        if let Some(coordinator) = &self.coordinator {
+            let _ = coordinator.new_session(session_id.as_str());
+        }
         let _ = self.store.delete_session(session_id)?;
         self.agent
             .create_session(session_id, TELEGRAM_PLATFORM)
@@ -1463,28 +1881,77 @@ impl TelegramPoller {
         let chat = session_chat_id(session_id)?;
         let chat_mutex = self.chat_lock(chat);
         let _guard = chat_mutex.lock().await;
-        self.agent
-            .create_session(session_id, TELEGRAM_PLATFORM)
-            .await?;
-        let _ = self.adapter.send_chat_action(chat_id, "typing").await;
-        let (events_tx, events_rx) = mpsc::channel(crate::server::TURN_EVENT_CHANNEL_CAPACITY);
-        let event_task = tokio::spawn(forward_telegram_approvals(
-            Arc::clone(&self.adapter),
-            Arc::clone(&self.approval_broker),
-            session_id.clone(),
-            chat_id.to_owned(),
-            events_rx,
-        ));
-        let result = run_controlled_turn_with_broker(
-            Arc::clone(&self.agent),
-            Arc::clone(&self.controls),
-            Some(Arc::clone(&self.approval_broker)),
-            session_id.clone(),
-            text.to_owned(),
-            Some(events_tx),
-        )
-        .await;
-        let _ = event_task.await;
+        let prebooked = self.controls.begin(session_id.clone())?;
+        let turn_generation = prebooked.1.generation();
+        let (_coord_guard, _coord_bridge, coord_cancel_check) =
+            if let Some(coordinator) = &self.coordinator {
+                let (mut cancel_rx, coord_generation) = coordinator
+                    .begin_turn_with_generation(session_id.as_str())
+                    .map_err(|error| HermesError::Conflict(error.to_string()))?;
+                let cancel_check = cancel_rx.clone();
+                let guard = CoordinatorTurnGuard {
+                    coordinator: Arc::clone(coordinator),
+                    session_id: session_id.as_str().to_owned(),
+                    generation: coord_generation,
+                };
+                let controls = Arc::clone(&self.controls);
+                let broker = Arc::clone(&self.approval_broker);
+                let session = session_id.clone();
+                let bridge = AbortOnDrop::new(tokio::spawn(async move {
+                    loop {
+                        if *cancel_rx.borrow() {
+                            let _ = controls.cancel_generation(&session, turn_generation);
+                            let _ = broker.deny_for_session(session.as_str());
+                            break;
+                        }
+                        if cancel_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                }));
+                (Some(guard), Some(bridge), Some(cancel_check))
+            } else {
+                (None, None, None)
+            };
+        let result = if *prebooked.0.borrow()
+            || coord_cancel_check.as_ref().is_some_and(|rx| *rx.borrow())
+        {
+            Err(HermesError::Cancelled(
+                "turn cancelled before execution".to_owned(),
+            ))
+        } else {
+            self.agent
+                .create_session(session_id, TELEGRAM_PLATFORM)
+                .await?;
+            let _ = self.adapter.send_chat_action(chat_id, "typing").await;
+            if *prebooked.0.borrow() || coord_cancel_check.as_ref().is_some_and(|rx| *rx.borrow()) {
+                Err(HermesError::Cancelled(
+                    "turn cancelled before execution".to_owned(),
+                ))
+            } else {
+                let (events_tx, events_rx) =
+                    mpsc::channel(crate::server::TURN_EVENT_CHANNEL_CAPACITY);
+                let event_task = AbortOnDrop::new(tokio::spawn(forward_telegram_approvals(
+                    Arc::clone(&self.adapter),
+                    Arc::clone(&self.approval_broker),
+                    session_id.clone(),
+                    chat_id.to_owned(),
+                    events_rx,
+                )));
+                let outcome = run_controlled_turn_prebooked_with_broker(
+                    Arc::clone(&self.agent),
+                    Arc::clone(&self.controls),
+                    Some(Arc::clone(&self.approval_broker)),
+                    session_id.clone(),
+                    text.to_owned(),
+                    Some(events_tx),
+                    prebooked,
+                )
+                .await;
+                event_task.finish().await;
+                outcome
+            }
+        };
         match result {
             Ok(output) => self.adapter.send_chunked(chat_id, &output.content).await,
             Err(error) => {
@@ -1495,20 +1962,167 @@ impl TelegramPoller {
             }
         }
     }
+
+    fn command_targets_this_bot(&self, target_bot: Option<&str>) -> bool {
+        let Some(mention) = target_bot else {
+            return true;
+        };
+        if mention.is_empty() || mention.contains('@') {
+            return false;
+        }
+        self.config
+            .bot_username
+            .as_deref()
+            .and_then(normalize_bot_username)
+            .is_some_and(|configured| configured.eq_ignore_ascii_case(mention))
+    }
+
+    fn command_for_text<'a>(&self, text: &'a str) -> Option<(&'a str, &'a str)> {
+        let parsed = parse_command(text)?;
+        self.command_targets_this_bot(parsed.target_bot)
+            .then_some((parsed.operator, parsed.argument))
+    }
+
+    fn is_pair_update(&self, update: &TelegramUpdate) -> bool {
+        update
+            .message
+            .as_ref()
+            .and_then(|message| message.text.as_deref())
+            .and_then(|text| self.command_for_text(text))
+            .is_some_and(|(operator, _)| operator == "pair")
+    }
+
+    fn is_out_of_band_update(&self, update: &TelegramUpdate) -> bool {
+        update
+            .message
+            .as_ref()
+            .and_then(|message| message.text.as_deref())
+            .and_then(|text| self.command_for_text(text))
+            .is_some_and(|(operator, _)| operator != "pair" && is_operator_name(operator))
+    }
+
+    fn is_reset_update(&self, update: &TelegramUpdate) -> bool {
+        update
+            .message
+            .as_ref()
+            .and_then(|message| message.text.as_deref())
+            .and_then(|text| self.command_for_text(text))
+            .is_some_and(|(operator, argument)| operator == "new" && argument.is_empty())
+    }
+}
+
+struct PendingResetGuard {
+    chat: i64,
+    pending: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl Drop for PendingResetGuard {
+    fn drop(&mut self) {
+        let mut pending = match self.pending.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        pending.remove(&self.chat);
+    }
+}
+
+struct CoordinatorTurnGuard {
+    coordinator: Arc<SessionTurnCoordinator>,
+    session_id: String,
+    generation: u64,
+}
+
+impl Drop for CoordinatorTurnGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .coordinator
+            .finish_turn_for_generation(&self.session_id, self.generation);
+    }
+}
+
+struct AbortOnDrop(Option<JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn finish(mut self) {
+        if let Some(handle) = self.0.as_mut() {
+            let _ = handle.await;
+        }
+        self.0 = None;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn effective_backoff_bounds(
+    initial_backoff: Duration,
+    configured_max: Duration,
+) -> (Duration, Duration) {
+    let max_backoff = configured_max.max(MIN_MAX_BACKOFF);
+    let base_backoff = initial_backoff.min(max_backoff).max(MIN_INITIAL_BACKOFF);
+    (base_backoff, max_backoff)
+}
+
+fn jittered_backoff(backoff: Duration, max_backoff: Duration) -> Duration {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let clamped = backoff.min(max_backoff);
+    let max_jitter_nanos = clamped.as_nanos() / 4;
+    if max_jitter_nanos == 0 {
+        return clamped;
+    }
+    let sample = u128::from(RandomState::new().build_hasher().finish());
+    let jitter_nanos = sample % (max_jitter_nanos + 1);
+    let jitter = Duration::from_nanos(u64::try_from(jitter_nanos).unwrap_or(u64::MAX));
+    clamped.saturating_add(jitter).min(max_backoff)
+}
+
+fn next_backoff(backoff: Duration, max_backoff: Duration) -> Duration {
+    backoff
+        .checked_mul(2)
+        .unwrap_or(max_backoff)
+        .min(max_backoff)
+        .max(MIN_INITIAL_BACKOFF)
+}
+
+async fn sleep_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    tokio::select! {
+        () = &mut sleep => false,
+        () = wait_for_shutdown(shutdown) => true,
+    }
 }
 
 const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/stop — stop the active turn\n/new — reset this chat's conversation\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
 
-fn command(text: &str) -> Option<(&str, &str)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedCommand<'a> {
+    operator: &'a str,
+    target_bot: Option<&'a str>,
+    argument: &'a str,
+}
+
+fn parse_command(text: &str) -> Option<ParsedCommand<'_>> {
     let trimmed = text.trim();
     let remainder = trimmed.strip_prefix('/')?;
     let (head, argument) = remainder
         .split_once(char::is_whitespace)
         .unwrap_or((remainder, ""));
-    let operator = head
-        .split_once('@')
-        .map_or(head, |(operator, _)| operator)
-        .trim();
+    let (operator, target_bot) = match head.split_once('@') {
+        Some((operator, mention)) => (operator.trim(), Some(mention.trim())),
+        None => (head.trim(), None),
+    };
     if operator.is_empty()
         || !operator
             .chars()
@@ -1516,7 +2130,11 @@ fn command(text: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    Some((operator, argument.trim()))
+    Some(ParsedCommand {
+        operator,
+        target_bot,
+        argument: argument.trim(),
+    })
 }
 
 fn is_operator_name(operator: &str) -> bool {
@@ -1524,24 +2142,6 @@ fn is_operator_name(operator: &str) -> bool {
         operator,
         "start" | "help" | "status" | "stop" | "new" | "pair" | "approve" | "deny"
     )
-}
-
-fn is_pair_update(update: &TelegramUpdate) -> bool {
-    update
-        .message
-        .as_ref()
-        .and_then(|message| message.text.as_deref())
-        .and_then(command)
-        .is_some_and(|(operator, _)| operator == "pair")
-}
-
-fn is_out_of_band_update(update: &TelegramUpdate) -> bool {
-    update
-        .message
-        .as_ref()
-        .and_then(|message| message.text.as_deref())
-        .and_then(command)
-        .is_some_and(|(operator, _)| operator != "pair" && is_operator_name(operator))
 }
 
 fn telegram_session_id(chat: i64) -> SessionId {
@@ -1577,7 +2177,19 @@ async fn forward_telegram_approvals(
             let message = format!(
                 "Approval required for {tool}.\n{reason}\n{command_preview}\n\n/approve {call_id}\n/deny {call_id}"
             );
-            let _ = adapter.send_chunked(&chat_id, &message).await;
+            if let Err(error) = adapter.send_chunked(&chat_id, &message).await {
+                tracing::warn!(
+                    %error,
+                    chat_id = %chat_id,
+                    session_id = session_id.as_str(),
+                    call_id = %crate::server::sanitize_audit_identifier(&call_id),
+                    "failed to deliver Telegram approval prompt; denying pending approval fail-closed"
+                );
+                if !broker.respond_for_session(session_id.as_str(), &call_id, ApprovalChoice::Deny)
+                {
+                    let _ = broker.deny_for_session(session_id.as_str());
+                }
+            }
         }
     }
 }
@@ -1722,6 +2334,7 @@ mod tests {
         updates: Arc<Mutex<VecDeque<Value>>>,
         oversized: Arc<AtomicBool>,
         get_updates_failures: Arc<AtomicUsize>,
+        send_message_failures: Arc<AtomicUsize>,
         before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
     }
 
@@ -1773,13 +2386,20 @@ mod tests {
         {
             callback();
         }
-        let should_fail = method == "getUpdates"
+        let should_fail = (method == "getUpdates"
             && api
                 .get_updates_failures
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                     remaining.checked_sub(1)
                 })
-                .is_ok();
+                .is_ok())
+            || (method == "sendMessage"
+                && api
+                    .send_message_failures
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                        remaining.checked_sub(1)
+                    })
+                    .is_ok());
         if should_fail {
             return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -1934,10 +2554,11 @@ mod tests {
                 }),
                 chat: TelegramChat {
                     id: chat_id,
-                    chat_type: None,
+                    chat_type: Some("private".to_owned()),
                 },
                 text: Some(text.to_owned()),
                 sender_chat: None,
+                via_bot: None,
                 forward_origin: None,
                 forward_date: None,
                 is_automatic_forward: None,
@@ -2144,11 +2765,9 @@ mod tests {
 
     #[tokio::test]
     async fn private_only_rejects_groups_and_missing_type_but_accepts_private() {
-        let mut fixture = Fixture::new("42", "").await;
-        Arc::get_mut(&mut fixture.poller)
-            .unwrap()
-            .config
-            .private_only = true;
+        let fixture = Fixture::new("42", "").await;
+        assert!(TelegramPollerConfig::default().private_only);
+        assert!(fixture.poller.config.private_only);
 
         for (update_id, chat_type) in [(1, Some("group")), (2, Some("supergroup")), (3, None)] {
             let mut update = update(update_id, 42, 7, "hello");
@@ -3475,10 +4094,16 @@ mod tests {
         assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
         assert_eq!(fixture.api.sent_texts(), Vec::<String>::new());
         assert!(offset_path.is_dir());
-        assert_eq!(
-            std::fs::read_dir(fixture.directory.path()).unwrap().count(),
-            1,
-            "failed atomic write left a temporary file behind"
+        let mut remaining: Vec<String> = std::fs::read_dir(fixture.directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        remaining.sort();
+        assert!(
+            remaining
+                .iter()
+                .all(|name| name == "deferred-offset" || name == ".deferred-offset.lock"),
+            "failed atomic write left unexpected files behind: {remaining:?}"
         );
     }
 
@@ -3678,5 +4303,620 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    fn group_update(update_id: i64, user_id: i64, chat_id: i64, text: &str) -> TelegramUpdate {
+        let mut msg = update(update_id, user_id, chat_id, text);
+        msg.message.as_mut().unwrap().chat.chat_type = Some("supergroup".to_owned());
+        msg
+    }
+
+    #[test]
+    fn default_config_is_private_only_and_normalizes_bot_username() {
+        let defaults = TelegramPollerConfig::default();
+        assert!(defaults.private_only);
+        assert!(defaults.bot_username.is_none());
+
+        let configured = defaults.with_bot_username(Some("  @Hermes_Bot ".to_owned()));
+        assert_eq!(configured.bot_username.as_deref(), Some("hermes_bot"));
+        assert!(
+            configured
+                .with_bot_username(Some(" @ ".to_owned()))
+                .bot_username
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn pair_is_rejected_in_group_chats_and_via_bot_messages_are_rejected() {
+        let mut fixture = Fixture::new("", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
+        let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+
+        let group_pair = group_update(1, 51, -100, &format!("/pair {code}"));
+        assert!(!fixture.poller.should_admit_update(&group_pair));
+        assert!(!fixture.poller.evaluate_pair(
+            group_pair.message.as_ref().unwrap(),
+            &format!("/pair {code}")
+        ));
+        fixture.poller.process_update(&group_pair).await.unwrap();
+        assert!(
+            !fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_authorized(TELEGRAM_PLATFORM, "51")
+        );
+
+        let via_bot_json = json!({
+            "message_id": 2,
+            "from": {"id": 51, "is_bot": false},
+            "chat": {"id": 7, "type": "private"},
+            "via_bot": {"id": 999, "is_bot": true},
+            "text": format!("/pair {code}")
+        });
+        let via_bot_msg: TelegramIncomingMessage = serde_json::from_value(via_bot_json).unwrap();
+        assert!(via_bot_msg.via_bot.is_some());
+        let via_bot_update = TelegramUpdate {
+            update_id: 2,
+            message: Some(via_bot_msg.clone()),
+        };
+        assert!(!fixture.poller.should_admit_update(&via_bot_update));
+        assert!(
+            !fixture
+                .poller
+                .evaluate_pair(&via_bot_msg, &format!("/pair {code}"))
+        );
+        fixture
+            .poller
+            .process_update(&via_bot_update)
+            .await
+            .unwrap();
+        assert!(
+            !fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_authorized(TELEGRAM_PLATFORM, "51")
+        );
+
+        // Authorized user sending via_bot message is also rejected.
+        let (mut auth_fixture, prompts) = recording_fixture().await;
+        Arc::get_mut(&mut auth_fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
+        let mut via_auth = update(3, 42, 7, "hello from inline bot");
+        via_auth.message.as_mut().unwrap().via_bot = Some(json!({"id": 999, "is_bot": true}));
+        assert!(!auth_fixture.poller.should_admit_update(&via_auth));
+        auth_fixture.poller.process_update(&via_auth).await.unwrap();
+        assert!(prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn bot_username_mention_filtering_is_fail_closed() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
+
+        // With bot_username == None, any @mention command in a group is ignored.
+        for (id, cmd) in [
+            (1, "/status@hermesbot"),
+            (2, "/stop@otherbot"),
+            (3, "/new@otherbot"),
+            (4, "/approve@otherbot call-1"),
+        ] {
+            let upd = group_update(id, 42, -100, cmd);
+            assert!(!fixture.poller.should_admit_update(&upd), "{cmd}");
+            fixture.poller.process_update(&upd).await.unwrap();
+        }
+        assert_eq!(fixture.api.sent_texts(), Vec::<String>::new());
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // With bot_username configured, @otherbot is ignored and @HermesBot matches case-insensitively.
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .bot_username = Some("hermesbot".to_owned());
+        for (id, cmd) in [
+            (5, "/status@otherbot"),
+            (6, "/status@"),
+            (7, "/status@hermesbot@extra"),
+            (8, "/unknown@otherbot"),
+        ] {
+            let upd = group_update(id, 42, -100, cmd);
+            assert!(!fixture.poller.should_admit_update(&upd), "{cmd}");
+            fixture.poller.process_update(&upd).await.unwrap();
+        }
+        assert_eq!(fixture.api.sent_texts(), Vec::<String>::new());
+        assert!(prompts.lock().unwrap().is_empty());
+
+        let own = group_update(9, 42, -100, "/status@HermesBot");
+        assert!(fixture.poller.should_admit_update(&own));
+        fixture.poller.process_update(&own).await.unwrap();
+        assert_eq!(fixture.api.sent_texts().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn new_flood_on_wedged_chat_does_not_starve_stop_on_other_chat() {
+        struct WedgedAndCancellableAgent {
+            wedged_started: mpsc::UnboundedSender<()>,
+            other_started: mpsc::UnboundedSender<()>,
+            release_wedged: watch::Sender<bool>,
+        }
+
+        #[async_trait::async_trait]
+        impl GatewayAgent for WedgedAndCancellableAgent {
+            async fn execute_turn(
+                &self,
+                _session_id: &SessionId,
+                prompt: &str,
+                _events: Option<crate::server::EventSender>,
+                mut cancel: watch::Receiver<bool>,
+            ) -> HermesResult<crate::server::TurnOutput> {
+                if prompt == "wedge" {
+                    let _ = self.wedged_started.send(());
+                    let mut rx = self.release_wedged.subscribe();
+                    while !*rx.borrow() && rx.changed().await.is_ok() {}
+                    return Err(HermesError::Cancelled("released".to_owned()));
+                }
+                let _ = self.other_started.send(());
+                loop {
+                    if *cancel.borrow() || cancel.changed().await.is_err() {
+                        return Err(HermesError::Cancelled("stopped".to_owned()));
+                    }
+                }
+            }
+        }
+
+        let (wedged_tx, mut wedged_rx) = mpsc::unbounded_channel();
+        let (other_tx, mut other_rx) = mpsc::unbounded_channel();
+        let (release_tx, _release_rx) = watch::channel(false);
+        let agent = Arc::new(WedgedAndCancellableAgent {
+            wedged_started: wedged_tx,
+            other_started: other_tx,
+            release_wedged: release_tx.clone(),
+        });
+        let fixture = Fixture::with_agent("42", "", agent).await;
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(1, 42, 10, "wedge"),
+            update(2, 42, 20, "active-other")
+        ]));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        tokio::time::timeout(Duration::from_secs(2), wedged_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), other_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut flood: Vec<TelegramUpdate> = (0..(MAX_OOB_TASKS + 8))
+            .map(|idx| update(100 + i64::try_from(idx).unwrap(), 42, 10, "/new"))
+            .collect();
+        flood.push(update(500, 42, 20, "/stop"));
+        fixture.api.updates.lock().unwrap().push_back(json!(flood));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text == "Active turn stopped.")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("/stop on chat 20 was starved by /new flood on wedged chat 10");
+        assert_eq!(
+            fixture.poller.oob_task_limit.available_permits(),
+            MAX_OOB_TASKS
+        );
+        assert!(fixture.poller.pending_resets.lock().unwrap().contains(&10));
+        assert_eq!(
+            fixture.poller.reset_task_limit.available_permits(),
+            MAX_RESET_TASKS - 1
+        );
+
+        let _ = release_tx.send(true);
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reset_session_denies_pending_approval_even_when_cancel_fails() {
+        struct FailingStopAgent;
+
+        #[async_trait::async_trait]
+        impl GatewayAgent for FailingStopAgent {
+            async fn execute_turn(
+                &self,
+                _session_id: &SessionId,
+                _prompt: &str,
+                _events: Option<crate::server::EventSender>,
+                _cancel: watch::Receiver<bool>,
+            ) -> HermesResult<crate::server::TurnOutput> {
+                unreachable!()
+            }
+
+            fn stop_session(&self, _session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
+                Err(HermesError::Storage("simulated stop failure".to_owned()))
+            }
+        }
+
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let fixture = Fixture::with_agent_and_broker(
+            "42",
+            "",
+            Arc::new(FailingStopAgent),
+            Arc::clone(&broker),
+        )
+        .await;
+        let session = SessionId("telegram-7".to_owned());
+        let broker_task = {
+            let broker = Arc::clone(&broker);
+            tokio::spawn(async move {
+                broker
+                    .request_approval(hermes_agent::ApprovalRequest::new(
+                        SessionId("telegram-7".to_owned()),
+                        "terminal".to_owned(),
+                        json!({"command": "echo hi"}),
+                        "test".to_owned(),
+                        hermes_security::RiskLevel::High,
+                    ))
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while broker.pending_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(fixture.poller.reset_session(&session).await.is_err());
+        let choice = tokio::time::timeout(Duration::from_secs(1), broker_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(choice, ApprovalChoice::Deny);
+    }
+
+    #[tokio::test]
+    async fn forward_telegram_approvals_denies_pending_approval_on_send_failure() {
+        let fixture = Fixture::new("42", "").await;
+        fixture.api.send_message_failures.store(4, Ordering::SeqCst);
+        let broker = Arc::clone(&fixture.broker);
+        let approval_task = {
+            let broker = Arc::clone(&broker);
+            tokio::spawn(async move {
+                broker
+                    .request_approval(hermes_agent::ApprovalRequest::new(
+                        SessionId("telegram-7".to_owned()),
+                        "terminal".to_owned(),
+                        json!({"command": "rm -rf /tmp/x"}),
+                        "dangerous".to_owned(),
+                        hermes_security::RiskLevel::High,
+                    ))
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while broker.pending_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel(4);
+        let forwarder = tokio::spawn(forward_telegram_approvals(
+            Arc::clone(&fixture.adapter),
+            Arc::clone(&broker),
+            SessionId("telegram-7".to_owned()),
+            "7".to_owned(),
+            rx,
+        ));
+        tx.send(AgentEvent::ApprovalRequested {
+            call_id: "call-deny-on-fail".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "rm -rf /tmp/x".to_owned(),
+            reason: "dangerous".to_owned(),
+            risk: "high".to_owned(),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        forwarder.await.unwrap();
+
+        let choice = tokio::time::timeout(Duration::from_secs(1), approval_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(choice, ApprovalChoice::Deny);
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn zero_max_backoff_is_clamped_and_jitter_stays_within_bounds() {
+        let (base, max) = effective_backoff_bounds(INITIAL_BACKOFF, Duration::ZERO);
+        assert_eq!(max, MIN_MAX_BACKOFF);
+        assert_eq!(base, MIN_MAX_BACKOFF);
+
+        let (zero_base, zero_max) = effective_backoff_bounds(Duration::ZERO, Duration::ZERO);
+        assert_eq!(zero_base, MIN_INITIAL_BACKOFF);
+        assert_eq!(zero_max, MIN_MAX_BACKOFF);
+
+        for _ in 0..32 {
+            let delay = jittered_backoff(Duration::from_millis(120), Duration::from_millis(240));
+            assert!(delay >= Duration::from_millis(120));
+            assert!(delay <= Duration::from_millis(150));
+            let capped = jittered_backoff(Duration::from_millis(240), Duration::from_millis(240));
+            assert_eq!(capped, Duration::from_millis(240));
+        }
+
+        let mut fixture = Fixture::new("42", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .max_backoff = Duration::ZERO;
+        fixture
+            .api
+            .get_updates_failures
+            .store(usize::MAX, Ordering::SeqCst);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_polls(&fixture.api, 3).await;
+        let elapsed = started.elapsed();
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            elapsed >= Duration::from_millis(170),
+            "expected clamped backoff >= 170ms across 2 retries, got {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn offset_persistence_rejects_ancestor_symlink_locks_exclusively_and_is_monotonic() {
+        let dir = tempdir().unwrap();
+
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real");
+            let link = dir.path().join("link");
+            std::fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let through_ancestor = link.join("nested").join("telegram_offset");
+            assert!(matches!(
+                load_persisted_offset(&through_ancestor),
+                Err(HermesError::Security(_))
+            ));
+            assert!(matches!(
+                save_persisted_offset(&through_ancestor, 5),
+                Err(HermesError::Security(_))
+            ));
+            assert!(!real.join("nested").exists());
+        }
+
+        let offset_path = dir
+            .path()
+            .join("state")
+            .join("deep")
+            .join("telegram_offset");
+        save_persisted_offset(&offset_path, 10).unwrap();
+        assert_eq!(load_persisted_offset(&offset_path).unwrap(), Some(10));
+
+        // Monotonic enforcement: equal or lower offsets are refused without overwriting.
+        assert!(matches!(
+            save_persisted_offset(&offset_path, 10),
+            Err(HermesError::Conflict(_))
+        ));
+        assert!(matches!(
+            save_persisted_offset(&offset_path, 9),
+            Err(HermesError::Conflict(_))
+        ));
+        assert_eq!(load_persisted_offset(&offset_path).unwrap(), Some(10));
+        save_persisted_offset(&offset_path, 11).unwrap();
+        assert_eq!(load_persisted_offset(&offset_path).unwrap(), Some(11));
+
+        // Exclusive lock blocks a second concurrent writer and a second running poller.
+        let held = OffsetWriteLock::acquire(&offset_path).unwrap();
+        assert!(matches!(
+            save_persisted_offset(&offset_path, 12),
+            Err(HermesError::Conflict(_))
+        ));
+        let fixture = Fixture::new("42", "").await;
+        let second = fixture.poller_with_offset_path(offset_path.clone());
+        let (_tx, rx) = watch::channel(false);
+        assert!(matches!(
+            second.run(rx).await,
+            Err(HermesError::Conflict(_))
+        ));
+        drop(held);
+
+        save_persisted_offset(&offset_path, 12).unwrap();
+        assert_eq!(load_persisted_offset(&offset_path).unwrap(), Some(12));
+
+        #[cfg(unix)]
+        {
+            // An OS-level symlink prefix such as `/var/run -> /run` must not be
+            // misclassified as an attacker symlink, while missing leaves yield Ok(None).
+            let probe = std::path::Path::new("/var/run/hermes-nonexistent-offset-probe-91eb0b3b");
+            match load_persisted_offset(probe) {
+                Ok(None) => {}
+                Err(HermesError::Io(err)) if err.kind() == ErrorKind::PermissionDenied => {}
+                other => panic!("unexpected result probing /var/run prefix: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_poller_and_gateway_runtime_share_turn_controls() {
+        use hermes_core::GatewayConfig;
+        use hermes_cron::{CronScheduler, MissedRunPolicy};
+
+        use crate::server::{GatewayState, runtime_controls_for_gateway};
+
+        struct BlockingAgent {
+            started: mpsc::UnboundedSender<()>,
+            cancelled: Arc<AtomicBool>,
+        }
+
+        #[async_trait::async_trait]
+        impl GatewayAgent for BlockingAgent {
+            async fn execute_turn(
+                &self,
+                _session_id: &SessionId,
+                _prompt: &str,
+                _events: Option<crate::server::EventSender>,
+                mut cancel: watch::Receiver<bool>,
+            ) -> HermesResult<crate::server::TurnOutput> {
+                let _ = self.started.send(());
+                loop {
+                    if *cancel.borrow() || cancel.changed().await.is_err() {
+                        self.cancelled.store(true, Ordering::SeqCst);
+                        return Err(HermesError::Cancelled(
+                            "cancelled via shared controls".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let real_agent = Arc::new(
+            AIAgent::new_scripted(
+                AgentConfig {
+                    config: HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                vec!["unused".to_owned()],
+            )
+            .unwrap(),
+        );
+        let cron =
+            Arc::new(CronScheduler::new(Arc::clone(&store), 1, MissedRunPolicy::RunOnce).unwrap());
+        let controls = Arc::new(TurnControls::default());
+        let coordinator = Arc::new(SessionTurnCoordinator::new());
+        let state = Arc::new(GatewayState {
+            agent: real_agent,
+            store: Arc::clone(&store),
+            cron,
+            coordinator: Arc::clone(&coordinator),
+            controls: Arc::clone(&controls),
+            pairing: Arc::new(Mutex::new(PairingGate::new(b"shared-ctrl-key").unwrap())),
+            bearer_token: None,
+            webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
+            telegram_health: None,
+            web_dist_dir: None,
+            config: GatewayConfig::default(),
+        });
+        let runtime_controls = runtime_controls_for_gateway(&state);
+        assert!(Arc::ptr_eq(&runtime_controls, &state.turn_controls()));
+
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let blocking = Arc::new(BlockingAgent {
+            started: started_tx,
+            cancelled: Arc::clone(&cancelled),
+        });
+        let fixture = Fixture::with_agent("42", "", blocking).await;
+        let poller = Arc::new(
+            TelegramPoller::new_for_test(
+                Arc::clone(&fixture.adapter),
+                Arc::clone(&fixture.poller.agent),
+                Arc::clone(&fixture.store),
+                Arc::clone(&fixture.pairing),
+                Arc::clone(&fixture.broker),
+                fixture.poller.config.clone(),
+            )
+            .with_turn_controls(state.turn_controls())
+            .with_coordinator(Arc::clone(&coordinator)),
+        );
+
+        // 1) HTTP/WS runtime cancelling cancels an active Telegram turn.
+        let turn_poller = Arc::clone(&poller);
+        let turn_task =
+            tokio::spawn(
+                async move { turn_poller.process_update(&update(1, 42, 7, "park")).await },
+            );
+        tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(runtime_controls.cancel(&SessionId("telegram-7".to_owned())));
+        tokio::time::timeout(Duration::from_secs(2), turn_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+
+        // 2) Telegram /stop cancels an active HTTP/WS runtime turn on the same session.
+        let (http_cancel_rx, _http_active) = runtime_controls
+            .begin(SessionId("telegram-8".to_owned()))
+            .unwrap();
+        poller
+            .process_update(&update(2, 42, 8, "/stop"))
+            .await
+            .unwrap();
+        assert!(*http_cancel_rx.borrow());
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text == "Active turn stopped.")
+        );
+
+        // 3) Stale coordinator generation guard does not clobber a newer turn.
+        let (_rx1, gen1) = coordinator
+            .begin_turn_with_generation("telegram-9")
+            .unwrap();
+        assert!(coordinator.new_session("telegram-9"));
+        let (_rx2, gen2) = coordinator
+            .begin_turn_with_generation("telegram-9")
+            .unwrap();
+        assert_ne!(gen1, gen2);
+        assert!(!coordinator.finish_turn_for_generation("telegram-9", gen1));
+        assert!(coordinator.begin_turn("telegram-9").is_err());
+        assert!(coordinator.finish_turn_for_generation("telegram-9", gen2));
+        assert!(coordinator.begin_turn("telegram-9").is_ok());
     }
 }

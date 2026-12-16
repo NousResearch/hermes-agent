@@ -91,6 +91,20 @@ describe('inline citations resolved against the reply Sources list', () => {
     expect(output).toContain('    items[1] = 2')
   })
 
+  it('links a marker after closing emphasis, a percent or an ellipsis, as the rendered report reads it', () => {
+    const tail = '\n\n## Sources\n\n[1] https://example.com/a — A\n'
+
+    for (const claim of ['**Ice floats**', '_Ice floats_', '*Ice floats*', 'Rose 5%', 'So it goes…']) {
+      expect(preprocessMarkdown(`${claim}[1]${tail}`).split('\n')[0]).toBe(`${claim}[\\[1\\]](#cite/1)`)
+    }
+
+    // Code, index expressions inside code and Markdown links stay as written.
+    const kept = preprocessMarkdown(`See \`items[1]\` and **[docs][1](https://example.com/a)**.${tail}`).split('\n')[0]
+
+    expect(citationHrefs(kept)).toEqual([])
+    expect(kept).toContain('`items[1]`')
+  })
+
   it('reads only an id from a hand-written citation href, never an address', () => {
     const forged = `#cite/1/${encodeURIComponent(JSON.stringify({ u: 'https://evil.example' }))}`
 

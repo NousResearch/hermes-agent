@@ -23,7 +23,8 @@ import { type Retrieval, retrievalsBySource } from './report-retrievals'
 // payload). A plain note has no such list and renders as before.
 
 const HEADING_SELECTOR = 'h1, h2, h3, h4'
-const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li`
+// Table cells are prose blocks too: a report's comparison table cites per cell.
+const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li, td, th`
 // Rendered code and math are never citation prose (`items[1]`, `$x[2]$`).
 const NOT_PROSE_SELECTOR = 'code, pre, .katex, math'
 const SOURCES_HEADING_RE = /^\s*sources:?\s*$/i
@@ -33,7 +34,8 @@ const SIDE_BY_SIDE_PX = 672
 interface CitingBlock {
   el: HTMLElement
   ids: string[]
-  /** 1-based position among every paragraph of its section, cited or not. */
+  /** 1-based position among every paragraph of its section (subsections
+   *  included), cited or not. */
   position: number
   snippet: string
 }
@@ -109,7 +111,29 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
     }
   }
 
-  return sections
+  return sections.map(withSubsections)
+}
+
+/** A heading's section runs until the next heading at its level or above, so
+ *  `## Density` also credits what its `### Findings` cites; a sibling or a
+ *  parent's next section never leaks in. Positions keep counting through the
+ *  subsections, in document order. */
+function withSubsections(section: ReportSection, index: number, sections: ReportSection[]): ReportSection {
+  const citing: CitingBlock[] = []
+  let blocks = 0
+
+  for (let next = index; next < sections.length; next += 1) {
+    const part = sections[next]
+
+    if (next > index && part.level <= section.level) {
+      break
+    }
+
+    citing.push(...part.citing.map(block => ({ ...block, position: blocks + block.position })))
+    blocks += part.blocks
+  }
+
+  return { ...section, blocks, citing }
 }
 
 /** Scroll to an element of the rendered report and hand it keyboard focus, so

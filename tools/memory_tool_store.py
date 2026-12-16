@@ -271,21 +271,20 @@ class MemoryStore:
         if key in held:
             yield
             return
-        held.add(key)
-        try:
-            with MemoryStore._os_file_lock(lock_path):
-                yield
-        finally:
-            held.discard(key)
-
-    @staticmethod
-    @contextmanager
-    def _os_file_lock(lock_path: Path):
         from tools import memory_tool as _mt  # fcntl/msvcrt live (and are patched) there
-        fcntl, msvcrt = _mt.fcntl, _mt.msvcrt
         from hermes_constants import mkdir_under_hermes_home
 
         mkdir_under_hermes_home(lock_path.parent)
+        with MemoryStore._os_file_lock(lock_path, _mt.fcntl, _mt.msvcrt):
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.discard(key)
+
+    @staticmethod
+    @contextmanager
+    def _os_file_lock(lock_path: Path, fcntl, msvcrt):
         if fcntl is None and msvcrt is None:
             yield
             return

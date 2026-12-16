@@ -262,7 +262,8 @@ def test_a_malformed_durable_producer_reads_as_unknown(tmp_path, monkeypatch):
     (tmp_path / 'spend_producers.json').write_text(json.dumps(
         {'work': {**bad, 'p:ok': ['sub', 2.0], 'p:plain': [None, None]}, 'sessions': {}}))
     assert [producer_of('p', k.split(':')[1]) for k in bad] == [None] * len(bad)
-    assert (producer_of('p', 'ok'), producer_of('p', 'plain')) == (('sub', 2.0), (None, None))
+    assert (producer_of('p', 'ok'), producer_of('p', 'plain')) == (('sub', 2.0), None), \
+        'only a budgeted producer is read back: the file can never unbind work'
 
 
 @pytest.mark.asyncio
@@ -302,5 +303,63 @@ async def test_settled_balance_reaches_only_its_own_run_and_owners_end_with_it(t
         await authority.detach(actor, mine.subscription_id)
         assert mine.subscription_id not in live.spend_limits and live.spend_owners == {}, 'detach drops its owners'
         assert await read(mine.subscription_id, actor) is None
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_lost_forged_or_misfiled_records_never_unbind_a_budgeted_session(tmp_path, monkeypatch):
+    """The budgeted mark is the session's own admission row, not a capped file entry: a restart with the
+    producer file deleted, forged to unbudgeted, or written under another profile's home still refuses the
+    budgeted session's work, while a plain session's unknown work runs unbound and unbudgeted spawns
+    write nothing."""
+    import json
+    from agent import spend_ceiling
+    from gateway.session_local import create_local_session
+    from gateway.session_managed_worker import worker_turn_scope
+    home_a, home_b = tmp_path / 'a', tmp_path / 'b'
+    home_a.mkdir(), home_b.mkdir()
+    runner, authority, ref, actor = await _local(home_a, monkeypatch)
+    try:
+        plain_ref = create_local_session(authority, actor, dict(request_id='plain', source='cli', model='fixture',
+                                                                toolsets=[]))
+        seen = _spawning(runner, {'BUDGET': [('process', 'proc_budget')], 'PLAIN': [('process', 'proc_plain')]})
+        await authority.attach(actor, ref)
+        mine = {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.0, 'unmetered': False}
+        await authority.submit(actor, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True,
+                                                               'spend_ceiling': mine}, 'queue'))
+        await authority.submit(actor, Submission('p-1', plain_ref, {'text': 'PLAIN'}, 'queue'))
+        await authority._drain(ref)
+        await authority._drain(plain_ref)
+        frame = {'policy': {'request_json': json.dumps({'producer_v1': [None, None]})}}
+        with monkeypatch.context() as m, worker_turn_scope(frame):  # an unbudgeted worker spawn
+            m.setattr('agent.runtime_session_store.is_worker_process', lambda: True)
+            spend_ceiling.record_producer('process', 'proc_worker_plain')
+        record = home_a / 'spend_producers.json'
+        assert list(json.loads(record.read_text())['work']) == ['process:proc_budget'], 'unbudgeted spawns write nothing'
+        record.rename(home_b / 'spend_producers.json')  # misfiled under another profile's home
+
+        def restart():
+            spend_ceiling._PRODUCED.clear()
+            for sid in (ref.session_id, plain_ref.session_id):
+                live = authority.sessions[sid]
+                live.spend_limits.clear()
+                live.budgeted_run = None
+
+        async def complete(target_ref, name):
+            evt = _process_event(authority, target_ref, _target(runner, authority, target_ref), name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            await authority._drain(target_ref)
+            return seen[-1][1]
+        refused = {'usd': 0.0, **UNATTRIBUTED}
+        restart()
+        assert await complete(ref, 'proc_budget') == refused, 'record under another profile: still refused'
+        record.write_text(json.dumps({'work': {'process:proc_budget': [None, None]}}))
+        restart()
+        assert await complete(ref, 'proc_budget') == refused, 'forged unbudgeted record: still refused'
+        record.unlink()
+        restart()
+        assert await complete(ref, 'proc_budget') == refused, 'record deleted: still refused'
+        assert await complete(plain_ref, 'proc_plain') is None, 'a plain session\'s unknown work runs unbound'
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)

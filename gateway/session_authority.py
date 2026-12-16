@@ -76,6 +76,8 @@ class LiveSession:
     spend_limits: dict[str, dict] = field(default_factory=dict)
     # Budgeted admission id -> the subscription that submitted it (the producer of what it starts).
     spend_owners: dict[str, str] = field(default_factory=dict)
+    # This session ever admitted a budgeted run (``session_cli_turn.had_budgeted_run``); None until read.
+    budgeted_run: bool | None = None
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
     # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds

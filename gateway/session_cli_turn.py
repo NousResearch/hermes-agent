@@ -277,14 +277,11 @@ def proxy_spend_refusal(message_id):
 
 
 def note_budgeted_admission(authority, ref, live, subscription, admission_id, ceiling):
-    """A ``--max-budget-usd`` submission admitted. The session is durably marked as having had a budgeted
-    run (``agent/spend_ceiling.note_budgeted_session``) whatever happens to the connection. Still attached
-    through *subscription* (gateway-assigned per attach, so a reconnect never inherits it): its limit,
-    and the higher of the client's reported total and the balance this gateway already settled for it."""
-    from agent.spend_ceiling import had_budgeted_run, note_budgeted_session
-    home = _profile_home(authority)
-    if not had_budgeted_run(ref.session_id, home):
-        note_budgeted_session(ref.session_id, home)
+    """A ``--max-budget-usd`` submission admitted: its admission row is the session's durable mark of a
+    budgeted run (``had_budgeted_run``) whatever happens to the connection. Still attached through
+    *subscription* (gateway-assigned per attach, so a reconnect never inherits it): its limit, and the
+    higher of the client's reported total and the balance this gateway already settled for it."""
+    live.budgeted_run = True
     if subscription is None or subscription not in live.subscribers:
         return
     held = live.spend_limits.setdefault(subscription, {'spent_usd': 0.0, 'unmetered': False})
@@ -292,6 +289,21 @@ def note_budgeted_admission(authority, ref, live, subscription, admission_id, ce
                 spent_usd=max(held['spent_usd'], float(ceiling.get('spent_usd') or 0.0)),
                 unmetered=held['unmetered'] or bool(ceiling.get('unmetered')))
     live.spend_owners[admission_id] = subscription
+
+
+def had_budgeted_run(authority, ref, live):
+    """*ref*'s session ever admitted a ``--max-budget-usd`` run: read from its own admission rows in the
+    profile's store (kept until the session itself is deleted, written by this gateway only), once per
+    live session; a later budgeted admission sets it (``note_budgeted_admission``)."""
+    from gateway.session_persistence import authority_persistence
+    if live is not None and live.budgeted_run is not None:
+        return live.budgeted_run
+    rows = authority_persistence(authority).admissions.list(session_id=ref.session_id, pending_only=False)
+    found = any(isinstance(row.payload, dict) and (row.payload.get('cli_turn_v1') or {}).get('spend_ceiling')
+                for row in rows)
+    if live is not None:
+        live.budgeted_run = found or live.budgeted_run is True
+    return found
 
 
 def _profile_home(authority):
@@ -389,8 +401,7 @@ def attached_spend_row(authority, ref, row):
     if not budgeted:  # unknown producer: refused only where a budgeted run could be its owner
         if limits:
             return {**committed, 'spend_ceiling': _refused(min(h['usd'] for h in limits.values()))}, None, None
-        from agent.spend_ceiling import had_budgeted_run
-        if had_budgeted_run(ref.session_id, home):
+        if had_budgeted_run(authority, ref, live):
             return {**committed, 'spend_ceiling': _refused(0.0)}, None, None
         return committed, None, None
     subscription, _usd = next(iter(budgeted))

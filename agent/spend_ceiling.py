@@ -227,9 +227,8 @@ def current_producer() -> Optional[tuple]:
 
 def record_producer(kind: str, key: str) -> None:
     """Remember the executing turn's producer for background work *key* (``kind``: process/delegation).
-    A budgeted producer, and any producer a managed worker binds (its memory ends with the turn), is
-    also written to the profile's durable record, so a restart, this table's eviction or the worker
-    route still resolves it."""
+    A budgeted producer is also written to the profile's durable record, so a restart, this table's
+    eviction or a managed worker (its memory ends with the turn) still resolves it."""
     producer = _PRODUCER.get()
     if producer is None or not key:
         return
@@ -238,8 +237,7 @@ def record_producer(kind: str, key: str) -> None:
         _PRODUCED.move_to_end((kind, key))
         while len(_PRODUCED) > _PRODUCED_LIMIT:
             _PRODUCED.popitem(last=False)
-    from agent.runtime_session_store import is_worker_process
-    if producer[0] is not None or is_worker_process():
+    if producer[0] is not None:
         _durable_update(lambda data: _bounded(data["work"], f"{kind}:{key}", list(producer)))
 
 
@@ -249,8 +247,8 @@ def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:
         found = _PRODUCED.get((kind, key))
     if found is not None:
         return found
-    stored = _durable_read(home)["work"].get(f"{kind}:{key}")
-    return tuple(stored) if valid_producer(stored) else None
+    stored = _durable_read(home).get(f"{kind}:{key}")
+    return tuple(stored) if valid_producer(stored) and stored[0] is not None else None
 
 
 def valid_producer(value) -> bool:
@@ -261,12 +259,12 @@ def valid_producer(value) -> bool:
             and (value[0] is None) == (value[1] is None))
 
 
-# The durable side: ``<profile home>/spend_producers.json``, written only by the gateway and the managed
-# workers it launches (never from a client field). ``work`` maps background work to its producer;
-# ``sessions`` lists every session that admitted a budgeted run, so work whose producer is lost anyway
-# (an unbudgeted in-process record evicted or dropped by a restart, a capped-out entry) is refused
-# there rather than run unbounded. A session that never had a budgeted run is unaffected.
-_DURABLE_LIMIT = 4096
+# The durable side: ``<profile home>/spend_producers.json``, ``work`` mapping background work to its
+# budgeted producer. Only budgeted producers are written (one small write per budgeted spawn) and only
+# budgeted ones are read back, so the file can bind work to a budget or leave it unknown, never unbind
+# it: unknown work in a session that ever admitted a budgeted run is refused, a fact read from that
+# session's own admission rows (``gateway/session_cli_turn.had_budgeted_run``), not from this file.
+_DURABLE_LIMIT = 1024
 _DURABLE_NAME = "spend_producers.json"
 
 
@@ -289,9 +287,8 @@ def _durable_read(home=None) -> dict:
         data = json.loads(_durable_path(home).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = None
-    data = data if isinstance(data, dict) else {}
-    return {"work": data.get("work") if isinstance(data.get("work"), dict) else {},
-            "sessions": data.get("sessions") if isinstance(data.get("sessions"), dict) else {}}
+    work = data.get("work") if isinstance(data, dict) else None
+    return work if isinstance(work, dict) else {}
 
 
 def _durable_update(mutate, home=None) -> None:
@@ -301,20 +298,9 @@ def _durable_update(mutate, home=None) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _FileLock(path.with_name(path.name + ".lock")):
-            data = _durable_read(home)
+            data = {"work": _durable_read(home)}
             mutate(data)
             atomic_json_write(path, data)
     except OSError:
         import logging
         logging.getLogger(__name__).warning("Could not persist spend producer record", exc_info=True)
-
-
-def note_budgeted_session(session_id: str, home=None) -> None:
-    """Durably mark *session_id* as having admitted a ``--max-budget-usd`` run."""
-    import time
-    if session_id:
-        _durable_update(lambda data: _bounded(data["sessions"], session_id, time.time()), home)
-
-
-def had_budgeted_run(session_id: str, home=None) -> bool:
-    return bool(session_id) and session_id in _durable_read(home)["sessions"]

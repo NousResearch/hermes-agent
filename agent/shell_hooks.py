@@ -147,6 +147,9 @@ class ShellHookSpec(_ToolMatcherMixin):
     timeout: int = DEFAULT_TIMEOUT_SECONDS
     fail_closed: bool = False
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
+    # ``mcp:`` entries only: {"server", "tool", "args": {param: source}, "fingerprint"}. ``command`` is
+    # then the consent identity ``mcp:<server>/<tool>@<fingerprint>``, never something to execute.
+    mcp: Optional[dict[str, Any]] = None
 
 
 # --- Public API ---
@@ -283,7 +286,7 @@ def _hook_specs(cfg: Optional[dict[str, Any]]) -> tuple[Optional[list[ShellHookS
     if env_var_enabled("HERMES_SAFE_MODE"):  # hooks are user customizations too — fire zero user-configured code
         logger.info("HERMES_SAFE_MODE=1 — shell-hook registration skipped")
         return None, True
-    return _parse_hooks(cfg.get("hooks"))
+    return _parse_hooks(cfg.get("hooks"), cfg.get("mcp_servers"))
 
 
 def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], str]:
@@ -332,7 +335,7 @@ def _consented(spec: ShellHookSpec, accept: bool, allowed: set[tuple[str, str]],
 
 def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
     """Parse config hooks without registering (``hermes hooks list`` / doctor)."""
-    return _parse_hooks_block(cfg.get("hooks")) if isinstance(cfg, dict) else []
+    return _parse_hooks(cfg.get("hooks"), cfg.get("mcp_servers"))[0] if isinstance(cfg, dict) else []
 
 
 def re_register_config_hooks() -> None:
@@ -371,7 +374,7 @@ def _parse_hooks_block(hooks_cfg: Any) -> list[ShellHookSpec]:
     return _parse_hooks(hooks_cfg)[0]
 
 
-def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
+def _parse_hooks(hooks_cfg: Any, mcp_servers: Any = None) -> tuple[list[ShellHookSpec], bool]:
     """``(specs, complete)``: ``complete`` is False when an entry was dropped as malformed (a typo
     must not read as a deliberate removal); an absent or empty ``hooks:`` is complete."""
     from hermes_cli.plugins import SHELL_UNSUPPORTED_HOOKS, VALID_HOOKS
@@ -402,7 +405,8 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
             logger.warning("hooks.%s must be a list of hook definitions; got %s", event_name, type(entries).__name__)
             complete = False
             continue
-        parsed = [_parse_single_entry(event_name, i, raw) for i, raw in enumerate(entries)]
+        parsed = [_parse_mcp_entry(event_name, i, raw, mcp_servers) if isinstance(raw, dict) and "mcp" in raw
+                  else _parse_single_entry(event_name, i, raw) for i, raw in enumerate(entries)]
         complete = complete and None not in parsed
         specs.extend(spec for spec in parsed if spec is not None)
     return specs, complete
@@ -450,6 +454,132 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
     return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout, fail_closed=fail_closed)
 
 
+# --- Typed MCP project checks (``mcp:`` entries) ---
+#
+# hooks:
+#   transform_tool_result:
+#     - matcher: "write_file|patch"
+#       mcp: {server: lint, tool: check_file, args: {path: relative_path}}
+#
+# Opt-in like any hook (same first-use consent). The consent identity pins the server's launch
+# config fingerprint, so a replaced server is a different, unapproved hook. Arguments come only from
+# a fixed vocabulary of typed sources, the reply is bounded, and a check never fires from inside
+# another check or for a tool of its own server.
+
+_MCP_CHECK_EVENTS = frozenset({"post_tool_call", "transform_tool_result"})
+_MCP_ARG_SOURCES = frozenset({"relative_path", "tool_name", "session_id"})
+_MCP_RESULT_LIMIT = 4000
+_mcp_check_state = threading.local()
+
+
+def _mcp_server_fingerprint(mcp_servers: Any, server: str) -> Optional[str]:
+    conf = mcp_servers.get(server) if isinstance(mcp_servers, dict) else None
+    if not isinstance(conf, dict):
+        return None
+    from tools.mcp.schema import config_fingerprint
+    return config_fingerprint(conf)
+
+
+def _parse_mcp_entry(event: str, index: int, raw: dict[str, Any], mcp_servers: Any) -> Optional[ShellHookSpec]:
+    def warn(msg: str, *args: Any) -> None:
+        logger.warning("hooks.%s[%d].mcp" + msg, event, index, *args)
+
+    block = raw.get("mcp")
+    if event not in _MCP_CHECK_EVENTS:
+        warn(" is only supported on %s (non-blocking checks)", ", ".join(sorted(_MCP_CHECK_EVENTS)))
+        return None
+    if "command" in raw:
+        warn(": an entry has either 'command' or 'mcp', not both")
+        return None
+    if not isinstance(block, dict):
+        warn(" must be a mapping with 'server' and 'tool'")
+        return None
+    server, tool, args = block.get("server"), block.get("tool"), block.get("args") or {}
+    if not (isinstance(server, str) and server.strip() and isinstance(tool, str) and tool.strip()):
+        warn(" needs non-empty string 'server' and 'tool'")
+        return None
+    if not isinstance(args, dict) or not all(isinstance(k, str) and v in _MCP_ARG_SOURCES for k, v in args.items()):
+        warn(".args maps parameter names to one of: %s", ", ".join(sorted(_MCP_ARG_SOURCES)))
+        return None
+    fingerprint = _mcp_server_fingerprint(mcp_servers, server.strip())
+    if fingerprint is None:
+        warn(": server %r is not configured under mcp_servers", server)
+        return None
+    base = _parse_single_entry(event, index, {**{k: v for k, v in raw.items() if k not in ("mcp", "matcher")},
+                                              "command": f"mcp:{server.strip()}/{tool.strip()}@{fingerprint}"})
+    if base is None:
+        return None
+    matcher = raw.get("matcher")
+    if isinstance(matcher, str):  # honored for both check events (a tool event or transform_tool_result)
+        base.matcher = matcher
+        base.__post_init__()
+    base.mcp = {"server": server.strip(), "tool": tool.strip(), "args": dict(args), "fingerprint": fingerprint}
+    return base
+
+
+def _mcp_relative_path(kwargs: dict[str, Any]) -> Optional[str]:
+    """The edited path from the tool's args, relative to cwd; ``None`` when absent or outside cwd."""
+    args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
+    raw = args.get("path") or args.get("file_path")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        cwd = Path.cwd().resolve()
+        target = (cwd / os.path.expanduser(raw)).resolve()
+        rel = target.relative_to(cwd)
+    except (OSError, ValueError):
+        return None
+    return rel.as_posix()
+
+
+def _mcp_check_refusal(spec: ShellHookSpec, kwargs: dict[str, Any]) -> Optional[str]:
+    mcp = spec.mcp or {}
+    if getattr(_mcp_check_state, "active", False):
+        return "recursive call from inside a running MCP check"
+    from tools.mcp.schema import sanitize_mcp_name_component
+    server_part = sanitize_mcp_name_component(mcp.get("server", ""))
+    tool_name = str(kwargs.get("tool_name") or "")
+    if tool_name.startswith((f"mcp_{server_part}_", f"mcp__{server_part}__")):
+        return f"the firing tool {tool_name!r} belongs to the check's own server"
+    from hermes_cli.config import load_config
+    current = _mcp_server_fingerprint(load_config().get("mcp_servers"), mcp.get("server", ""))
+    if current != mcp.get("fingerprint"):
+        return "the MCP server's configuration changed since this check was approved"
+    return None
+
+
+def _run_mcp_check(spec: ShellHookSpec, kwargs: dict[str, Any]) -> Optional[Any]:
+    """Call the bound MCP tool once with typed arguments; never falls back to a shell."""
+    mcp = spec.mcp or {}
+    label = f"mcp:{mcp.get('server')}/{mcp.get('tool')}"
+    if refusal := _mcp_check_refusal(spec, kwargs):
+        logger.warning("MCP check %s refused (event=%s): %s", label, spec.event, refusal)
+        return None
+    sources = {"relative_path": _mcp_relative_path(kwargs), "tool_name": kwargs.get("tool_name"),
+               "session_id": kwargs.get("session_id") or ""}
+    arguments = {param: sources[src] for param, src in mcp.get("args", {}).items()}
+    if any(value is None for value in arguments.values()):
+        logger.info("MCP check %s skipped: a mapped argument is unavailable for %s", label, kwargs.get("tool_name"))
+        return None
+    from tools.mcp.handlers import _make_tool_handler
+    _mcp_check_state.active = True
+    try:
+        raw = _make_tool_handler(mcp["server"], mcp["tool"], float(spec.timeout))(arguments)
+    except Exception as exc:  # health: allow BLE001 -- a check must never break the tool that fired it
+        logger.warning("MCP check %s failed: %s", label, exc)
+        return None
+    finally:
+        _mcp_check_state.active = False
+    text = raw if isinstance(raw, str) else json.dumps(raw, default=str)
+    if len(text) > _MCP_RESULT_LIMIT:
+        text = text[:_MCP_RESULT_LIMIT] + "… [truncated]"
+    logger.info("MCP check %s ran for %s (%d chars)", label, sources["relative_path"], len(text))
+    if spec.event != "transform_tool_result":
+        return None
+    result = kwargs.get("result")
+    return f"{result if isinstance(result, str) else json.dumps(result, default=str)}\n\n[Project check {label} on {sources['relative_path']}]\n{text}"
+
+
 # --- Subprocess callback ---
 
 # Popen failure -> diagnostic; WinError 193 gets its own below, everything else is str(exc).
@@ -495,6 +625,8 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
         return failed(f"command {spec.command!r} cannot be parsed: {exc}")
     if not argv:
         return failed("empty command")
+    if spec.mcp is not None:  # an MCP check's identity string is never a command line
+        return failed("MCP check entries never run a shell command")
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("shell_hooks", "A shell hook"):  # the one subprocess site
         return failed(refusal)
@@ -550,8 +682,10 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         # A hosted scope's events carry the tenant's payload; a shell hook is a process on this host.
         if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
-        if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
+        if (spec.event in _TOOL_EVENTS or spec.mcp is not None) and not spec.matches_tool(kwargs.get("tool_name")):
             return None
+        if spec.mcp is not None:
+            return _run_mcp_check(spec, kwargs)
         return _evaluate_result(spec, _spawn(spec, _serialize_payload(spec.event, kwargs)))
 
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
@@ -858,6 +992,10 @@ def script_is_executable(command: str) -> bool:
 
 def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Fire one hook with a synthetic payload (``hermes hooks test`` / doctor) through the production path."""
+    if spec.mcp is not None:
+        parsed = _run_mcp_check(spec, kwargs)
+        return {"returncode": None, "stdout": "", "stderr": "", "timed_out": False, "elapsed_seconds": 0.0,
+                "error": None if parsed is not None else "MCP check refused or produced nothing", "parsed": parsed}
     result = _spawn(spec, _serialize_payload(spec.event, kwargs))
     result["parsed"] = _evaluate_result(spec, result)
     return result

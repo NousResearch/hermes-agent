@@ -2303,6 +2303,32 @@ jq -c '{ts: now, parent: .session_id, extra: .extra}' < /dev/stdin >> "$log"
 printf '{}\n'
 ```
 
+### Project checks through an MCP server (`mcp:` entries)
+
+Instead of a `command`, an entry on `post_tool_call` or `transform_tool_result` can name a tool on one of your configured `mcp_servers`. Hermes calls that tool once per matching tool call, with arguments taken only from a fixed list of sources, and never starts a shell for it:
+
+```yaml
+mcp_servers:
+  lint:
+    command: my-lint-server
+    args: ["--stdio"]
+
+hooks:
+  transform_tool_result:
+    - matcher: "write_file|patch"      # which tool calls trigger the check
+      timeout: 30
+      mcp:
+        server: lint                    # must be a configured mcp_servers entry
+        tool: check_file
+        args:
+          path: relative_path           # one of: relative_path, tool_name, session_id
+```
+
+- `relative_path` is the edited file's path relative to the working directory. A path outside it skips the check.
+- On `transform_tool_result` the check's reply (at most 4,000 characters) is appended to the tool result under `[Project check mcp:<server>/<tool> on <path>]`, so the model sees it. On `post_tool_call` it is only logged. A check never blocks the tool call.
+- Consent works like any other hook. The approved identity is `mcp:<server>/<tool>@<fingerprint>`, where the fingerprint covers the server's `command`, `args`, `url`, `transport` and tool filters. If you point `lint` at a different server, the entry becomes a new hook that has to be approved again. A running gateway that registered the old one refuses to call it.
+- A check that fires while another check is running, or for a tool of the check's own server, is refused.
+
 ### Consent model
 
 Each unique `(event, command)` pair prompts the user for approval the first time Hermes sees it, then persists the decision to `~/.hermes/shell-hooks-allowlist.json`. Subsequent runs (CLI or gateway) skip the prompt. The classic CLI asks on its terminal before it opens its gateway session; the gateway re-reads `hooks:` and the allowlist whenever a local session (CLI, TUI, Desktop) is created or resumed, so a hook added, approved, removed or revoked since the gateway started takes effect then. A change to an agent's allowlist or `hooks:` block (an approval, `hermes hooks revoke`, an edit) also takes effect within about 30 seconds without any session opening, on every agent a gateway serves.

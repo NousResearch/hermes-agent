@@ -825,6 +825,14 @@ def _apply_replacements(content: str, matches: list[Span],
                 if result.startswith("\r\n", end):
                     adjusted = adjusted.removesuffix("\r")
             right_start = start
+            if isinstance(keep_line_endings, list):
+                # V4A rows are whole lines: the last matched row takes its own ending
+                # along, and the replacement rows (none, or each one terminated, a
+                # blank row included) take its place. At EOF there is none to take.
+                taken = 2 if content.startswith("\r\n", end) else int(content.startswith("\n", end))
+                if taken:
+                    end += taken
+                    adjusted = adjusted + "\n" if keep_line_endings else ""
             adjusted = _with_local_line_endings(
                 content, start, end, adjusted,
                 keep_line_endings if isinstance(keep_line_endings, list) else None)

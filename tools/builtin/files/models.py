@@ -411,7 +411,7 @@ def _with_local_line_endings(content: str, start: int, end: int, replacement: st
     if end > start and content[end - 1:end + 1] == "\r\n":
         # A span ending between CR and LF owns half a CRLF: judge the whole ending.
         return _with_local_line_endings(content, start, end + 1, replacement + "\n", kept_lines)[:-1]
-    if "\n" not in replacement:
+    if kept_lines is None and "\n" not in replacement:
         return replacement
     region = content[start:end]
     newline = -1 if region.endswith("\n") else content.find("\n", end)

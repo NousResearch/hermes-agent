@@ -418,4 +418,51 @@ describe('import from another assistant', () => {
     expect(within(savedRow).getByText('Already saved')).toBeTruthy()
     expect(within(savedRow).getByText('Saved: “Works on drones”')).toBeTruthy()
   })
+
+  it('keeps one value when two pasted lines both differ from the same saved fact', async () => {
+    // The backend's shape: both lines are saved conflicts pointing at "City: Rome", no in_paste link.
+    $profiles.set([profile('default'), profile('worker')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue({
+      candidates: [candidate('City: Oslo', 'conflict', 'City: Rome'), candidate('City: Bergen', 'conflict', 'City: Rome')],
+      preview_token: 'tok-saved-pair',
+      usage: { limit: 1375, used: 0 },
+      user_profile_enabled: true
+    })
+    vi.mocked(applyPreferenceImport).mockResolvedValue(saved)
+
+    openAndPaste('worker', '- City: Oslo\n- City: Bergen')
+    fireEvent.click(screen.getByText('Preview'))
+    await screen.findByText('Pick what worker should know')
+
+    const row = (text: string) => screen.getByText(text, { selector: 'span' }).closest('li') as HTMLElement
+
+    fireEvent.click(within(row('City: Oslo')).getByText('Replace'))
+    fireEvent.click(within(row('City: Bergen')).getByText('Keep both'))
+    fireEvent.click(screen.getByText('Save 1 fact'))
+
+    await screen.findByText('Imported')
+    expect(applyPreferenceImport).toHaveBeenCalledWith(
+      { connectionId: null, profile: 'worker' },
+      { previewToken: 'tok-saved-pair', text: '- City: Oslo\n- City: Bergen' },
+      [{ resolution: 'add', text: 'City: Bergen' }]
+    )
+  })
+
+  it('keeps the picks on screen when the server refuses them as conflicting over Electron', async () => {
+    $profiles.set([profile('default')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('tok-picks'))
+    vi.mocked(applyPreferenceImport).mockRejectedValue(
+      new Error(
+        `Error invoking remote method 'hermes:api': Error: 409: {"detail":{"code":"conflicting_picks","message":"x"}}`
+      )
+    )
+
+    openAndPaste('default')
+    fireEvent.click(screen.getByText('Preview'))
+    fireEvent.click(await screen.findByText('Save 1 fact'))
+
+    expect(await screen.findByText(/give the same subject different values/)).toBeTruthy()
+    expect(screen.queryByText(/This preview is out of date/)).toBeNull()
+    expect(screen.getByText('Save 1 fact')).toBeTruthy()
+  })
 })

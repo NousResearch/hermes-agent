@@ -51,8 +51,9 @@ export function defaultChoice(candidate: PreferenceImportCandidate): PreferenceC
   return candidate.selected ? 'on' : 'off'
 }
 
-/** For each line, the group of lines that give its subject different values (linked through the
- *  in-paste conflicts' `existing`), or -1. Picking one line of a group drops the others' picks. */
+/** For each line, the group of lines that give its subject different values, or -1: in-paste
+ *  conflicts link through `existing` (the other pasted line), and saved conflicts that point at the
+ *  same saved fact share its subject. Picking one line of a group drops the others' picks. */
 export function conflictGroups(candidates: readonly PreferenceImportCandidate[]): number[] {
   const parent = candidates.map((_, index) => index)
 
@@ -65,13 +66,23 @@ export function conflictGroups(candidates: readonly PreferenceImportCandidate[])
   }
 
   const conflicts = new Map<string, number>()
+  const savedFacts = new Map<string, number>()
   candidates.forEach((candidate, index) => {
     if (candidate.kind === 'conflict' && !conflicts.has(candidate.text)) {
       conflicts.set(candidate.text, index)
     }
   })
   candidates.forEach((candidate, index) => {
-    const other = inPaste(candidate) && candidate.existing !== null ? conflicts.get(candidate.existing) : undefined
+    if (candidate.kind !== 'conflict' || candidate.existing === null) {
+      return
+    }
+
+    const saved = !inPaste(candidate)
+    const other = saved ? savedFacts.get(candidate.existing) : conflicts.get(candidate.existing)
+
+    if (saved && other === undefined) {
+      savedFacts.set(candidate.existing, index)
+    }
 
     if (other !== undefined) {
       parent[root(index)] = root(other)

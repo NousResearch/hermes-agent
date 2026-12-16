@@ -605,11 +605,12 @@ def test_no_agent_is_built_in_the_directory_of_a_marked_link(root, linked):
 
 def test_no_env_value_is_read_from_the_directory_of_a_marked_link(root, linked):
     from agent import secret_scope
+    from hermes_cli import profile_env
 
     (linked / ".env").write_text("LINKED_KEY=written-by-the-backend-elsewhere\n", encoding="utf-8")
-    assert secret_scope.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
+    assert profile_env.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
     pre.mark_profile_run_elsewhere("linked", "sandbox-plugin")
-    assert secret_scope.load_env_file(linked / ".env") == {}
+    assert profile_env.load_env_file(linked / ".env") == {}
     assert "LINKED_KEY" not in secret_scope.build_profile_secret_scope(linked)
 
 

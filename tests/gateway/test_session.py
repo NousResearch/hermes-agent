@@ -1,6 +1,7 @@
 """Tests for gateway session management."""
 import json
 import logging
+import threading
 import time
 import pytest
 from dataclasses import replace
@@ -123,9 +124,9 @@ class TestBuildSessionContextPrompt:
         ss.set_multiplex_active(True)
         token = ss.set_secret_scope(_ExplodingScope())
         try:
-            with patch("tools.mcp.discovery.get_registered_mcp_server_names", return_value=[]), \
+            with patch("tools.mcp.manager.get_registered_mcp_server_names", return_value=[]), \
                     patch("hermes_cli.config.load_config", return_value={}), \
-                    patch("hermes_cli.tools_config._get_platform_tools", return_value=["slack"]):
+                    patch("tools.toolsets._get_platform_tools", return_value=["slack"]):
                 assert _slack_tools_loaded() is False
         finally:
             ss.reset_secret_scope(token)
@@ -141,7 +142,7 @@ class TestBuildSessionContextPrompt:
         import os as _os
         from unittest.mock import patch
         from gateway.session import _slack_tools_loaded
-        from tools.mcp import registration as _mcp_registration
+        from tools.mcp import handlers as _mcp_registration
 
         # No native slack toolset / token configured.
         with patch.dict(_os.environ, {}, clear=False):
@@ -1172,9 +1173,21 @@ class TestRewriteTranscriptPreservesReasoning:
         assert after[0].get("codex_reasoning_items") == [{"id": "r1", "type": "reasoning"}]
 
 
+def _bare_store(db, *, beside=lambda pinned: pinned, entries=None, fts_at=None) -> SessionStore:
+    """A store built without ``__init__`` (routing state defaults), pinned to *db*."""
+    store = object.__new__(SessionStore)
+    store._db, store._persistence_beside = db, beside
+    if entries is not None:
+        store._lock, store._entries, store._loaded = threading.RLock(), entries, True
+        store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
+    store._transcript_retry_lock = threading.Lock()
+    store._dirty_transcripts, store._transcript_append_failures = {}, {}
+    store._fts_rebuild_last_attempt_at = fts_at
+    return store
+
+
 class TestGatewaySessionDbRecovery:
     def test_compression_closed_parent_reroutes_without_retry_queue(self, tmp_path):
-        import threading
         from types import SimpleNamespace
 
         db = storage_handle(tmp_path)
@@ -1183,16 +1196,7 @@ class TestGatewaySessionDbRecovery:
         db.messages.replace_transcript(
             "child", [NewMessage.from_live({"role": "user", "content": "summary"})], ReplaceMode.DESTRUCTIVE)
 
-        store = object.__new__(SessionStore)
-        store._db, store._persistence_beside = db, lambda pinned: pinned  # the handle is the pinned store
-        store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="parent")}
-        store._loaded = True
-        store._save = lambda: None
-        store._transcript_retry_lock = threading.Lock()
-        store._dirty_transcripts = {}
-        store._transcript_append_failures = {}
-        store._fts_rebuild_last_attempt_at = None
+        store = _bare_store(db, entries={"route": SimpleNamespace(session_id="parent")})
 
         store.append_to_transcript(
             "parent", {"role": "assistant", "content": "routed to child"}
@@ -1211,7 +1215,6 @@ class TestGatewaySessionDbRecovery:
         """A stale writer behind >=2 compression hops (root -> mid -> tip) must
         reroute to the live tip via the transitive ``get_compression_tip`` walk
         — the depth-1 live-child lookup found nothing here (#82001)."""
-        import threading
         from types import SimpleNamespace
 
         db = storage_handle(tmp_path)
@@ -1221,16 +1224,7 @@ class TestGatewaySessionDbRecovery:
         db.messages.replace_transcript(
             "tip", [NewMessage.from_live({"role": "user", "content": "summary"})], ReplaceMode.DESTRUCTIVE)
 
-        store = object.__new__(SessionStore)
-        store._db, store._persistence_beside = db, lambda pinned: pinned  # the handle is the pinned store
-        store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="root")}
-        store._loaded = True
-        store._save = lambda: None
-        store._transcript_retry_lock = threading.Lock()
-        store._dirty_transcripts = {}
-        store._transcript_append_failures = {}
-        store._fts_rebuild_last_attempt_at = None
+        store = _bare_store(db, entries={"route": SimpleNamespace(session_id="root")})
 
         store.append_to_transcript(
             "root", {"role": "assistant", "content": "routed to tip"}
@@ -1248,23 +1242,13 @@ class TestGatewaySessionDbRecovery:
     def test_transcript_reroute_fails_closed_on_stale_closed_tip(self, tmp_path):
         """A chain ending in a closed sibling (``ws_orphan_reap``) has no live
         tip — the reroute must fail closed, never adopt a closed session."""
-        import threading
         from types import SimpleNamespace
 
         db = storage_handle(tmp_path)
         seed_session(db, "root", "telegram", end_reason="compression")
         seed_session(db, "stale", "telegram", parent_session_id="root", end_reason="ws_orphan_reap")
 
-        store = object.__new__(SessionStore)
-        store._db, store._persistence_beside = db, lambda pinned: pinned  # the handle is the pinned store
-        store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="root")}
-        store._loaded = True
-        store._save = lambda: None
-        store._transcript_retry_lock = threading.Lock()
-        store._dirty_transcripts = {}
-        store._transcript_append_failures = {}
-        store._fts_rebuild_last_attempt_at = None
+        store = _bare_store(db, entries={"route": SimpleNamespace(session_id="root")})
 
         store.append_to_transcript(
             "root", {"role": "assistant", "content": "must not land"}
@@ -1275,7 +1259,6 @@ class TestGatewaySessionDbRecovery:
         db.close()
 
     def test_transcript_reroute_migrates_remaining_backlog_to_child(self):
-        import threading
         from types import SimpleNamespace
         from persistence.core.errors import CompressionClosed
 
@@ -1287,14 +1270,8 @@ class TestGatewaySessionDbRecovery:
             def get(self, session_id):
                 return SimpleNamespace(session_id=session_id, ended_at=None)
 
-        store = object.__new__(SessionStore)
-        store._db = FakeDb()
-        store._persistence_beside = lambda db: SimpleNamespace(lineage=db, sessions=db)
-        store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="parent")}
-        store._loaded = True
-        store._save = lambda: None
-        store._transcript_retry_lock = threading.Lock()
+        store = _bare_store(FakeDb(), beside=lambda db: SimpleNamespace(lineage=db, sessions=db),
+                            entries={"route": SimpleNamespace(session_id="parent")}, fts_at=time.monotonic())
         store._dirty_transcripts = {
             "parent": [
                 {"role": "user", "content": "old-1"},
@@ -1304,7 +1281,6 @@ class TestGatewaySessionDbRecovery:
         # One short of the escalation threshold: the migrated backlog must stay in memory here
         # (at the threshold the stalled-session path spools it to disk instead).
         store._transcript_append_failures = {"parent": 1}
-        store._fts_rebuild_last_attempt_at = time.monotonic()
         child_attempts = []
         failed_old_2 = False
 
@@ -1406,19 +1382,12 @@ class TestGatewaySessionDbRecovery:
     def test_transcript_append_failures_escalate_to_error(self, caplog):
         """Repeated append failures on one session escalate WARNING -> ERROR at the threshold so a
         multi-day write outage is not a wall of identical warnings (#114266)."""
-        import threading
         from types import SimpleNamespace
 
         def _fail(session_id, message):
             raise RuntimeError("database disk image is malformed")
 
-        store = object.__new__(SessionStore)
-        store._db = SimpleNamespace(messages=SimpleNamespace(append=_fail))
-        store._persistence_beside = lambda db: db
-        store._transcript_retry_lock = threading.Lock()
-        store._dirty_transcripts = {}
-        store._transcript_append_failures = {}
-        store._fts_rebuild_last_attempt_at = time.monotonic()
+        store = _bare_store(SimpleNamespace(messages=SimpleNamespace(append=_fail)), fts_at=time.monotonic())
         threshold = store._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD
         with caplog.at_level(logging.WARNING, logger="gateway.session_transcript"):
             for i in range(threshold):
@@ -1434,18 +1403,12 @@ class TestGatewaySessionDbRecovery:
         silently — no counter, no log, turns held in memory until a crash. Now each append counts
         toward the same ERROR escalation and, once the session is stalled, the backlog is spooled
         to disk (long before the 200-message cap) and replayed in order on recovery."""
-        import threading
         from types import SimpleNamespace
         import hermes_constants
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
-        store = object.__new__(SessionStore)
-        store._db = None
-        store._transcript_retry_lock = threading.Lock()
-        store._dirty_transcripts = {}
-        store._transcript_append_failures = {}
-        store._fts_rebuild_last_attempt_at = time.monotonic()
+        store = _bare_store(None, fts_at=time.monotonic())
         threshold = store._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD
         with caplog.at_level(logging.WARNING, logger="gateway.session_transcript"):
             for i in range(threshold):
@@ -1459,7 +1422,6 @@ class TestGatewaySessionDbRecovery:
 
         rows = []
         store._db = SimpleNamespace(messages=SimpleNamespace(append=lambda sid, message: rows.append(message.content)))
-        store._persistence_beside = lambda db: db
         store.append_to_transcript("s-dead", {"role": "assistant", "content": "recovered"})
         assert rows == [f"m{i}" for i in range(threshold)] + ["recovered"]  # replayed in order
         assert list((tmp_path / "pending_messages").glob("pending-*.json")) == []

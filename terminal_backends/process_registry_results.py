@@ -11,9 +11,10 @@ import re
 import time
 from hermes_dir_acl import make_user_dir
 
-from hermes_constants import get_hermes_home
+from hermes_constants import assert_named_profile_home_live, get_hermes_home
 from persistence import STORE_FAILURES
 from utils import atomic_json_write
+from utils.text import strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -24,6 +25,12 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
+
+
+def output_tail(session, n: int) -> str:
+    """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
+    fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
+    return strip_ansi(session.output_buffer[-n:])
 
 
 def _result_paths():
@@ -54,22 +61,22 @@ def save_completed_result(session) -> None:
     from agent.redact import redact_sensitive_text, redact_terminal_output
     from terminal_backends.process_registry import MAX_OUTPUT_CHARS
 
-    with session._lock:
-        record = {key: getattr(session, key) for key in _RESULT_FIELDS}
-        record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
-    # Live-output opt-out must not persist raw credentials in durable receipts.
-    record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
-    record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-    directory = get_hermes_home() / "logs" / "process-results"
-    try:
-        from hermes_constants import assert_named_profile_home_live
-        assert_named_profile_home_live(directory)
-        make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-        atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
-        _result_paths()
-    except OSError:
-        # Preserve live delivery on disk failure, but never silently claim durability.
-        logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
+    with session._receipt_lock:
+        with session._lock:
+            record = {key: getattr(session, key) for key in _RESULT_FIELDS}
+            record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
+        # Live-output opt-out must not persist raw credentials in durable receipts.
+        record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
+        record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
+        directory = get_hermes_home() / "logs" / "process-results"
+        try:
+            assert_named_profile_home_live(directory)
+            make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+            atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
+            _result_paths()
+        except OSError:
+            # Preserve live delivery on disk failure, but never silently claim durability.
+            logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
 
 
 def _owns_result(owner: str, parent: str | None) -> bool:

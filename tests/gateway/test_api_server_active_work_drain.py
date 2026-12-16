@@ -626,6 +626,8 @@ class TestShutdownSettleWindow:
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01  # force the drain-timeout path
+        # Live API work otherwise extends the drain to the cron/API floor (30 s by default).
+        runner._cron_drain_timeout = 0
         adapter.disconnect = _make_async_noop()
         api = _SettlingApiAdapter()
         runner.adapters = {Platform.TELEGRAM: adapter, Platform.API_SERVER: api}

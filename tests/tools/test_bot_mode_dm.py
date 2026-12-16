@@ -155,7 +155,7 @@ def test_schema_never_in_global_registry():
     from tools.registry import registry
 
     assert MESSAGE_AGENT_TOOL_NAME not in getattr(registry, "_tools", {})
-    import toolsets
+    from tools import toolsets
 
     for names in toolsets.TOOLSETS.values():
         assert MESSAGE_AGENT_TOOL_NAME not in names

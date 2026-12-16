@@ -308,7 +308,7 @@ def test_deferred_scan_of_an_absent_store_is_unchanged(tmp_path: Path) -> None:
 
 def test_deadline_bounds_the_scan(tmp_path: Path, monkeypatch) -> None:
     _make_multi_page_state_db(tmp_path)
-    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
 
     verdict = check_state_db_integrity(home=tmp_path, deadline_s=0.01)
 
@@ -318,7 +318,7 @@ def test_deadline_bounds_the_scan(tmp_path: Path, monkeypatch) -> None:
 def test_no_deadline_keeps_the_historic_verdict_contract(tmp_path: Path, monkeypatch) -> None:
     """``deadline_s=None`` must be byte-for-byte today's behaviour: the handler never aborts."""
     _make_multi_page_state_db(tmp_path)
-    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
 
     assert check_state_db_integrity(home=tmp_path) == "ok"
     assert check_state_db_integrity(home=tmp_path, deadline_s=None) == "ok"
@@ -350,8 +350,8 @@ def test_unclean_exit_check_renews_the_startup_lease_while_sqlite_progresses(
     """
     handle = _armed_handle(monkeypatch)
     # Renew on every handler tick so the renewal count is deterministic, not clock-bound.
-    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
-    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
+    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
     _make_state_db(tmp_path, corrupt=False)
     _write_sentinel(tmp_path)
 

@@ -22,6 +22,14 @@ from tests.waiting import wait_until
 AUTHOR, OTHER, CHAT, CODE = 111, 222, 111, "954145"
 
 
+def _ask_code(prompt):
+    """The code the card returned, or None when nobody answered (the card has no decline)."""
+    try:
+        return prompt("login.example.com", "")
+    except unlock.VaultPromptUnavailable:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _no_callbacks():
     for setter in (unlock.set_unlock_prompt_callback, unlock.set_save_login_prompt_callback,
@@ -111,7 +119,7 @@ def test_another_member_or_an_unrelated_group_message_is_not_taken_as_the_code(l
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         wait_until(lambda: adapter._bot.send_message.await_count, what="vault code card")
         for update in (_update("000000", user=OTHER, chat_type="group", reply_to=700),
@@ -120,7 +128,7 @@ def test_another_member_or_an_unrelated_group_message_is_not_taken_as_the_code(l
                 adapter.consume_vault_code_reply(update.message), loop).result(5) is False
         assert "code" not in out
         worker.join(5)
-    assert out["code"] == ""  # timed out: neither message answered it
+    assert out["code"] is None  # timed out: neither message answered it
     adapter._bot.delete_message.assert_not_awaited()
 
 
@@ -134,10 +142,10 @@ def test_a_late_reply_to_an_ended_card_is_still_deleted_and_never_a_turn(loop, m
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         worker.join(5)
-    assert out["code"] == ""
+    assert out["code"] is None
     wait_until(lambda: not adapter._vault_code_replies(), what="card retired by its timer")
     asyncio.run_coroutine_threadsafe(
         adapter._handle_text_message(_update(CODE, chat_type="group", reply_to=700), SimpleNamespace()), loop).result(5)

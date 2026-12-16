@@ -7,6 +7,12 @@ import path from 'node:path'
 
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit } from './no-console-git'
+import {
+  checkWorktreeSpace,
+  DEFAULT_WORKTREE_MIN_FREE_GB,
+  statfsFreeBytes,
+  worktreeLowDiskError
+} from './worktree-disk-space'
 
 function runGit(gitBin, args, cwd): Promise<string> {
   return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
@@ -30,10 +36,22 @@ async function fetchTrackingRef(gitBin, root, remote, branch): Promise<boolean> 
   return gitOk(gitBin, ['fetch', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], root)
 }
 
+function errorStderr<T>(err: T): string {
+  return err instanceof Object && 'stderr' in err ? String(err.stderr || '') : ''
+}
+
+interface ParsedWorktree {
+  path: string
+  branch: string | null
+  detached: boolean
+  bare: boolean
+  locked: boolean
+}
+
 // Parse `git worktree list --porcelain`. The first record is the main worktree.
 function parseWorktrees(out) {
-  const trees = []
-  let cur = null
+  const trees: ParsedWorktree[] = []
+  let cur: ParsedWorktree | null = null
 
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) {
@@ -248,7 +266,27 @@ function uniqueDir(base) {
   return dir
 }
 
-async function addExistingBranchWorktree(gitBin, root, name) {
+// A new checkout on a nearly full disk is refused unless the user said
+// "Create anyway" (`ignoreDiskSpace`). Switching the main checkout writes no
+// new tree, so only the paths that add a worktree directory ask. `ref` is what
+// git will check out: the existing branch, or the base a new branch starts from.
+async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref) {
+  if (ignoreDiskSpace) {
+    return
+  }
+
+  const shortfall = await checkWorktreeSpace(root, minFreeGb, {
+    freeBytes: statfsFreeBytes,
+    // --no-lazy-fetch: a partial clone would download every missing blob to size it.
+    lsTree: () => runGit(gitBin, ['--no-lazy-fetch', 'ls-tree', '-r', '-l', '--end-of-options', ref], root)
+  })
+
+  if (shortfall) {
+    throw worktreeLowDiskError(shortfall)
+  }
+}
+
+async function addExistingBranchWorktree(gitBin, root, name, space) {
   const requested = sanitizeBranch(name)
 
   if (!requested) {
@@ -290,6 +328,7 @@ async function addExistingBranchWorktree(gitBin, root, name) {
     return { path: root, branch, repoRoot: root }
   }
 
+  await space(remote ? requested : branch)
   const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
 
   if (remote) {
@@ -319,7 +358,7 @@ async function addExistingBranchWorktree(gitBin, root, name) {
   return { path: dir, branch, repoRoot: root }
 }
 
-async function addWorktree(repoPath, options, gitBin) {
+async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB) {
   if (gitBin === null) {
     throw new Error('git is not available')
   }
@@ -330,10 +369,13 @@ async function addWorktree(repoPath, options, gitBin) {
   await ensureGitRepo(gitBin, resolved)
   const root = await mainRoot(gitBin, resolved)
   const opts = options || {}
+  const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
 
   if (opts.existingBranch) {
-    return addExistingBranchWorktree(gitBin, root, opts.existingBranch)
+    return addExistingBranchWorktree(gitBin, root, opts.existingBranch, space)
   }
+
+  await space(opts.base ? String(opts.base) : 'HEAD')
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
   const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`
@@ -375,7 +417,9 @@ async function addWorktree(repoPath, options, gitBin) {
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
-    if (/already exists/i.test(err.stderr || '')) {
+    const stderr = errorStderr(err)
+
+    if (/already exists/i.test(stderr)) {
       await runGit(gitBin, ['worktree', 'add', dir, branch], root)
     } else {
       throw err

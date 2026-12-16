@@ -21,6 +21,7 @@ from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,18 @@ def inline_document_text(caption: str, injection: Optional[str], inlined: list) 
     if not injection or caption_is_command(caption):
         return caption, [False] * len(inlined)
     return (f"{injection}\n\n{caption}" if caption else injection), inlined
+
+
+def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, kind: str = "") -> str:
+    """The line an attachment notice gives the agent for a file the size gate skipped, so a
+    "see attached" turn does not arrive with nothing attached and nothing said. Sizes keep their
+    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``). The label's ``@`` is
+    neutralized: it is the uploader's filename, and the notice joins text read for ``@`` references."""
+    label = label.replace("@", "_")
+    detail = ", ".join(p for p in (format_bytes(size) if size else "size unknown", kind) if p)
+    reason = (f"it is over the {format_bytes(limit)} attachment limit" if size
+              else f"no size was reported, and files over {format_bytes(limit)} are skipped")
+    return f"{platform} attachment {label} ({detail}) was not downloaded: {reason}."
 
 
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
@@ -1399,3 +1412,18 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
             if not await adapter.delete_message(chat_id, str(message_id)):
                 logger.warning("Long reply: could not delete earlier part %s", message_id)
     return result
+
+
+def consume_detached_handler_exception(task: asyncio.Task) -> None:
+    """Done-callback for a detached fatal-error handler task (carrier cancelled in
+    ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
+
+
+def append_text(existing: Optional[str], new: Optional[str]) -> str:
+    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
+    return f"{existing}\n{new}" if existing else (new or "")

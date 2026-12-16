@@ -179,6 +179,36 @@ async def test_a_gateway_start_runs_the_watcher_to_its_first_beat_and_a_stop_end
         watcher.cancel()
         await settle()
 
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert_matches_contract(receiver.requests[1].body, "beat", running=False)
+    assert _sender_locks() == []
+    await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_stops_with_nothing_to_finish_still_says_so(monkeypatch):
+    """Such a stop cancels its background tasks, the watcher among them, within the watcher's
+    one-second sleep, and does not wait for them."""
+    monkeypatch.setenv(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
+    runner, receiver = _bare_runner(monkeypatch), Receiver()
+
+    _start_the_status_watcher(monkeypatch, runner, receiver)
+    (watcher,) = runner._background_tasks
+    try:
+        await async_wait_until(lambda: receiver.kinds == ["beat"], timeout=5, what="the first beat")
+
+        runner._running = False  # the stop's first act, and then what it does to its background tasks
+        for task in list(runner._background_tasks):
+            task.cancel()
+        runner._background_tasks.clear()
+        await asyncio.wait({watcher}, timeout=4)
+        assert watcher.cancelled()
+    finally:
+        watcher.cancel()
+        await settle()
+
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert receiver.requests[1].body["boot_id"] == runner._status_reporter.boot_id
     assert _sender_locks() == []
     await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
 

@@ -119,10 +119,27 @@ def test_the_default_view_runs_off_the_loop_thread_with_the_callers_context():
             asyncio.run(repository.refuse())
         assert (refused.value.session_id, refused.value.message_count, refused.value.limit) == ("s", 9, 3)
         with pytest.raises(AttributeError):
-            repository._private
+            _ = repository._private
         assert _Probe()._private() == "private"
     finally:
         executor_store.shutdown(wait=True)
+
+
+def test_call_runs_a_composite_on_the_stores_executor_with_the_callers_context(backend, scope_a):
+    store = backend.open(scope_a)
+    store.state_meta.set("aio:call", "one")
+
+    def composite(key):
+        return threading.get_ident(), _Probe.marker.get(), store.state_meta.get(key)
+
+    async def scenario():
+        _Probe.marker.set("caller")
+        return threading.get_ident(), await store.aio.call(composite, "aio:call")
+
+    loop_thread, (call_thread, marker, value) = asyncio.run(scenario())
+    assert call_thread != loop_thread and marker == "caller" and value == "one"
+    with pytest.raises(ValueError):
+        asyncio.run(store.aio.call(store.state_meta.get, ""))
 
 
 def test_overload_is_a_transient_store_error_with_reason_busy():

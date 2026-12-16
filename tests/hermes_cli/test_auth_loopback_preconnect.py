@@ -6,8 +6,10 @@ import time
 from http.client import HTTPConnection
 
 from hermes_cli.auth import AuthError
+from http.server import BaseHTTPRequestHandler
+
 from hermes_cli.auth_device_flow import (
-    _bind_loopback_callback_server, _make_loopback_callback_handler, _serve_loopback_callback)
+    LoopbackHTTPServer, _bind_loopback_callback_server, _make_loopback_callback_handler, _serve_loopback_callback)
 
 
 def test_idle_preconnect_does_not_delay_the_provider_login_code():
@@ -28,12 +30,17 @@ def test_idle_preconnect_does_not_delay_the_provider_login_code():
         sent_at = time.monotonic()
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/callback?code=abc&state=xyz")
-        assert conn.getresponse().status == 200
+        response = conn.getresponse()
+        assert (response.status, b"authorization received" in response.read()) == (200, True)
         conn.close()
         waiter.join(timeout=8)
         assert not waiter.is_alive(), "listener still parked on the idle preconnect"
         assert out["result"]["code"] == "abc"
         assert out["returned_at"] - sent_at < 5
+        # Closed with the listener: a next sign-in on the same fixed port (Codex :1455) would otherwise
+        # get its redirect over this spare socket, answered by the old handler, and time out.
+        idle.settimeout(3)
+        assert idle.recv(1) == b"", "spare connection outlived the closed listener"
     finally:
         idle.close()
 
@@ -56,3 +63,40 @@ def test_slow_client_still_delivers_the_provider_login_code():
         waiter.join(timeout=10)
     assert not waiter.is_alive(), "listener never returned the code"
     assert (out["result"]["code"], out["result"]["state"]) == ("slow", "s1")
+
+
+def test_closing_the_listener_lets_a_response_in_flight_finish_whole():
+    """Closing ends idle spare connections but must not cut a reply the handler is still writing:
+    the browser's "authorization received" page is sent after the code was already published."""
+    head, tail = b"<p>authorization ", b"received</p>"
+    mid_write, resume = threading.Event(), threading.Event()
+
+    class _SlowPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(head + tail)))
+            self.end_headers()
+            self.wfile.write(head)
+            self.wfile.flush()
+            mid_write.set()
+            resume.wait(10)
+            self.wfile.write(tail)
+
+        def log_message(self, *_args):
+            pass
+
+    server = LoopbackHTTPServer(("127.0.0.1", 0), _SlowPage)
+    serving = threading.Thread(target=server.handle_request, daemon=True)
+    serving.start()
+    conn = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+    try:
+        conn.request("GET", "/callback?code=abc&state=xyz")
+        assert mid_write.wait(10), "handler never started writing"
+        server.server_close()
+        resume.set()
+        response = conn.getresponse()
+        assert (response.status, response.read()) == (200, head + tail)
+    finally:
+        resume.set()
+        conn.close()
+        serving.join(timeout=5)

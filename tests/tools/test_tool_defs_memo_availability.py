@@ -9,11 +9,12 @@ from collections import OrderedDict
 
 import pytest
 
-import model_tools
-from model_tools import get_tool_definitions
+from tools import calls as call_path
+from tools import schemas as tool_schemas
+from tools.schemas import get_tool_definitions
 from tests.module_clock import install_module_clock
 from tools import registry as registry_mod
-from tools.mcp_tool_agent import reprobe_tool_availability
+from agent.tool_snapshot import reprobe_tool_availability
 from tools.registry import invalidate_check_fn_cache, registry
 
 MAIL = "mcp__probe_mail__list_messages"
@@ -59,7 +60,7 @@ def mail_state():
 def clock(monkeypatch):
     """One fake monotonic clock for the verdict cache and the definitions memo."""
     module_clock = install_module_clock(monkeypatch, registry_mod)
-    monkeypatch.setattr(model_tools, "time", module_clock)
+    monkeypatch.setattr(tool_schemas, "time", module_clock)
     return module_clock
 
 
@@ -87,13 +88,13 @@ def test_false_to_true_recovers_on_natural_ttl_expiry(mail_state, clock):
 
 def test_memo_hits_within_verdict_ttl(mail_state, clock, monkeypatch):
     computes = []
-    real_compute = model_tools._compute_tool_definitions
+    real_compute = tool_schemas._compute_tool_definitions
 
     def counting_compute(*args, **kwargs):
         computes.append(1)
         return real_compute(*args, **kwargs)
 
-    monkeypatch.setattr(model_tools, "_compute_tool_definitions", counting_compute)
+    monkeypatch.setattr(tool_schemas, "_compute_tool_definitions", counting_compute)
     kwargs = {"enabled_toolsets": BOTH, **BRIDGE_KW}
     for _ in range(5):
         get_tool_definitions(**kwargs)
@@ -137,7 +138,7 @@ def test_restricted_toolset_never_gains_the_recovered_tool(mail_state, clock):
     clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
     invalidate_check_fn_cache()
     assert _names(get_tool_definitions(**restricted)) == {ANCHOR}
-    result, redispatch = model_tools._dispatch_bridge_tool(
+    result, redispatch = call_path._dispatch_bridge_tool(
         "tool_call", {"calls": [{"name": MAIL, "arguments": {}}]}, ["mcp-probe-anchor"], None)
     assert redispatch is None and "error" in json.loads(result)
 
@@ -146,7 +147,7 @@ def test_profile_scoped_verdicts_stay_separate(mail_state, monkeypatch):
     profile = {"current": "/profiles/a"}
     verdicts = {"/profiles/a": True, "/profiles/b": False}
     mail_state["up"] = True
-    for module in (registry_mod, model_tools):
+    for module in (registry_mod, tool_schemas):
         monkeypatch.setattr(module, "check_fn_cache_scope", lambda: profile["current"])
     registry.register(name=MAIL, toolset="mcp-probe-mail", schema=_schema(MAIL, "List messages"),
                       handler=lambda args, **kw: "MAIL_OK", check_fn=lambda: verdicts[profile["current"]])
@@ -157,10 +158,10 @@ def test_profile_scoped_verdicts_stay_separate(mail_state, monkeypatch):
     profile["current"] = "/profiles/a"
     assert MAIL in _names(get_tool_definitions(**kwargs))
 
-    monkeypatch.setattr(model_tools, "check_fn_cache_scope", lambda: registry_mod.CHECK_FN_CACHE_BYPASS)
-    model_tools._clear_tool_defs_cache()
+    monkeypatch.setattr(tool_schemas, "check_fn_cache_scope", lambda: registry_mod.CHECK_FN_CACHE_BYPASS)
+    tool_schemas._clear_tool_defs_cache()
     get_tool_definitions(**kwargs)
-    assert not model_tools._tool_defs_cache  # unresolved profile identity still bypasses the memo
+    assert not tool_schemas._tool_defs_cache  # unresolved profile identity still bypasses the memo
 
 
 def _tool_results(server):
@@ -236,7 +237,7 @@ def test_direct_tool_list_stays_frozen_mid_session_and_a_new_session_sees_the_re
     """Without Tool Search the tools sit in tools[], which is frozen for the session (#101367):
     a check_fn flip alone never changes it between turns. ``/new`` and ``/reload-mcp`` are the
     consented refresh points, and both must see the recovered server."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     agent = _direct_agent()
     assert ANCHOR in _names(agent.tools) and MAIL not in _names(agent.tools)
@@ -258,7 +259,7 @@ def test_direct_tool_list_stays_frozen_mid_session_and_a_new_session_sees_the_re
 def test_direct_tool_list_still_appends_a_late_registration_at_the_tail(mail_state, clock, direct_tools):
     """The freeze holds back check_fn flips only: a server that registers mid-session (the
     registry generation moves) still lands at the tail between turns, as on main."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     late = "mcp__probe_anchor__aaa_late"
     agent = _direct_agent()
@@ -320,7 +321,7 @@ def test_bridge_tools_stay_out_of_a_live_session_when_its_only_deferrable_tools_
     """Tool Search on, and the session's only deferrable tools were down when it was built, so it
     has no bridge. Their recovery is a check_fn flip: it must not add ``tool_search`` /
     ``tool_describe`` / ``tool_call`` to the live tools[]. ``/new`` gets them."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     selection = ["mcp-probe-mail", "clarify"]
     agent = _agent(selection)
@@ -347,7 +348,7 @@ def test_selection_widened_by_a_late_connection_appends_with_the_generation_unch
     tools must still append between turns, as on main."""
     from hermes_constants import hermes_home_key
     from tools.connectors import mcp as connectors_mcp
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     late = "mcp__probe_late__fetch"
     registry.register(name=late, toolset="mcp-probe_late", schema=_schema(late, "Fetch from the late server"),
@@ -359,8 +360,8 @@ def test_selection_widened_by_a_late_connection_appends_with_the_generation_unch
     generation = registry._generation
     monkeypatch.setitem(connectors_mcp._LATE_ATTEMPTS, (hermes_home_key(), "late-session"),
                         {"probe_late": _ApprovedLateAttempt()})
-    monkeypatch.setattr("tools.mcp.config._load_mcp_config", lambda: {"probe_late": {"command": "probe"}})
-    monkeypatch.setattr("tools.mcp.discovery.register_mcp_servers", lambda servers: None)  # connected already
+    monkeypatch.setattr("tools.mcp.transport._load_mcp_config", lambda: {"probe_late": {"command": "probe"}})
+    monkeypatch.setattr("tools.mcp.manager.register_mcp_servers", lambda servers: None)  # connected already
     try:
         assert connectors_mcp.adopt_late_connections(agent) == ["probe_late"]
         assert registry._generation == generation
@@ -374,12 +375,12 @@ def test_registration_landing_during_the_refresh_build_appends_in_that_refresh(
         mail_state, clock, direct_tools, monkeypatch):
     """The hold decision reads the generation after the build: a server that registers while the
     refresh is building is a late registration, not a check_fn flip, and lands this turn."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     late = "mcp__probe_anchor__aaa_midbuild"
     agent = _direct_agent()
     sent = list(agent.tools)
-    real_build = model_tools.get_tool_definitions
+    real_build = tool_schemas.get_tool_definitions
 
     def build_while_a_server_registers(*args, **kwargs):
         if registry.get_entry(late) is None:
@@ -387,7 +388,7 @@ def test_registration_landing_during_the_refresh_build_appends_in_that_refresh(
                               handler=lambda args, **kw: "MID_OK", check_fn=lambda: True)
         return real_build(*args, **kwargs)
 
-    monkeypatch.setattr(model_tools, "get_tool_definitions", build_while_a_server_registers)
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", build_while_a_server_registers)
     try:
         assert refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True) == {late}
         assert agent.tools[:-1] == sent and agent.tools[-1]["function"]["name"] == late
@@ -415,7 +416,7 @@ def test_pin_restore_in_the_same_process_holds_a_check_fn_flip(mail_state, clock
     """An agent rebuilt from the session pin in the same process (gateway agent-cache eviction,
     ``/model``, a fresh agent per turn) is the same conversation: a tool that is new only because
     its check_fn flipped stays out, the same rule the between-turns refresh applies."""
-    from tools.mcp_tool_agent import persist_agent_tool_names, refresh_agent_mcp_tools, restore_agent_tool_prefix
+    from agent.tool_snapshot import persist_agent_tool_names, refresh_agent_mcp_tools, restore_agent_tool_prefix
 
     store = _PinStore()
     persist_agent_tool_names(_session_agent(store, "pinned-session"))
@@ -437,8 +438,8 @@ def test_pin_restore_still_appends_a_late_registration_and_a_restore_in_a_new_pr
     """Guards for the hold above: a real registration since the pin still appends, and a process
     that did not write the pin (``--resume`` in a new process, a fresh worker) cannot tell a flip
     from a registration, so it appends as on main."""
-    from tools import mcp_tool_agent
-    from tools.mcp_tool_agent import persist_agent_tool_names, restore_agent_tool_prefix
+    from agent import tool_snapshot as mcp_tool_agent
+    from agent.tool_snapshot import persist_agent_tool_names, restore_agent_tool_prefix
 
     store = _PinStore()
     persist_agent_tool_names(_session_agent(store, "pinned-session"))
@@ -472,7 +473,7 @@ def test_pin_restore_in_the_same_process_keeps_the_pinned_bridge_through_an_outa
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import session_row
     from tests.fixtures.storage_seed import seed_session
-    from tools.mcp_tool_agent import persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import persist_agent_tool_names, restore_agent_tool_prefix
 
     selection = ["mcp-probe-mail", "clarify"]
     db = open_persistence(profile_scope(home=tmp_path))

@@ -57,7 +57,7 @@ def test_concurrent_image_results_preserve_shared_remote_sync_state(monkeypatch,
 
     def get_files():
         return [
-            (
+            file_sync.SyncEntry(
                 str(path),
                 f"/home/remote/.hermes/cache/images/{path.name}",
             )

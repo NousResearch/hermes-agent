@@ -349,13 +349,17 @@ def clone_rows(namespace: dict[str, Any], transcript: _Transcript, originals: It
 
 
 def _display_key(row: _StoredRow) -> tuple[Any, ...]:
-    """A row's display identity (``SessionMessagesMixin._display_dedupe_key``): a tool-calling assistant row by its call ids, a user carrier by its live view, every other row by role, content, timestamp and tool columns."""
+    """A row's display identity (``SessionMessagesMixin._display_dedupe_key``): a tool-calling assistant row by its call ids, a user carrier by its live view, a steer row whose content holds the turn's prompt by the steer words in its sidecar, every other row by role, content, timestamp and tool columns."""
     m = row.message
     call_ids = tuple(policy.coalesce_tool_call_id(call) for call in m.tool_calls)
     if m.role == "assistant" and call_ids and all(call_ids):
         return ("assistant", None, m.timestamp, m.tool_call_id, call_ids, m.tool_name)
     content: Any = m.content
-    if m.role == "user":
+    steer = policy.sidecar_steer_text(
+        {"role": m.role, "content": m.content, "display_kind": m.display_kind, "api_content": m.api_content})
+    if steer is not None:
+        content = steer
+    elif m.role == "user":
         handoff, live = policy.split_user_originated_turn(
             {"role": "user", "content": m.content, "display_kind": m.display_kind, "display_metadata": m.display_metadata})
         if handoff is not None and live is not None:
@@ -423,7 +427,8 @@ def display_slots(pairs: Sequence[tuple[str, _StoredRow]]) -> list[tuple[int, tu
 
 
 def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: bool = True,
-                   first_ids: Optional[dict[int, int]] = None) -> list[tuple[str, _StoredRow]]:
+                   first_ids: Optional[dict[int, int]] = None,
+                   sort_positions: Optional[dict[int, int]] = None) -> list[tuple[str, _StoredRow]]:
     """Generations collapsed by display identity (``SessionMessagesMixin._dedupe_display_generations``): rows in id order in, each logical message once out (live row preferred, then newest, ordered by its first row). With ``drop_removed`` the input holds every visibility, a message whose newest copy was removed by a rewind or a replacement is left out and a later copy of a compacted tool result is not shown; without it every given row counts. ``first_ids`` gets each kept row's id -> its message's first durable row id, a removed copy's included."""
     seen: dict[tuple[Any, ...], tuple[str, _StoredRow]] = {}
     first_id: dict[tuple[Any, ...], int] = {}
@@ -454,6 +459,8 @@ def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: boo
     if first_ids is not None:
         first_ids.update((seen[key][1].id, min([first_id[key], *(removed_first[copy_key] for copy_key in identities[key]
                                                                if copy_key in removed_first)])) for key in keys)
+    if sort_positions is not None:
+        sort_positions.update((seen[key][1].id, first_id[key]) for key in keys)
     return [seen[key] for key in keys]
 
 

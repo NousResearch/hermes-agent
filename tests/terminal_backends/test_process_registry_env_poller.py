@@ -118,7 +118,12 @@ class TestEnvPollerIncrementalRead:
         assert "O=11" in commands[1]
         assert session.output_buffer == "first chunk and more"
 
-    def test_truncated_log_drops_the_stale_buffer(self, registry):
+    def test_truncated_log_drops_the_stale_buffer(self, registry, monkeypatch):
+        from agent import redact_secret_sources
+        from terminal_backends.sudo import _register_piped_sudo_password
+
+        monkeypatch.setattr(redact_secret_sources, "_VALUES_BY_HOME", {})
+        _register_piped_sudo_password("hunter2")  # the old log ends in a prefix of it, held back unread
         session = _make_session(sid="proc_rotate")
         session.exited = False
         # The second read reports offset 0 even though the first one left off
@@ -128,7 +133,7 @@ class TestEnvPollerIncrementalRead:
             registry,
             session,
             [
-                {"output": "11 0 run\nfirst chunk"},     # still running, poll again
+                {"output": "11 0 run\nfirst ch hu"},     # still running, poll again
                 {"output": "5 0 exit:0\nfresh"},
             ],
         )

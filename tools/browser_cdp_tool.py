@@ -177,26 +177,32 @@ _ORIGINLESS_PAGE_PREFIXES = ("about:", "chrome:", "chrome-untrusted:", "chrome-s
 def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Optional[str]:
     """The private/internal URL a non-allow-listed call would reach (or ``_PAGE_URL_UNVERIFIED``), else None.
 
-    Fail-closed, read from ``Target.getTargets`` on the same endpoint. Only a ``page`` target whose own URL
-    is known passes on that URL alone. A browser-level call (no target) or a worker / iframe / unknown
-    target runs with some page's origin (a SharedWorker's ``fetch('/')`` reads its private page;
-    ``Storage.*`` spans every origin), so it is refused while ANY page target is private."""
+    Fail-closed, read from ``Target.getTargets`` on the same endpoint; a reply without a well-formed target
+    list is unverified, never an empty browser. An explicitly addressed target must be listed, and only a
+    ``page`` target whose own URL is known passes on that URL alone. A browser-level call (no target) or a
+    worker / iframe target runs with some page's origin (a SharedWorker's ``fetch('/')`` reads its private
+    page; ``Storage.*`` spans every origin), so it is refused while ANY page target is private."""
     from tools.browser_url_policy import url_blocked
     if not endpoint or not _WS_AVAILABLE:
         return _PAGE_URL_UNVERIFIED
     try:
-        infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
+        reply = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0))
     except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
         logger.debug("browser_cdp: page-URL probe failed: %s", redact_cdp_url(exc))
         return _PAGE_URL_UNVERIFIED
+    infos = reply.get("targetInfos") if isinstance(reply, dict) else None
+    if not isinstance(infos, list) or any(not isinstance(t, dict) or not isinstance(t.get("url"), str)
+                                          for t in infos):
+        return _PAGE_URL_UNVERIFIED
     acted = next((t for t in infos if t.get("targetId") == target_id), None) if target_id else None
-    url = str((acted or {}).get("url") or "")
+    url = acted["url"] if acted is not None else ""
     if url and url_blocked(url):
         return url
-    if url and acted is not None and acted.get("type") == "page":
-        return None
-    page_urls = (str(t.get("url") or "") for t in infos if t.get("type") == "page")
-    return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(u)), None)
+    if acted is not None and acted.get("type") == "page":
+        return None if url else _PAGE_URL_UNVERIFIED
+    private_page = next((t["url"] for t in infos if t.get("type") == "page" and t["url"]
+                         and not t["url"].startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(t["url"])), None)
+    return private_page or (_PAGE_URL_UNVERIFIED if target_id and acted is None else None)
 
 
 # Input.* only types text or dispatches key/mouse events; a URL in its text is never fetched by the call.
@@ -378,19 +384,24 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
+    if not method or not isinstance(method, str):
+        return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
+    if params is not None and not isinstance(params, dict):
+        return tool_error(f"'params' must be an object/dict, got {type(params).__name__}")
+    if target_id and frame_id:
+        return tool_error("'target_id' and 'frame_id' are mutually exclusive.", cdp_docs=CDP_DOCS_URL)
+    call_params: dict[str, Any] = params or {}
     effective_task_id = task_id or "default"
 
     if frame_id:
         # An OOPIF's frame id is its iframe target id, so the guard judges that frame (or fails closed).
-        blocked = _browser_cdp_private_guard(method=method, params=params or {}, target_id=frame_id,
+        blocked = _browser_cdp_private_guard(method=method, params=call_params, target_id=frame_id,
                                              endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
         if blocked:
             return blocked
         return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
-                                           params=params, timeout=timeout)
+                                           params=call_params, timeout=timeout)
 
-    if not method or not isinstance(method, str):
-        return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
                           "Run: hermes pm repair")
@@ -402,10 +413,6 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
                           "browser is actually listening on the debug port.")
-    call_params: dict[str, Any] = params or {}
-    if not isinstance(call_params, dict):
-        return tool_error(f"'params' must be an object/dict, got {type(call_params).__name__}")
-
     blocked = _browser_cdp_private_guard(method=method, params=call_params, endpoint=endpoint, target_id=target_id)
     if blocked:
         return blocked

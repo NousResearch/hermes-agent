@@ -721,6 +721,66 @@ def test_unreadable_target_list_fails_closed(monkeypatch, cdp_server):
     assert not [m for m in cdp_server.received() if m.get("method") == "Runtime.evaluate"]
 
 
+@pytest.mark.parametrize("reply", [
+    None,
+    {},
+    {"targetInfos": {}},
+    {"targetInfos": [None]},
+    {"targetInfos": [{"targetId": "tab-1", "type": "page"}]},
+])
+def test_malformed_target_list_fails_closed(monkeypatch, cdp_server, reply):
+    """A Target.getTargets reply without a well-formed target list is unverifiable, not an empty browser."""
+    cdp_server.on("Target.getTargets", lambda params, sid: reply)
+    cdp_server.on("Runtime.evaluate", lambda params, sid: {"result": {"value": "page body"}})
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method="Runtime.evaluate", params={"expression": "document.title"}))
+
+    assert "could not read the browser's targets" in result["error"]
+    assert not [m for m in cdp_server.received() if m.get("method") == "Runtime.evaluate"]
+
+
+@pytest.mark.parametrize("infos", [
+    [{"targetId": "tab-public", "type": "page", "url": PUBLIC_PAGE}],     # id not listed at all
+    [{"targetId": "tab-1", "type": "page", "url": ""}],                   # listed page without a URL
+])
+def test_unverifiable_addressed_target_fails_closed(monkeypatch, cdp_server, infos):
+    """An explicit target id that is not listed, or a listed page with no URL, cannot be verified as public."""
+    cdp_server.on("Target.getTargets", lambda params, sid: {"targetInfos": infos})
+    cdp_server.on("Target.attachToTarget", lambda params, sid: {"sessionId": "s-1"})
+    cdp_server.on("Runtime.evaluate", lambda params, sid: {"result": {"value": "page body"}})
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+
+    target = "tab-1" if infos[0]["targetId"] == "tab-1" else "missing-id"
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method="Runtime.evaluate", params={"expression": "document.title"}, target_id=target))
+
+    assert "error" in result
+    sent = [m.get("method") for m in cdp_server.received()]
+    assert sent == ["Target.getTargets"]
+
+
+@pytest.mark.parametrize(("method", "params", "target_id", "frame_id", "error"), [
+    ("Runtime.evaluate", ["document.title"], None, "frame-1", "must be an object"),
+    ("Runtime.evaluate", ["document.title"], "tab-1", None, "must be an object"),
+    ("", {}, None, "frame-1", "method"),
+    ("Runtime.evaluate", {}, "tab-1", "frame-1", "mutually exclusive"),
+])
+def test_invalid_arguments_rejected_before_routing(monkeypatch, method, params, target_id, frame_id, error):
+    """Arguments are validated before the endpoint is resolved or the call is routed to the supervisor."""
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+    monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint",
+                        lambda: pytest.fail("CDP endpoint resolved before argument validation"))
+    monkeypatch.setattr(browser_cdp_tool, "_browser_cdp_via_supervisor",
+                        lambda **kw: pytest.fail("routed to the supervisor before argument validation"))
+
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method=method, params=params, target_id=target_id, frame_id=frame_id))
+
+    assert error in result["error"]
+
+
 LOCAL_TAB = "http://127.0.0.1:3000/"
 
 

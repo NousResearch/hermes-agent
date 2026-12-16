@@ -151,7 +151,8 @@ def _dflash_plan(entry, profile, budget: HardwareBudget, live: HardwareBudget | 
         now = plan_launch(lean, live, fixed_overhead=overhead)
         if isinstance(now.decision, PhysicsRefusal) or now.decision.spilled:
             return None
-        plan = fit_to_free_memory(plan, lean, live, mtp_capable=False, fixed_overhead=overhead)
+        plan = fit_to_free_memory(plan, lean, live, mtp_capable=False, fixed_overhead=overhead,
+                                  requested_window=requested_window)
     decision = plan.decision
     if isinstance(decision, PhysicsRefusal) or decision.spilled:
         return None

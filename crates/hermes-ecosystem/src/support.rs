@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
+use hermes_security::ssrf::{sanitize_url_for_error, sanitize_url_origin};
 use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response};
@@ -418,24 +419,10 @@ async fn resolve_and_validate_url_bounded(
 
 fn sanitize_url_message(message: &str, raw_url: &str) -> String {
     let mut sanitized = message.to_owned();
-    if !raw_url.is_empty() {
-        let trimmed = raw_url.trim();
+    let trimmed = raw_url.trim();
+    if !trimmed.is_empty() {
         let parsed = Url::parse(trimmed).ok();
-        let replacement = parsed.as_ref().map_or_else(
-            || "[REDACTED_URL]".to_owned(),
-            |url| {
-                if url.cannot_be_a_base() {
-                    return "[REDACTED_URL]".to_owned();
-                }
-                match url.host_str() {
-                    Some(host) => match url.port() {
-                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-                        None => format!("{}://{host}", url.scheme()),
-                    },
-                    None => "[REDACTED_URL]".to_owned(),
-                }
-            },
-        );
+        let replacement = sanitize_url_for_error(trimmed);
         sanitized = sanitized.replace(raw_url, &replacement);
         if trimmed != raw_url {
             sanitized = sanitized.replace(trimmed, &replacement);
@@ -585,18 +572,7 @@ pub(crate) fn enforce_https_download(raw_url: &str, required: bool) -> HermesRes
 }
 
 fn sanitize_url_for_log(url: &Url) -> String {
-    if url.cannot_be_a_base() {
-        return "[REDACTED_URL]".to_owned();
-    }
-    let Some(host) = url.host_str() else {
-        return "[REDACTED_URL]".to_owned();
-    };
-    let mut output = format!("{}://{host}", url.scheme());
-    if let Some(port) = url.port() {
-        let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
-    }
-    output.push_str(url.path());
-    Redactor::redact_text(&output, None)
+    Redactor::redact_text(&sanitize_url_origin(url), None)
 }
 
 /// Validate a 64-character hex SHA-256 string and return its normalized lowercase representation.
@@ -685,8 +661,9 @@ mod tests {
 
     use hermes_core::HermesError;
     use tempfile::tempdir;
+    use url::Url;
 
-    use super::{open_regular_file_readonly, read_file_bounded};
+    use super::{open_regular_file_readonly, read_file_bounded, sanitize_url_for_log};
 
     #[test]
     fn atomic_write_private_accepts_long_file_names_without_temp_leftovers() {
@@ -737,18 +714,34 @@ mod tests {
     }
 
     #[test]
-    fn enforce_https_download_sanitizes_credentials_query_and_fragment() {
+    fn enforce_https_download_sanitizes_credentials_path_query_and_fragment() {
         let err = super::enforce_https_download(
             "http://user:supersecret@example.com:8080/dl/release.json?token=xyz123#frag",
             true,
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("refusing non-https url: http://example.com:8080/dl/release.json"));
-        assert!(!err.contains("supersecret"), "{err}");
-        assert!(!err.contains("user:"), "{err}");
-        assert!(!err.contains("xyz123"), "{err}");
-        assert!(!err.contains("frag"), "{err}");
+        assert!(
+            err.contains("refusing non-https url: http://example.com:8080 ("),
+            "{err}"
+        );
+        for secret in ["supersecret", "user:", "release.json", "xyz123", "frag"] {
+            assert!(!err.contains(secret), "{err}");
+        }
+
+        let webhook =
+            Url::parse("https://hooks.example.com:8443/services/SECRET_PATH?sig=SECRET_SIG#frag")
+                .unwrap();
+        assert_eq!(
+            sanitize_url_for_log(&webhook),
+            "https://hooks.example.com:8443"
+        );
+
+        let ipv6 = Url::parse("https://[::1]:8080/secret?x=1").unwrap();
+        assert_eq!(sanitize_url_for_log(&ipv6), "https://[::1]:8080");
+
+        let file = Url::parse("file:///etc/shadow").unwrap();
+        assert_eq!(sanitize_url_for_log(&file), "file:<redacted>");
     }
 
     #[test]

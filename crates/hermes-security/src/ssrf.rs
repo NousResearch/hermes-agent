@@ -138,8 +138,12 @@ impl SsrfPolicy {
     /// is set, the host must also resolve to a public, non-sensitive address
     /// (see [`SsrfPolicy::validate_ip`]).
     pub fn validate_url(raw: &str, allow_private: bool) -> HermesResult<Url> {
-        let url = Url::parse(raw)
-            .map_err(|err| SecurityViolation::Ssrf(format!("cannot parse URL '{raw}': {err}")))?;
+        let url = Url::parse(raw).map_err(|err| {
+            SecurityViolation::Ssrf(format!(
+                "cannot parse URL '{}': {err}",
+                sanitize_url_for_error(raw)
+            ))
+        })?;
 
         let scheme = url.scheme();
         if scheme != "http" && scheme != "https" {
@@ -156,12 +160,15 @@ impl SsrfPolicy {
             .into());
         }
 
-        let host = url
-            .host()
-            .ok_or_else(|| SecurityViolation::Ssrf(format!("URL '{raw}' has no host component")))?;
+        let host = url.host().ok_or_else(|| {
+            SecurityViolation::Ssrf(format!(
+                "URL '{}' has no host component",
+                sanitize_url_origin(&url)
+            ))
+        })?;
 
         if let Some(reason) = Self::rejection_for_host_syntax(raw, &host) {
-            let safe_url = sanitized_url_for_log(raw);
+            let safe_url = sanitize_url_origin(&url);
             tracing::warn!(url = %safe_url, %reason, "URL rejected by SSRF policy");
             return Err(SecurityViolation::Ssrf(reason).into());
         }
@@ -187,7 +194,7 @@ impl SsrfPolicy {
         };
         match rejection {
             Some(reason) => {
-                let safe_url = sanitized_url_for_log(raw);
+                let safe_url = sanitize_url_origin(&url);
                 tracing::warn!(url = %safe_url, %reason, "URL rejected by SSRF policy");
                 Err(SecurityViolation::Ssrf(reason).into())
             }
@@ -276,7 +283,10 @@ impl SsrfPolicy {
 
         let url = Self::validate_url(raw_url, allow_private)?;
         let port = url.port_or_known_default().ok_or_else(|| {
-            SecurityViolation::Ssrf(format!("URL '{raw_url}' has no usable default port"))
+            SecurityViolation::Ssrf(format!(
+                "URL '{}' has no usable default port",
+                sanitize_url_origin(&url)
+            ))
         })?;
         let addrs: Vec<std::net::SocketAddr> = match url.host() {
             Some(Host::Ipv4(ip)) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
@@ -289,14 +299,16 @@ impl SsrfPolicy {
                 .collect(),
             None => {
                 return Err(SecurityViolation::Ssrf(format!(
-                    "URL '{raw_url}' has no host component"
+                    "URL '{}' has no host component",
+                    sanitize_url_origin(&url)
                 ))
                 .into());
             }
         };
         if addrs.is_empty() {
             return Err(SecurityViolation::Ssrf(format!(
-                "URL '{raw_url}' resolved to no addresses"
+                "URL '{}' resolved to no addresses",
+                sanitize_url_origin(&url)
             ))
             .into());
         }
@@ -379,47 +391,138 @@ fn in_cidr6(bits: u128, network: u128, prefix: u8) -> bool {
     (bits & mask) == (network & mask)
 }
 
-fn sanitized_url_for_log(raw: &str) -> String {
+/// Format a parsed [`Url`] as `scheme://host[:port]` without userinfo, path,
+/// query, or fragment.
+///
+/// Opaque (`cannot_be_a_base`), `file`, and hostless URLs are rendered as
+/// `<scheme>:<redacted>` so paths and inline payloads are never exposed in
+/// logs or error messages.
+#[must_use]
+pub fn sanitize_url_origin(url: &Url) -> String {
+    if url.cannot_be_a_base() || url.scheme() == "file" {
+        return format!("{}:<redacted>", url.scheme());
+    }
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return format!("{}:<redacted>", url.scheme());
+    };
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+/// Sanitize a raw URL string for safe inclusion in error messages and logs.
+///
+/// Valid URLs with a host are reduced to `scheme://host[:port]` (omitting
+/// userinfo, path, query, and fragment); opaque, `file`, or hostless URLs are
+/// reduced to `<scheme>:<redacted>`; unparseable inputs return `"<invalid url>"`.
+#[must_use]
+pub fn sanitize_url_for_error(raw: &str) -> String {
     Url::parse(raw).map_or_else(
-        |_| "[REDACTED_URL]".to_owned(),
-        |url| {
-            if url.cannot_be_a_base() {
-                return "[REDACTED_URL]".to_owned();
-            }
-            let Some(host) = url.host_str() else {
-                return "[REDACTED_URL]".to_owned();
-            };
-            let mut output = format!("{}://{host}", url.scheme());
-            if let Some(port) = url.port() {
-                let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
-            }
-            output.push_str(url.path());
-            output
-        },
+        |_| "<invalid url>".to_owned(),
+        |url| sanitize_url_origin(&url),
     )
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::sanitized_url_for_log;
+    use super::{SsrfPolicy, sanitize_url_for_error};
 
     #[test]
-    fn sanitized_url_for_log_strips_credentials_query_and_fragment() {
+    fn sanitize_url_for_error_strips_credentials_path_query_and_fragment() {
         assert_eq!(
-            sanitized_url_for_log("https://user:pass@127.0.0.1:8443/v1/search?apikey=secret#frag"),
-            "https://127.0.0.1:8443/v1/search"
+            sanitize_url_for_error("https://user:pass@127.0.0.1:8443/v1/search?apikey=secret#frag"),
+            "https://127.0.0.1:8443"
         );
         assert_eq!(
-            sanitized_url_for_log("http://[::1]:8080/api?token=abc"),
-            "http://[::1]:8080/api"
+            sanitize_url_for_error(
+                "https://alice:s3cr3t@169.254.169.254/latest/meta-data?token=tok123#frag456"
+            ),
+            "https://169.254.169.254"
         );
         assert_eq!(
-            sanitized_url_for_log("not a url?apikey=secret"),
-            "[REDACTED_URL]"
+            sanitize_url_for_error("https://[::1]:8080/secret?x=1"),
+            "https://[::1]:8080"
         );
         assert_eq!(
-            sanitized_url_for_log("mailto:user@example.com?s=1"),
-            "[REDACTED_URL]"
+            sanitize_url_for_error("http://[::1]:8080/api?token=abc"),
+            "http://[::1]:8080"
         );
+        assert_eq!(
+            sanitize_url_for_error("not a url?apikey=secret"),
+            "<invalid url>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("https://alice:s3cr3t@bad host/?k=v"),
+            "<invalid url>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("mailto:user@example.com?s=1"),
+            "mailto:<redacted>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("file:///etc/shadow"),
+            "file:<redacted>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("file://share.example/etc/shadow"),
+            "file:<redacted>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("javascript:alert(1)"),
+            "javascript:<redacted>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("data:text/plain;base64,SECRET"),
+            "data:<redacted>"
+        );
+        assert_eq!(
+            sanitize_url_for_error("foo://user:s3cr3t@/secret"),
+            "<invalid url>"
+        );
+        assert_eq!(sanitize_url_for_error("foo:///secret"), "foo:<redacted>");
+    }
+
+    #[test]
+    fn ssrf_errors_omit_credentials_paths_queries_and_fragments() {
+        let metadata_err = SsrfPolicy::validate_url(
+            "https://alice:s3cr3t@169.254.169.254/latest/meta-data?token=tok123#frag456",
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        for secret in ["alice", "s3cr3t", "meta-data", "tok123", "frag456"] {
+            assert!(!metadata_err.contains(secret), "{metadata_err}");
+        }
+
+        let blocked_ip_err = SsrfPolicy::validate_url(
+            "https://169.254.169.254/latest/meta-data?token=tok123#frag456",
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        for secret in ["meta-data", "tok123", "frag456"] {
+            assert!(!blocked_ip_err.contains(secret), "{blocked_ip_err}");
+        }
+
+        let invalid_err = SsrfPolicy::validate_url("https://alice:s3cr3t@bad host/?k=v", false)
+            .unwrap_err()
+            .to_string();
+        assert!(invalid_err.contains("<invalid url>"), "{invalid_err}");
+        for secret in ["alice", "s3cr3t", "k=v"] {
+            assert!(!invalid_err.contains(secret), "{invalid_err}");
+        }
+
+        let file_err = SsrfPolicy::validate_url("file:///etc/shadow", false)
+            .unwrap_err()
+            .to_string();
+        assert!(!file_err.contains("/etc/shadow"), "{file_err}");
+        assert!(!file_err.contains("shadow"), "{file_err}");
+
+        let js_err = SsrfPolicy::validate_url("javascript:alert(1)", false)
+            .unwrap_err()
+            .to_string();
+        assert!(!js_err.contains("alert"), "{js_err}");
     }
 }

@@ -23,15 +23,20 @@ Trust model:
 - ``stage`` (first proposal or a revision) mints a fresh, never-reused version and digest,
   replacing any previous record, so an older digest can never approve, even for repeated
   identical content.
-- ``approve`` holds the store lock across record check, re-reading EVERY target, and the
-  ``apply`` call, so a concurrent revision cannot slip between verification and apply.
-  The record is consumed one-shot; on any failure the user must re-stage.
+- ``approve`` holds the session lock (thread + cross-process file lock) across record check,
+  re-reading EVERY target, and the ``apply`` call, so a concurrent revision or a second
+  approval in another process cannot slip between verification and apply. The record is
+  consumed one-shot; on any failure the user must re-stage.
+- A turn calls ``begin`` before the model runs (withdraws the pending proposal, returns a
+  generation token) and ``stage(..., generation=token)`` after; no lock spans the model turn,
+  and a superseded turn's answer is refused instead of replacing a newer proposal.
 
 Usage::
 
     store = ProposalStore()
     scope = ProposalScope(session_id="s1", profile="default", project="/repo")
-    view = store.stage(scope, json.loads(model_text), reader)   # raises ProposalError
+    token = store.begin(scope)                                  # before the model turn
+    view = store.stage(scope, json.loads(model_text), reader, generation=token)
     show(view.diffs, view.version, view.digest)                 # exact unified diffs
     store.approve(scope, view.version, view.digest, reader, apply_changes)
     # apply_changes(changes: tuple[StagedChange, ...]) routes each change by kind to the
@@ -40,17 +45,20 @@ Usage::
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import enum
 import hashlib
 import itertools
 import json
+import os
 import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from pm.filesystem import lock_path, unlock_fd
 from utils import atomic_write_text
 
 MAX_LESSONS = 32
@@ -225,19 +233,46 @@ class _Record:
     nonce: str
 
 
+LOCK_TIMEOUT_SECONDS = 30.0
+
+
 class ProposalStore:
-    """Private per-scope pending proposals. One live proposal per scope; versions never reused."""
+    """Private per-scope pending proposals. One live proposal per scope; versions never reused.
+
+    Every operation on a session runs under one session lock: a thread lock plus, with
+    ``state_dir`` set, an OS file lock beside the record, so separate processes (CLI and gateway)
+    serialize too. The lock is held only for the short read-check-write of each call, never
+    across a model turn: :meth:`begin` withdraws the pending proposal and returns a generation
+    token before the turn; :meth:`stage` with that token refuses once a newer turn, stage or
+    discard has happened, so a slow older turn can never bring back a stale revision.
+    """
 
     def __init__(self, state_dir: Path | None = None) -> None:
         self._lock = threading.RLock()
         self._records: dict[ProposalScope, _Record] = {}
+        self._generations: dict[str, int] = {}
         self._versions = itertools.count(1)
         self._dir = state_dir
 
     # -- persistence (state_dir set): one private file per session, versions kept across consumes --
-    def _file(self, session_id: str) -> Path:
+    def _file(self, session_id: str, suffix: str = ".json") -> Path:
         assert self._dir is not None
-        return self._dir / (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32] + ".json")
+        return self._dir / (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32] + suffix)
+
+    @contextlib.contextmanager
+    def _session(self, session_id: str) -> Iterator[None]:
+        with self._lock:
+            if self._dir is None:
+                yield
+                return
+            fd = lock_path(self._file(session_id, ".lock"), timeout=LOCK_TIMEOUT_SECONDS, create_dir=True)
+            if fd is None:
+                raise ProposalError("the /learn proposal store is busy; try again")
+            try:
+                yield
+            finally:
+                unlock_fd(fd)
+                os.close(fd)
 
     def _read_file(self, session_id: str) -> dict:
         try:
@@ -245,6 +280,15 @@ class ProposalStore:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
+
+    def _counter(self, session_id: str, key: str) -> int:
+        value = self._read_file(session_id).get(key, 0)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def _generation(self, session_id: str) -> int:
+        if self._dir is None:
+            return self._generations.get(session_id, 0)
+        return self._counter(session_id, "generation")
 
     def _load(self, scope: ProposalScope) -> _Record | None:
         if self._dir is None:
@@ -262,33 +306,37 @@ class ProposalStore:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def _store(self, scope: ProposalScope, record: _Record | None) -> None:
+    def _store(self, scope: ProposalScope, record: _Record | None, *, bump: bool = False) -> None:
+        """Replace the session's record; ``bump`` also invalidates every outstanding generation."""
         if self._dir is None:
             if record is None:
-                self._records.pop(scope, None)
+                self._records = {s: r for s, r in self._records.items() if s.session_id != scope.session_id}
             else:
                 self._records[scope] = record
+            if bump:
+                self._generations[scope.session_id] = self._generation(scope.session_id) + 1
             return
-        body: dict = {"last_version": self._read_file(scope.session_id).get("last_version", 0), "record": None}
+        sid = scope.session_id
+        body: dict = {"last_version": self._counter(sid, "last_version"),
+                      "generation": self._counter(sid, "generation") + (1 if bump else 0), "record": None}
         if record is not None:
             v = record.view
             body["last_version"] = v.version
-            body["record"] = {"scope": [scope.session_id, scope.profile, scope.project], "version": v.version,
+            body["record"] = {"scope": [sid, scope.profile, scope.project], "version": v.version,
                               "digest": v.digest, "nonce": record.nonce,
                               "lessons": [{f: (x.kind.value if f == "kind" else getattr(x, f)) for f in _FIELDS}
                                           for x in v.lessons]}
         self._dir.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(self._file(scope.session_id), json.dumps(body, ensure_ascii=False), mode=0o600)
+        atomic_write_text(self._file(sid), json.dumps(body, ensure_ascii=False), mode=0o600)
 
     def _next_version(self, scope: ProposalScope) -> int:
         if self._dir is None:
             return next(self._versions)
-        last = self._read_file(scope.session_id).get("last_version", 0)
-        return (last if isinstance(last, int) else 0) + 1
+        return self._counter(scope.session_id, "last_version") + 1
 
     def scope_for_session(self, session_id: str) -> ProposalScope | None:
-        """The scope of the session's pending proposal (persisted stores), for a slash command."""
-        with self._lock:
+        """The scope of the session's pending proposal, for a slash command."""
+        with self._session(session_id):
             if self._dir is None:
                 return next((s for s in self._records if s.session_id == session_id), None)
             data = self._read_file(session_id).get("record")
@@ -298,11 +346,25 @@ class ProposalStore:
             except (TypeError, ProposalError):
                 return None
 
-    def stage(self, scope: ProposalScope, payload: object, reader: Reader) -> ProposalView:
-        """Stage a new proposal or a revision; always invalidates the scope's previous one."""
-        with self._lock:
+    def begin(self, scope: ProposalScope) -> int:
+        """Start a proposal/revision turn: withdraw the pending proposal and return its token.
+
+        Call before the model turn and pass the token to :meth:`stage`; no lock is held between."""
+        with self._session(scope.session_id):
+            self._store(scope, None, bump=True)
+            return self._generation(scope.session_id)
+
+    def stage(self, scope: ProposalScope, payload: object, reader: Reader, *,
+              generation: int | None = None) -> ProposalView:
+        """Stage a new proposal or a revision; always invalidates the scope's previous one.
+
+        With ``generation`` (from :meth:`begin`), a turn superseded by a newer begin, stage or
+        discard is refused and the newer state is left untouched."""
+        with self._session(scope.session_id):
+            if generation is not None and generation != self._generation(scope.session_id):
+                raise ProposalError("stale revision: a newer /learn turn or decision replaced this one")
             version = self._next_version(scope)
-            self._store(scope, None)  # a failed revision still kills the old approval
+            self._store(scope, None, bump=True)  # a failed revision still kills the old approval
             lessons = parse_lessons(payload)
             changes = tuple(_to_change(x, reader) for x in lessons if x.kind is not LessonKind.SKIP)
             nonce = secrets.token_hex(16)
@@ -318,19 +380,24 @@ class ProposalStore:
             return view
 
     def pending(self, scope: ProposalScope) -> ProposalView | None:
-        with self._lock:
+        with self._session(scope.session_id):
             record = self._load(scope)
             return record.view if record else None
 
-    def discard(self, scope: ProposalScope) -> bool:
-        with self._lock:
+    def discard(self, scope: ProposalScope, *, generation: int | None = None) -> bool:
+        """Withdraw the pending proposal and invalidate in-flight turns.
+
+        With ``generation``, only a still-current turn may discard (a stale one changes nothing)."""
+        with self._session(scope.session_id):
+            if generation is not None and generation != self._generation(scope.session_id):
+                return False
             had = self._load(scope) is not None
-            self._store(scope, None)
+            self._store(scope, None, bump=True)
             return had
 
     def approve(self, scope: ProposalScope, version: int, digest: str, reader: Reader, apply: Applier) -> tuple[StagedChange, ...]:
         """Verify version, digest and every target, then call ``apply`` once, under the lock."""
-        with self._lock:
+        with self._session(scope.session_id):
             record = self._load(scope)
             if record is None:
                 raise ProposalError("no pending proposal for this session/profile/project")
@@ -343,7 +410,7 @@ class ProposalStore:
                 raise ProposalError("approval digest does not match the reviewed proposal")
             for change in view.changes:
                 _verify(change, reader)
-            self._store(scope, None)  # one-shot: consumed before any write is attempted
+            self._store(scope, None, bump=True)  # one-shot: consumed before any write is attempted
             if view.changes:
                 apply(view.changes)
             return view.changes

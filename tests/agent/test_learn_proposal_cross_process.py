@@ -1,0 +1,154 @@
+"""Cross-process invariants for the persisted /learn proposal store (agent/learn_proposal.py).
+
+The CLI and the gateway are separate processes sharing ``$HERMES_HOME/learn/proposals``; each
+child below builds its own ``ProposalStore`` on that directory, exactly like they do.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+CHILD = textwrap.dedent(
+    """
+    import json, sys, time
+    from pathlib import Path
+    from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
+
+    op, state, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    scope = ProposalScope("s1", "default", "/repo")
+    store = ProposalStore(state)
+
+    def wait_for(name):
+        deadline = time.monotonic() + 20
+        while not (work / name).exists():
+            if time.monotonic() > deadline:
+                raise SystemExit("timeout waiting for " + name)
+            time.sleep(0.01)
+
+    def slow_reader(kind, destination):
+        time.sleep(0.4)  # widen the read-verify-write window
+        return "old\\n" if destination == "AGENTS.md" else None
+
+    def payload(after):
+        return {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e",
+                             "reason": "r", "before": "old\\n", "after": after}]}
+
+    def result(**kw):
+        print(json.dumps(kw))
+
+    if op == "approve":
+        view = json.loads((work / "view.json").read_text())
+        wait_for("go")
+        def apply(changes):
+            with open(work / "applied.log", "a") as fh:
+                fh.write(sys.argv[4] + "\\n")
+        try:
+            store.approve(scope, view["version"], view["digest"], slow_reader, apply)
+            result(ok=True)
+        except ProposalError as exc:
+            result(ok=False, error=str(exc))
+    elif op == "stage":
+        wait_for("go")
+        view = store.stage(scope, payload(sys.argv[4]), slow_reader)
+        result(version=view.version, digest=view.digest)
+    elif op == "turn":  # a model turn: begin, think (no lock held), then stage with its token
+        token = store.begin(scope)
+        (work / ("began-" + sys.argv[4])).write_text(str(token))
+        wait_for("finish-" + sys.argv[4])
+        try:
+            view = store.stage(scope, payload(sys.argv[4]), slow_reader, generation=token)
+            result(ok=True, version=view.version)
+        except ProposalError as exc:
+            result(ok=False, error=str(exc))
+    """
+)
+
+
+def _spawn(op, state, work, arg=""):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHON"))}
+    env["PYTHONPATH"] = str(REPO)
+    return subprocess.Popen(
+        [sys.executable, "-c", CHILD, op, str(state), str(work), arg],
+        cwd=str(REPO), env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+
+
+def _result(proc):
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, err
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def _wait_file(path: Path) -> None:
+    deadline = time.monotonic() + 20
+    while not path.exists():
+        assert time.monotonic() < deadline, f"child never wrote {path.name}"
+        time.sleep(0.01)
+
+
+def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
+    from agent.learn_proposal import ProposalScope, ProposalStore
+
+    state, work = tmp_path / "proposals", tmp_path / "work"
+    work.mkdir()
+    view = ProposalStore(state).stage(
+        ProposalScope("s1", "default", "/repo"),
+        {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e", "reason": "r",
+                      "before": "old\n", "after": "v1\n"}]},
+        lambda k, d: "old\n")
+    (work / "view.json").write_text(json.dumps({"version": view.version, "digest": view.digest}))
+    approvers = [_spawn("approve", state, work, name) for name in ("cli", "gateway")]
+    time.sleep(0.5)  # both children are importing / waiting on "go"
+    (work / "go").write_text("")
+    outcomes = [_result(p) for p in approvers]
+    assert len((work / "applied.log").read_text().splitlines()) == 1, outcomes
+    assert sorted(o["ok"] for o in outcomes) == [False, True], outcomes
+
+    # Two processes revising at once must never mint the same (or an already used) version.
+    (work / "go").unlink()
+    stagers = [_spawn("stage", state, work, f"rule {n}\n") for n in (1, 2)]
+    (work / "go").write_text("")
+    assert sorted(_result(p)["version"] for p in stagers) == [view.version + 1, view.version + 2]
+
+
+def test_newer_turn_or_approval_window_never_resurrects_a_stale_revision(tmp_path):
+    from agent.learn_proposal import ProposalScope, ProposalStore
+
+    state, work = tmp_path / "proposals", tmp_path / "work"
+    work.mkdir()
+    scope = ProposalScope("s1", "default", "/repo")
+    store = ProposalStore(state)
+    v1 = store.stage(scope, {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e",
+                                          "reason": "r", "before": "old\n", "after": "v1\n"}]},
+                     lambda k, d: "old\n")
+
+    old_turn = _spawn("turn", state, work, "old")  # gateway: /learn --revise starts a model turn
+    _wait_file(work / "began-old")
+    # While that turn is thinking, no lock is held and the reviewed v1 is already withdrawn.
+    started = time.monotonic()
+    assert store.pending(scope) is None
+    try:
+        store.approve(scope, v1.version, v1.digest, lambda k, d: "old\n", lambda c: None)
+        raise AssertionError("v1 approved while a revision was in flight")
+    except Exception as exc:
+        assert "no pending" in str(exc)
+    assert time.monotonic() - started < 2
+
+    new_turn = _spawn("turn", state, work, "new")  # a newer revision (CLI) starts and finishes first
+    _wait_file(work / "began-new")
+    (work / "finish-new").write_text("")
+    assert _result(new_turn)["ok"] is True
+    (work / "finish-old").write_text("")  # the older turn's answer arrives last
+    old = _result(old_turn)
+    assert old["ok"] is False and "stale" in old["error"]
+    pending = store.pending(scope)
+    assert pending is not None and pending.lessons[0].after == "new"

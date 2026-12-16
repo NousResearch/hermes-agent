@@ -158,10 +158,40 @@ def install_cua_driver(upgrade: bool = False, show_installer_progress: bool = Tr
             _print_output_tail(result)
             return _fail("    cua-driver macOS app registration failed.")
     if show_installer_progress:
-        _print_success(f"    cua-driver ready: {contract.get('version') or 'unknown version'}.")
-        _print_cua_platform_notes(sys.platform == "win32", sys.platform == "linux",
-                                  fresh_install=fresh_install)
+        _print_install_result(binary, contract.get("version") or "unknown version", fresh_install=fresh_install)
     return True
+
+
+def _missing_macos_grants(binary: str) -> Optional[list[str]]:
+    """Names of the TCC grants CuaDriver still lacks; ``None`` when they could not be read."""
+    from tools.computer_use.permissions import computer_use_status
+
+    try:
+        status = computer_use_status(binary)
+    except (OSError, subprocess.SubprocessError, LookupError, ValueError):  # a probe failure is "unknown", not fatal
+        return None
+    if status.get("error") or status.get("ready") is None:
+        return None
+    labels = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
+    return [label for key, label in labels.items() if status.get(key) is not True]
+
+
+def _print_install_result(binary: str, version: str, *, fresh_install: bool) -> None:
+    """Say "ready" only when computer use can run: on macOS that also needs both TCC grants."""
+    if sys.platform != "darwin":
+        _print_success(f"    cua-driver ready: {version}.")
+        _print_cua_platform_notes(sys.platform == "win32", sys.platform == "linux", fresh_install=fresh_install)
+        return
+    missing = _missing_macos_grants(binary)
+    if missing == []:
+        _print_success(f"    cua-driver ready: {version} (Accessibility and Screen Recording granted).")
+        return
+    if missing is None:
+        _print_warning(f"    cua-driver {version} installed, but its macOS permissions could not be checked.")
+    else:
+        _print_warning(f"    cua-driver {version} installed, but computer use is not ready: "
+                       f"macOS has not granted {' and '.join(missing)}.")
+    _print_cua_platform_notes(False, False, fresh_install=fresh_install)
 
 
 def _ps_single_quote(value: str) -> str:

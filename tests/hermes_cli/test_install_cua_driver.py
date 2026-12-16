@@ -244,6 +244,47 @@ def test_setup_keeps_permission_guidance(capsys):
     assert "Screen Recording" in output
 
 
+@pytest.mark.parametrize("status,expect", [
+    ({"ready": True, "accessibility": True, "screen_recording": True, "error": None}, "ready"),
+    ({"ready": False, "accessibility": False, "screen_recording": False, "error": None},
+     "not granted Accessibility and Screen Recording"),
+    ({"ready": False, "accessibility": True, "screen_recording": False, "error": None},
+     "not granted Screen Recording"),
+    ({"ready": None, "accessibility": None, "screen_recording": None,
+      "error": "cua-driver permissions status timed out"}, "could not be checked"),
+])
+def test_macos_install_says_ready_only_with_both_grants(monkeypatch, capsys, status, expect):
+    from hermes_cli import tools_config_cua as cua
+    from tools.computer_use import permissions
+
+    monkeypatch.setattr(cua.sys, "platform", "darwin")
+    monkeypatch.setattr(permissions, "computer_use_status", lambda binary: status)
+    cua._print_install_result("/x/CuaDriver.app/Contents/MacOS/cua-driver", "0.52.0", fresh_install=False)
+    output = capsys.readouterr().out
+    assert expect in output
+    if expect == "ready":
+        assert "cua-driver ready: 0.52.0" in output
+        assert "permissions grant" not in output
+    else:
+        assert "cua-driver ready" not in output
+        assert "hermes computer-use permissions grant" in output
+
+
+def test_macos_install_result_survives_a_status_probe_crash(monkeypatch, capsys):
+    from hermes_cli import tools_config_cua as cua
+    from tools.computer_use import permissions
+
+    def boom(binary):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(cua.sys, "platform", "darwin")
+    monkeypatch.setattr(permissions, "computer_use_status", boom)
+    cua._print_install_result("cua-driver", "0.52.0", fresh_install=True)
+    output = capsys.readouterr().out
+    assert "could not be checked" in output
+    assert "cua-driver ready" not in output
+
+
 @pytest.mark.parametrize("raw,expected", [
     ("cua-driver 0.20.0", "cua-driver 0.20.0"),
     ("banner\nsecond line", "banner"),

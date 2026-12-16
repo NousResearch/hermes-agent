@@ -72,6 +72,9 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
         if result.get("success"):
             payload["operations"] = [op if entry is None else {**op, "matched_entry": entry}
                                      for op, entry in zip(payload["operations"], result["matched_entries"])]
+    elif payload.get("action") in _BG_DELETE_ACTIONS and payload.get("matched_entry"):
+        # Pinned by a review's start snapshot: verify that entry still exists, never re-resolve.
+        result = store.resolve_batch_entries(target, [{k: payload.get(k) for k in _OP_KEYS}])
     elif payload.get("action") in _BG_DELETE_ACTIONS:
         result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"])
         if result.get("success"):
@@ -129,7 +132,8 @@ def _batch_op_line(op: dict[str, Any]) -> str:
 
 
 def _apply_write_gate(store: MemoryStore, action: str, target: str, content: Optional[str],
-                      old_text: Optional[str], operations: Optional[list[dict[str, Any]]] = None) -> Optional[str]:
+                      old_text: Optional[str], operations: Optional[list[dict[str, Any]]] = None,
+                      entry: Optional[str] = None) -> Optional[str]:
     """Gate one mutating op, or (``operations`` set) a whole batch as a single unit."""
     label = "user profile" if target == "user" else "memory"
     if operations is not None:
@@ -137,7 +141,8 @@ def _apply_write_gate(store: MemoryStore, action: str, target: str, content: Opt
                               "\n".join(_batch_op_line(op) for op in operations),
                               {"action": "batch", "target": target, "operations": operations})
     return _gate_or_stage(store, *_STORE_ACTIONS[action][1](label, content, old_text),
-                          {"action": action, "target": target, "content": content, "old_text": old_text})
+                          {"action": action, "target": target, "content": content, "old_text": old_text,
+                           **({"matched_entry": entry} if entry else {})})
 
 
 def _validate_single_op(store, action, target, content, old_text) -> Optional[str]:
@@ -165,6 +170,7 @@ def _validate_single_op(store, action, target, content, old_text) -> Optional[st
 # 'replace' is no longer offered to the model; it stays here so writes staged before its
 # removal still pin, display and replay.
 _BG_DELETE_ACTIONS = ("replace", "remove", "patch")
+_OP_KEYS = ("action", "content", "old_text", "matched_entry")
 _REPLACE_REMOVED = ("'replace' is not available; use 'patch'. old_text is the exact span to change and "
                     "content is its new text; the rest of the entry is kept. To rewrite a whole entry, "
                     "set old_text to the whole entry. Nothing was written.")
@@ -177,7 +183,7 @@ def destructive_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _background_delete_gate(store, action, operations, target="memory", content=None,
-                            old_text=None) -> Optional[str]:
+                            old_text=None, entry=None) -> Optional[str]:
     """Fail-closed operation gate for unattended background-review forks (#105921): ``add``
     stays available (it is all any review prompt asks for), while ``patch``/``remove`` —
     single or inside a batch — are never applied unattended. The op is staged in the pending
@@ -190,7 +196,8 @@ def _background_delete_gate(store, action, operations, target="memory", content=
         return None
     payload = ({"action": "batch", "target": target, "operations": operations}
                if operations is not None else
-               {"action": action, "target": target, "content": content, "old_text": old_text})
+               {"action": action, "target": target, "content": content, "old_text": old_text,
+                **({"matched_entry": entry} if entry else {})})
     if not destructive_ops(payload):
         return None
     detail = ("; ".join(_batch_op_line(op) for op in operations) if operations is not None
@@ -219,18 +226,69 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             "batch); 'add' is still available.", success=False)
 
 
+def capture_review_view(store: Optional[MemoryStore]) -> Optional[dict[str, list[str]]]:
+    """The entries on disk when a background review starts: the only versions its patch/remove
+    ops may target (see ``_bind_to_review_view``). A target whose file can't be read is left
+    out, so its destructive ops are refused rather than resolved against later text."""
+    if store is None:
+        return None
+    view = {}
+    for target in ("memory", "user"):
+        raw, read_ok = store._read_raw_checked(store._path_for(target))
+        if read_ok:
+            view[target] = list(dict.fromkeys(store._parse_entries(raw)))
+    return view
+
+
+_REVIEW_STALE = ("Another session changed this entry after this review started, so the review's change was "
+                 "not applied and nothing was staged; the newer text is kept. Leave it as it is.")
+
+
+def _bind_to_review_view(view: dict[str, list[str]], target: str,
+                         ops: list[dict[str, Any]]) -> tuple[Optional[str], list[dict[str, Any]], list[str]]:
+    """``(error, ops, view_after)``: pin each patch/remove to the FULL entry its old_text selects in
+    the review's start snapshot (plus the review's own applied writes), never the live file. A
+    session that corrected that entry meanwhile then makes the op stale on every path (stage,
+    approve, direct apply), so its correction is kept; untouched entries and targets proceed."""
+    if target not in view:
+        FAILURE_CLASS.set("read_failed")
+        return tool_error(f"Memory '{target}' could not be read when this review started; nothing was "
+                          "written or staged.", success=False), ops, []
+    working, bound = list(view[target]), []
+    for i, op in enumerate(ops):
+        op = {k: v for k, v in (op or {}).items() if k != "matched_entry"}
+        act = str(op.get("action") or "")
+        content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
+        if act != "patch":
+            content, old_text = content.strip(), old_text.strip()
+        msg, previous, failure_class, _ = MemoryStore._apply_batch_op(
+            working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})")
+        if msg:
+            FAILURE_CLASS.set(failure_class)
+            return tool_error(f"{msg} This review may only change entries as they were when it started; "
+                              "text another session wrote since is kept. Nothing was written or staged.",
+                              success=False), ops, []
+        bound.append({**op, "matched_entry": previous} if act in _BG_DELETE_ACTIONS else op)
+    return None, bound, working
+
+
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
-                store: Optional[MemoryStore] = None) -> str:
+                store: Optional[MemoryStore] = None, review_view: Optional[dict[str, list[str]]] = None) -> str:
     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
     or batch (``operations``, atomic against the final budget). ``new_text``
-    aliases ``content``."""
+    aliases ``content``. ``review_view`` (a background review fork's start snapshot,
+    from :func:`capture_review_view`) binds patch/remove to the entries the review saw."""
     if store is None:
         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
     token = FAILURE_CLASS.set("other")
     try:
-        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+        review_view = review_view if isinstance(review_view, dict) else None
+        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store, review_view)
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
+        if review_view is not None and failure_class == "stale_entry":
+            # Store wording speaks of a staged record; this write was never staged.
+            result = tool_error(_REVIEW_STALE, success=False)
     finally:
         FAILURE_CLASS.reset(token)
     from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
@@ -247,7 +305,15 @@ def _invalid(message: str) -> tuple[str, str]:
     return "rejected", tool_error(message, success=False)
 
 
-def _memory_tool(action, target, content, old_text, new_text, operations, store) -> tuple[str, str]:
+def _commit_to_review_view(view, target, after, outcome_result: tuple[str, str]) -> tuple[str, str]:
+    """A review's own applied write becomes part of what it may edit next; staged ones do not."""
+    if view is not None and outcome_result[0] == "success":
+        view[target] = after
+    return outcome_result
+
+
+def _memory_tool(action, target, content, old_text, new_text, operations, store,
+                 review_view=None) -> tuple[str, str]:
     """``(outcome, result_json)``: ``rejected`` when refused or held before touching the store."""
     # An omitted optional string can arrive as "" (#90468): let the new_text alias fill it.
     if not content and new_text:
@@ -260,6 +326,11 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
             return _invalid("operations must be a list of {action, content?, old_text?} objects.")
         if any(isinstance(op, dict) and op.get("action") == "replace" for op in operations):
             return _invalid(_REPLACE_REMOVED)
+        after = None
+        if review_view is not None:
+            stale, operations, after = _bind_to_review_view(review_view, target, operations)
+            if stale is not None:
+                return "rejected", stale
         denied = _background_delete_gate(store, action, operations, target)
         if denied is not None:
             return "rejected", denied
@@ -267,7 +338,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         gate_result = _apply_write_gate(store, "batch", target, None, None, operations)
         if gate_result is not None:
             return "rejected", gate_result
-        return _applied(store.apply_batch(target, operations))
+        return _commit_to_review_view(review_view, target, after, _applied(store.apply_batch(target, operations)))
     # Reject calls with neither operations[] nor the legacy top-level action.
     # Without this guard the dispatch falls through to the generic
     # "Unknown action 'None'" error, which gives the model no signal about
@@ -281,12 +352,21 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         return _invalid(_REPLACE_REMOVED)
     if action not in _STORE_ACTIONS:
         return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
-    invalid = (_validate_single_op(store, action, target, content, old_text)
-               or _background_delete_gate(store, action, None, target, content, old_text)
-               or _apply_write_gate(store, action, target, content, old_text))
+    if (invalid := _validate_single_op(store, action, target, content, old_text)) is not None:
+        return "rejected", invalid
+    entry = after = None
+    if review_view is not None:
+        stale, bound, after = _bind_to_review_view(
+            review_view, target, [{"action": action, "content": content, "old_text": old_text}])
+        if stale is not None:
+            return "rejected", stale
+        entry = bound[0].get("matched_entry")
+    invalid = (_background_delete_gate(store, action, None, target, content, old_text, entry)
+               or _apply_write_gate(store, action, target, content, old_text, entry=entry))
     if invalid is not None:
         return "rejected", invalid
-    return _applied(_STORE_ACTIONS[action][0](store, target, content, old_text))
+    return _commit_to_review_view(review_view, target, after,
+                                  _applied(_STORE_ACTIONS[action][0](store, target, content, old_text, entry)))
 
 
 def get_builtin_memory_config(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:

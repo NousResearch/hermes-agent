@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
+from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
@@ -487,6 +488,8 @@ async def get_toolset_models(
                     raw = section_cfg.get("model")
                     if isinstance(raw, str) and raw.strip():
                         current = raw.strip()
+                        if section == "image_gen":
+                            current = picker_model_id(current, plugin, catalog)
                 if current not in catalog:
                     current = default_model if default_model in catalog else None
         models = [

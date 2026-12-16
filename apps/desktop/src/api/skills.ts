@@ -51,13 +51,14 @@ export function setSkillLocked(
 }
 
 /** `profile` pins a Settings page's scope (its chip or an embedded agent); omitted, the
- *  request follows the active profile like the Star Map panel. */
-export function getStarmapGraph(profile?: ProfileScope): Promise<StarmapGraph> {
+ *  request follows the active profile like the Star Map panel. `fullMemory` asks for whole
+ *  memory entries (Settings' full-text search) instead of the Journey's capped card bodies. */
+export function getStarmapGraph(profile?: ProfileScope, options?: { fullMemory?: boolean }): Promise<StarmapGraph> {
   return hermesApi<StarmapGraph>({
     ...(profile === undefined ? profileScoped() : capabilityScoped(profile)),
     // Backend REST contract — stays /api/learning even though the UI feature is
     // now "star map". Renaming this would break against an un-upgraded backend.
-    path: '/api/learning/graph'
+    path: options?.fullMemory ? '/api/learning/graph?full_memory=1' : '/api/learning/graph'
   })
 }
 

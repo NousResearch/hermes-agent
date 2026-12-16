@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import { editLearningNode, getLearningNode, getMemoryStatus, getStarmapGraph } from '@/hermes'
 import type { StarmapGraph, StarmapMemoryCard } from '@/types/hermes'
@@ -27,6 +28,8 @@ function card(source: StarmapMemoryCard['source'], title: string, body: string, 
 function graph(memory: StarmapMemoryCard[]): StarmapGraph {
   return { clusters: [], edges: [], memory, nodes: [], stats: {} }
 }
+
+const ALPHA_PIN = { connectionId: null, profile: 'alpha' }
 
 const ALPHA = graph([
   card('memory', 'Home lab notes.', LONG_BODY, 'aaa111'),
@@ -64,8 +67,8 @@ describe('Memory Layers remembered-details shortcut', () => {
   it('searches full text, opens the entry, edits via the Journey path and clears on a profile switch', async () => {
     let resolveAlphaReload: (value: StarmapGraph) => void = () => {}
 
-    vi.mocked(getStarmapGraph).mockImplementation(profile =>
-      profile === 'alpha'
+    vi.mocked(getStarmapGraph).mockImplementation(scope =>
+      typeof scope === 'object' && scope?.profile === 'alpha'
         ? vi.mocked(getStarmapGraph).mock.calls.length > 1
           ? new Promise(resolve => (resolveAlphaReload = resolve))
           : Promise.resolve(ALPHA)
@@ -90,14 +93,15 @@ describe('Memory Layers remembered-details shortcut', () => {
     expect(results.textContent).toContain('Match further in:')
 
     fireEvent.click(within(results).getByRole('button'))
-    await waitFor(() => expect(getLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'alpha'))
+    expect(getStarmapGraph).toHaveBeenCalledWith(ALPHA_PIN, { fullMemory: true })
+    await waitFor(() => expect(getLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', ALPHA_PIN))
     expect((await screen.findByTestId('remembered-detail-text')).textContent).toBe(LONG_BODY)
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'NAS backup moved to 04:00.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() =>
-      expect(editLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'NAS backup moved to 04:00.', 'alpha')
+      expect(editLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'NAS backup moved to 04:00.', ALPHA_PIN)
     )
 
     // The post-save reload for alpha is still in flight when the page switches to beta.
@@ -116,7 +120,45 @@ describe('Memory Layers remembered-details shortcut', () => {
     await within(fresh).findByText('Nothing saved yet.')
     expect((within(fresh).getByRole('textbox') as HTMLInputElement).value).toBe('')
     expect(within(fresh).getByRole('button', { name: /^All/ }).getAttribute('aria-pressed')).toBe('true')
-    expect(getStarmapGraph).toHaveBeenLastCalledWith('beta')
+    expect(getStarmapGraph).toHaveBeenLastCalledWith({ connectionId: null, profile: 'beta' }, { fullMemory: true })
     expect(fresh.textContent).not.toContain('Prefers metric units')
+  })
+
+  it('keeps a save on the machine its entry came from and resets on a same-profile machine switch', async () => {
+    const PIN_A = { connectionId: 'gw-a', profile: 'default' }
+    let finishSave: (value: { message: string; ok: boolean }) => void = () => {}
+
+    $apiRequestScope.set({ connectionId: 'gw-a', profile: 'default' })
+    vi.mocked(getStarmapGraph).mockImplementation(async scope =>
+      typeof scope === 'object' && scope?.connectionId === 'gw-a' ? ALPHA : graph([])
+    )
+    vi.mocked(getLearningNode).mockResolvedValue({ content: LONG_BODY, kind: 'memory', label: 'Home lab notes.', ok: true })
+    vi.mocked(editLearningNode).mockImplementation(() => new Promise(resolve => (finishSave = resolve)))
+
+    render(<MemoryLayersPanel provider="" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    fireEvent.click(await screen.findByText('Home lab notes.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'moved' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    // Back while the save is in flight: its success still refreshes the list (the old id is spent).
+    fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+    const readsBefore = vi.mocked(getStarmapGraph).mock.calls.length
+    await act(async () => finishSave({ message: '', ok: true }))
+    expect(getStarmapGraph).toHaveBeenCalledTimes(readsBefore + 1)
+    expect(editLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'moved', PIN_A)
+
+    // Same profile name, other machine: the dialog and its state go, and the next read targets B.
+    fireEvent.click(await screen.findByText('Home lab notes.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await act(async () => $apiRequestScope.set({ connectionId: 'gw-b', profile: 'default' }))
+    await waitFor(() => expect(screen.queryByTestId('remembered-details')).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await within(await screen.findByTestId('remembered-details')).findByText('Nothing saved yet.')
+    expect(getStarmapGraph).toHaveBeenLastCalledWith({ connectionId: 'gw-b', profile: 'default' }, { fullMemory: true })
+    expect(editLearningNode).toHaveBeenCalledTimes(1)
+    $apiRequestScope.set({ connectionId: null, profile: null })
   })
 })

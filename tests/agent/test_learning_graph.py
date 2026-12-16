@@ -18,8 +18,6 @@ def _node(name: str, category: str, related=None):
     return n
 
 
-
-
 def test_density_stats_count_isolated_nodes():
     nodes = {
         "a": _node("a", "x", related=["b"]),
@@ -31,8 +29,6 @@ def test_density_stats_count_isolated_nodes():
     assert stats["nodes"] == 3
     assert stats["linked_nodes"] == 2
     assert stats["isolated_pct"] == round(100 / 3, 1)
-
-
 
 
 def test_memory_is_cards_split_on_separator(tmp_path):
@@ -60,8 +56,24 @@ def test_memory_is_cards_split_on_separator(tmp_path):
     assert any(n["kind"] == "memory" for n in graph["nodes"])
 
 
+def test_full_memory_sends_whole_entries_and_journey_keeps_its_cap(tmp_path):
+    # Settings searches an entry's whole text; the Journey payload stays capped at 1200 chars.
+    home = tmp_path / ".hermes"
+    (home / "memories").mkdir(parents=True)
+    entry = "Home lab notes. " + "racks and cables " * 120 + "tailmatch backup drive"
+    (home / "memories" / "MEMORY.md").write_text(entry, encoding="utf-8")
+    token = set_hermes_home_override(home)
+    try:
+        journey = learning_graph.build_learning_graph()
+        settings = learning_graph.build_learning_graph(full_memory=True)
+    finally:
+        reset_hermes_home_override(token)
 
-
+    assert len(entry) > 1200
+    assert journey["memory"][0]["body"] == entry[:1200]
+    assert settings["memory"][0]["body"] == entry
+    # Same entry identity either way, so open/edit ids match across both payloads.
+    assert [n["id"] for n in journey["nodes"]] == [n["id"] for n in settings["nodes"]]
 
 
 def test_full_payload_shape_and_edge_integrity(tmp_path):

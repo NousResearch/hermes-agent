@@ -150,9 +150,10 @@ interface RememberedDetailsProps {
   profile?: ProfileScope
 }
 
-/** The Memory Layers shortcut row plus its search dialog. Mount it keyed by the settings
- profile switch remounts it, which clears the search, filter and open entry; the old
-  *  instance is gone, so a response the old profile's requests deliver afterwards lands nowhere. */
+/** The Memory Layers shortcut row plus its search dialog. Mount it keyed by its pinned
+ *  (connection, profile) scope: a profile or machine switch remounts it, which clears the search,
+ *  filter, open entry and edit draft; the old instance is gone, so a response the old scope's
+ *  requests deliver afterwards lands nowhere. */
 export function RememberedDetails({ profile }: RememberedDetailsProps) {
   const { t } = useI18n()
   const d = t.settings.memoryLayers.details
@@ -162,21 +163,23 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   const [filter, setFilter] = useState<DetailFilter>('all')
   const [entry, setEntry] = useState<Entry | null>(null)
   const [count, setCount] = useState<null | number>(null)
-  const seq = useRef(0)
+  // Separate guards for the list and the open entry: a newer call of the same kind (or closing the
+  // dialog; Back for the entry) supersedes it. A profile/machine switch remounts this component,
+  // so the old instance's setters reach nothing.
+  const listSeq = useRef(0)
+  const entrySeq = useRef(0)
 
-  // One guard for every request: a newer call (or closing the dialog, or Back) supersedes it. A
-  // profile switch remounts this component, so the old instance's setters reach nothing.
-  const guard = () => {
+  const guard = (seq: { current: number }) => {
     const mine = ++seq.current
 
     return () => mine === seq.current
   }
 
   const reload = () => {
-    const current = guard()
+    const current = guard(listSeq)
     setLoad({ kind: 'loading' })
 
-    getStarmapGraph(profile)
+    getStarmapGraph(profile, { fullMemory: true })
       .then(graph => {
         if (current()) {
           const details = rememberedDetails(graph)
@@ -192,7 +195,7 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   }
 
   const openEntry = (detail: RememberedDetail) => {
-    const current = guard()
+    const current = guard(entrySeq)
     setEntry({ id: detail.id, kind: 'loading' })
 
     getLearningNode(detail.id, profile)
@@ -209,21 +212,22 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   }
 
   const save = (id: string, content: string) => {
-    const current = guard()
+    const current = guard(entrySeq)
     setEntry(prev => (prev?.kind === 'ready' ? { ...prev, error: null, saving: true } : prev))
 
     editLearningNode(id, content, profile)
       .then(res => {
-        if (!current()) {
-          return
-        }
-
         if (!res.ok) {
           throw new Error(res.message)
         }
 
         // The edit re-fingerprints the entry, so its old id is spent: back to the refreshed list.
-        setEntry(null)
+        // The list refreshes even after Back or close, or it would keep offering the spent id
+        // (after a switch the remounted copy is gone, so that read lands nowhere).
+        if (current()) {
+          setEntry(null)
+        }
+
         reload()
       })
       .catch(err => {
@@ -241,7 +245,8 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
 
   const closeDialog = () => {
     // A late response for a closed dialog must not reopen an entry in it.
-    seq.current += 1
+    listSeq.current += 1
+    entrySeq.current += 1
     setOpen(false)
     setEntry(null)
   }
@@ -272,7 +277,7 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
               detail={selected}
               entry={entry}
               onBack={() => {
-                seq.current += 1
+                entrySeq.current += 1
                 setEntry(null)
               }}
               onDraft={draft => setEntry(prev => (prev?.kind === 'ready' ? { ...prev, draft } : prev))}

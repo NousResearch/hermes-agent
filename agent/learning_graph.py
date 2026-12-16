@@ -158,9 +158,10 @@ def memory_node_id(card: dict[str, Any], index: int) -> str:
     return f"memory:{card['source']}:{index}:{card['fingerprint']}"
 
 
-def _memory_cards() -> list[dict[str, Any]]:
+def _memory_cards(full_body: bool = False) -> list[dict[str, Any]]:
     """``MEMORY.md`` / ``USER.md`` entries as the memory tool parses them; every
-    entry becomes one card (MEMORY.md cards first, then USER.md)."""
+    entry becomes one card (MEMORY.md cards first, then USER.md). ``body`` is capped at
+    1200 chars for the Journey cards unless ``full_body`` (Settings' full-text search)."""
     from tools.memory_tool import MemoryStore
 
     base = get_hermes_home() / "memories"
@@ -181,7 +182,7 @@ def _memory_cards() -> list[dict[str, Any]]:
                 # The date is the FILE's save time (one write re-dates every entry), never when this
                 # entry was learned; Settings' remembered-details list files it as unverified.
                 "dateSource": "file" if file_ts is not None else None,
-                "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk[:1200],
+                "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk if full_body else chunk[:1200],
                 # Digest the WHOLE chunk, not the truncated ``body`` a long memory renders with.
                 "fingerprint": memory_fingerprint(chunk),
             })
@@ -218,16 +219,17 @@ def _has_learning_signal(node: SkillNode) -> bool:
     return node.source != "external" and (node.created_by in {"agent", "learn"} or node.use_count > 0)
 
 
-def build_learning_graph() -> dict[str, Any]:
+def build_learning_graph(full_memory: bool = False) -> dict[str, Any]:
     """Full payload for the desktop learning panel: non-base skills with real
-    learning signal (agent-created or used) plus memory chunks as graph nodes."""
+    learning signal (agent-created or used) plus memory chunks as graph nodes.
+    ``full_memory`` returns each memory card's whole entry instead of the Journey's preview."""
     from hermes_cli._startup_fast import project_root_str
     roots = [("base", Path(project_root_str()) / "skills"), ("profile", get_hermes_home() / "skills")]
     learned_skills = {
         name: node for name, node in build_skill_nodes(roots).items()
         if node.source != "base" and _has_learning_signal(node)
     }
-    skill_edges, memory_cards = build_edges(learned_skills), _memory_cards()
+    skill_edges, memory_cards = build_edges(learned_skills), _memory_cards(full_memory)
     memory_edges = _memory_skill_edges(memory_cards, list(learned_skills.values()))
     clusters = Counter(node.category for node in learned_skills.values())
     if memory_cards:

@@ -130,10 +130,10 @@ def test_status_reads_do_not_consume_a_completion_still_being_finalized():
 
 
 class _ReleaseHookLock:
-    """Session lock that runs a hook once, right after its first release."""
+    """Session lock that runs a hook once after the snapshot releases it."""
 
-    def __init__(self, hook):
-        self._lock, self._hook = threading.Lock(), hook
+    def __init__(self, ready, hook):
+        self._lock, self._ready, self._hook = threading.Lock(), ready, hook
 
     def acquire(self, *args, **kwargs):
         return self._lock.acquire(*args, **kwargs)
@@ -142,8 +142,8 @@ class _ReleaseHookLock:
 
     def release(self):
         self._lock.release()
-        hook, self._hook = self._hook, None
-        if hook:
+        if self._hook and self._ready():
+            hook, self._hook = self._hook, None
             hook()
 
     def __exit__(self, *_exc):
@@ -161,15 +161,25 @@ def test_a_snapshot_taken_before_the_reader_finishes_does_not_consume_it(read, m
     registry = ProcessRegistry()
     monkeypatch.setattr(registry, "_write_checkpoint", lambda *_a, **_k: None)
     session = _finalizing_session(registry)
+    snapshot_taken = False
+    reader_finalizing = registry._reader_finalizing
+
+    def observe_snapshot(target):
+        nonlocal snapshot_taken
+        snapshot_taken = target is session
+        return reader_finalizing(target)
+
+    monkeypatch.setattr(registry, "_reader_finalizing", observe_snapshot)
 
     def reader_finishes():
         session.append_output("FINAL")
         registry._finish_exited(session, 0)
 
-    session._lock = cast(Any, _ReleaseHookLock(reader_finishes))
-    read(registry, session.id)
+    session._lock = cast(Any, _ReleaseHookLock(lambda: snapshot_taken, reader_finishes))
+    snapshot = read(registry, session.id)
 
     assert session._completion_event.is_set()
+    assert snapshot.get("output", snapshot.get("output_preview")) == "partial"
     assert session.id not in registry._poll_observed
     assert not registry.is_completion_consumed(session.id)
     assert registry.completion_queue.get_nowait()["output"].endswith("FINAL")

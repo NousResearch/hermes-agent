@@ -49,6 +49,10 @@ class _FakeRegistry:
     def is_completion_consumed(self, session_id):
         return self._consumed
 
+    @staticmethod
+    def chat_stop_status(session_id, *, session=None):
+        return getattr(session, "termination_source", "") == "gateway.stop"
+
 
 def _build_runner(monkeypatch, tmp_path, mode: str) -> GatewayRunner:
     """Create a GatewayRunner with a fake config for the given mode."""

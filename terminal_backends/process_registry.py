@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -191,6 +192,8 @@ class ProcessSession:
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
+    # Serialize kill owners, but gate automatic notices only on a messaging stop.
+    _kill_pending: Optional[tuple[Future[bool], bool]] = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # Readers cut ``output_buffer``; a cut through a registered secret leaves a fragment no exact scrub
     # matches, so values are masked on the way in. Built in the spawning tool's profile, not the reader's.
@@ -1651,6 +1654,24 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session = self.get(session_id)
         if session is None:
             return _not_found(session_id)
+        chat_stop = source == "gateway.stop"
+        while True:
+            with session._lock:
+                current = session._kill_pending
+                if current is None:
+                    pending: Future[bool] = Future()
+                    session._kill_pending = (pending, chat_stop)
+                    break
+            current[0].result()
+        try:
+            return self._kill_session(session, source, consume_output)
+        finally:
+            with session._lock:
+                stopped = session.termination_source == "gateway.stop"
+                session._kill_pending = None
+            pending.set_result(stopped)
+
+    def _kill_session(self, session: ProcessSession, source: str, consume_output: bool) -> dict:
         if session.exited:
             # A double-forked descendant may still be alive in the systemd scope even
             # though the main process exited — stop the scope to reap survivors.
@@ -1672,7 +1693,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 self._completion_consumed.add(session.id)
             return result
         try:
-            early = self._signal_kill(session, consume_output)
+            early = self._signal_kill(session, consume_output, _completion_output, source == "gateway.stop")
             if early is not None:
                 return early
             # Additive to the PID kill: stopping the scope reaps double-forked
@@ -1720,10 +1741,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 output = _completion_output(session)
                 if consume_output:
                     self._completion_consumed.add(session.id)
+                if source != "gateway.stop" or not session.exited:
+                    session.exit_code = -15  # Preserve explicit kill's existing exit status.
                 session.exited = True
-                session.exit_code = -15  # SIGTERM
-                session.completion_reason = "killed"
-                session.termination_source = source
+                if source == "gateway.stop" or not session.termination_source:
+                    session.completion_reason = "killed"
+                    session.termination_source = source
             # The reader thread can finalise the session while the signal path
             # blocks in the SIGKILL grace window: its ``save_completed_result``
             # then persists this kill as a plain ``exited``. Re-write the receipt
@@ -1735,6 +1758,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 "status": "killed", "session_id": session.id, "completion_reason": session.completion_reason,
                 "termination_source": session.termination_source, **output}
         except Exception as e:
+            logger.debug("Could not terminate background process %s", session.id, exc_info=True)
             return {"status": "error", "error": str(e)}
 
     @staticmethod
@@ -1746,58 +1770,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         stopped = _stop_systemd_unit(session.systemd_unit)
         session._scope_stop_pending = not stopped
         return stopped
-
-    def _signal_kill(self, session: ProcessSession, consume_output: bool) -> Optional[dict]:
-        """Deliver the kill via PTY, local Popen tree, sandbox exec or recovered host
-        PID. Returns a final result dict when the kill cannot proceed (recycled/dead
-        recovered PID, or no runtime handle), else None."""
-        if session._pty:
-            try:
-                session._pty.terminate(force=True)
-            except Exception:
-                if session.pid:
-                    os.kill(session.pid, signal.SIGTERM)
-        elif session.process:
-            # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
-            # leaves Git Bash descendants behind.
-            self._terminate_host_pid(session.process.pid, session.host_start_time)
-        elif session.env_ref and session.pid:
-            session.env_ref.execute(f"kill -- -{session.pid} 2>/dev/null || kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
-        elif session.detached and session.pid_scope == "host" and session.pid:
-            # Same fate as poll/list: a gone or reused PID means our process is
-            # gone — never tree-kill the stranger — but a live PID with an
-            # unreadable start time is still ours and must really be killed.
-            # If this recovered session also carries an owned systemd scope, stop that scope before
-            # returning: a daemonized descendant may still be alive there even though the wrapper PID exited
-            # or was recycled across the gateway restart (#70716, teknium1 review).
-            if self._detached_host_fate(session.pid, session.host_start_time) != "running":
-                scope_stopped = self._stop_scope(session)
-                with session._lock:
-                    output = _completion_output(session)
-                if consume_output:
-                    self._completion_consumed.add(session.id)
-                # No waitable handle, so this is not a collected exit. Close the
-                # entry without queueing a completion, and do not signal a PID
-                # whose start time does not match.
-                self._close_reused_detached(session)
-                result = {"status": "already_exited", "exit_code": session.exit_code, **output}
-                if not scope_stopped:
-                    result["scope_stop_failed"] = session.systemd_unit
-                return result
-            # Identity was just proven above. Re-passing the start time would make
-            # an unreadable probe refuse the kill and leave the re-adopted child running.
-            self._terminate_host_pid(session.pid)
-        else:
-            return {
-                # Reject non-positive timeouts — the schema declares minimum=1, but not every caller
-                # enforces schemas before dispatch. timeout=0 is falsy, so without this guard it silently
-                # fell through (`0 or max_timeout`) to the DEFAULT wait instead of erroring. Salvaged from
-                # PR #60004 (credit @isheng-eqi).
-                "status": "error",
-                "error": "Recovered process cannot be killed after restart because "
-                         "its original runtime handle is no longer available",
-            }
-        return None
 
     def _stdin_op(self, session_id: str, pty_op, pipe_op, ok: dict) -> dict:
         """``pty_op(pty)`` under PTY mode, else ``pipe_op(stdin)`` on the Popen pipe; *ok* on success."""

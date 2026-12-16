@@ -17,10 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from gateway import run_notifications
+from gateway import run_notifications, run_process_notices
 from gateway.config import Platform
 from gateway.restart_when_idle import queued_notice_units
 from gateway.run import GatewayRunner
+from gateway.run_process_notices import format_coalesced_process_completions
 from tests.module_clock import install_module_clock
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
@@ -890,7 +891,7 @@ def test_coalesced_format_bounds_details_and_reports_omitted_count():
             )
             for index in range(12)
         ]
-        return GatewayRunner._format_coalesced_process_completions(entries)
+        return format_coalesced_process_completions(entries)
 
     text = asyncio.run(_format())
 
@@ -916,7 +917,7 @@ def test_coalesced_format_force_redacts_output_when_redaction_disabled(monkeypat
             "HOME=/home/user\n"
         )
         second = _completion_event(started_at=2.0, session_id="proc_control")
-        return GatewayRunner._format_coalesced_process_completions([
+        return format_coalesced_process_completions([
             ("first", first, loop.create_future()),
             ("second", second, loop.create_future()),
         ])
@@ -939,7 +940,7 @@ def test_coalesced_format_redacts_before_truncating_output(monkeypatch):
         first = _completion_event(started_at=1.0, session_id="proc_long_secret")
         first["output"] = f"MY_SERVICE_TOKEN={'x' * 900}{marker}\n"
         second = _completion_event(started_at=2.0, session_id="proc_control")
-        return GatewayRunner._format_coalesced_process_completions([
+        return format_coalesced_process_completions([
             ("first", first, loop.create_future()),
             ("second", second, loop.create_future()),
         ])
@@ -972,10 +973,11 @@ def test_duplicate_primary_does_not_discard_fresh_batch_sibling():
 def test_batch_format_failure_resolves_waiters_for_retry(monkeypatch):
     adapter = SimpleNamespace(handle_message=AdmittingHandler())
     runner = _runner(adapter)
+    formatter = MagicMock(side_effect=ValueError("bad batch"))
     monkeypatch.setattr(
-        runner,
-        "_format_coalesced_process_completions",
-        MagicMock(side_effect=ValueError("bad batch")),
+        run_process_notices,
+        "format_coalesced_process_completions",
+        formatter,
     )
     events = [
         _completion_event(started_at=float(index), session_id=f"proc_format_{index}")
@@ -990,6 +992,7 @@ def test_batch_format_failure_resolves_waiters_for_retry(monkeypatch):
         return await asyncio.wait_for(pending, timeout=1.0)
 
     assert asyncio.run(_exercise()) == [False, False]
+    formatter.assert_called_once()
     adapter.handle_message.assert_not_awaited()
 
 

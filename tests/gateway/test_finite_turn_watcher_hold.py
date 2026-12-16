@@ -12,7 +12,7 @@ import pytest
 
 from agent.completion_notices import rendering
 from gateway.session_finite import finite_turn_scope, held_for_finite_turn, hold_for_finite_turn
-from terminal_backends.process_registry import process_registry
+from terminal_backends.process_registry import ProcessSession, process_registry
 
 
 def _runner():
@@ -28,8 +28,7 @@ def _runner():
 @pytest.fixture
 def exited(monkeypatch):
     """One exited notify process; ``ticks`` is set once the watcher has looked at it three times."""
-    session = SimpleNamespace(id="proc_held", exited=True, exit_code=0, output_buffer="done",
-                              owner_task_id="", task_id="")
+    session = ProcessSession(id="proc_held", command="echo done", exited=True, exit_code=0, output_buffer="done")
     ticks = asyncio.Event()
     seen = [0]
 

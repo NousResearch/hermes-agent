@@ -133,3 +133,46 @@ def test_breakdown_lines_grid_toggle():
     without = render_context_breakdown_lines(_payload(), grid=False)
     assert any("·" in line for line in with_grid[:5])
     assert not any("·" in line for line in without[:2])
+
+
+def _memory_block(target: str, *entries: str) -> str:
+    from tools.memory_tool_store import MemoryStore
+    return MemoryStore()._render_block(target, list(entries))
+
+
+def test_resumed_chat_counts_the_memory_its_stored_prompt_carries():
+    """A resumed chat keeps its stored prompt (old memory) while the rebuilt agent's store loads the
+    current files; the memory row must measure the blocks the chat sends, headers included, once."""
+    from agent.context_breakdown import _chars_to_tokens
+    old_mem, old_user = _memory_block("memory", "old note"), _memory_block("user", "likes tea")
+    new_mem = _memory_block("memory", *(f"new note {i} " + "x" * 300 for i in range(5)))
+    agent, parts = _make_agent(volatile=f"{new_mem}\n\nCurrent time: now")
+    agent._memory_store = MagicMock()
+    agent._memory_store.format_for_system_prompt.side_effect = lambda k: new_mem if k == "memory" else None
+    stored = f"identity\n\n{old_mem}\n\n{old_user}\n\nCurrent time: then"
+    agent._cached_system_prompt = stored
+
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        cats = {c["id"]: c["tokens"] for c in compute_session_context_breakdown(agent, [])["categories"]}
+        agent._cached_system_prompt = None
+        fresh = {c["id"]: c["tokens"] for c in compute_session_context_breakdown(agent, [])["categories"]}
+
+    assert cats["memory"] == _chars_to_tokens(f"{old_mem}\n\n{old_user}")
+    assert cats["system_prompt"] == fresh["system_prompt"]  # the rebuilt block is not counted twice
+    assert fresh["memory"] == _chars_to_tokens(new_mem)  # no stored prompt: the store stands in
+    assert stored == f"identity\n\n{old_mem}\n\n{old_user}\n\nCurrent time: then"
+
+
+def test_stored_breakdown_splits_exact_memory_blocks_out_of_the_prompt():
+    from agent.context_breakdown import _chars_to_tokens, stored_context_breakdown
+    mem, user = _memory_block("memory", "note one", "note two"), _memory_block("user", "likes tea")
+    prompt = f"identity\n\n{mem}\n\n{user}\n\nCurrent time: then"
+    cats = {c["id"]: c["tokens"] for c in stored_context_breakdown(prompt, [], [])["categories"]}
+    assert cats["memory"] == _chars_to_tokens(f"{mem}\n\n{user}")
+    assert cats["system_prompt"] == _chars_to_tokens("identity\n\n\n\n\n\nCurrent time: then".strip())
+
+    # A quoted second copy makes the block ambiguous: it stays inside system_prompt, never guessed.
+    quoted = f"{prompt}\n\nexample:\n{mem}"
+    cats = {c["id"]: c["tokens"] for c in stored_context_breakdown(quoted, [], [])["categories"]}
+    assert cats["memory"] == _chars_to_tokens(user)
+    assert cats["system_prompt"] == _chars_to_tokens(quoted.replace(user, "").strip())

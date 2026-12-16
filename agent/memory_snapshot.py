@@ -32,11 +32,12 @@ def _side(body: Optional[str]) -> dict[str, Any]:
 _UNKNOWN_SIDE = {"loaded": "unknown", "entries": None, "chars": None, "fingerprint": None}
 
 
-def block_bodies(text: str) -> dict[str, Optional[str]]:
-    """``{scope: body}`` for each built-in memory block in *text* (a system prompt or a rendered block).
-    The header states the body's exact length, so the body is sliced by it, not by a guessed boundary."""
+def _block_spans(text: str) -> dict[str, Optional[tuple[int, int, int]]]:
+    """``{scope: (header_start, body_start, end)}`` per built-in memory block in *text*; ``None`` when the
+    scope's block is ambiguous or incomplete. The header states the body's exact length, so the body is
+    sliced by it, not by a guessed boundary."""
     titles = {title: scope for scope, title in MEMORY_BLOCK_HEADERS.items()}
-    found: dict[str, Optional[str]] = {}
+    found: dict[str, Optional[tuple[int, int, int]]] = {}
     end = 0
     for match in _HEADER.finditer(text or ""):
         scope = titles.get(match.group("title"))
@@ -50,8 +51,19 @@ def block_bodies(text: str) -> dict[str, Optional[str]]:
             continue
         end = match.end() + size
         # A prompt may quote a complete example. Don't attribute it to the chat.
-        found[scope] = None if scope in found else text[match.end():end]
+        found[scope] = None if scope in found else (match.start(), match.end(), end)
     return found
+
+
+def block_bodies(text: str) -> dict[str, Optional[str]]:
+    """``{scope: body}`` for each built-in memory block in *text* (a system prompt or a rendered block)."""
+    return {scope: None if span is None else text[span[1]:span[2]] for scope, span in _block_spans(text).items()}
+
+
+def rendered_blocks(text: str) -> dict[str, Optional[str]]:
+    """``{scope: header + body}``: each built-in memory block exactly as *text* carries it (what it costs
+    in the prompt); ``None`` for an ambiguous or incomplete block, absent when the prompt has none."""
+    return {scope: None if span is None else text[span[0]:span[2]] for scope, span in _block_spans(text).items()}
 
 
 def current_bodies(store: Any) -> dict[str, str]:

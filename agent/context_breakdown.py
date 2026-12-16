@@ -101,6 +101,18 @@ def _memory_blocks(agent: Any) -> tuple[str, str]:
     return memory_block, user_block
 
 
+def _carried_memory(prompt: Optional[str], fallback: dict[str, str]) -> dict[str, str]:
+    """``{scope: block}`` as *prompt* (the bytes this chat sends) carries each built-in memory block,
+    header included. A resumed chat keeps its stored prompt while a rebuilt agent's store loads the
+    current files, so the store only stands in when there is no prompt or a scope's block is unreadable."""
+    if not isinstance(prompt, str) or not prompt:
+        return dict(fallback)
+    from agent.memory_snapshot import SCOPES, rendered_blocks
+    blocks = rendered_blocks(prompt)
+    return {scope: fallback.get(scope, "") if blocks.get(scope, "") is None else blocks.get(scope) or ""
+            for scope in SCOPES}
+
+
 def _strip_blocks(text: str, *blocks: str) -> str:
     for block in blocks:
         if block:
@@ -166,10 +178,13 @@ def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages
 
 
 def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages: list[dict]) -> dict[str, Any]:
-    """Categories and estimated total from a frozen system prompt and tool schemas, without an agent. Only an
-    agent re-renders the prompt's tiers apart, so ``rules`` and ``memory`` count inside ``system_prompt``."""
+    """Categories and estimated total from a frozen system prompt and tool schemas, without an agent. Built-in
+    memory blocks state their own length, so they split out exactly; only an agent re-renders the other tiers
+    apart, so ``rules`` counts inside ``system_prompt``."""
     skills_index = _skills_block(system_prompt)
-    return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages)
+    memory = _carried_memory(system_prompt, {})
+    rest = _strip_blocks(system_prompt, skills_index, *(block for block in memory.values() if block))
+    return _categories(rest, skills_index, tools, messages, memory=_join(*memory.values()))
 
 
 def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]] = None) -> dict[str, Any]:
@@ -183,11 +198,13 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
     memory_block, user_block = _memory_blocks(agent)
+    # The rebuilt volatile tier holds the store's blocks; strip those, then count the blocks the chat sends.
     system_prompt_text = _join(
         _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
     )
+    carried = _carried_memory(getattr(agent, "_cached_system_prompt", None), {"memory": memory_block, "user": user_block})
     breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
-                            rules=parts.get("context", "") or "", memory=_join(memory_block, user_block))
+                            rules=parts.get("context", "") or "", memory=_join(*carried.values()))
     estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)

@@ -1,4 +1,5 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
+import { unified } from 'unified'
 import { describe, expect, it, vi } from 'vitest'
 
 import { parseMarkdownIntoBlocksCached, referenceBlocks } from './markdown-blocks'
@@ -255,5 +256,47 @@ describe('referenceBlocks', () => {
     const plain = parseMarkdownIntoBlocksCached('One [x].\n\n```\n[x]: https://example.net/code\n```\n', false)
 
     expect(referenceBlocks(plain)).toBe(plain)
+  })
+
+  it('reuses settled borrowing blocks across streaming ticks at any message length (#170322)', () => {
+    const parse = vi.spyOn(Object.getPrototypeOf(unified()), 'parse')
+
+    try {
+      for (const count of [200, 600, 1200]) {
+        let prefix = ''
+
+        for (let index = 0; index < count; index += 1) {
+          prefix += `P${count}-${index} on [the manual][m] ${'lorem '.repeat(30)}\n\n`
+        }
+
+        prefix += '[m]: https://manual.test\n\n'
+        referenceBlocks(parseMarkdownIntoBlocksCached(prefix))
+        parse.mockClear()
+
+        for (let tick = 1; tick <= 5; tick += 1) {
+          const blocks = referenceBlocks(parseMarkdownIntoBlocksCached(`${prefix}Tail ${'word '.repeat(tick * 5)}`))
+
+          expect(blocks.find(block => block.startsWith(`P${count}-${count - 1} `))).toContain(
+            '[m]: <https://manual.test>'
+          )
+        }
+
+        // A tick re-checks only the blocks the append touched, never all N.
+        expect(parse.mock.calls.length).toBeLessThanOrEqual(5 * 3)
+      }
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('re-decorates cached blocks when the definition they borrow changes', () => {
+    const body = 'Cached block [on the manual][m] stays.\n\nAnother [on the manual][m].\n\n'
+    const first = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://one.test\n`, false))
+    const second = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://two.test\n`, false))
+
+    expect(first[0]).toContain('<https://one.test>')
+    expect(second[0]).toContain('<https://two.test>')
+    expect(second[0]).not.toContain('one.test')
+    expect(second.find(block => block.startsWith('Another'))).toContain('<https://two.test>')
   })
 })

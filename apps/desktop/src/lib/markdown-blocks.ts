@@ -4,8 +4,6 @@ import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 
-import { LruCache } from '@/lib/lru-cache'
-
 /**
  * Block splitting for the streaming markdown pipeline, without re-lexing the
  * whole message on every token flush.
@@ -239,8 +237,68 @@ interface BlockReferenceInfo {
   labels: Set<string>
 }
 
-const blockInfoCache = new LruCache<string, BlockReferenceInfo>(512)
-const decoratedCache = new LruCache<string, string>(256)
+/**
+ * LRU bounded by retained characters, not entry count. A streaming tick walks
+ * every block of the message in order, and a count-bounded LRU smaller than
+ * the block count evicts each entry just before it is read again: past ~256
+ * borrowing paragraphs every tick re-parsed every block (#170322). A char
+ * budget holds any realistic message whole while still capping memory; one
+ * entry over the whole budget is simply not cached.
+ */
+class CharBudgetCache<V> {
+  private readonly entries = new Map<string, { value: V; weight: number }>()
+  private used = 0
+
+  constructor(private readonly budget: number) {}
+
+  get(key: string): undefined | V {
+    const entry = this.entries.get(key)
+
+    if (!entry) {
+      return undefined
+    }
+
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+
+    return entry.value
+  }
+
+  set(key: string, value: V, weight: number): void {
+    const previous = this.entries.get(key)
+
+    if (previous) {
+      this.entries.delete(key)
+      this.used -= previous.weight
+    }
+
+    if (weight > this.budget) {
+      return
+    }
+
+    this.entries.set(key, { value, weight })
+    this.used += weight
+
+    for (const [oldest, entry] of this.entries) {
+      if (this.used <= this.budget) {
+        break
+      }
+
+      this.entries.delete(oldest)
+      this.used -= entry.weight
+    }
+  }
+}
+
+// ~4 MB of UTF-16 each: thousands of long paragraphs, twice over (the
+// preprocess pass and the render pass split different texts).
+const REFERENCE_CACHE_CHAR_BUDGET = 2_000_000
+
+const blockInfoCache = new CharBudgetCache<BlockReferenceInfo>(REFERENCE_CACHE_CHAR_BUDGET)
+
+// Keyed by the block; the value remembers which definition sources it was
+// decorated with, so a changed or moved definition never serves a stale block.
+const decoratedCache = new CharBudgetCache<{ candidates: string; result: string }>(REFERENCE_CACHE_CHAR_BUDGET)
 const referenceBlocksCache = new WeakMap<readonly string[], string[]>()
 
 function blockReferenceInfo(block: string): BlockReferenceInfo {
@@ -277,7 +335,13 @@ function blockReferenceInfo(block: string): BlockReferenceInfo {
   }
 
   const info = { definitions, labels }
-  blockInfoCache.set(block, info)
+  let weight = block.length
+
+  for (const source of definitions.values()) {
+    weight += source.length
+  }
+
+  blockInfoCache.set(block, info, weight)
 
   return info
 }
@@ -285,13 +349,15 @@ function blockReferenceInfo(block: string): BlockReferenceInfo {
 // The block plus only the candidate definitions its parse really uses, or the
 // block itself when none survive the structural check.
 function decorateBlock(block: string, candidates: string[]): string {
-  const separator = block.endsWith('\n\n') ? '' : block.endsWith('\n') ? '\n' : '\n\n'
-  const trial = `${block}${separator}${candidates.join('\n')}\n`
-  const cached = decoratedCache.get(trial)
+  const joined = candidates.join('\n')
+  const cached = decoratedCache.get(block)
 
-  if (cached !== undefined) {
-    return cached
+  if (cached?.candidates === joined) {
+    return cached.result
   }
+
+  const separator = block.endsWith('\n\n') ? '' : block.endsWith('\n') ? '\n' : '\n\n'
+  const trial = `${block}${separator}${joined}\n`
 
   const root = referenceParser.parse(trial)
   const tail = root.children.slice(-candidates.length)
@@ -317,7 +383,12 @@ function decorateBlock(block: string, candidates: string[]): string {
     }
   }
 
-  decoratedCache.set(trial, result)
+  // The result shares the block's characters only when undecorated.
+  decoratedCache.set(
+    block,
+    { candidates: joined, result },
+    block.length + joined.length + (result === block ? 0 : result.length)
+  )
 
   return result
 }

@@ -1163,12 +1163,12 @@ MD_IMAGE_TAG_PATTERN = r'!\[([^\]]*)\]\((https?://[^\s\)]+)\)'
 HTML_IMAGE_TAG_PATTERN = r'<img\s+src=["\']?(https?://[^\s"\'<>]+)["\']?\s*/?>\s*(?:</img>)?'
 _IMAGE_URL_MARKERS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', 'fal.media', 'fal-cdn', 'replicate.delivery')
 
+_MEDIA_KNOWN_PATH = r'''(?:~/|/|[A-Za-z]:[/\\])(?:(?!MEDIA:)\S)+?(?:[^\S\n]+(?:(?!MEDIA:)\S)+?)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r''')'''
 MEDIA_TAG_CLEANUP_RE = re.compile(
     r'''[`"'*_]{0,3}MEDIA:\s*'''
     r'''(?P<path>`[^`\n]+?`|"[^"\n]+?"|'[^'\n]+?'|'''
-    r'''(?:~/|/|[A-Za-z]:[/\\])(?:(?!MEDIA:)\S)+?(?:[^\S\n]+(?:(?!MEDIA:)\S)+?)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r''')'''
-    # Prefer closing markup; otherwise keep an underscore suffix with the entire spaced path.
-    r'''(?:_(?:(?!MEDIA:)\S)+?)??)'''
+    # Prefer the full known path (report.pdf_backup copy.txt) before a suffix-only match.
+    + _MEDIA_KNOWN_PATH + "|" + _MEDIA_KNOWN_PATH + r"_(?:(?!MEDIA:)\S)+?)"
     r'''(?:(?=_{0,3}(?:[\s`"'*,;:)\]}\[''' + _MEDIA_CJK_TERMINATORS + r''']|MEDIA:|\.(?:\s|$)|$))[`"'*_]{0,3}\.?|'''
     # Escaped ``\n``/``\r``/``\t`` ends the path only before a real boundary (else ``\`` is a separator);
     # the run leaves with the tag, but quotes/emphasis after it open the next text, so they stay.
@@ -1210,9 +1210,7 @@ def _match_extensionless_path(scan_text: str, match: re.Match) -> Optional[tuple
     captured path first, then extended across single spaces (max 8 tokens, never past a newline
     or the next ``MEDIA:``).
 
-    When that fails validation, the candidate is progressively extended forward across single spaces
-    (validation-gated, bounded at 8 tokens, never past a newline or a subsequent ``MEDIA:`` keyword) so
-    unknown-extension paths containing spaces deliver (#24032). Returns ``(safe_path, end_offset)`` where
+    Unknown-extension paths containing spaces deliver (#24032). Returns ``(safe_path, end_offset)`` where
     ``end_offset`` is the index in ``scan_text`` just past the matched path, or ``None`` when nothing
     validates.
     """

@@ -299,8 +299,18 @@ def _cmd_delete(args: argparse.Namespace) -> int:
             print("\n  aborted")
             return 1
     res = delete_node(args.node)
-    print(f"  {res['message']}")
+    _print_receipt(res["message"])
     return 0 if res.get("ok") else 1
+
+
+def _print_receipt(message: str) -> None:
+    """Wrap chat IDs and command names as words; leave redirected output untouched."""
+    if not sys.stdout.isatty():
+        print(f"  {message}")
+        return
+    from rich.text import Text
+
+    _console(color=False).print(Text(f"  {message}"))
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:

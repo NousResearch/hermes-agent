@@ -115,3 +115,22 @@ def test_charted_signal_labels_clear_readable_contrast_floor(monkeypatch):
         _contrast_ratio(label_span.style, palette["bg"])
         >= journey._CHARTED_SIGNAL_MIN_CONTRAST
     )
+
+
+def test_receipt_wraps_at_words_only_in_a_terminal(monkeypatch):
+    from hermes_cli import journey
+
+    message = ("Removed one entry from USER.md. Chats are unchanged. Saved in 1 chat "
+               "(stored memory call): demo-origin. Refresh with hermes sessions "
+               "refresh-prompts --session ID. [blue]demo-resumed[/blue]")
+    for width in (80, 100):
+        stream = io.StringIO()
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+        monkeypatch.setenv("COLUMNS", str(width))
+        with contextlib.redirect_stdout(stream):
+            journey._print_receipt(message)
+        assert max(map(len, stream.getvalue().splitlines())) <= width
+        assert stream.getvalue().split() == message.split()
+    with contextlib.redirect_stdout(io.StringIO()) as pipe:
+        journey._print_receipt(message)
+    assert pipe.getvalue() == f"  {message}\n"

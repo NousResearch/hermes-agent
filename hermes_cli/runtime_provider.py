@@ -362,6 +362,24 @@ _NO_ANTHROPIC_CREDENTIALS_MSG = ("No Anthropic credentials found. Run 'hermes au
                                  "or set ANTHROPIC_TOKEN / ANTHROPIC_API_KEY.")
 
 
+def _missing_anthropic_credentials_message() -> str:
+    """Refusal for a profile left on the built-in provider with no Anthropic credential of its own.
+
+    Once a provider plugin serves the Claude Code login the built-in provider stops borrowing it, so a
+    profile still on ``model.provider: anthropic`` gets only API-key remedies for what was meant to be
+    a subscription. Name the plugin and the switch to it; no plugin serving the login keeps the old text."""
+    from agent.credential_sources import cli_login_serving_provider
+    from hermes_constants import profile_cli_selector
+
+    serving = cli_login_serving_provider("claude_code")
+    if serving is None:
+        return _NO_ANTHROPIC_CREDENTIALS_MSG
+    name = serving.display_name or serving.name
+    return (f"{_NO_ANTHROPIC_CREDENTIALS_MSG} The built-in provider no longer borrows the Claude Code login — "
+            f"'{name}' serves it. If you meant to use your Claude subscription, switch with "
+            f"`hermes {profile_cli_selector()}config set model.provider {serving.name}`.")
+
+
 def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
     if is_actual_route(provider, base_url):
@@ -508,7 +526,7 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
                             provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
+        raise AuthError(_missing_anthropic_credentials_message(), provider="anthropic")
     return token
 
 

@@ -1570,6 +1570,33 @@ class SessionStore(
             entry = self._entries.get(session_key)
             return entry.session_id if entry else None
 
+    def set_session_hidden(self, session_key: str, session_id: str, hidden: bool) -> bool:
+        """Set ``hidden`` on *session_id* in the store owning *session_key*; False if unavailable."""
+        persistence = self._persistence_for_key(session_key)
+        if persistence is None:
+            return False
+        try:
+            return bool(persistence.sessions.set_hidden(session_id, hidden))
+        except Exception as exc:
+            logger.warning("gateway.session: set_hidden(%s, %s) failed: %s", session_id, hidden, exc)
+            return False
+
+    def unhide_session_for_reply(self, session_key: str, session_id: str) -> bool:
+        """A human reply un-hides a session seeded hidden (cron brief); never the canonical Bot Chat."""
+        persistence = self._persistence_for_key(session_key)
+        if persistence is None:
+            return False
+        from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
+        try:
+            row = persistence.sessions.get(session_id)
+            if row is None or not getattr(row, "hidden", False) \
+                    or getattr(row, "title", None) == CANONICAL_BOT_CHAT_TITLE:
+                return False
+            return bool(persistence.sessions.set_hidden(session_id, False))
+        except Exception as exc:
+            logger.warning("gateway.session: unhide for reply on %s failed: %s", session_id, exc)
+            return False
+
 
 def build_session_context(
     source: SessionSource, config: GatewayConfig, session_entry: Optional[SessionEntry] = None, event: Any = None,

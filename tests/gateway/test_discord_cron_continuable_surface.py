@@ -8,10 +8,13 @@ Contract under test, driven through ``_deliver_result`` with a real ``DiscordAda
 I/O stubbed) and keyed with ``build_session_key`` against the source the adapter's own inbound
 handler builds for the user's reply:
 
-- ``in_channel`` posts flat to the channel and opens no handoff thread;
+- ``in_channel`` posts flat to the channel, opens no handoff thread, and auto-opens a reply
+  thread anchored on the delivered brief (``create_message_thread``) for continuation;
 - the flat seed is the session a native Discord reply from the scheduling user resolves to, and a
   different member's reply does not land in it;
 - the companion seed is the session of a thread opened on the brief (chat_id == thread_id);
+- the newly seeded flat + companion sessions start hidden until a human reply un-hides them
+  (``SessionStore.unhide_session_for_reply``); a pre-existing session is never re-hidden;
 - the default ``thread`` surface and a non-capable adapter still open a handoff thread, and the
   default surface without ``attach_to_session`` still delivers direct with no seed.
 """
@@ -86,6 +89,8 @@ def _adapter(extra: dict) -> DiscordAdapter:
     adapter._text_batch_delay_seconds = 0
     adapter.send = AsyncMock(return_value=SendResult(success=True, message_id=BRIEF_MESSAGE_ID))
     adapter.create_handoff_thread = AsyncMock(return_value=HANDOFF_THREAD_ID)
+    # Discord gives a thread anchored on a message that message's id.
+    adapter.create_message_thread = AsyncMock(return_value=BRIEF_MESSAGE_ID)
     adapter._session_store = MagicMock()
     return adapter
 
@@ -160,11 +165,13 @@ def _message(*, channel, author_id: int, msg_type, reference=None):
 IN_CHANNEL = {"cron_continuable_surface": "in_channel"}
 
 
-def test_in_channel_posts_flat_without_a_handoff_thread():
+def test_in_channel_posts_flat_and_opens_a_reply_thread_on_the_brief():
     adapter = _adapter(IN_CHANNEL)
     _deliver(adapter, IN_CHANNEL)
 
     adapter.create_handoff_thread.assert_not_awaited()
+    adapter.create_message_thread.assert_awaited_once_with(
+        str(CHANNEL_ID), BRIEF_MESSAGE_ID, "Hermes — Daily Brief")
     assert adapter.send.await_args.args[0] == str(CHANNEL_ID)
     assert _sent_thread_ids(adapter) == [None]
 
@@ -243,3 +250,65 @@ def test_in_channel_job_created_in_a_thread_keeps_the_brief_in_that_thread():
     _deliver(adapter, IN_CHANNEL, stub_mirror=False, deliver="origin", origin=origin)
 
     assert any("Here is today's brief." in m["content"] for m in store.load_transcript(session_id))
+    # The thread's conversation already existed: seeding must never hide it.
+    key = build_session_key(_inbound_source(adapter, message))
+    assert not store._persistence_for_key(key).sessions.get(session_id).hidden
+
+
+
+def _real_store_delivery():
+    """An in_channel delivery into a real SessionStore; returns (adapter, store, {surface: (key, id)})."""
+    adapter = _adapter(IN_CHANNEL)
+    store = adapter._session_store = SessionStore(get_hermes_home() / "sessions", GatewayConfig())
+    _deliver(adapter, IN_CHANNEL, stub_mirror=False)
+
+    reference = SimpleNamespace(message_id=int(BRIEF_MESSAGE_ID), resolved=None)
+    flat_reply = _message(channel=FakeTextChannel(), author_id=ORIGIN_USER,
+                          msg_type=discord_platform.discord.MessageType.reply, reference=reference)
+    thread_reply = _message(channel=FakeThread(int(BRIEF_MESSAGE_ID), parent=FakeTextChannel()),
+                            author_id=ORIGIN_USER, msg_type=discord_platform.discord.MessageType.default)
+    seeded = {}
+    for surface, msg in (("flat", flat_reply), ("thread", thread_reply)):
+        key = build_session_key(_inbound_source(adapter, msg))
+        entry = store.lookup_by_session_key(key)
+        assert entry is not None, f"{surface} seed missing for {key}"
+        seeded[surface] = (key, entry.session_id)
+    return adapter, store, seeded
+
+
+def _hidden(store, key, session_id) -> bool:
+    return bool(store._persistence_for_key(key).sessions.get(session_id).hidden)
+
+
+def test_in_channel_seeds_flat_and_thread_sessions_hidden_until_reply():
+    _adapter_, store, seeded = _real_store_delivery()
+
+    for surface, (key, session_id) in seeded.items():
+        assert _hidden(store, key, session_id), f"{surface} seed should start hidden"
+        assert any("Here is today's brief." in m["content"] for m in store.load_transcript(session_id))
+
+
+def test_human_reply_unhides_the_seeded_session():
+    _adapter_, store, seeded = _real_store_delivery()
+    key, session_id = seeded["thread"]
+
+    assert store.unhide_session_for_reply(key, session_id) is True
+    assert not _hidden(store, key, session_id)
+    # Idempotent: a second reply finds nothing to unhide.
+    assert store.unhide_session_for_reply(key, session_id) is False
+    # The other surface stays hidden until its own reply.
+    assert _hidden(store, *seeded["flat"])
+
+
+def test_unhide_for_reply_leaves_the_canonical_bot_chat_hidden():
+    from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
+
+    _adapter_, store, seeded = _real_store_delivery()
+    key, session_id = seeded["flat"]
+    persistence = store._persistence_for_key(key)
+    row = persistence.sessions.get(session_id)
+    canonical = SimpleNamespace(**{**{f: getattr(row, f, None) for f in ("session_id", "hidden")},
+                                   "title": CANONICAL_BOT_CHAT_TITLE})
+    with patch.object(type(persistence.sessions), "get", lambda _self, _sid: canonical):
+        assert store.unhide_session_for_reply(key, session_id) is False
+    assert _hidden(store, key, session_id)

@@ -567,6 +567,13 @@ class GatewayTurnPrepareMixin:
         from gateway.run_loop_acceptance import loop_tick_is_current
         if not await loop_tick_is_current(self, event, session_entry.session_id):
             return  # its /loop was stopped or replaced while the tick waited in the queue
+        # A Discord cron brief seeds its flat + reply-thread sessions hidden; a human reply in
+        # either surface is the only thing that surfaces them.
+        if not getattr(event, "internal", False) and getattr(source, "platform", None) == Platform.DISCORD:
+            try:
+                await self.async_session_store.unhide_session_for_reply(session_key, session_entry.session_id)
+            except Exception:
+                logger.debug("Failed to unhide session %s on reply", session_key, exc_info=True)
         return source, session_entry, session_key
 
     async def _hmwa_heal_telegram_topic_binding(self, source, session_entry, session_key):

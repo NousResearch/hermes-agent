@@ -4914,6 +4914,40 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             )
             return None
 
+    async def create_message_thread(self, parent_chat_id: str, message_id: str, name: str) -> Optional[str]:
+        """Open a reply thread anchored on an existing message; thread id or ``None`` (never raises).
+        Discord gives a message-anchored thread the anchor message's id, so it keys like that message."""
+        if not self._client or not DISCORD_AVAILABLE:
+            return None
+        try:
+            parent_id = int(parent_chat_id)
+            anchor_id = int(message_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            parent = self._client.get_channel(parent_id)
+            if parent is None:
+                parent = await self._client.fetch_channel(parent_id)
+            message = await parent.fetch_message(anchor_id)
+        except Exception as exc:
+            logger.debug(
+                "[%s] Message thread: cannot resolve message %s in %s: %s",
+                self.name, message_id, parent_chat_id, exc,
+            )
+            return None
+        thread_name = (name or "handoff").strip()[:80] or "handoff"
+        try:
+            thread = await message.create_thread(
+                name=thread_name, auto_archive_duration=1440, reason="Hermes cron report",
+            )
+            return str(thread.id)
+        except Exception as exc:
+            logger.warning(
+                "[%s] Message thread: create failed on message %s in %s: %s",
+                self.name, message_id, parent_chat_id, exc,
+            )
+            return None
+
     def _self_contained_prompt_content(
         self, header: str, body: str, *, code_block: bool = False, tail: str = ""
     ) -> str:

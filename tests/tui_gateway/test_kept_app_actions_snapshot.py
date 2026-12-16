@@ -139,3 +139,13 @@ def test_snapshot_page_carries_no_link_element_so_resource_hints_cannot_reach_th
     assert [t for t, _ in framed.tags] == ["link-card", "p", "linkx"]
     assert "".join(framed.text).strip() == "kepta  b"
     assert "Changes aren’t saved and app actions can’t run" in "".join(outer.text)
+
+
+def test_snapshot_survives_an_overlong_character_reference_next_to_a_link():
+    page = '<link rel="preconnect" href="/p"><p title="&#' + '9' * 5000 + ';">still here</p>'
+    app = _call("apps.keep", {"title": "Long reference", "html": page, "upkeep": "stateful",
+                              "network": False, "source": "s:html:longref"})["app"]
+    outer = _Outer()
+    outer.feed(_call("apps.snapshot", {"id": app["id"]})["html"])
+    framed = outer.frames[0]["srcdoc"]
+    assert "<link" not in framed and framed.endswith(page[page.index("<p"):])

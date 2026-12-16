@@ -313,8 +313,13 @@ def _snapshot_page(source: str) -> str:
     if not _LINK_TAG.search(source):
         return source
     parser = _SnapshotLinks(source)
-    parser.feed(source)
-    parser.close()
+    try:
+        parser.feed(source)
+        parser.close()
+    except (ValueError, AssertionError):
+        # HTMLParser can reject malformed declarations or oversized numeric
+        # references in unrelated attributes. Never use a partial set of spans.
+        return _LINK_TAG.sub("&lt;", source)
     pieces = []
     cursor = 0
     for start, end in parser.spans:

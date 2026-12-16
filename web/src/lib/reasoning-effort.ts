@@ -1,5 +1,6 @@
 import {
   DEFAULT_REASONING_EFFORT,
+  type ModelOptionsResult,
   REASONING_EFFORT_VALUES,
   type ReasoningEffortValue,
 } from "@hermes/shared";
@@ -36,6 +37,39 @@ const EFFORT_LABELS: Record<ReasoningEffortValue, string> = {
 export const EFFORT_OPTIONS: ReadonlyArray<EffortOption> = REASONING_EFFORT_VALUES.map(
   (value) => ({ value, label: EFFORT_LABELS[value] }),
 );
+
+/** The picker's rows: GPT-6.3 Astra's `persistent` mode only when the backend
+ *  marks the main model's route `persistent_reasoning` (or it is already saved,
+ *  so the select never blanks on the value the config holds). */
+export function effortOptionsFor(
+  persistentOffered: boolean,
+  current = "",
+): ReadonlyArray<EffortOption> {
+  return EFFORT_OPTIONS.filter(
+    (opt) =>
+      opt.value !== "persistent" || persistentOffered || current === "persistent",
+  );
+}
+
+/** `capabilities.persistent_reasoning` for the main model in a `/api/model/options`
+ *  answer: the backend signal only, never inferred from the slug. A `-900k`
+ *  pick the row does not list answers with its base model. */
+export function persistentOfferedIn(
+  options: ModelOptionsResult | null | undefined,
+  provider: string,
+  model: string,
+): boolean {
+  if (!options || !provider || !model) return false;
+  const row = options.providers?.find(
+    (p) => p.slug === provider || p.name === provider || p.aliases?.includes(provider),
+  );
+  const caps = row?.capabilities;
+  if (!caps) return false;
+  const own = caps[model];
+  if (own) return own.persistent_reasoning === true;
+  const base = model.toLowerCase().endsWith("-900k") ? model.slice(0, -5) : "";
+  return base ? caps[base]?.persistent_reasoning === true : false;
+}
 
 export const VALID_EFFORTS: ReadonlySet<string> = new Set(REASONING_EFFORT_VALUES);
 

@@ -2,6 +2,12 @@ import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } fro
 
 import { normalize } from '@/lib/text'
 
+/** An effort list without `persistent` unless the route offers it (GPT-6.3 Astra Persistent mode).
+ *  A saved `persistent` stays listed so a select never blanks on a value the user already holds. */
+export function offeredEfforts<T extends string>(values: readonly T[], persistentOffered: boolean, current = ''): T[] {
+  return values.filter(value => value !== 'persistent' || persistentOffered || normalize(current) === 'persistent')
+}
+
 /** Compact labels for chrome where space is tight (pill, picker rows). Menus
  *  and settings use the translated `shell.modelOptions` strings instead. */
 const SHORT_LABELS: Record<string, string> = {

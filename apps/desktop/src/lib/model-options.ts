@@ -2,6 +2,7 @@ import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from 
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { contextPickBase } from '@/lib/context-variant'
 import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
@@ -19,6 +20,30 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
     provider.name === currentProvider ||
     (provider.aliases?.includes(currentProvider) ?? false)
   )
+}
+
+/** Whether the backend offers GPT-6.3 Astra Persistent reasoning for `model` on this catalog row
+ *  (`capabilities.persistent_reasoning`, the only signal; never inferred from the slug). A `-900k`
+ *  pick the row lists answers for itself; one it does not list falls back to its base model. */
+export function persistentReasoningOffered(
+  capabilities: Readonly<Record<string, ModelCapabilities>> | null | undefined,
+  model: string | null | undefined
+): boolean {
+  const id = (model ?? '').trim()
+
+  if (!id || !capabilities) {
+    return false
+  }
+
+  const own = capabilities[id]
+
+  if (own) {
+    return own.persistent_reasoning === true
+  }
+
+  const base = contextPickBase(id)
+
+  return base ? capabilities[base]?.persistent_reasoning === true : false
 }
 
 /** The picker's provider order on every surface: Nous Portal first when the catalog has it, then

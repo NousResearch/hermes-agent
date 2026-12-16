@@ -3,10 +3,21 @@ import { describe, expect, it } from 'vitest'
 
 import {
   isThinkingEnabled,
+  offeredEfforts,
   reasoningEffortClamp,
   reasoningEffortLabel,
   resolveReasoningEffort
 } from './reasoning-effort'
+
+describe('offeredEfforts', () => {
+  const all = ['none', 'high', 'max', 'ultra', 'persistent'] as const
+
+  it('drops persistent unless the route offers it or it is the saved value', () => {
+    expect(offeredEfforts(all, false)).toEqual(['none', 'high', 'max', 'ultra'])
+    expect(offeredEfforts(all, true)).toEqual([...all])
+    expect(offeredEfforts(all, false, 'Persistent')).toEqual([...all])
+  })
+})
 
 describe('reasoning-effort', () => {
   it('labels every level it claims to support', () => {

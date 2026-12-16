@@ -35,8 +35,14 @@ import type {
 import { useI18n } from '@/i18n'
 import { isCodeSkewRestartRequired } from '@/lib/code-skew-error'
 import { AlertTriangle, Cpu, Loader2 } from '@/lib/icons'
-import { catalogProviderMatches, connectableInProviders, findCatalogProvider } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  connectableInProviders,
+  findCatalogProvider,
+  persistentReasoningOffered
+} from '@/lib/model-options'
 import { composerServiceTier } from '@/lib/model-status-label'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
@@ -109,12 +115,6 @@ export function ModelSettingsSkeleton({ subpage }: Pick<ModelSettingsProps, 'sub
 }
 
 type SpeedTier = 'fast' | 'normal' | 'ultrafast'
-
-function visibleEffortValues(persistentSupported: boolean, currentEffort: string) {
-  return REASONING_EFFORT_VALUES.filter(
-    value => value !== 'persistent' || persistentSupported || currentEffort === 'persistent'
-  )
-}
 
 // A provider row is "ready" to pick a model from when it reports models. The
 // backend now surfaces the full `hermes model` universe (every canonical
@@ -460,6 +460,11 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     return row?.capabilities?.[mainModel.model]
   }, [providers, mainModel])
 
+  const mainPersistent = persistentReasoningOffered(
+    findCatalogProvider(providers, mainModel.provider)?.capabilities,
+    mainModel.model
+  )
+
   const reasoningSupported = mainCaps?.reasoning ?? true
   const fastSupported = mainCaps?.fast ?? false
   const ultrafastSupported = mainCaps?.ultrafast ?? false
@@ -492,7 +497,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {visibleEffortValues(Boolean(mainCaps?.persistent_reasoning), effortValue).map(value => (
+                {offeredEfforts(REASONING_EFFORT_VALUES, mainPersistent, effortValue).map(value => (
                   <SelectItem key={value} value={value}>
                     {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                   </SelectItem>
@@ -728,7 +733,7 @@ function AuxiliaryModelsSection({
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                              {visibleEffortValues(false, auxDraft.reasoningEffort).map(value => (
+                              {offeredEfforts(REASONING_EFFORT_VALUES, false, auxDraft.reasoningEffort).map(value => (
                                 <SelectItem key={value} value={value}>
                                   {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                                 </SelectItem>

@@ -16,7 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import type { DelegationModelRoute, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { findCatalogProvider } from '@/lib/model-options'
+import { findCatalogProvider, persistentReasoningOffered } from '@/lib/model-options'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 
 import { displayProviders, useOwnerCatalog } from '../delegation-model-provider-field'
 import { ModelSelect } from '../model-select'
@@ -213,7 +214,11 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={INHERIT}>{r.effortInherit}</SelectItem>
-                  {['none', ...REASONING_EFFORTS].map(effort => (
+                  {offeredEfforts(
+                    ['none', ...REASONING_EFFORTS],
+                    persistentReasoningOffered(selected?.capabilities, draft.model),
+                    draft.reasoning_effort
+                  ).map(effort => (
                     <SelectItem key={effort} value={effort}>
                       {effort}
                     </SelectItem>

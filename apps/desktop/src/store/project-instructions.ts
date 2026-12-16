@@ -6,6 +6,7 @@ import { atom } from 'nanostores'
 
 import { activeGatewayConnectionId, requestGatewayForAgent } from './gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { onInstructionOwnerLost } from './project-instruction-drafts'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
@@ -37,7 +38,11 @@ export interface ProjectInstructionsDialogState {
 
 export const $projectInstructionsDialog = atom<null | ProjectInstructionsDialogState>(null)
 
+let stopWatching: (() => void) | undefined
+
 export function openProjectInstructions(project: { id: string; name: string }, owner?: ProjectInstructionsOwner): void {
+  stopWatching?.()
+  stopWatching = onInstructionOwnerLost(owner, closeProjectInstructions)
   $projectInstructionsDialog.set({ name: project.name, projectId: project.id, ...(owner ? { owner } : {}) })
 }
 
@@ -48,23 +53,39 @@ async function requestForProject<T>(
   params: Record<string, unknown>,
   owner: ProjectInstructionsOwner = activeProjectInstructionsOwner()
 ): Promise<T> {
-  if (!owner.window) {
-    return requestGatewayForAgent<T>(owner.connectionId, owner.profile, method, { ...params, profile: owner.profile })
+  const controller = new AbortController()
+  const release = onInstructionOwnerLost(owner, () => controller.abort())
+  try {
+    if (!owner.window) {
+      return await requestGatewayForAgent<T>(
+        owner.connectionId,
+        owner.profile,
+        method,
+        { ...params, profile: owner.profile },
+        undefined,
+        controller.signal
+      )
+    }
+
+    const current = activeProjectInstructionsOwner()
+
+    if (current.connectionId !== owner.connectionId || current.profile !== owner.profile) {
+      throw new Error('Project instructions belong to a profile or connection that is no longer active')
+    }
+
+    // activeProjectsContext re-checks the same profile and connection after any reconnect.
+    const context = await activeProjectsContext(owner.profile)
+
+    controller.signal.throwIfAborted()
+    return await context.gateway.request<T>(method, projectParams(params, context.profile))
+  } finally {
+    release()
   }
-
-  const current = activeProjectInstructionsOwner()
-
-  if (current.connectionId !== owner.connectionId || current.profile !== owner.profile) {
-    throw new Error('Project instructions belong to a profile or connection that is no longer active')
-  }
-
-  // activeProjectsContext re-checks the same profile and connection after any reconnect.
-  const context = await activeProjectsContext(owner.profile)
-
-  return context.gateway.request<T>(method, projectParams(params, context.profile))
 }
 
 export function closeProjectInstructions(): void {
+  stopWatching?.()
+  stopWatching = undefined
   $projectInstructionsDialog.set(null)
 }
 

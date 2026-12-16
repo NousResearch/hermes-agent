@@ -51,7 +51,7 @@ export function instructionDraftSlot(
   return { connection, key: JSON.stringify([connection, profile, projectId, folder]), opened: tick, profile }
 }
 
-function live(slot: InstructionDraftSlot | null): slot is InstructionDraftSlot {
+export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is InstructionDraftSlot {
   if (!slot) {
     return false
   }
@@ -65,11 +65,11 @@ function live(slot: InstructionDraftSlot | null): slot is InstructionDraftSlot {
 }
 
 export function readInstructionDraft(slot: InstructionDraftSlot | null): InstructionDraft | undefined {
-  return live(slot) ? drafts.get(slot.key) : undefined
+  return liveInstructionSlot(slot) ? drafts.get(slot.key) : undefined
 }
 
 export function keepInstructionDraft(slot: InstructionDraftSlot | null, draft: InstructionDraft): void {
-  if (live(slot)) {
+  if (liveInstructionSlot(slot)) {
     drafts.set(slot.key, draft)
   }
 }
@@ -77,11 +77,29 @@ export function keepInstructionDraft(slot: InstructionDraftSlot | null, draft: I
 /** Forgets the draft only while it is still the one edited from `revision` (and, if given, holding
  *  `content`), so a save or reload finishing late never discards newer work under the same key. */
 export function dropInstructionDraft(slot: InstructionDraftSlot | null, revision: string, content?: string): void {
-  const kept = slot ? drafts.get(slot.key) : undefined
+  if (!liveInstructionSlot(slot)) {
+    return
+  }
+  const kept = drafts.get(slot.key)
 
   if (kept && kept.base.revision === revision && (content === undefined || kept.content === content)) {
-    drafts.delete(slot!.key)
+    drafts.delete(slot.key)
   }
+}
+
+const watchers = new Set<() => void>()
+
+/** Pin at open/request time, before any asynchronous read or reconnect. */
+export function onInstructionOwnerLost(owner: ProjectInstructionsOwner | undefined, lost: () => void) {
+  const slot = instructionDraftSlot(owner, '', '')
+  const check = () => {
+    if (slot && !liveInstructionSlot(slot)) {
+      watchers.delete(check)
+      lost()
+    }
+  }
+  watchers.add(check)
+  return () => watchers.delete(check)
 }
 
 /** The agent `profile` on `connectionId` (with no profile: every agent there) is no longer the one
@@ -93,6 +111,10 @@ export function forgetInstructionDrafts(connectionId: null | string | undefined,
   tick += 1
   forgotten.set(JSON.stringify(agent === undefined ? [connection] : [connection, agent]), tick)
   tick += 1
+
+  for (const check of [...watchers]) {
+    check()
+  }
 
   for (const key of [...drafts.keys()]) {
     const [draftConnection, draftProfile] = JSON.parse(key) as [string, string]

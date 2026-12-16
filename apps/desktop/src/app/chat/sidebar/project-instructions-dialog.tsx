@@ -14,6 +14,7 @@ import {
   dropInstructionDraft,
   instructionDraftSlot,
   keepInstructionDraft,
+  liveInstructionSlot,
   readInstructionDraft
 } from '@/store/project-instruction-drafts'
 import {
@@ -35,7 +36,8 @@ export function ProjectInstructionsDialog() {
   const { t } = useI18n()
   const copy = t.sidebar.projects.instructions
   const state = useStore($projectInstructionsDialog)
-  const [data, setData] = useState<null | ProjectInstructionsResult>(null)
+  const [loaded, setLoaded] = useState<null | { state: typeof state; data: ProjectInstructionsResult }>(null)
+  const data = loaded?.state === state ? loaded.data : null
   const [failed, setFailed] = useState(false)
   // Each load takes a ticket; only the newest may write. Closing or switching projects while a read
   // is in flight would otherwise let the old answer render under the new project's title and save target.
@@ -55,7 +57,7 @@ export function ProjectInstructionsDialog() {
       const result = await loadProjectInstructions(state.projectId, state.owner)
 
       if (current()) {
-        setData(result)
+        setLoaded({ data: result, state })
         return true
       }
     } catch (err) {
@@ -68,7 +70,7 @@ export function ProjectInstructionsDialog() {
   }, [state, copy.loadFailed])
 
   useEffect(() => {
-    setData(null)
+    setLoaded(null)
     void reload()
   }, [reload])
 
@@ -236,6 +238,9 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
   }
 
   const save = async () => {
+    if (draftKey && !liveInstructionSlot(draftKey)) {
+      return
+    }
     setSaving(true)
 
     try {

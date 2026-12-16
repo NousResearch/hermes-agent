@@ -2,7 +2,13 @@ import type { ProjectInstructionFolder, ProjectInstructionsResult } from '@herme
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
+import {
+  dropInstructionDraft,
+  forgetInstructionDrafts,
+  instructionDraftSlot,
+  keepInstructionDraft,
+  readInstructionDraft
+} from '@/store/project-instruction-drafts'
 import type * as ProjectInstructionsStore from '@/store/project-instructions'
 import { closeProjectInstructions, openProjectInstructions } from '@/store/project-instructions'
 
@@ -248,6 +254,17 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     expect(editorFor('/y').querySelector('[data-slot="instructions-stale"]')).toBeNull()
   })
 
+  it('does not let a late undo or save erase a replacement draft with the same revision', () => {
+    const old = instructionDraftSlot(work, 'p', '/x')
+    forgetInstructionDrafts('box', 'work')
+    const next = instructionDraftSlot(work, 'p', '/x')
+    const draft = { base: { content: '', revision: '' }, content: 'new' }
+    keepInstructionDraft(next, draft)
+    dropInstructionDraft(old, '', 'new')
+    dropInstructionDraft(old, '')
+    expect(readInstructionDraft(next)).toEqual(draft)
+  })
+
   it('a deleted or recreated agent and a replaced connection never reopen old drafts, even from editors still open', async () => {
     const home = { connectionId: 'box', profile: 'home' }
     disk['home:p_keep'] = result(folder('/keep', 'home rules', 'k1'))
@@ -261,9 +278,8 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     // The agent is deleted and created again under the same name while its editor is still open;
     // a keystroke (or any late callback) from that editor must not keep text for the new agent.
     disk['work:p_life'] = result(folder('/life', 'new agent rules', 'n1'))
-    forgetInstructionDrafts('box', 'work')
-    type('/life', 'late old agent text')
-    act(() => closeProjectInstructions())
+    act(() => forgetInstructionDrafts('box', 'work'))
+    expect(screen.queryByRole('dialog')).toBeNull()
     await open('p_life', '/life', work)
     expect(textareaFor('/life').value).toBe('new agent rules')
     expect(editorFor('/life').querySelector('[data-slot="instructions-stale"]')).toBeNull()

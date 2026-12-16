@@ -232,6 +232,15 @@ class TestGeneratedSystemdUnits:
         assert str(local_bin) in plist
         assert str(profile_node_bin) not in plist
 
+    def test_launchd_plist_raises_file_descriptor_limit(self):
+        # launchd jobs default to a 256-FD soft limit. A long-lived gateway
+        # outgrows it and starts failing with EMFILE (SQLite, cron/kanban
+        # locks), so the plist must raise NumberOfFiles explicitly.
+        plist = gateway_cli.generate_launchd_plist()
+
+        assert "<key>SoftResourceLimits</key>" in plist
+        assert "<key>NumberOfFiles</key>" in plist
+
 
 
 class TestGatewayStopCleanup:

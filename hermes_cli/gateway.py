@@ -4133,6 +4133,16 @@ def generate_launchd_plist() -> str:
     <key>KeepAlive</key>
     <true/>
 
+    <!-- launchd jobs inherit a 256-file soft descriptor limit, which a
+         long-lived gateway exhausts (SQLite handles, cron/kanban locks,
+         among others) and then fails with EMFILE / "unable to open
+         database file". Raise it explicitly. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>4096</integer>
+    </dict>
+
     <!-- ThrottleInterval raises launchd's default 10s minimum respawn interval
          to 30s so a crash-looping gateway can't hammer launchd into a rapid
          respawn storm; ExitTimeOut gives the gateway 25s of graceful-drain

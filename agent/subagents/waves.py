@@ -18,6 +18,7 @@ Two things can stop a waiting child from ever starting, and its result entry the
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Callable, Hashable, Optional
 
@@ -25,6 +26,7 @@ from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.child_run import _fabricated_entry, _signal_child_stop
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 
+logger = logging.getLogger(__name__)
 _POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least this often
 
 
@@ -127,6 +129,7 @@ class WaveGate:
             entry = start()
         except Exception as exc:
             # Publish the failure before waking queued siblings, not in the future collector.
+            logger.exception("Delegated task %d failed before returning a result", i)
             entry = _fabricated_entry(i, "error", str(exc), child)
         finally:
             if isinstance(entry, dict) and "_child_cost_usd" not in entry:

@@ -293,8 +293,13 @@ export function withHue(hex: string, hue: number): string {
  * to pass AA on a dark surface loses a third of its colorfulness and reads
  * washed. Walking OKLCH lightness instead keeps hue and chroma intact, so a
  * brand color stays recognizably itself at whatever lightness the surface
- * demands. Returns the original when it already passes, and gives up at the
- * ends of the lightness range rather than looping.
+ * demands. Returns the original when it already passes.
+ *
+ * A mid-luminance surface caps the intent-preserving direction — white on
+ * `#777777` only reaches 4.48:1 — so each direction is walked all the way to
+ * its endpoint (`0` or `1`). The opposite direction's endpoint is where dark
+ * ink clears AA on a gray theme, and the search stops there instead of coming
+ * up short at the last whole step.
  */
 export function ensureContrastOklch(hex: string, bg: string, min: number): string {
   const ratio = contrastRatio(hex, bg)
@@ -309,20 +314,19 @@ export function ensureContrastOklch(hex: string, bg: string, min: number): strin
     return hex
   }
 
+  const STEP = 0.02
+  const STEPS = Math.ceil(1 / STEP)
+
   // Lighten on a dark surface, darken on a light one first — that is the nudge
-  // that keeps the palette's intent. A mid-luminance surface caps that direction
-  // (on #808080, `#fff` only reaches 3.9:1), so the opposite direction is tried
-  // before giving up: dark ink on a gray theme is the AA answer, not a failure.
+  // that keeps the palette's intent. Each walk includes its endpoint: white on
+  // `#777777` tops out at 4.48:1, and only the opposite endpoint (black, 4.69:1)
+  // clears AA, so the last step must land on L=0 rather than stop short.
   const walk = (up: boolean): { color: string; ratio: number } => {
-    let best = { color: hex, ratio: ratio ?? 0 }
+    const endpoint = up ? 1 : 0
+    let best = { color: hex, ratio }
 
-    for (let step = 1; step <= 40; step += 1) {
-      const l = lch.l + (up ? step : -step) * 0.02
-
-      if (l <= 0 || l >= 1) {
-        break
-      }
-
+    for (let step = 1; step <= STEPS; step += 1) {
+      const l = Math.min(1, Math.max(0, lch.l + (up ? step : -step) * STEP))
       const color = oklchToHex({ ...lch, l })
       const candidate = contrastRatio(color, bg) ?? 0
 
@@ -333,6 +337,10 @@ export function ensureContrastOklch(hex: string, bg: string, min: number): strin
       if (candidate > best.ratio) {
         best = { color, ratio: candidate }
       }
+
+      if (l === endpoint) {
+        break
+      }
     }
 
     return best
@@ -341,13 +349,16 @@ export function ensureContrastOklch(hex: string, bg: string, min: number): strin
   const darkBackdrop = (relativeLuminance(bg) ?? 0) < 0.5
   const preferred = walk(darkBackdrop)
 
+  // The intent-preserving direction keeps the palette's look when it can clear
+  // the target, so it wins; otherwise the opposite direction's full walk is the
+  // AA answer. If neither reaches the target, hand back whichever got closest:
+  // the surface itself cannot do better.
   if (preferred.ratio >= min) {
     return preferred.color
   }
 
   const opposite = walk(!darkBackdrop)
 
-  // Both directions checked: hand back the more readable ink, so the palette
-  // this returns is the best the surface allows rather than an unmeasured guess.
   return opposite.ratio > preferred.ratio ? opposite.color : preferred.color
 }
+

@@ -1,5 +1,7 @@
+import { contrastRatio } from '@hermes/shared/color'
 import { describe, expect, it } from 'vitest'
 
+import { ensureContrastOklch } from './color'
 import { getBaseColors } from './context'
 import {
   auditDesktopTheme,
@@ -120,15 +122,25 @@ describe('WCAG AA contrast baseline across all themes (HADESK-309)', () => {
     expect(auditDesktopTheme(deadZone).passing).toBe(true)
   })
 
-  it('tries the other lightness direction when a gray backdrop caps the first', () => {
-    const result = convertVscodeColorTheme({
-      name: 'Gray Capped',
-      type: 'dark',
-      colors: { 'editor.background': '#888888', 'editor.foreground': '#ffffff' }
-    })
+  it.each(['#777777', '#888888'])(
+    'reaches 4.5:1 by walking the opposite lightness direction to its endpoint (%s)',
+    background => {
+      // White itself tops out below AA on both grays (4.48:1 and 3.55:1), so the
+      // only answer is the other end of the lightness axis.
+      expect(contrastRatio('#ffffff', background)).toBeLessThan(WCAG_AA_TEXT)
 
-    expect(auditDesktopTheme(result.theme).passing).toBe(true)
-  })
+      const enforced = ensureContrastOklch('#ffffff', background, WCAG_AA_TEXT)
+      expect(contrastRatio(enforced, background)).toBeGreaterThanOrEqual(WCAG_AA_TEXT)
+
+      const result = convertVscodeColorTheme({
+        name: `Gray ${background}`,
+        type: 'dark',
+        colors: { 'editor.background': background, 'editor.foreground': '#ffffff' }
+      })
+
+      expect(auditDesktopTheme(result.theme).passing).toBe(true)
+    }
+  )
 
   it('flattens translucent ink over the backdrop before measuring it', () => {
     expect(resolveColorHex('rgba(0, 0, 0, 0.1)', '#ffffff')).toBe('#e6e6e6')

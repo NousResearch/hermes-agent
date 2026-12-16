@@ -55,8 +55,14 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
   return connectionCacheKey(connection)
 }
 
-export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope) {
+  const connectionId = scope && fsRoute(scope).owner.connectionId
+
+  return (
+    $connection.get()?.mode === 'remote' ||
+    !hostHas('nativeHostFiles') ||
+    Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
+  )
 }
 
 /** Whether a request for `scope` goes to a gateway rather than this computer's disk: the window
@@ -121,9 +127,7 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
  *  local AND the owner route is too. A session owned by another registry connection keeps its files
  *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
-  const connectionId = route.owner.connectionId
-
-  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+  return !isDesktopFsRemoteMode({ owner: route.owner })
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
@@ -19,9 +20,7 @@ type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: '
 async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
-  // Only the Electron host's filesystem is knowable here; a remote backend's
-  // paths are not on this machine, so they keep the gateway-backed actions.
-  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
+  if (!bridge?.normalizePreviewTarget) {
     return null
   }
 
@@ -55,11 +54,16 @@ export function PreviewAttachment({ target }: { target: string }) {
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
+  const { connectionId, profile } = useComposerScope()
+  const owner = connectionId && profile ? { connectionId, profile } : undefined
+  const scope = { owner, sessionId }
+  const remote = isDesktopFsRemoteMode(scope)
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
-  const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
+  const [classifiedTarget, setLocalTarget] = useState<LocalTargetState>(null)
+  const localTarget = remote ? null : classifiedTarget
   const cwdRef = useRef(cwd)
   const mountedRef = useRef(false)
   const requestTokenRef = useRef(0)
@@ -84,13 +88,18 @@ export function PreviewAttachment({ target }: { target: string }) {
   useEffect(() => {
     requestTokenRef.current += 1
     setOpening(false)
-  }, [cwd, target])
+  }, [connectionId, cwd, profile, sessionId, target])
 
   // Classify the target against the local filesystem so the card offers the
   // native action instead of a Download this machine already has (#101683).
   useEffect(() => {
-    let current = true
     setLocalTarget(null)
+
+    if (remote) {
+      return
+    }
+
+    let current = true
 
     void classifyLocalTarget(target, cwd).then(state => {
       if (current) {
@@ -101,7 +110,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [cwd, remote, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {
@@ -161,7 +170,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, scope)
 
       if (
         !mountedRef.current ||
@@ -176,7 +185,7 @@ export function PreviewAttachment({ target }: { target: string }) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
       }
 
-      openPreview(preview)
+      openPreview(preview, storedId, runtimeId, profile, connectionId)
     } catch (error) {
       if (
         !mountedRef.current ||

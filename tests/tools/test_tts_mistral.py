@@ -73,17 +73,22 @@ class TestGenerateMistralTts:
         assert call_kwargs["response_format"] == expected_format
 
 
-    def test_api_error_sanitized(self, tmp_path, mock_mistral_module, monkeypatch):
+    def test_api_error_sanitized(self, tmp_path, mock_mistral_module, monkeypatch, caplog):
+        from hermes_logging import DEFAULT_LOG_DETAIL_LIMIT
         from tools.tts_tool import _generate_mistral_tts
 
         monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
         mock_mistral_module.audio.speech.complete.side_effect = RuntimeError(
-            "secret-key-in-error"
+            "bad response " + "x" * DEFAULT_LOG_DETAIL_LIMIT + "secret-key-in-error"
         )
 
         with pytest.raises(RuntimeError, match="RuntimeError") as exc_info:
             _generate_mistral_tts("Hello", str(tmp_path / "test.mp3"), {})
         assert "secret-key-in-error" not in str(exc_info.value)
+        record, = (r for r in caplog.records if "Mistral TTS failed" in r.getMessage())
+        assert record.exc_info is None
+        assert record.getMessage().endswith("...")
+        assert "secret-key-in-error" not in caplog.text
 
 
     def test_model_from_config_overrides_default(

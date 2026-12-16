@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
+from hermes_logging import truncate_for_log
 from speech.elevenlabs_error import elevenlabs_api_failure
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from hermes_cli.version_info import hermes_user_agent
@@ -467,7 +468,7 @@ def _generate_mistral_tts(text: str, output_path: str, tts_config: dict[str, Any
     except ValueError:
         raise
     except Exception as e:
-        logger.error("Mistral TTS failed: %s", e, exc_info=True)
+        logger.error("Mistral TTS failed: %s", truncate_for_log(e))
         raise RuntimeError(f"Mistral TTS failed: {type(e).__name__}") from e
     return _write_bytes(output_path, audio_bytes)
 

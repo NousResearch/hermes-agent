@@ -23,6 +23,19 @@ def image_tool():
     return importlib.reload(mod)
 
 
+def test_upscale_failure_logs_only_a_bounded_message(image_tool, caplog):
+    from hermes_logging import DEFAULT_LOG_DETAIL_LIMIT
+
+    error = RuntimeError("bad response " + "x" * DEFAULT_LOG_DETAIL_LIMIT + "body tail")
+    with patch.object(image_tool, "_submit_fal_request", side_effect=error):
+        assert image_tool._upscale_image("https://example.test/image.png", "test") is None
+
+    record, = (r for r in caplog.records if "Error upscaling image" in r.getMessage())
+    assert record.exc_info is None
+    assert record.getMessage().endswith("...")
+    assert "body tail" not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Catalog integrity
 # ---------------------------------------------------------------------------

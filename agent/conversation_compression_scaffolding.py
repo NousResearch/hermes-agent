@@ -17,7 +17,7 @@ from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
     "[System: Your previous response was truncated", "[System: The previous response was cut off",
-    "[System: Your previous tool call", "[Your active task list was preserved across context compression]",
+    "[System: Your previous tool call",
     "[IMPORTANT: Background process ",
 )
 
@@ -46,11 +46,15 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
-    return has_scaffolding_flag(message) or _message_text(message).strip().startswith(_SYNTHETIC_USER_PREFIXES)
+    if has_scaffolding_flag(message):
+        return True
+    text = _message_text(message).strip()
+    return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such
 # line inside the block (multiline task text is rendered verbatim), so the first match is the real end.
+_TODO_HEADER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_HEADER)}\r?$", re.MULTILINE)
 _TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}$", re.MULTILINE)
 # What the fold (before the block) and ``_merge_consecutive_users`` (after it) put between texts.
 _TEXT_JOIN = "\n\n"
@@ -72,9 +76,11 @@ def _join_kept_text(head: str, tail: str) -> str:
 def _strip_snapshot_text(text: str) -> str:
     """*text* without its first snapshot block. A block with no footer (written before the footer
     existed) ends the text, as it always did."""
-    start = text.find(TODO_INJECTION_HEADER)
-    if start == -1:
+    # Inline mentions are user text, not the start of a generated block.
+    header = _TODO_HEADER_LINE.search(text)
+    if header is None:
         return text
+    start = header.start()
     end = _TODO_FOOTER_LINE.search(text, start)
     if end is None:
         return text[:start].rstrip()

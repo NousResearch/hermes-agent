@@ -5,11 +5,13 @@ cases neither the upstream table nor the issue's reproduction ran:
 
 1. A stall that ends INSIDE the advertised 180 s window can still kill the worker,
    because the window is counted from the first attempt's START (single-attempt shape).
-2. RECEIPT_RECOVERY_S is read as a module attribute at call time, so a config/env hook
-   is a one-line change: the same upstream scenario re-run with the constant patched to
+2. The window is resolved at the call site (``receipt_recovery_s()``), so a config hook
+   is a one-line change: the same upstream scenario re-run with the resolution patched to
    600 s resends further out (structural proof of configurability).
 3. Full-chain demo of the issue's proposal shape: agent.deadline.resolve_timeout()
-   (config ``timeouts:`` > env var > default) driving the window end to end.
+   (config ``timeouts.kanban.receipt_recovery_s`` > default) driving the window end to
+   end. The ``HERMES_RECEIPT_RECOVERY_S`` env path was removed (AGENTS.md: no new
+   ``HERMES_*`` env vars for non-secret config); a negative test keeps it removed.
 """
 import ssl
 from types import SimpleNamespace
@@ -36,7 +38,7 @@ def _run_window_scenario(tmp_path, monkeypatch, budget_s, wait, cost, name='priv
 
     monkeypatch.setattr(session_store, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
     if budget_s is not None:
-        monkeypatch.setattr(session_store, 'RECEIPT_RECOVERY_S', budget_s)
+        monkeypatch.setattr(session_store, 'receipt_recovery_s', lambda: budget_s)
     calls = []
 
     def rpc(method, **params):
@@ -63,12 +65,13 @@ def test_slow_first_attempt_dies_inside_the_advertised_window(tmp_path, monkeypa
     assert (sends, elapsed) == (1, 170.0)
 
 
-def test_budget_is_a_live_module_attribute_one_line_hook(tmp_path, monkeypatch):
-    """Patching the constant to 600 s extends the resends with zero structural change.
+def test_window_is_resolved_at_the_call_site_one_line_hook(tmp_path, monkeypatch):
+    """Resolving the window to 600 s extends the resends with zero structural change.
 
     Upstream's own 75 s-attempt row ends at 150 s (2 sends) under the 180 s budget;
     the identical scenario under a 600 s budget reaches 8 sends / 600 s, so the window
-    arithmetic reads RECEIPT_RECOVERY_S at call time (agent/runtime_session_store.py:452).
+    arithmetic reads ``receipt_recovery_s()`` at the send site (one resolution per run,
+    at the top of ``_send_entry``).
     """
     sends, elapsed = _run_window_scenario(tmp_path, monkeypatch, 600.0, 75.0, 75.0)
     assert (sends, elapsed) == (8, 600.0)
@@ -77,20 +80,19 @@ def test_budget_is_a_live_module_attribute_one_line_hook(tmp_path, monkeypatch):
 def test_resolve_timeout_drives_the_window_end_to_end(tmp_path, monkeypatch):
     """The issue's proposal shape already has its hook in main: agent/deadline.resolve_timeout.
 
-    An env var resolved through the sanctioned ``timeouts:`` door extends the window;
-    no env var means the 180 s default, so this stays behavior-identical when unset.
+    A config ``timeouts.kanban.receipt_recovery_s`` value extends the window end to end;
+    unset, it resolves to the 180 s default, so this stays behavior-identical.
     """
-    monkeypatch.setenv('HERMES_TEST_EE5D_RECEIPT_RECOVERY', '360')
-    budget = resolve_timeout('kanban.worker_receipt_recovery_s', default=180.0,
-                             env_var='HERMES_TEST_EE5D_RECEIPT_RECOVERY')
+    monkeypatch.setattr(agent.deadline, '_timeouts_section',
+                        lambda: {'kanban': {'worker_receipt_recovery_s': 360}})
+    budget = resolve_timeout('kanban.worker_receipt_recovery_s', default=180.0)
     assert budget == 360.0
     sends, elapsed = _run_window_scenario(tmp_path, monkeypatch, budget, 75.0, 75.0, name='chain')
     # attempts at 0/75/150/225, remaining after the 4th is 60 < 75, so it stands at 300 s
     assert (sends, elapsed) == (4, 300.0)
 
-    monkeypatch.delenv('HERMES_TEST_EE5D_RECEIPT_RECOVERY')
-    assert resolve_timeout('kanban.worker_receipt_recovery_s', default=180.0,
-                           env_var='HERMES_TEST_EE5D_RECEIPT_RECOVERY') == 180.0
+    monkeypatch.setattr(agent.deadline, '_timeouts_section', dict)
+    assert resolve_timeout('kanban.worker_receipt_recovery_s', default=180.0) == 180.0
 
 
 def test_upstream_rows_unchanged_base_anchor(tmp_path, monkeypatch):
@@ -99,13 +101,13 @@ def test_upstream_rows_unchanged_base_anchor(tmp_path, monkeypatch):
     ssl.SSLError  # keep the import honest; upstream's TLS rows live in its own file
 
 
-# --- Wiring nails (issue 163789): the module constant must be RESOLVED through
-# agent.deadline at import time, not hard-coded. Each test pins
+# --- Wiring nails (issue 163789): the window must be RESOLVED through agent.deadline at the
+# call site (``receipt_recovery_s()``), not hard-coded and not read from env. Each test pins
 # agent.deadline._timeouts_section, then executes a FRESH module copy
-# (importlib.util.spec_from_file_location under a throwaway name) so the real
-# import-time chain runs without touching the shared module's namespace —
-# reloading in place would swap the module dict's class identities out from
-# under the other tests in this file's session. No source-shape assertions.
+# (importlib.util.spec_from_file_location under a throwaway name) so the real resolution
+# chain runs without touching the shared module's namespace — reloading in place would swap
+# the module dict's class identities out from under the other tests in this file's session.
+# No source-shape assertions.
 
 import importlib.util
 from pathlib import Path
@@ -114,40 +116,37 @@ import agent.deadline
 
 
 def _fresh_copy_probe(monkeypatch):
-    """Exec agent/runtime_session_store.py as a new module and return its budget."""
+    """Exec agent/runtime_session_store.py as a new module and return its resolved window."""
     spec = importlib.util.spec_from_file_location(
         'runtime_session_store_wiring_probe',
         Path(session_store.__file__))
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
-    return probe.RECEIPT_RECOVERY_S
+    return probe.receipt_recovery_s()
 
 
-def test_wiring_default_is_180_without_config_or_env(monkeypatch):
-    """Empty timeouts config and no env var: the resolved budget stays the 180 s default."""
+def test_wiring_default_is_180_without_config(monkeypatch):
+    """Empty timeouts config: the resolved window stays the 180 s default."""
     monkeypatch.setattr(agent.deadline, '_timeouts_section', dict)
-    monkeypatch.delenv('HERMES_RECEIPT_RECOVERY_S', raising=False)
     assert _fresh_copy_probe(monkeypatch) == 180.0
 
 
-def test_wiring_env_hermes_receipt_recovery_s_extends_budget(monkeypatch):
-    """HERMES_RECEIPT_RECOVERY_S=600 with an empty timeouts config resolves to 600 s."""
-    monkeypatch.setattr(agent.deadline, '_timeouts_section', dict)
-    monkeypatch.setenv('HERMES_RECEIPT_RECOVERY_S', '600')
+def test_wiring_config_receipt_recovery_s_extends_budget(monkeypatch):
+    """config timeouts.kanban.receipt_recovery_s=600 resolves the window to 600 s."""
+    monkeypatch.setattr(agent.deadline, '_timeouts_section',
+                        lambda: {'kanban': {'receipt_recovery_s': 600}})
     assert _fresh_copy_probe(monkeypatch) == 600.0
 
 
-def test_wiring_config_timeouts_entry_outranks_env(monkeypatch):
-    """config timeouts.kanban.receipt_recovery_s=55 beats env HERMES_RECEIPT_RECOVERY_S=600."""
+def test_wiring_non_positive_config_falls_back_to_180(monkeypatch):
+    """``resolve_timeout`` returns None for <= 0; the resend arithmetic needs a number.
+
+    Also guards the removed env path: a stray ``HERMES_RECEIPT_RECOVERY_S`` in the
+    environment must not reach the resolution (AGENTS.md: no ``HERMES_*`` env vars for
+    non-secret config).
+    """
     monkeypatch.setattr(agent.deadline, '_timeouts_section',
-                        lambda: {'kanban': {'receipt_recovery_s': 55}})
+                        lambda: {'kanban': {'receipt_recovery_s': -5}})
     monkeypatch.setenv('HERMES_RECEIPT_RECOVERY_S', '600')
-    assert _fresh_copy_probe(monkeypatch) == 55.0
-
-
-@pytest.mark.parametrize('value', ['0', '-5'])
-def test_wiring_non_positive_window_falls_back_to_180(monkeypatch, value):
-    """``resolve_timeout`` returns None for <= 0; the resend arithmetic needs a number."""
-    monkeypatch.setattr(agent.deadline, '_timeouts_section', dict)
-    monkeypatch.setenv('HERMES_RECEIPT_RECOVERY_S', value)
     assert _fresh_copy_probe(monkeypatch) == 180.0
+

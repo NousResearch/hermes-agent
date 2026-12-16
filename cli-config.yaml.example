@@ -332,6 +332,12 @@ model:
 #                             # Defaults to concurrent_batch's value so the two
 #                             # executor paths stay in sync; human waits
 #                             # (approval prompts, clarify) never count against it.
+#   kanban:
+#     receipt_recovery_s: 180 # How long a Kanban worker keeps retrying while its owner is
+#                             # silent: the spawned submitter waits this long between owner
+#                             # answers, and the session store resends one journal entry for
+#                             # this long from its first attempt. 0/negative falls back to
+#                             # the 180 s default with a warning.
 
 # =============================================================================
 # OpenRouter Provider Routing (only applies when using OpenRouter)

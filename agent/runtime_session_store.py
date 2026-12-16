@@ -23,19 +23,25 @@ from agent.deadline import resolve_timeout
 
 logger = logging.getLogger(__name__)
 
-# How long, from its first attempt, a journal entry may keep being resent while the owner stays
-# silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the submitter's
-# silence threshold), repeated because that module is a bootstrap entry point the agent
-# package must not import; the two clocks start at different moments. Resolved once at import
-# (the window is counted from the first attempt and must not shift once the loop has started):
-# config ``timeouts.kanban.receipt_recovery_s`` wins, then env ``HERMES_RECEIPT_RECOVERY_S``,
-# else 180 seconds.
-_receipt_window = resolve_timeout(
-    "kanban.receipt_recovery_s", default=180.0, env_var="HERMES_RECEIPT_RECOVERY_S"
-)
-if _receipt_window is None:  # resolve_timeout's "unbounded" (<= 0) is no window here
-    logger.warning("receipt_recovery_s / HERMES_RECEIPT_RECOVERY_S must be positive; using 180 s")
-RECEIPT_RECOVERY_S = 180.0 if _receipt_window is None else _receipt_window
+# The window is resolved at each use (AGENTS.md: imports read no config or env), through the
+# sanctioned ``timeouts`` door: config ``timeouts.kanban.receipt_recovery_s``, else 180 seconds.
+# It is only READ once per resend run, at the top of ``_send_entry``: the window is counted from
+# the first attempt and must not shift once the loop has started.
+_RECEIPT_WINDOW_DEFAULT_S = 180.0
+
+
+def receipt_recovery_s() -> float:
+    """The journal-resend window: ``timeouts.kanban.receipt_recovery_s`` from config.yaml, else 180 s.
+
+    ``resolve_timeout`` maps a non-positive setting to ``None`` (unbounded), which is no window
+    here - the resend arithmetic needs a number - so it warns and falls back to the default.
+    """
+    window = resolve_timeout("kanban.receipt_recovery_s", default=_RECEIPT_WINDOW_DEFAULT_S)
+    if window is None:
+        logger.warning("timeouts.kanban.receipt_recovery_s must be positive; using %.0f s",
+                       _RECEIPT_WINDOW_DEFAULT_S)
+        return _RECEIPT_WINDOW_DEFAULT_S
+    return window
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
 _worker_process = False
@@ -439,7 +445,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         A receipt timeout leaves the outcome unknown (the owner may have committed it), which is
         exactly what the owner's exact-retry receipt resolves: the same scope, sequence and payload
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
-        same entry while ``RECEIPT_RECOVERY_S`` (counted from the first attempt) still has room for
+        same entry while the receipt-recovery window (counted from the first attempt) still has room for
         another attempt as long as the slowest unanswered one; otherwise the failure stands (and
         sticks). That is a forecast, not a deadline: an attempt in flight is never cut short, so one
         slower than every earlier one can finish past the window, holding the store lock the
@@ -449,6 +455,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         as the same stall and retried after a short pause while the window allows. An owner refusal,
         a PermissionError or TLS error raised by the redial itself, and any other error are final.
         """
+        # One resolution per resend run: the window is counted from the first attempt and must not
+        # shift once the loop has started.
+        window_s = receipt_recovery_s()
         started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
         while True:
             attempt = time.monotonic()
@@ -459,10 +468,10 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     slowest = max(slowest or 0.0, time.monotonic() - attempt)
                 elif slowest is None or not self._owner_unreachable(exc):
                     raise
-                remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
+                remaining = window_s - (time.monotonic() - started)
                 if remaining >= slowest and not isinstance(exc, WorkerReceiptTimeout):
                     time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
-                    remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
+                    remaining = window_s - (time.monotonic() - started)
                 if remaining <= 0 or remaining < slowest:
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',

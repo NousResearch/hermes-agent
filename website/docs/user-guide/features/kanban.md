@@ -341,6 +341,26 @@ gateway docs). Without a running gateway, `ready` tasks stay where they are
 until one comes up — `hermes kanban create` warns about this at creation
 time.
 
+#### Worker owner-silence window
+
+A spawned worker keeps its attempt alive while its profile owner is silent
+(a dropped socket, a restart, a new owner still starting): the submitter
+process waits between owner answers, and the worker's session store resends
+one journal entry on new connections for the same window, counted from its
+first attempt. Both sides follow one config key,
+`timeouts.kanban.receipt_recovery_s` (default 180 s; `0` or a negative
+value warns and falls back to the default). Raise it when your board's
+owners sit behind gateways that routinely stall longer than three minutes —
+the worker then rides out the stall instead of failing the attempt, which
+would end the owner's in-flight turn and burn the card's retry budget.
+
+```yaml
+# config.yaml
+timeouts:
+  kanban:
+    receipt_recovery_s: 600
+```
+
 #### Workers and systemd cgroups
 
 Workers are fire-and-forget processes that outlive the dispatcher tick, so

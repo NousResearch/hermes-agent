@@ -63,6 +63,8 @@ def test_request_body_byte_cap_compresses(message, status, body):
     ("Request too large. Max body size is 20MB (about 1,000,000 tokens).", FailoverReason.payload_too_large),
     ("413 Request Entity Too Large. Tip: large images use ~1600 tokens; reduce image size.", FailoverReason.payload_too_large),
     ("413 Request Entity Too Large. Please reduce the size and try again in a few minutes.", FailoverReason.payload_too_large),
+    # An explicit token cap whose number follows the wording is still a token cap (Greptile #171261).
+    ("Payload size exceeds the token limit of 8192", FailoverReason.context_overflow),
 ])
 def test_413_is_three_way(message, reason):
     """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""
@@ -131,6 +133,11 @@ def test_rate_limit_words_beside_a_real_context_limit_keep_the_parse():
     from agent.model_metadata import parse_context_limit_from_error
 
     assert parse_context_limit_from_error("prompt is too long: 250000 tokens > 200000 maximum. Rate limit tier: 4") == 200_000
+
+
+@pytest.mark.parametrize("message", ["Payload size exceeds the token limit of 8192", "Request body too large: too many tokens"])
+def test_explicit_token_cap_400_is_context_overflow(message):
+    assert classify_api_error(_APIError(message, status_code=400)).reason == FailoverReason.context_overflow
 
 
 def test_max_tokens_maximum_size_400_stays_context_overflow():

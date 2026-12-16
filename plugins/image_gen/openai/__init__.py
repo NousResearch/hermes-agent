@@ -133,17 +133,25 @@ def bind_recipient() -> BoundRecipient:
     return BoundRecipient(_safe_origin(base_url), f"rcpt_{digest[:32]}", base_url, api_key)
 
 
-def _build_client(openai: Any, base_url: str, api_key: str) -> Any:
+def _build_client(openai: Any, base_url: str, api_key: str, *, single_send: bool = False) -> Any:
     """``openai.OpenAI`` on Hermes' env-only-proxy httpx client, so a local/custom endpoint never
     routes through a macOS system proxy whose ExceptionsList httpx cannot see (#64888). The project
     header is blanked: an ``OPENAI_PROJECT_ID`` set for chat makes ``/images/generations`` 403 on
-    projects with a model allow-list, and the key already carries the project (#60748)."""
+    projects with a model allow-list, and the key already carries the project (#60748).
+
+    ``single_send`` (a user-confirmed edit/removal): the multipart request goes out at most once and
+    only to the bound URL, so no SDK retry re-uploads the image on a 5xx/timeout and no redirect
+    carries it to an address the user never confirmed."""
     from agent.process_bootstrap import build_keepalive_http_client
 
     kwargs: dict[str, Any] = {"api_key": api_key, "default_headers": {"OpenAI-Project": ""}}
     if base_url:
         kwargs["base_url"] = base_url
     http_client = build_keepalive_http_client(base_url)
+    if single_send:
+        kwargs["max_retries"] = 0
+        http_client = http_client or openai.DefaultHttpxClient()  # the SDK's own client follows redirects
+        http_client.follow_redirects = False
     if http_client is not None:
         kwargs["http_client"] = http_client
     return openai.OpenAI(**kwargs)
@@ -246,7 +254,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         mask_url = kwargs.get("mask_url")
         if mask_url and (len(sources) != 1 or meta["api_model"] not in MASK_API_MODELS):
             return fail(f"{tier_id} cannot run a masked edit of one image; nothing was sent.", "mask_unsupported")
-        client = _build_client(openai, base_url, api_key)
+        client = _build_client(openai, base_url, api_key, single_send=kwargs.get("_confirmed_send") is True)
 
         # gpt-image-2 returns b64_json unconditionally and REJECTS
         # ``response_format`` as an unknown parameter. Don't send it.

@@ -646,13 +646,15 @@ def _dispatch_to_plugin_provider(
     prompt: str, aspect_ratio: str, image_url: Optional[str] = None,
     reference_image_urls: Optional[list] = None, upscale: Optional[bool] = None,
     controls: Optional[dict[str, Any]] = None, route: Optional["_ImageRoute"] = None,
-    model: Optional[str] = None, mask_url: Optional[str] = None):
+    model: Optional[str] = None, mask_url: Optional[str] = None, confirmed_send: bool = False):
     """JSON result from the selected plugin provider, or ``None`` to fall through to in-tree FAL
     (provider unset / ``"fal"`` / ``"nous"``). Providers without ``upscale`` ignore it via ``**kwargs``.
 
     ``route`` is the caller's routing snapshot (resolved here when omitted); ``model`` pins the exact
     model, which also disables a plugin's own default fallback chain. ``mask_url`` is passed only
-    by :func:`run_confirmed_edit`, after the route declared ``removal_mask`` for that model."""
+    by :func:`run_confirmed_edit`, after the route declared ``removal_mask`` for that model;
+    ``confirmed_send`` (also only from there) asks the provider to send the request once, unretried
+    and unredirected (``_confirmed_send``)."""
     route = route or _resolve_image_route()
     if route.kind != "plugin":
         return None
@@ -671,6 +673,8 @@ def _dispatch_to_plugin_provider(
             kwargs["_brief_model"] = model
         if mask_url:
             kwargs["mask_url"] = mask_url
+        if confirmed_send:
+            kwargs["_confirmed_send"] = True
         if route.recipient is not None and route.recipient is not _UNBOUND:
             kwargs["_recipient"] = route.recipient  # the endpoint the route bound; never re-read
         result = provider.generate(**kwargs)
@@ -1140,7 +1144,7 @@ def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, asp
         return _edit_refusal(brief_block, "brief_blocked")
     if mask_path is not None:  # _removal_mask admits explicit plugin routes only
         raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, image_url=image_path, route=route,
-                                           model=route.model, mask_url=mask_path)
+                                           model=route.model, mask_url=mask_path, confirmed_send=True)
         result = json.loads(_postprocess_image_generate_result(raw)) if raw else {}
         if result.get("success") and result.get("mask_applied") is not True:
             return _edit_refusal("The backend did not apply the mask.", "not_a_masked_edit")
@@ -1149,7 +1153,7 @@ def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, asp
         raw = image_generate_tool(prompt, aspect_ratio, image_url=image_path, fal_model=route.model)
     elif route.kind == "plugin":
         raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, image_url=image_path, route=route,
-                                           model=route.model)
+                                           model=route.model, confirmed_send=True)
     else:
         raw = _maybe_route_managed_model(prompt, aspect_ratio, image_url=image_path, route=route)
     if raw is None:  # unreachable for a resolved route; fail closed rather than fall through

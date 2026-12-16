@@ -42,7 +42,7 @@ def _openai(monkeypatch, sent):
     monkeypatch.setattr(plugin, "import_openai", lambda *a: (SimpleNamespace(), None))
     images = SimpleNamespace(generate=lambda **req: sent.append(f"{req['model']}/{req.get('quality')}")
                              or SimpleNamespace(data=[SimpleNamespace(b64_json=_PNG, url=None)], usage=None))
-    monkeypatch.setattr(plugin, "_build_client", lambda *a: SimpleNamespace(images=images))
+    monkeypatch.setattr(plugin, "_build_client", lambda *a, **k: SimpleNamespace(images=images))
     return plugin.OpenAIImageGenProvider(), {  # model id -> what reaches the wire
         "gpt-image-2.5-flare-high": "gpt-image-2.5-flare/high", "gpt-image-2.5-sunburst-low": "gpt-image-2.5-sunburst/low"}
 
@@ -151,7 +151,9 @@ def test_pinned_edit_submits_the_checked_model_and_honours_the_brief(monkeypatch
     plugin = importlib.import_module("plugins.image_gen.openai")
     images = SimpleNamespace(edit=lambda **req: sent.append(f"{req['model']}/{req.get('quality')}")
                              or SimpleNamespace(data=[SimpleNamespace(b64_json=_PNG, url=None)], usage=None))
-    monkeypatch.setattr(plugin, "_build_client", lambda *a: SimpleNamespace(images=images))
+    single_send: list = []
+    monkeypatch.setattr(plugin, "_build_client", lambda *a, **k: single_send.append(k.get("single_send"))
+                        or SimpleNamespace(images=images))
     model_a, model_b = wire
     image_gen_registry.register_provider(provider)
     _config(_home, "openai", model_a)
@@ -167,6 +169,7 @@ def test_pinned_edit_submits_the_checked_model_and_honours_the_brief(monkeypatch
     monkeypatch.setattr(ig, "_resolve_image_route", _route_then_config_edit)
     result = ig.run_confirmed_edit(target["target"], "p", _edit_source(_home), "square")
     assert result.get("success") is True and sent == [wire[model_a]], result
+    assert single_send == [True]  # the confirmed upload is sent once, unretried and unredirected
     monkeypatch.setattr(ig, "_resolve_image_route", real_route)
 
     # Brief confirmed for model A while the active route (and the shown target) is now model B.

@@ -392,15 +392,26 @@ def fake_openai_endpoint(monkeypatch):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    seen: list[dict] = []
+    class Seen(list):
+        status = 200  # 5xx: error reply; 3xx: redirect to /dest on the same server
+
+    seen = Seen()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             seen.append({"path": self.path, "type": self.headers["Content-Type"], "body": body})
+            status = 200 if self.path.startswith("/dest") else seen.status
+            if 300 <= status < 400:
+                self.send_response(status)
+                self.send_header("Location", "/dest" + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             payload = json.dumps({"created": 0, "data": [{"b64_json": base64.b64encode(bytes.fromhex(_PNG_HEX)).decode()}]})
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("retry-after-ms", "1")  # SDK retries of ordinary requests run instantly
             self.end_headers()
             self.wfile.write(payload.encode())
 
@@ -445,3 +456,30 @@ def test_mask_is_sent_only_for_documented_mask_models(fake_openai_endpoint, tmp_
              for part in message.iter_parts()}
     assert parts["model"] == b"gpt-image-2.5-sunburst" and parts["quality"] == b"high"
     assert parts["mask"] == mask.read_bytes() and parts["image"] == src.read_bytes()
+
+
+@pytest.mark.parametrize("keepalive", [True, False], ids=["hermes-client", "sdk-default-client"])
+@pytest.mark.parametrize("status", [200, 500, 307])
+def test_confirmed_masked_edit_is_sent_once_to_the_bound_url(fake_openai_endpoint, tmp_path, monkeypatch,
+                                                             status, keepalive):
+    """A user-confirmed removal uploads the image at most once and only to the bound URL: no SDK
+    retry on a 5xx and no redirect hop (with or without Hermes' keepalive client), while an
+    ordinary request keeps the SDK's retries (#170837)."""
+    pytest.importorskip("openai")
+    if not keepalive:  # the SDK's own default client follows redirects
+        monkeypatch.setattr("agent.process_bootstrap.build_keepalive_http_client", lambda *a, **k: None)
+    src, mask = tmp_path / "src.png", tmp_path / "mask.png"
+    src.write_bytes(bytes.fromhex(_PNG_HEX))
+    mask.write_bytes(bytes.fromhex(_PNG_HEX))
+    fake_openai_endpoint.status = status
+    provider = openai_plugin.OpenAIImageGenProvider()
+    request = dict(image_url=str(src), mask_url=str(mask), _brief_model="gpt-image-2.5-sunburst-high")
+
+    result = provider.generate("remove it", "square", _confirmed_send=True, **request)
+    assert result["success"] is (status == 200)
+    assert [r["path"] for r in fake_openai_endpoint] == ["/v1/images/edits"]
+
+    if status == 500:  # control: the same request, not confirmed, still retries
+        fake_openai_endpoint.clear()
+        provider.generate("remove it", "square", **request)
+        assert len(fake_openai_endpoint) == 3

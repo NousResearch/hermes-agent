@@ -2072,8 +2072,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 next_interval = HEARTBEAT_INTERVAL
             except Exception as probe_err:
                 # A revoked token stops PTB's polling loop. Unlike a transient network error,
-                # retrying the same updater cannot recover; the adapter must be rebuilt so the
-                # gateway re-reads the profile's current credential.
+                # retrying the same updater cannot recover; hand the failure to the supervisor so
+                # the adapter is marked unhealthy and the configured recovery path can run.
                 if self._looks_like_auth_error(probe_err):
                     self._set_fatal_error(
                         "telegram_auth_error",

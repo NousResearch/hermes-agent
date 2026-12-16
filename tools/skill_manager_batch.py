@@ -312,8 +312,13 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
-                raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
-                                              task_id=task_id, session_id=session_id)
+                try:
+                    raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
+                                                  task_id=task_id, session_id=session_id)
+                except BaseException:
+                    # A raised operation aborts the batch just like a failed result.
+                    _note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
+                    raise
                 try:
                     parsed = json.loads(raw)
                 except Exception:

@@ -64,6 +64,37 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertEqual(after["patch_count"], before["patch_count"] + 2)
         self.assertEqual(after["patch_generation"], before["patch_generation"] + 2)
 
+    def test_raised_write_rolls_back_files_and_activity(self):
+        from pathlib import Path
+
+        from tools import skill_usage
+
+        created = self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
+        self.assertTrue(created["success"], created)
+        skill_usage.bump_use("probe")
+        before = skill_usage.get_record("probe")
+        base = Path(self.home) / "skills" / "probe"
+        skill_md = base / "SKILL.md"
+        original = skill_md.read_bytes()
+        real_write = self.smt.atomic_write_text
+
+        def fail_new_file(target, *args, **kwargs):
+            if Path(target).name == "new.md":
+                self.assertIn(b"Step A.", skill_md.read_bytes())
+                raise PermissionError("read-only references")
+            return real_write(target, *args, **kwargs)
+
+        with patch.object(self.smt, "atomic_write_text", side_effect=fail_new_file):
+            with self.assertRaisesRegex(PermissionError, "read-only references"):
+                self._call("probe", [
+                    {"action": "patch", "old_string": "Step 1.", "new_string": "Step A."},
+                    {"action": "write_file", "file_path": "references/new.md", "file_content": "n\n"},
+                ])
+
+        self.assertEqual(skill_md.read_bytes(), original)
+        self.assertFalse((base / "references" / "new.md").exists())
+        self.assertEqual(skill_usage.get_record("probe"), before)
+
     def test_create_plus_files_atomic(self):
         from tools import skill_usage
 

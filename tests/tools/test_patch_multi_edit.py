@@ -12,6 +12,7 @@ from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.code_execution_tool import generate_hermes_tools_module
 from tools.registry import registry
+from tools.user_device.dispatch import _patch_call
 
 
 EDITS = [
@@ -225,3 +226,10 @@ def test_blank_single_edit_fields_count_as_absent(target, blank):
     result = call_patch(path, edits=EDITS, **blank)
     assert not result.get("error"), result
     assert path.read_bytes() == b"omega\nbravo\n"
+
+
+def test_user_device_consent_card_formats_multi_edit():
+    summary, detail = _patch_call({"path": "sample.txt", "edits": EDITS})
+    assert summary == "Edit sample.txt"
+    assert "--- replace ---\nalpha\n--- with ---\nintermediate" in detail
+    assert "--- replace ---\nintermediate\n--- with ---\nomega" in detail

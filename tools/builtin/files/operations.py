@@ -30,7 +30,9 @@ from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
     _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
+from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.patch_edits import validate_patch_edits
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files import native as _native_io
 
@@ -1794,7 +1796,6 @@ class ShellFileOperations(FileOperations):
 
     def patch_multi(self, path: str, edits: list) -> PatchResult:
         """Validate all edits, then match in memory before a single verified write."""
-        from tools.builtin.files.patch_edits import validate_patch_edits
         try:
             validate_patch_edits(edits)
         except ValueError as exc:
@@ -1816,7 +1817,6 @@ class ShellFileOperations(FileOperations):
         raw_content = data.decode("utf-8", "surrogateescape")
         content, _ = _strip_bom(raw_content)
 
-        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes: list[str] = []
         strategies: list[Optional[str]] = []
         new_content = content

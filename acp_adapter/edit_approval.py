@@ -18,6 +18,8 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
+from tools.builtin.files.patch_edits import validate_patch_edits
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
@@ -100,8 +102,6 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
     if old_text is None:
         raise ValueError(f"Failed to read file: {path}")
 
-    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-
     new_text, match_count, _strategy, error = fuzzy_find_and_replace(
         old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)))
     if error or match_count == 0:
@@ -110,8 +110,6 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
 
 
 def _proposal_for_patch_multi(arguments: dict[str, Any], local: bool) -> EditProposal:
-    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-    from tools.builtin.files.patch_edits import validate_patch_edits
     path = _required_path(arguments)
     edits = arguments["edits"]
     validate_patch_edits(edits)

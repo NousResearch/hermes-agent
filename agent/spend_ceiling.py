@@ -27,6 +27,12 @@ UNPRICED_EXIT_REASON = "spend_ceiling_unpriced"
 UNENFORCEABLE_EXIT_REASON = "spend_ceiling_unenforceable"
 
 
+def _limit_text(usd: float) -> str:
+    # Keep familiar cents when exact, without rounding a sub-cent CI limit to zero.
+    cents = f"{usd:.2f}"
+    return cents if float(cents) == usd else str(usd)
+
+
 def parse_ceiling(value: str) -> float:
     """argparse ``type`` for ``--max-budget-usd``: a positive, finite dollar amount."""
     import argparse
@@ -137,12 +143,12 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     if getattr(agent, "spend_ceiling_strict", False) and (cause := _unmetered_cause(agent, status)):
         report["stop"], report["cause"] = "unpriced", cause
         why = _UNMETERED_WHY.get(cause) or f"no price is known for {report['model']}"
-        return (UNPRICED_EXIT_REASON, f"Spend ceiling ${ceiling:.2f} requires pricing, but {why}; "
+        return (UNPRICED_EXIT_REASON, f"Spend ceiling ${_limit_text(ceiling)} requires pricing, but {why}; "
                 "no further model call was made.", report)
     if spent >= ceiling:
         report["stop"] = "ceiling"
         report["overshoot_usd"] = round(spent - ceiling, 6)
-        return (CEILING_EXIT_REASON, f"Spend ceiling reached: estimated ${spent:.4f} of ${ceiling:.2f} after "
+        return (CEILING_EXIT_REASON, f"Spend ceiling reached: estimated ${spent:.4f} of ${_limit_text(ceiling)} after "
                 f"{api_call_count} model call(s); no further model call was made.", report)
     return None
 
@@ -184,7 +190,7 @@ def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
         return None
     report = {"ceiling_usd": ceiling, "estimated_usd": 0.0, "model_calls": 0, "stop": "unenforceable",
               "api_mode": api_mode, "model": getattr(agent, "model", None)}
-    message = (f"Spend ceiling ${ceiling:.2f} cannot be enforced on the {api_mode} runtime (it makes its own "
+    message = (f"Spend ceiling ${_limit_text(ceiling)} cannot be enforced on the {api_mode} runtime (it makes its own "
                "model calls); nothing was sent. Run without --max-budget-usd, or switch "
                "model.openai_runtime back to the default for this run.")
     return {"final_response": message, "messages": [], "api_calls": 0, "completed": False, "failed": False,

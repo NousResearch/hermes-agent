@@ -119,9 +119,9 @@ def test_managed_worker_meters_its_calls_and_its_completion_against_the_ceiling(
                               finite=True, spend_ceiling=ceiling)
         assert 'result' in submitted, submitted
         await async_wait_until(lambda: settled(sid, f'start-{tag}'), timeout=90, interval=.1, what='START to settle')
-        # The viewer stays attached past the process exit: anything the gateway admits for it lands now.
+        # Wait for both the terminal admission and the process exit. Inspect the final ledger
+        # after daemon teardown, not a snapshot taken after an arbitrary quiet interval.
         await async_wait_until(lambda: exited(tag), timeout=30, interval=.1, what=f'DONE_{tag} to exit')
-        await asyncio.sleep(4)
 
     async def exercise(desc):
         async with websocket(home, desc) as ws:
@@ -148,8 +148,8 @@ def test_managed_worker_meters_its_calls_and_its_completion_against_the_ceiling(
         rows = query("SELECT content FROM messages WHERE session_id=? AND role='assistant' ORDER BY id", sessions[tag])
         return rows[-1][0]
     # The worker priced each call from the endpoint and reported the real total at its stop.
-    assert stop('A').startswith('Spend ceiling reached: estimated $0.0040 ') and 'after 2 model call' in stop('A')
-    assert stop('B').startswith('Spend ceiling reached: estimated $0.0060 ') and 'after 3 model call' in stop('B')
+    assert stop('A').startswith('Spend ceiling reached: estimated $0.0040 of $0.003 ') and 'after 2 model call' in stop('A')
+    assert stop('B').startswith('Spend ceiling reached: estimated $0.0060 of $0.005 ') and 'after 3 model call' in stop('B')
     # The attached viewer was never given a separate gateway-admitted completion turn for either run.
     for tag, sid in sessions.items():
         admitted = query('SELECT request_id FROM session_admissions WHERE target_session_id=?', sid)

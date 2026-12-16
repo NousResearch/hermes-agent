@@ -84,7 +84,8 @@ def _refuse_while_running(home: Path) -> None:
     })
 
 
-def start_import(args: list[str], profile: Optional[str], request_key: Optional[str]) -> dict:
+def start_import(args: list[str], profile: Optional[str], request_key: Optional[str], *,
+                 undo_archive: Optional[str] = None) -> dict:
     """Spawn ``hermes <args>`` (an import) under the rules above."""
     if request_key is not None and not 0 < len(request_key) <= REQUEST_KEY_MAX:
         raise HTTPException(status_code=400, detail=f"request_key must be 1 to {REQUEST_KEY_MAX} characters")
@@ -92,6 +93,8 @@ def start_import(args: list[str], profile: Optional[str], request_key: Optional[
     action_id = _action_id(profile, request_key)
     if request_key and (started := _started(action_id, home)) is not None:
         return started
+    if undo_archive is not None:
+        refuse_superseded_undo(undo_archive, profile)
     _refuse_while_running(home)
     with http_failure("Failed to spawn import", 500, "Failed to run import"):
         proc = _spawn_hermes_action(_profile_cli_args(profile) + args, "import",
@@ -112,10 +115,10 @@ def operation_status(response: dict[str, Any], action_id: str, profile: Optional
     """*response* (the generic import status) for the import *action_id* names. *report* reads
     that import's own section of the action log, given its pid and id."""
     if action_id == _own_action_id():
-        return {**response, "action_id": action_id, "interrupted": False}
+        return {**response, **report(response["pid"], action_id), "action_id": action_id, "interrupted": False}
     entry = import_record.find(profile_home(profile), action_id)
     if entry is None:
         raise HTTPException(status_code=404, detail={
             "code": "unknown_action", "message": "This agent has no record of that import.",
         })
-    return {**response, **report(entry.pid, action_id), **entry.status(), "pid": entry.pid}
+    return {"name": "import", **report(entry.pid, action_id), **entry.status(), "pid": entry.pid}

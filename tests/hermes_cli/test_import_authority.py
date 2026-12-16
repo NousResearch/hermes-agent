@@ -119,6 +119,33 @@ def test_a_repeated_request_key_answers_with_the_import_it_started(agent, http):
     assert _import(http, _archive(home), request_key="k2").json().get("replayed") is None
 
 
+def test_undo_replay_precedes_supersession(agent, http):
+    _app, home, spawned, _gw = agent
+    archive = _archive(home)
+    first = _import(http, archive, keep_host=True, request_key="undo").json()
+    _record(home, {"undo_archive": archive, "exit_code": 0},
+            {"undo_archive": _archive(home, "U.zip"), "action_id": first["action_id"]})
+    retry = _import(http, archive, keep_host=True, request_key="undo").json()
+    assert retry["replayed"] and retry["action_id"] == first["action_id"]
+    assert len(spawned) == 1
+
+
+def test_upload_replays_without_staging_another_copy(agent, http):
+    from pathlib import Path
+
+    _app, home, spawned, _gw = agent
+    files = {"file": ("backup.zip", Path(_archive(home)).read_bytes())}
+
+    def upload():
+        return http.post("/api/ops/import-upload", files=files, data={"request_key": "upload"}).json()
+
+    first = upload()
+    retry = upload()
+    assert retry["replayed"] and retry["action_id"] == first["action_id"]
+    assert len(spawned) == 1
+    assert list(Path(first["archive"]).parent.glob("dashboard-import-*.zip")) == [Path(first["archive"])]
+
+
 def test_an_undo_a_later_restore_replaced_is_refused(agent, http):
     _app, home, spawned, _gw = agent
     older, newer = _archive(home, "A.zip"), _archive(home, "B.zip")
@@ -138,7 +165,7 @@ def _status(http, action_id):
 def test_status_answers_for_one_import_after_a_restart_and_says_when_it_knows_none(agent, http):
     from hermes_cli.backup_keep_host import MESSAGING_OFF_LINE
 
-    _app, home, _spawned, _gw = agent
+    _app, home, _spawned, gw = agent
     (home / "logs" / "action-import.log").write_text(
         f"\n=== import started 2026-12-15 10:00:00 {'d' * 32} ===\n{MESSAGING_OFF_LINE}telegram\n"
         f"\n=== import started 2026-12-15 11:00:00 {'e' * 32} ===\nsomething else\n")
@@ -149,6 +176,11 @@ def test_status_answers_for_one_import_after_a_restart_and_says_when_it_knows_no
 
     assert done.json()["exit_code"] == 0 and done.json()["undo_archive"] == "/b/A.zip"
     assert done.json()["messaging_off"] == ["telegram"]
+    assert not any("something else" in line for line in done.json()["lines"])
+    assert "something else" in interrupted.json()["lines"]
+    gw._ACTION_RESULTS["import"] = {"action_id": "d" * 32, "pid": os.getpid(), "exit_code": 0}
+    gw._ACTION_LOG_STARTS["import"] = (os.getpid(), 0)
+    assert "messaging_off" not in _status(http, "e" * 32).json()
     assert interrupted.json()["running"] is False and interrupted.json()["interrupted"] is True
     assert unknown.status_code == 404 and unknown.json()["detail"]["code"] == "unknown_action"
 

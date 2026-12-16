@@ -698,7 +698,8 @@ def _import_section_start(log_path: Path, pid: Optional[int], action_id: Optiona
     restart) the one whose started-header carries *action_id*, within the bounded tail."""
     from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
     start = _ACTION_LOG_STARTS.get("import")
-    if start is not None and start[0] == pid:
+    current_id = _ACTION_IDS.get("import") or (_ACTION_RESULTS.get("import") or {}).get("action_id")
+    if start is not None and start[0] == pid and (not action_id or action_id == current_id):
         return start[1]
     if not action_id:
         return None
@@ -714,7 +715,8 @@ def _import_section_start(log_path: Path, pid: Optional[int], action_id: Optiona
     return None if header is None else window_start + header.start()
 
 
-def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] = None) -> dict[str, Any]:
+def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] = None, *,
+                   limit: int = 200) -> dict[str, Any]:
     """What a keep-host import reported in its own section of the action log (the one this dashboard
     spawned as *pid*, else the one *action_id* names): its undo point as soon as it exists (also when
     the import fails), the messaging platforms ``--messaging-off`` switched off, how many scheduled
@@ -723,6 +725,8 @@ def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] 
         GATEWAY_DOWN_LINE, MESSAGING_OFF_LINE, ROUTINES_PAUSED_LINE, UNDO_POINT_LINE,
     )
     report: dict[str, Any] = {"undo_archive": None}
+    if action_id:
+        report["lines"] = []
     start = _import_section_start(log_path, pid, action_id)
     if start is None:
         return report
@@ -733,6 +737,8 @@ def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] 
     except OSError:
         return report
     lines = section.lstrip("\n").split("\n=== import started", 1)[0].splitlines()
+    if action_id:
+        report["lines"] = lines[-limit:]
     report["undo_archive"] = next((line[len(UNDO_POINT_LINE):].strip() for line in lines
                                    if line.startswith(UNDO_POINT_LINE)), None)
     off = next((line[len(MESSAGING_OFF_LINE):] for line in lines if line.startswith(MESSAGING_OFF_LINE)), None)
@@ -811,10 +817,10 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
 
     response: dict[str, Any] = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
     if name == "import":
-        response.update(_import_report(log_dir / log_file_name, pid))
         if action_id:
             return import_ops.operation_status(
-                response, action_id, profile, partial(_import_report, log_dir / log_file_name))
+                response, action_id, profile, partial(_import_report, log_dir / log_file_name, limit=requested_lines))
+        response.update(_import_report(log_dir / log_file_name, pid))
     if name == "hermes-update":
         from hermes_cli.web_routers.update_wait import (
             collect_update_active_work,

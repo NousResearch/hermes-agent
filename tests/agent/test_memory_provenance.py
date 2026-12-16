@@ -82,10 +82,13 @@ def test_a_fact_opens_its_file_and_chat_until_they_are_revoked_and_legacy_stays_
     memories.mkdir(parents=True, exist_ok=True)
     (memories / "MEMORY.md").write_text("Imported before sources existed.", encoding="utf-8")
 
+    from tools.builtin.files.models import directory_listing
+
+    listing = json.dumps(directory_listing(str(tmp_path), structured=False))
     image = tmp_path / "scan.png"
     image.write_bytes(b"\x89PNG")
     binary = json.dumps({"error": f"Cannot read binary file '{image}' (.png)."})
-    _save("chat-a", _turn("remember where the office is", str(lease), (str(image), binary),
+    _save("chat-a", _turn("remember where the office is", str(lease), (str(image), binary), (str(tmp_path), listing),
                           (str(tmp_path / "gone.txt"), json.dumps({"error": "File not found: gone.txt"})),
                           (str(tmp_path / "running.txt"), None)), "Office is in Lisbon.")
     _save("chat-b", _turn("I prefer tea"), "User prefers tea.")

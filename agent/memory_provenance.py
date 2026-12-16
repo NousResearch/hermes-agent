@@ -96,7 +96,7 @@ def _read_succeeded(content: Any) -> bool:
     except ValueError:
         return False
     return (isinstance(data, dict) and not data.get("error") and data.get("success") is not False
-            and not data.get("is_binary"))
+            and not data.get("is_binary") and not data.get("is_directory"))
 
 
 def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:

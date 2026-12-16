@@ -9,7 +9,7 @@ export const itApp = {
       'Le metriche condivise contengono solo contatori limitati. Mai prompt, file, percorsi né testi di errore. La raccolta è locale. Inviarle a Nous è un consenso separato.',
     whatIsCollected: 'Cosa viene raccolto',
     collectedActivity: 'Attività, durata delle sessioni, risultati e classi di errore',
-    collectedModels: 'Percorsi dei modelli e totali di token',
+    collectedModels: 'Modelli, totali di token, percorsi Welcome o Portal, nuovi tentativi e fallback. Inoltre: cosa ha avviato le installazioni, attività interrotte e stato di invio delle metriche',
     collectedNames: 'Funzioni: strumenti integrati, comandi e aree dell’app usati, impostazioni cambiate o disattivate',
     collectedMilestones: 'Conteggi di configurazione raggruppati',
     collectedReliability:
@@ -271,7 +271,7 @@ export const itApp = {
       facetSwitch: (facet: string) => `Attiva o disattiva gli strumenti di ${facet}`,
       moreHints: (count: number) => `+${count}`,
       staleSignIn: 'Accedi per leggere l’elenco degli strumenti più recente.',
-      searchCountPlaceholder: (count: number) => `Cerca tra ${count} strumenti`,
+      searchCountPlaceholder: (count: number) => `Cerca tra ${count} strument${count === 1 ? 'o' : 'i'}`,
       toolList: (name: string) => `Strumenti di ${name}`,
       categorySelect: (count: number) => `${count} categori${count === 1 ? 'a' : 'e'}`,
       showDeprecated: (count: number) => `Mostra ${count} obsolet${count === 1 ? 'o' : 'i'}`,

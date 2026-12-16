@@ -299,12 +299,12 @@
    The side attribute, not data-slot, identifies the sheet: callers replace data-slot with
    connection-sheet / platform-sheet / catalog-sheet / sidebar. Custom flow headers keep their own
    close button, so only a direct child × is offset; nested header buttons stay in their header. */
-:root[data-shell='portal'][data-window-controls-end]
+:root[data-window-controls-end]
   [data-sheet-side='right']:not(.agent-sheet) {
   padding-block-start: 2.125rem;
 }
 
-:root[data-shell='portal'][data-window-controls-end]
+:root[data-window-controls-end]
   [data-sheet-side='right']:not(.agent-sheet)
   > :is(.sheet-close-button, [data-slot='sheet-close']) {
   top: calc(2.125rem + 0.875rem);

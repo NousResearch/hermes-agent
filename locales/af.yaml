@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
     status-egress: "Wys Docker-uitgangsinstaanbediener-status"
     help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
+    reload-mcp: "Herlaai MCP-bedieners vanaf konfigurasie"
+    reload-skills: "Deursoek {home}/skills/ weer vir nuwe of verwyderde vaardighede"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Onbekende keuse '{raw}'. /{command} gekanselleer."
     cancelled: "🟡 /{command} gekanselleer. {unchanged}"
     re_enable_hint: "   Heraktiveer via `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Kon nie uitkies-keuse stoor nie — {once_verb} eenmalig."
     persist_failed_proceeding: "⚠️  Kon nie uitkies-keuse stoor nie — gaan eenmalig voort."
     choice_prompt: "Keuse [1/2/3]: "
     destructive_title: "⚠️  /{command} — vernietig gesprekstoestand"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "Kanselleer"
     choice_cancel_hint: "laat MCP-gereedskap onveranderd"
     unchanged: "MCP-gereedskap onveranderd."
-    always_msg: "🔒 Toekomstige /reload mcp-oproepe sal sonder bevestiging loop."
-    once_verb: "herlaai"
     reloading: "🔄 Herlaai MCP-bedieners..."
     reconnected: "♻️  Herverbind: {names}"
     added: "➕ Bygevoeg: {names}"

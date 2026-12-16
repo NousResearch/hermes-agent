@@ -61,5 +61,7 @@ export const itBackupTransfer: BackupTransferTranslations = {
   startAgain: 'Ricomincia',
   errorTitle: 'Il trasferimento si è interrotto',
   partialHelp: agent => `${agent} potrebbe essere sostituito solo in parte. Annulla lo riporta com’era prima del trasferimento.`,
-  retry: 'Riprova'
+  retry: 'Riprova',
+  restoreUnknown: 'Non siamo riusciti a verificare se il ripristino è terminato. L’agente resta riservato. Seleziona «Controlla di nuovo» per verificarne lo stato senza riavviare il ripristino.',
+  sourceChanged: 'L’indirizzo di origine è cambiato o non è stato possibile verificarlo. Ricomincia per confermare l’origine prima del trasferimento.'
 }

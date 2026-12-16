@@ -77,6 +77,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
+  CheckCircle2,
   GitForkIcon,
   Loader2Icon,
   MoreHorizontal,
@@ -354,6 +355,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
+            <ResolvedErrorNote />
           </div>
           <MessageTimelineTimestamp className="px-(--message-text-indent) pt-0.5" suppressIfDuplicatePart />
           {/* Sealed interims skip the footer so a tool-heavy turn doesn't grow a
@@ -992,6 +994,32 @@ const ErrorCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
     <FreePlanLimitCard surface={surface} />
   ) : (
     <TurnErrorCard onDismiss={onDismiss} surface={surface} />
+  )
+}
+
+// A failure a later reply in this chat already got past (lib/chat-messages/error-cards.ts):
+// kept as one muted history line with the card's own title, never the live card's
+// alert role, Retry or dismiss.
+const ResolvedErrorNote: FC = () => {
+  const { t } = useI18n()
+  const resolved = useAuiState(
+    s => s.message.metadata?.custom?.resolvedError as { error: string; surface?: ErrorSurface } | undefined
+  )
+
+  if (!resolved) {
+    return null
+  }
+
+  const { title } = errorCardText(t.assistant.thread, resolveAuthErrorSurface(resolved.surface, resolved.error))
+
+  return (
+    <div
+      className="flex items-center gap-1.5 px-(--message-text-indent) py-1 text-xs text-muted-foreground"
+      data-slot="aui_error-resolved"
+    >
+      <CheckCircle2 aria-hidden className="size-3.5 shrink-0" />
+      <span>{t.assistant.thread.errorResolvedNote(title)}</span>
+    </div>
   )
 }
 

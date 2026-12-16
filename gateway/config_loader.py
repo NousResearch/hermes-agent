@@ -167,7 +167,7 @@ def merge_platform_sections(yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, 
                 continue
             existing = platforms_data.get(plat_name, {})
             existing = existing if isinstance(existing, dict) else {}
-            merged_extra = {**existing.get("extra", {}), **plat_block.get("extra", {})}
+            merged_extra = {**_coerce_dict(existing.get("extra")), **plat_block.get("extra", {})}
             if "enabled" in plat_block:
                 merged_extra["_enabled_explicit"] = True
             merged = {**existing, **plat_block}

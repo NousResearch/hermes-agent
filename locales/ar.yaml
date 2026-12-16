@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
     status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
     help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
+    reload-mcp: "إعادة تحميل خوادم MCP من الإعدادات"
+    reload-skills: "إعادة فحص {home}/skills/ بحثًا عن مهارات جديدة أو محذوفة"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 اختيار غير معروف '{raw}'. أُلغي /{command}."
     cancelled: "🟡 أُلغي /{command}. {unchanged}"
     re_enable_hint: "   أعد التفعيل عبر `approvals.{setting}: true` في config.yaml."
-    persist_opt_out_failed: "⚠️  تعذّر حفظ إلغاء الاشتراك — {once_verb} مرة واحدة."
     persist_failed_proceeding: "⚠️  تعذّر حفظ إلغاء الاشتراك — جارٍ المتابعة مرة واحدة."
     choice_prompt: "الاختيار [1/2/3]: "
     destructive_title: "⚠️  /{command} — يدمّر حالة المحادثة"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "إلغاء"
     choice_cancel_hint: "اترك أدوات MCP دون تغيير"
     unchanged: "أدوات MCP دون تغيير."
-    always_msg: "🔒 ستُنفَّذ استدعاءات /reload mcp المستقبلية دون تأكيد."
-    once_verb: "جارٍ إعادة التحميل"
     reloading: "🔄 جارٍ إعادة تحميل خوادم MCP..."
     reconnected: "♻️  أُعيد الاتصال: {names}"
     added: "➕ أُضيف: {names}"

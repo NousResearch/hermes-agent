@@ -11,6 +11,7 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
@@ -223,6 +224,11 @@ declare global {
         ackSubmit: (correlationId: string, result: QuickEntrySubmitResult) => void
         // Quick window → main: hide without sending (Escape / blur).
         dismiss: () => void
+        // Quick window only: other apps' windows by name, a capture of the one
+        // picked (owner-bound, single-use), and dropping a removed capture.
+        listWindows: () => Promise<QuickEntryWindowList>
+        captureWindow: (choiceId: string) => Promise<QuickEntryWindowCaptureResult>
+        releaseWindow: (attachmentId: string) => Promise<void>
         // Primary renderer → main → quick window: gateway connection state +
         // the recent-session options. Main caches the latest push and replays
         // it to a quick window spawned later.
@@ -244,6 +250,9 @@ declare global {
       }
       getBootProgress: () => Promise<DesktopBootProgress>
       getConnectionConfig: (profile?: null | string) => Promise<DesktopConnectionConfig>
+      // What a source without a saved connection resolves to now: 'local', its URL, or its SSH target.
+      // Desktop only: the Webapp's own source is the gateway serving it.
+      transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
@@ -375,10 +384,13 @@ declare global {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
         set: (maxMb: number) => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
       }
-      readFileText: (filePath: string) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
+      readFileText: (
+        filePath: string,
+        options?: { full?: boolean }
+      ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
-       *  at the 512 KiB preview cap). Absent on older shells — callers fall
-       *  back to readFileText and must reject a `truncated` result. */
+       *  at the default preview cap unless `{ full: true }`). Absent on older
+       *  shells — callers fall back to readFileText and must reject `truncated`. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       /** Native save dialog; returns the chosen path or null on cancel. */
@@ -1440,6 +1452,7 @@ export interface DesktopRegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1497,6 +1510,7 @@ export interface DesktopRegistryConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1824,6 +1838,10 @@ export type DesktopBootstrapEvent =
     }
 
 export interface HermesApiRequest {
+  /** Transfer-only pin checked against the resolved registry backend on each send. */
+  expectedTransferUrl?: string
+  /** Transfer-only pin for an SSH source, checked against its saved row on each send. */
+  expectedTransferSource?: string
   path: string
   method?: string
   body?: unknown

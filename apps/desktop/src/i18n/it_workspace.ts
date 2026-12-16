@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { itModelMenu } from './it_model_menu'
+import { itReportExport } from './it_report_export'
 
 export const itWorkspace = {
   freeTier: {
@@ -1100,7 +1101,8 @@ export const itWorkspace = {
       fastFailed: 'Impossibile aggiornare la modalità veloce',
     daybreak: 'Daybreak',
     daybreakFailed: 'Aggiornamento Daybreak fallito',
-      extendedContext: (size: string) => `Contesto ${size}`
+      extendedContext: (size: string) => `Contesto ${size}`,
+      persistent: 'Persistente'
     },
     gatewayMenu: {
       connectionLabel: 'Connessione',
@@ -1134,7 +1136,8 @@ export const itWorkspace = {
       ordering: 'Ordinamento',
       reconnectDevice: 'Riconnetti questo dispositivo',
       troubleshootConnection: 'Risolvi i problemi di connessione',
-      viewActivity: 'Visualizza attività'
+      viewActivity: 'Visualizza attività',
+      cloudMachine: 'Macchina Hermes Cloud'
     },
     approvalMode: {
       perProfile: 'Per profilo',
@@ -1262,7 +1265,17 @@ export const itWorkspace = {
         loading: 'Caricamento del dettaglio…',
         percentFull: percent => `${percent}% pieno`,
         title: 'Uso del contesto',
-        tokenSummary: (used, max) => `${used} / ${max} token`
+        tokenSummary: (used, max) => `${used} / ${max} token`,
+        allowance: {
+                  failed: when => `Impossibile aggiornare l’utilizzo (prossimo tentativo ${when})`,
+                  freshChat: 'Tutte le chat di questo piano lo condividono. Una nuova chat libera contesto, non quota.',
+                  lastRead: ago => `Ultima lettura ${ago}, non in tempo reale.`,
+                  resetsIn: when => `si azzera tra ${when}`,
+                  throttled: when => `Le letture dell’utilizzo sono limitate (prossimo tentativo ${when})`,
+                  title: 'Quota del piano',
+                  unavailable: 'L’utilizzo non è disponibile in questo momento',
+                  used: percent => `${percent} usato`
+                }
       },
       focusedSince: 'A fuoco da',
       focusedSinceTitle: 'Tempo da quando questa chat è a fuoco, non da quanto è in corso un turno',
@@ -1341,6 +1354,7 @@ export const itWorkspace = {
 
   },
   preview: {
+    reportExport: itReportExport,
     tab: 'Anteprima',
     pin: 'Fissa nel workspace',
     missingTitle: 'Il file non esiste più',
@@ -1367,9 +1381,9 @@ export const itWorkspace = {
     binaryTitle: 'Sembra un file binario',
     binaryBody: label => `Visualizzare l’anteprima di ${label} può mostrare testo illeggibile.`,
     largeTitle: 'Questo file è grande',
-    largeBody: (label, size) => `${label} pesa ${size}. Hermes mostrerà solo i primi 512 KB.`,
+    largeBody: (label, size) => `${label} pesa ${size}. Il caricamento di file grandi può richiedere un momento.`,
     previewAnyway: 'Mostra comunque l’anteprima',
-    truncated: 'Vengono mostrati i primi 512 KB.',
+    truncated: 'Anteprima troncata al limite di dimensione.',
     noInlineTitle: 'Nessuna anteprima inline',
     noInlineBody: mimeType => `${mimeType || 'Questo tipo di file'} può comunque essere allegato come contesto.`,
     edit: 'Modifica',
@@ -1682,7 +1696,8 @@ export const itWorkspace = {
     branchHistoryTooLarge: 'Questa chat è troppo grande per essere caricata per intero, quindi non si può creare un branch da un turno più vecchio. Crea il branch da un turno più recente.',
     branchHistoryUnreadable: 'Non è stato possibile leggere la cronologia salvata della chat, quindi il branch di questo turno non è stato creato. Riprova.',
     previousImage: 'Immagine precedente',
-    nextImage: 'Immagine successiva'
+    nextImage: 'Immagine successiva',
+    sttCheckFailed: 'Impossibile verificare se la trascrizione vocale è attiva per questo agente. Riprova.'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',

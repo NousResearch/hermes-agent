@@ -41,5 +41,6 @@ export const itModelMenu = {
   allowanceUsed: (percent: string) => `${percent}% usato`,
   allowanceRemaining: (percent: string) => `${percent}% rimanente`,
   modelShares: 'Quota di utilizzo per modello',
-  usageUnavailable: 'Utilizzo momentaneamente non disponibile'
+  usageUnavailable: 'Utilizzo momentaneamente non disponibile',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% rimanente al ${ago}`
 }

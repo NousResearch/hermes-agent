@@ -272,7 +272,8 @@ export const itSettings = {
       saving: 'Salvataggio…',
       updated: 'Elemento salvato aggiornato',
       keepSecretPlaceholder: 'Lascia vuoto per mantenerlo',
-      editUnsupported: 'Questa versione di Hermes non può ancora modificare gli elementi salvati. Aggiorna Hermes, oppure elimina l’elemento e aggiungilo di nuovo.'
+      editUnsupported: 'Questa versione di Hermes non può ancora modificare gli elementi salvati. Aggiorna Hermes, oppure elimina l’elemento e aggiungilo di nuovo.',
+      editOutdated: 'Questo elemento è cambiato. Chiudilo e riaprilo per modificare la versione più recente.'
     },
     notifications: {
       title: 'Notifiche',
@@ -355,6 +356,8 @@ export const itSettings = {
       watchingWindowNoInput:
         'Finché una conversazione è aperta in questa finestra, Hermes viene informato di quando hai usato questa finestra per l’ultima volta. Nessun input rilevato finora.'
     },
+      completionSoundVolumeTitle: 'Volume del suono di completamento',
+      completionSoundVolumeDesc: 'Regola il volume del suono che segnala la fine di un turno.',
     },
     sections: {
       model: 'Modello',
@@ -560,7 +563,9 @@ export const itSettings = {
         noneAvailable: 'Non ci sono mascotte disponibili da attivare al momento.',
         turnOnFailed: 'Impossibile attivare la mascotte.',
         turnOffFailed: 'Impossibile disattivare la mascotte.'
-      }
+      },
+      edgeHoverRevealTitle: 'Mostra le barre laterali nascoste dal bordo',
+      edgeHoverRevealDesc: 'Portando il puntatore contro un bordo della finestra compare una barra laterale nascosta o il pannello dei file. Se disattivato, restano chiusi finché non usi il relativo pulsante o la scorciatoia.'
     },
     fieldLabels: defineFieldCopy({
       model: 'Modello predefinito',
@@ -1116,7 +1121,29 @@ export const itSettings = {
       shortcutDesc: 'Richiede almeno un modificatore, ad es. CommandOrControl+Shift+Spazio.',
       active: 'La scorciatoia è attiva.',
       takenBy: 'Un’altra app usa già questa scorciatoia: scegline una diversa.',
-      invalidShortcut: 'Non è una scorciatoia valida. Includi almeno un tasto modificatore.'
+      invalidShortcut: 'Non è una scorciatoia valida. Includi almeno un tasto modificatore.',
+      ask: 'Chiedi a Hermes…',
+      disconnected: 'Non connesso: apri Hermes per riconnetterti',
+      sendTo: 'Invia a',
+      targetSession: 'Chat di destinazione',
+      currentChat: 'Chat corrente',
+      newSession: 'Nuova chat',
+      captureExpired: 'Questa acquisizione della finestra è scaduta.',
+      unconfirmed: 'Consegna non confermata. Controlla la chat prima di inviare di nuovo. Premi Esc per chiudere.',
+      sendFailed: 'Impossibile inviare il prompt.',
+      wrongChat: 'Il prompt potrebbe essere arrivato in un’altra chat. Controlla prima di inviare di nuovo.',
+      attachWindow: 'Finestra…',
+      windowSearch: 'Cerca una finestra per nome',
+      windowNone: 'Nessuna finestra aperta corrisponde.',
+      windowRemove: 'Rimuovi finestra',
+      windowCaptureFailed: 'La finestra è chiusa o non è stato possibile acquisirla. Non è stato allegato nulla.',
+      windowExpired: 'L’elenco delle finestre non è aggiornato. Cerca di nuovo.',
+      windowPermission: 'Consenti a Hermes la registrazione dello schermo per acquisire la finestra di un’altra app.',
+      windowOwnerUnavailable: 'Hermes non riesce a verificare a quale app appartengono queste finestre. Prova con una finestra di un’altra app.',
+      windowX11FrameUnavailable: 'Impossibile verificare le cornici delle finestre X11. Usa un window manager che dia a ogni finestra la sua cornice, oppure invia solo testo.',
+      windowX11Unavailable: 'Impossibile elencare le finestre. Verifica che X11 o XWayland sia in esecuzione e che xprop e xwininfo siano installati.',
+      windowListFailed: 'Impossibile elencare le finestre aperte.',
+      windowReattach: 'L’immagine della finestra non è stata inviata. Allega di nuovo la finestra per includerla.'
     },
     credentials: {
       pasteKey: 'Incolla chiave',

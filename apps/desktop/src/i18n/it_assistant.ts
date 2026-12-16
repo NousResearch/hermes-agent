@@ -622,7 +622,10 @@ export const itAssistant = {
       },
       errorConnectProvider: 'Usa un altro provider',
       saidAloud: 'Detto ad alta voce',
-      youSaid: 'Hai detto:'
+      youSaid: 'Hai detto:',
+      errorRateLimitQuotaTitle: provider => `Limite di utilizzo di ${provider} raggiunto`,
+      errorRateLimitQuotaResetBody: provider => `Il limite di utilizzo di ${provider} si è azzerato. Riprova per inviarlo di nuovo.`,
+      errorResolvedNote: title => `${title} · Risolto, una risposta successiva è andata a buon fine.`
     },
     approval: {
       gatewayDisconnected:

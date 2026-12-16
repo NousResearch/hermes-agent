@@ -1,4 +1,6 @@
 """Desktop's composer completes from the same prompt history the classic CLI and the TUI keep."""
+import os
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -53,3 +55,53 @@ async def test_a_principal_other_than_the_owner_is_refused(connect):
     for method, params in (('prompt.history.list', {}), ('prompt.history.add', {'text': 'x'})):
         assert (await call(method, params))['error']['data']['reason'] == 'permission_denied'
     assert list(FileHistory(str(path)).load_history_strings()) == ['private prompt']
+
+
+# Made-up values in credential shapes, joined at run time so no scanner reads this file as a leak.
+_KEY = 'sk-proj-' + 'A1b2C3d4' * 5
+_WITH_CREDENTIAL = (
+    'use ' + _KEY + ' for the staging run',
+    'check the env file\nDB_PASSWORD=' + 'hunter2-not-real-9931' + '\nthen restart the worker',
+    'psql postgres://app:' + 's3cretPass99' + '@db.example.com:5432/app',
+    'set REGISTRY_LOGIN=deploy:' + 'Zx9qLmN4pT7v' + ' on the runner',  # a user:password pair under a plain name
+    'open https://app.example.com/launch?token=' + 'Zx9qLmN4pT7vK2w8' + ' and check the page',
+)
+# Prompts that only talk about credentials, or hold a phone number or an ordinary link, are ordinary prompts.
+_PLAIN = ('why does the password field lose focus?', 'rename the token counter',
+          'set MAX_TOKENS=100 in the config', 'call the vendor at +15555550123 about the invoice',
+          'open https://example.com/search?q=sidebar+order&page=2')
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_that_carries_a_credential_is_never_served(connect):
+    connect, path = connect
+    cli = FileHistory(str(path))
+    for prompt in (*_WITH_CREDENTIAL, *_PLAIN, *_WITH_CREDENTIAL):  # the CLI stores whatever was typed
+        cli.store_string(prompt)
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+
+    entries = (await call('prompt.history.list', {}))['result']['entries']
+
+    assert entries == list(reversed(_PLAIN))
+
+
+@pytest.mark.asyncio
+async def test_desktop_adds_no_credential_to_the_shared_file(connect):
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+
+    # A left-out prompt says so (the sender drops its cached copy) and creates no file.
+    assert (await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}))['result'] == {'ok': True, 'remembered': False}
+    assert not path.exists()
+    for sent in (*_PLAIN[:2], *_WITH_CREDENTIAL, *_PLAIN[2:]):
+        expected = sent in _PLAIN
+        assert (await call('prompt.history.add', {'text': sent}))['result'] == {'ok': True, 'remembered': expected}
+
+    # What the CLI and the TUI would now complete from.
+    assert list(FileHistory(str(path)).load_history_strings()) == list(reversed(_PLAIN))
+    if os.name == 'posix':  # plaintext, so owner-only; an older 0644 file is tightened on the next add
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        for repeated in (False, True):  # a repeat of the newest prompt stores nothing but still tightens
+            path.chmod(0o644)
+            await call('prompt.history.add', {'text': 'one more plain prompt'})
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600, repeated

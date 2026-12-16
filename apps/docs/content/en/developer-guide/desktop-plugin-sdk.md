@@ -1911,6 +1911,15 @@ the app tells the user why. Only plain files are read or written: a pipe, a
 device or a hard-linked file is refused, and a file swapped for a link between
 the app's check and its open is refused rather than followed.
 
+Inside a granted folder the app's sensitive-file rules still hold: `.env`
+files, SSH/GPG/cloud key folders (`.ssh`, `.gnupg`, `.aws`), private keys and
+credential files such as `.npmrc` are refused. **Folder access** lists, under
+each granted folder, the items that folder keeps out of the plugin's reach,
+found by the same checks every call runs (it stops after 5,000 items or 8
+levels and says so; the rules still apply deeper). These limits bind only
+`ctx.files`: plugin code itself is not sandboxed, and the page says so rather
+than promising the folder is private.
+
 ```ts
 // First run: ask once, remember the handle.
 let vault = (await ctx.files.folders())[0]

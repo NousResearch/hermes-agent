@@ -779,6 +779,7 @@
   "prompt.clarify.hint",
   "prompt.clarify.lockAnswer",
   "prompt.clarify.other",
+  "prompt.clarify.page",
   "prompt.clarify.skipped",
   "prompt.clarify.toggle",
   "prompt.clarify.typingHint",

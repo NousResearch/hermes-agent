@@ -14,7 +14,13 @@ import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
 
 import { $agentDockCollapsed } from './agentRoster.js'
-import { $backtrackPrime, $pendingRewind, cancelBacktrackPrime, cancelPendingRewind, primeBacktrack } from './backtrackStore.js'
+import {
+  $backtrackPrime,
+  $pendingRewind,
+  cancelBacktrackPrime,
+  cancelPendingRewind,
+  primeBacktrack
+} from './backtrackStore.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import {
   type ComposerActions,
@@ -271,21 +277,26 @@ export const browseScrollRow = (
   key: { ctrl: boolean; downArrow: boolean; meta: boolean; shift: boolean; upArrow: boolean }
 ) => (key.ctrl || key.meta || key.shift ? 0 : key.upArrow || ch === 'k' ? -1 : key.downArrow || ch === 'j' ? 1 : 0)
 
-export function shouldFallThroughForScroll(key: {
-  downArrow: boolean
-  pageDown: boolean
-  pageUp: boolean
-  shift: boolean
-  upArrow: boolean
-  wheelDown: boolean
-  wheelUp: boolean
-}): boolean {
+export function shouldFallThroughForScroll(
+  key: {
+    downArrow: boolean
+    meta?: boolean
+    pageDown: boolean
+    pageUp: boolean
+    shift: boolean
+    upArrow: boolean
+    wheelDown: boolean
+    wheelUp: boolean
+  },
+  questionPager = false
+): boolean {
   if (key.wheelUp || key.wheelDown) {
     return true
   }
 
+  // Alt+PgUp/PgDn page a long clarify question; only plain PgUp/PgDn scroll the transcript behind it.
   if (key.pageUp || key.pageDown) {
-    return true
+    return !(questionPager && key.meta)
   }
 
   if (key.shift && (key.upArrow || key.downArrow)) {
@@ -493,7 +504,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // legacy server→client request resolves its response frame locally.
       if (overlay.approval.sharedControl) {
         return gateway
-          .rpc<SharedControlRespondResponse>('approval.respond', { choice: 'deny', ...sharedControlParams(overlay.approval) })
+          .rpc<SharedControlRespondResponse>('approval.respond', {
+            choice: 'deny',
+            ...sharedControlParams(overlay.approval)
+          })
           .then(r => r && fresh() && settle())
       }
 
@@ -739,7 +753,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
         overlay.rewind ||
         overlay.subscription
 
-      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key)
+      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, Boolean(overlay.clarify))
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
       const browseRow = overlay.rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0

@@ -9,6 +9,11 @@ import json
 import os
 import subprocess
 import threading
+import shutil
+import sys
+
+if sys.platform == "linux":
+    import fcntl  # windows-footgun: ok — Linux-only fixture
 
 import pytest
 
@@ -171,3 +176,51 @@ async def test_attach_during_delivery_cannot_reclaim_the_attachment(monkeypatch,
     [attachment] = seen
     assert (attachment.name, contents) == (target.name, [b"top-secret"])
     assert not attachment.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_reclaim_waits_for_open_but_not_for_copy(monkeypatch, tmp_path):
+    sandbox, target = _sandbox_file(monkeypatch, tmp_path)
+    _fake_docker(monkeypatch, sandbox)
+    mounts = [(str(sandbox / "workspace"), "/workspace")]
+    attempted, finished = threading.Event(), threading.Event()
+    docker, flock, copy = docker_ownership._docker, fcntl.flock, shutil.copyfileobj
+
+    def attach():
+        try:
+            docker_ownership.reclaim_sandbox_files("docker", "live-cid", mounts)
+        finally:
+            attempted.set()
+            finished.set()
+
+    contender = threading.Thread(target=attach)
+
+    def observe_lock(fd, op):
+        if threading.current_thread() is contender:
+            try:
+                return flock(fd, op | fcntl.LOCK_NB)
+            except BlockingIOError:
+                attempted.set()  # actually contended, not just scheduled
+        return flock(fd, op)
+
+    def after_chown(*args, **kwargs):
+        result = docker(*args, **kwargs)
+        contender.start()
+        assert attempted.wait(5)
+        assert not finished.is_set()
+        return result
+
+    def during_copy(source, output):
+        assert finished.wait(5)
+        assert not os.access(target, os.R_OK)
+        copy(source, output)
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    monkeypatch.setattr(docker_ownership, "_docker", after_chown)
+    monkeypatch.setattr(docker_ownership, "_walk", lambda *args: [b"/workspace/test.txt"])
+    monkeypatch.setattr(docker_ownership, "_chown", lambda *args: target.chmod(0) is None)
+    monkeypatch.setattr(shutil, "copyfileobj", during_copy)
+    with ExitStack() as cleanup:
+        out = await _extract("MEDIA:/workspace/test.txt", cleanup)
+        assert Path(out.media_files[0][0]).read_bytes() == b"top-secret"
+    contender.join(5)

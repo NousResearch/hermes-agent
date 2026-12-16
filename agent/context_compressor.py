@@ -4634,7 +4634,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         captured so an aborted attempt can roll the mutation back (#57835)."""
         scan = _HandoffScan(
             turns_to_summarize=turns_to_summarize, summary_indices=set(), tail_start=compress_end,
-            # Snapshot so an aborted attempt can roll back the self-heal mutation (#57835).
             previous_summary_before=self._previous_summary,
             has_user_turn_before=getattr(self, "_summary_has_user_turn", None),
         )
@@ -4644,10 +4643,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_hits = self._find_context_summaries(messages, summary_search_start, len(messages))
         real_user_present = self._transcript_has_real_user_turn(messages)
         if not summary_hits:
-            # No handoff anywhere but _previous_summary is set: it came from another session —
-            # discard. Never decide this from a compress_end-bounded miss (#83248).
-            if self._previous_summary:
-                self._previous_summary = None
+            # No handoff anywhere: discard a previous session's summary (#83248).
+            self._previous_summary = None
             self._summary_has_user_turn = real_user_present
             return scan
 

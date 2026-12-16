@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
-import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 import { profileNameFromDeleteRequest } from './profile-delete-routing'
 import { profileRenameFromRequest, type ProfileRenameRequest } from './profile-rename-routing'
 import type { WindowConnectionRoute } from './window-connection-route'
@@ -303,6 +303,28 @@ export function createDesktopProfilePreferences(
     }
   }
 
+  // A gateway can leave the saved list without the in-app Remove: the Webapp
+  // removes it, or a store migration drops it. Apply that removal's outcome,
+  // or every boot dials a default route the list no longer holds.
+  function forgetRemovedConnections(registry: Pick<ConnectionRegistry, 'connections'>, log: (line: string) => void) {
+    const saved = new Set(registry.connections.map(connection => connection.id))
+    const remembered = new Set(Object.keys(readConnectionProfiles()))
+    const defaultConnectionId = getDefault()?.connectionId
+
+    if (defaultConnectionId) {
+      remembered.add(defaultConnectionId)
+    }
+
+    const removed = [...remembered].filter(id => id !== LOCAL_CONNECTION_ID && !saved.has(id))
+
+    for (const connectionId of removed) {
+      connectionRemoved(connectionId)
+      log(`[profile] forgot the profile routes of gateway "${connectionId}": it is no longer in the saved list`)
+    }
+
+    return removed
+  }
+
   function afterProfileRequest(
     connectionId: null | string,
     request: ProfileRenameRequest,
@@ -372,6 +394,7 @@ export function createDesktopProfilePreferences(
     connectionProfile,
     connectionRemoved,
     forgetMissingLocalProfiles,
+    forgetRemovedConnections,
     getDefault,
     profileChanged,
     readActive,

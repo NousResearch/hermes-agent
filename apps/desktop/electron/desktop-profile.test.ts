@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
+import { normalizeRegistry } from './connection-registry'
 import {
   createDesktopProfilePreferences,
   resolveDesktopConnectionRequest,
@@ -225,3 +226,73 @@ test.each([null, 'local'])(
     }
   }
 )
+
+// A store migration or the Webapp can drop a gateway without the in-app Remove;
+// a default route left on it failed every boot with `No connection with id`.
+const savedRegistry = normalizeRegistry({
+  version: 2,
+  primary: 'saved-ssh',
+  connections: [
+    { id: 'local', kind: 'local', label: 'This device' },
+    { id: 'saved-ssh', kind: 'ssh', label: 'Saved SSH', host: 'saved.example.invalid', user: 'hermes' }
+  ]
+})
+
+test('routes to a gateway no longer in the saved list are forgotten like an in-app removal', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-profile-removed-gateway-'))
+  const target = path.join(root, 'active-profile.json')
+  const changes: unknown[] = []
+  const logs: string[] = []
+
+  const preferences = createDesktopProfilePreferences(target, {
+    onDefaultChanged: (route, change) => changes.push([route, change])
+  })
+
+  try {
+    preferences.setDefault({ connectionId: 'migrated-away', profile: 'work' })
+    preferences.rememberConnectionProfile('migrated-away', 'work')
+    preferences.rememberConnectionProfile('saved-ssh', 'work')
+    preferences.rememberConnectionProfile('local', 'default')
+
+    assert.deepEqual(
+      preferences.forgetRemovedConnections(savedRegistry, line => logs.push(line)),
+      ['migrated-away']
+    )
+
+    const relaunched = createDesktopProfilePreferences(target)
+    assert.equal(relaunched.getDefault(), null)
+    assert.equal(relaunched.connectionProfile('migrated-away'), null)
+    assert.equal(relaunched.connectionProfile('saved-ssh'), 'work')
+    assert.equal(relaunched.connectionProfile('local'), 'default')
+    assert.deepEqual(changes.at(-1), [null, 'removed'])
+    assert.match(logs.join('\n'), /gateway "migrated-away": it is no longer in the saved list/)
+    assert.deepEqual(
+      preferences.forgetRemovedConnections(savedRegistry, line => logs.push(line)),
+      []
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test.each([
+  ['a saved gateway', { connectionId: 'saved-ssh', profile: 'work' }],
+  ['this device', { connectionId: 'local', profile: 'work' }],
+  ['the app-global route', { connectionId: null, profile: 'work' }]
+])('a default route on %s is kept', (_where, route) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-profile-kept-gateway-'))
+  const preferences = createDesktopProfilePreferences(path.join(root, 'active-profile.json'))
+  const withoutLocal = { connections: savedRegistry.connections.filter(connection => connection.id !== 'local') }
+
+  try {
+    preferences.setDefault(route)
+
+    assert.deepEqual(
+      preferences.forgetRemovedConnections(withoutLocal, () => {}),
+      []
+    )
+    assert.deepEqual(preferences.getDefault(), route)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

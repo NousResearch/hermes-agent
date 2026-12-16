@@ -156,16 +156,16 @@ def test_an_alias_of_the_same_plugin_dir_reuses_one_module(tmp_path, kind):
     assert sys.modules[type(direct).__module__].LOADS == ["impl-a"]
 
 
-def test_user_module_name_is_namespaced_by_canonical_dir(tmp_path):
-    from plugins.plugin_loader import user_module_name
+def test_user_namespace_is_keyed_by_canonical_dir(tmp_path):
+    from plugins.plugin_loader import user_namespace
     one = tmp_path / "one" / "plugins" / "dup"
     two = tmp_path / "two" / "plugins" / "dup"
     one.mkdir(parents=True)
     two.mkdir(parents=True)
-    a, b = user_module_name("_hermes_user_cron", one), user_module_name("_hermes_user_cron", two)
+    a, b = user_namespace("_hermes_user_cron", one), user_namespace("_hermes_user_cron", two)
     assert a != b
-    assert a.startswith("_hermes_user_cron.") and a.endswith(".dup")
-    assert user_module_name("_hermes_user_cron", one / ".." / "dup") == a
+    assert a.startswith("_hermes_user_cron.p")
+    assert user_namespace("_hermes_user_cron", one / ".." / "dup") == a
 
 
 def test_bundled_cron_provider_keeps_its_module_name():

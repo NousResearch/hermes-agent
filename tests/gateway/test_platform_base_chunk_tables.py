@@ -2,6 +2,8 @@
 
 import re
 
+import pytest
+
 from gateway.platforms.base import BasePlatformAdapter
 
 HEADER = "| name | value |\n|:---|---:|"
@@ -28,6 +30,23 @@ def test_oversized_table_repeats_header_in_every_chunk_and_keeps_rows_once():
     fenced = "```text\n" + HEADER + "\n" + "\n".join(ROWS) + "\n```"
     chunks = BasePlatformAdapter.truncate_message(fenced, 2000)
     assert sum(c.count("| name | value |") for c in chunks) == 1
+
+
+@pytest.mark.parametrize("opener, closer", [("~~~text", "~~~"), ("````text", "````"), ("~~~~", "~~~~")])
+def test_tilde_and_long_fences_stay_code_with_their_own_marker(opener, closer):
+    """~~~ and 4+ backtick fences are fences too: their pipes are never a table, and each chunk
+    reopens and closes the block with the original marker (a shorter run would not close it)."""
+    inner = "~~~\n" if opener == "~~~~" else ""  # a shorter run inside is content, not a closer
+    rows = "\n".join(f"| r{i:02d} | v{i:02d} |" for i in range(60))
+    text = f"{opener}\n{inner}| record | value |\n| --- | --- |\n{rows}\n{closer}"
+    chunks = [_body(c) for c in BasePlatformAdapter.truncate_message(text, 400)]
+
+    assert len(chunks) > 1 and sum(c.count("| record |") for c in chunks) == 1
+    for chunk in chunks:
+        lines = chunk.split("\n")
+        assert lines[0] == opener and lines[-1] == closer, (lines[0], lines[-1])
+    rows_out = [line for c in chunks for line in c.split("\n") if re.match(r"\| r\d", line)]
+    assert rows_out == rows.split("\n")
 
 
 def test_split_never_strands_a_header_without_its_rows():

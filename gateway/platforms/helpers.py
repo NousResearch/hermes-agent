@@ -1018,6 +1018,40 @@ def fence_state_after(text: str, in_code: bool = False, lang: str = "") -> tuple
     return in_code, lang
 
 
+_FENCE_RUN_RE = re.compile(r"`{3,}|~{3,}")
+
+
+def fence_step(line: str, opener: Optional[str]) -> Optional[str]:
+    """Fence state after *line* (leading whitespace ignored): the open fence's marker run plus
+    language tag (```` ```py ````, ``~~~text``), or None outside one. CommonMark rules: ``~~~``
+    opens like ```` ``` ````; a backtick opener's info string has no backtick; only a run of the
+    opener's character at least as long, with nothing after it, closes the fence."""
+    line = line.strip()
+    run = _FENCE_RUN_RE.match(line)
+    if not run:
+        return opener
+    rest = line[run.end():]
+    if opener is None:
+        if run.group()[0] == "`" and "`" in rest:
+            return None
+        return run.group() + (rest.split() or [""])[0]
+    closer = fence_run(opener)
+    closes = run.group()[0] == closer[0] and len(run.group()) >= len(closer) and not rest.strip()
+    return None if closes else opener
+
+
+def fence_run(opener: str) -> str:
+    """The marker run of an open fence from :func:`fence_step` (what closes it)."""
+    return opener[:len(opener) - len(opener.lstrip(opener[0]))]
+
+
+def fence_opener_after(text: str, opener: Optional[str] = None) -> Optional[str]:
+    """Open fence (see :func:`fence_step`) after walking *text* from state *opener*."""
+    for line in text.split("\n"):
+        opener = fence_step(line, opener)
+    return opener
+
+
 def greedy_pack_blocks(blocks, max_length, len_fn=None, sep="\n\n", overflow=None):
     """Greedily pack *blocks* (joined with *sep*) into chunks of at most *max_length*; an
     oversized block goes through *overflow(block)* (-> list of chunks) if given, else as-is."""

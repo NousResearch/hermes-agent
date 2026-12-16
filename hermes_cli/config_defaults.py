@@ -1042,9 +1042,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # = reconstruct from headers.
         "public_url": "",
     },
-
     "privacy": {
         "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
+        "local_inference_only": False,  # true: refuse any model request that would leave this machine
     },
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI

@@ -24,6 +24,7 @@ from persistence.conversation.messages import (
 SITE_FAILURE_CODES = frozenset({
     "context_overflow", "truncated", "invalid_response", "empty_response", "loop_error",
     "interpreter_shutdown", "session_busy", "gateway_connection", "host_error",
+    "local_inference_only",  # privacy.local_inference_only refused an off-machine route (agent/local_inference.py)
 })
 
 

@@ -217,6 +217,37 @@ def handle_api_interrupt(
 
 
 @dataclass
+class LocalInferenceVerdict:
+    """``action``: ``"fallthrough"`` (route allowed) or ``"return"`` (``result``: the turn ends
+    before the request is built; nothing was sent)."""
+
+    action: str
+    result: Optional[dict[str, Any]] = None
+
+
+def local_inference_guard(
+    agent: Any, *, messages: Any, conversation_history: Any, api_call_count: Any,
+) -> LocalInferenceVerdict:
+    """Under ``privacy.local_inference_only``, refuse a model call whose route leaves this machine:
+    a ``/model`` pick, a resumed session or an edited config whose model is not local. Runs before
+    each call is announced (no thinking indicator is left running) and before the codex app-server
+    runtime takes the turn; a fallback swap mid-retry is checked where it binds. Not a provider
+    failure, so no fallback is tried (a local one would not change where the refused model is)."""
+    from agent.local_inference import LocalInferenceRefused, check_agent_route
+    try:
+        check_agent_route(agent)
+    except LocalInferenceRefused as refused:
+        message = str(refused)
+        logger.warning("%sLocal inference only: refused %s via %s", agent.log_prefix, agent.model, agent.provider)
+        agent._persist_session(messages, conversation_history)
+        return LocalInferenceVerdict("return", stamp_failure({
+            "final_response": message, "messages": messages, "api_calls": api_call_count,
+            "completed": False, "failed": True, "error": message,
+        }, "local_inference_only", False))
+    return LocalInferenceVerdict("fallthrough")
+
+
+@dataclass
 class NousRateGuardVerdict:
     """``action``: ``"fallthrough"`` (no active limit — make the call), ``"break"``
     (fallback armed on ``_retry``) or ``"return"`` (``result``: no fallback available)."""
@@ -226,6 +257,24 @@ class NousRateGuardVerdict:
     retry_count: Any
     compression_attempts: Any
     result: Optional[dict[str, Any]] = None
+
+
+def attempt_guard(
+    agent: Any, *, _retry: Any, api_messages: Any, messages: Any, conversation_history: Any,
+    active_system_prompt: Any, retry_count: Any, compression_attempts: Any, api_call_count: Any,
+) -> NousRateGuardVerdict:
+    """Guards read before EVERY attempt, retries after a backoff included: the local-inference
+    lock (the setting may have been turned on while this turn waited), then the Nous rate limit."""
+    refused = local_inference_guard(agent, messages=messages, conversation_history=conversation_history,
+                                    api_call_count=api_call_count)
+    if refused.action == "return":
+        return NousRateGuardVerdict("return", active_system_prompt, retry_count, compression_attempts,
+                                    refused.result)
+    return nous_rate_limit_guard(
+        agent, _retry=_retry, api_messages=api_messages, messages=messages,
+        conversation_history=conversation_history, active_system_prompt=active_system_prompt,
+        retry_count=retry_count, compression_attempts=compression_attempts, api_call_count=api_call_count,
+    )
 
 
 def nous_rate_limit_guard(

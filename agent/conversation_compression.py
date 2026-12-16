@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
+from agent import local_inference
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -40,7 +41,8 @@ from agent.conversation_compression_scaffolding import (
 )
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
-    _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
+    _emit_compression_attempt_telemetry, _hand_off_metrics_segment, _record_committed_attempt_effect,
+    _snapshot_compression_effect_input,
 )
 from agent.manual_compression_feedback import compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
@@ -1474,8 +1476,10 @@ def _mark_compression_blocked_transient(agent: Any, compressor: Any, reason: str
             agent._compression_blocked_transient = reason
 
 
-def _rebind_session_context(session_id: str) -> None:
-    """Point the worker thread's session ContextVar and log context at ``session_id``."""
+def _rebind_session_context(session_id: str, continued_from: str) -> None:
+    """Point the worker thread's session ContextVar and log context at ``session_id``, which
+    continues ``continued_from`` and so keeps its local-inference lock."""
+    local_inference.carry(continued_from, session_id)
     try:
         from gateway.session_context import set_current_session_id
         set_current_session_id(session_id)
@@ -1561,7 +1565,7 @@ def _adopt_live_compression_child(
     if not confirmed or str(confirmed) != child_session_id:
         return None
     agent.session_id = child_session_id
-    _rebind_session_context(child_session_id)
+    _rebind_session_context(child_session_id, parent_session_id)
     _hand_off_metrics_segment(parent_session_id, child_session_id)
     agent._session_db_created = True
     # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own
@@ -2333,13 +2337,6 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
 
 
 _PENDING_CONTEXT_ENGINE_NOTIFICATION = "_pending_context_engine_compression_notification"
-
-
-def _hand_off_metrics_segment(old_session_id: str, new_session_id: str) -> None:
-    """Shared metrics count one conversation across the rotation (a no-op when collection is off)."""
-    with _swallow('shared-metrics segment hand-off failed', exc_info=True):
-        from hermes_cli.observability.relay_shared_metrics import rotate_segment
-        rotate_segment(old_session_id, new_session_id)
 
 
 def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: str, old_session_id: str) -> bool:
@@ -3214,7 +3211,7 @@ def _publish_rotated_compaction(
             _handoff_message[_DB_PERSISTED_MARKER] = True
     agent.session_id = new_session_id
     agent._db_flush_scan_prefix = None
-    _rebind_session_context(agent.session_id)
+    _rebind_session_context(agent.session_id, old_session_id)
     agent._session_db_created = True
     _carry_session_state_to_child(agent, old_session_id, old_title)
 

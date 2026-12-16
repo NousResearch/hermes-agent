@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # The delegate_tool_* siblings hold the pieces split out of this module; the names this module's code uses, and the
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
+from agent import local_inference
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
@@ -291,6 +292,8 @@ def _build_child_agent(
                 f"provider '{rt['provider']}' or a different endpoint (the parent switched since), so its "
                 "conversation cannot continue on the same backend. Spawn a new task instead."
             )
+        if refused := local_inference.child_route_refusal(rt, parent_agent):
+            raise ValueError(refused)
         if override_service_tier:
             rt["service_tier"] = override_service_tier
         if override_request_overrides is not None:
@@ -345,6 +348,7 @@ def _build_child_agent(
             effective_requested_provider=rt.get("requested_provider"),
         )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
+    local_inference.latch(child, parent_agent)  # a locked parent's children are locked, whatever the config says now
     # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
     child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)
     _apply_child_cache_ttl(child)

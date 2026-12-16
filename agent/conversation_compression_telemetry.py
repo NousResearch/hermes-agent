@@ -19,6 +19,15 @@ from agent.compaction_events import publish_attempt
 logger = logging.getLogger("agent.conversation_compression")
 
 
+def _hand_off_metrics_segment(old_session_id: str, new_session_id: str) -> None:
+    """Shared metrics count one conversation across the rotation (a no-op when collection is off)."""
+    try:
+        from hermes_cli.observability.relay_shared_metrics import rotate_segment
+        rotate_segment(old_session_id, new_session_id)
+    except Exception:
+        logger.debug("shared-metrics segment hand-off failed", exc_info=True)
+
+
 # Caller-side abort verdicts that only restate an outcome the compressor already classified more precisely:
 # ``no_progress`` ("the transcript came back unchanged") covers the structural no-ops
 # (``no_compressible_window``, ``insufficient_messages``, ``empty_post_handoff_window``) and

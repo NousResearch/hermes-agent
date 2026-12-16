@@ -127,9 +127,10 @@ function formatTime(at: number): string {
   return new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
-/** Which of this chat's page loads reached a source, an honest "none", or,
- *  when the owning chat's transcript isn't loaded, no claim either way. */
-function SourceRetrievals({ retrievals }: { retrievals: null | Retrieval[] }) {
+/** Which of this chat's page loads reached a source, an honest "none" scoped
+ *  to the loaded messages, or, when the owning chat's transcript isn't loaded
+ *  (or only partly), no claim of absence. Reads found are always shown. */
+function SourceRetrievals({ complete, retrievals }: { complete: boolean; retrievals: null | Retrieval[] }) {
   const { t } = useI18n()
   const copy = t.reportReader
 
@@ -143,8 +144,12 @@ function SourceRetrievals({ retrievals }: { retrievals: null | Retrieval[] }) {
 
   if (retrievals.length === 0) {
     return (
-      <span className="text-[0.7rem] text-muted-foreground" data-slot="report-retrievals" data-state="none">
-        {copy.notFetched}
+      <span
+        className="text-[0.7rem] text-muted-foreground"
+        data-slot="report-retrievals"
+        data-state={complete ? 'none' : 'partial'}
+      >
+        {complete ? copy.notFetched : copy.partialNotFetched}
       </span>
     )
   }
@@ -173,10 +178,12 @@ function SourceRetrievals({ retrievals }: { retrievals: null | Retrieval[] }) {
 }
 
 function SectionEvidence({
+  complete,
   retrievals,
   section,
   sources
 }: {
+  complete: boolean
   retrievals: Map<string, Retrieval[]> | null
   section: ReportSection
   sources: Map<string, CitationSource | null>
@@ -202,7 +209,7 @@ function SectionEvidence({
             {source.excerpt && (
               <span className="border-l-2 border-border/70 ps-2 leading-snug italic">“{source.excerpt}”</span>
             )}
-            <SourceRetrievals retrievals={retrievals && (retrievals.get(id) ?? [])} />
+            <SourceRetrievals complete={complete} retrievals={retrievals && (retrievals.get(id) ?? [])} />
             <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground">
               {t.reportReader.citedIn}
               {section.citing
@@ -256,7 +263,9 @@ function CitedReport({
   sources: Map<string, CitationSource | null>
 }) {
   const { t } = useI18n()
-  const messages = useOwnerMessages(sessionId)
+  const transcript = useOwnerMessages(sessionId)
+  const messages = transcript?.messages ?? null
+  const complete = transcript?.complete ?? false
   const retrievals = useMemo(() => messages && retrievalsBySource(messages, sources), [messages, sources])
   const docRef = useRef<HTMLDivElement | null>(null)
   const [sections, setSections] = useState<ReportSection[]>([])
@@ -351,7 +360,7 @@ function CitedReport({
                   <h3 className="px-3 pt-2 text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground">
                     {t.reportReader.evidence}
                   </h3>
-                  <SectionEvidence retrievals={retrievals} section={selected} sources={sources} />
+                  <SectionEvidence complete={complete} retrievals={retrievals} section={selected} sources={sources} />
                 </section>
               )}
             </div>

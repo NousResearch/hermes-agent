@@ -75,8 +75,9 @@ function requestedAddress(entry: unknown): null | string {
     return entry
   }
 
+  // Same rule as the tool's own reader: an empty `url` falls back to `href`.
   const fields = record(entry)
-  const address = fields?.url ?? fields?.href
+  const address = fields?.url || fields?.href
 
   return typeof address === 'string' ? address : null
 }

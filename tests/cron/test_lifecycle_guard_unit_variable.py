@@ -34,6 +34,8 @@ UNIT = "hermes-gateway-7944f2ae.service"
         # Declaration builtins common under `set -euo pipefail`.
         f'readonly UNIT={UNIT}\nsystemctl stop "$UNIT"\n',
         f'f() {{\n  local -r unit={UNIT}\n  systemctl try-restart "${{unit:-}}"\n}}\n',
+        f'declare -r UNIT={UNIT}\nsystemctl mask "$UNIT"\n',
+        f'typeset UNIT="{UNIT}"\nsystemctl kill "$UNIT"\n',
         # Control: the literal form already fired before this fix.
         f"#!/usr/bin/env bash\nsystemctl stop {UNIT}\n",
     ],

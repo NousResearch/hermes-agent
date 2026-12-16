@@ -1,20 +1,20 @@
 name: live-cards
 repo: https://github.com/PatrickJDoyle/hermes-live-cards
-sha: 30d2221c1f1f7f7db4e5d576da690bf7adf8d830
+sha: 38fba2d150958c03900209c875b2a8307734bb1b
 subdir: plugin
 title: Hermes Live Cards
 description: 'Live, tappable cards inside Hermes chats in the iOS and Desktop apps, and in Telegram as a Mini App, built on the ::preview hook: cards keep updating after the agent''s turn ends, and taps act without a model turn. Job progress with Stop and steer, editable email drafts whose Send is the approval, a needs-you inbox, a vault card that keeps passwords out of the chat (saved in Hermes'' own vault), routines with Run now and Pause, a Today card, phone calls you approve and watch (Twilio + ElevenLabs, hidden until set up, with a demo mode that dials nothing), and opt-in browser takeover so a person can solve a CAPTCHA or 2FA in the agent''s browser from the chat. A card store switches the bundled cards on and off (it never downloads code), and every card shows a Set up face when something is missing. Disclosure: runs a background service (hermes-cardhub, systemd, 127.0.0.1) installed by the repo''s install.sh, reached by cards over the user''s Tailscale tailnet (tailscale serve) or an HTTPS address the user provides (--public-url); per-card keys, admin routes local-only. Outbound calls only from cards the user switches on and sets up: Open-Meteo (coordinates only), the user''s calendar feed, Twilio and ElevenLabs, Coolify or GitHub, shop pages the user adds. Reads Hermes'' state.db read-only (to fold old cards), cron state and generated files. Telegram: sends a web_app button through the user''s own Hermes bot (Bot API); the card opens only after Telegram''s signed initData is verified for an allowlisted user, with no key in the link; loads telegram.org''s WebApp script inside the card. Shell commands: hermes send (phone push), hermes cron run, hermes update and ssh only on a user''s tap or for hosts the user adds. Stores its own admin key and card secret in cardhub/config.json (0600); every user credential goes into Hermes'' vault. Registers a pre_tool_call hook (browser fence during takeover; optional email read-only lock), an optional approval transport (never enabled for the user) and posts cards with conversation.cards when granted. No telemetry, no self-updates.'
 maintainer: PatrickJDoyle
 tier: community
 category: desktop
-version: 1.2.0
+version: 1.2.1
 docs_url: https://github.com/PatrickJDoyle/hermes-live-cards#readme
 screenshots:
-- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/cards.jpg
-- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/job.jpg
-- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/calls.jpg
-- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/vault.jpg
-- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/settings.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/38fba2d150958c03900209c875b2a8307734bb1b/docs/img/cards.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/38fba2d150958c03900209c875b2a8307734bb1b/docs/img/job.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/38fba2d150958c03900209c875b2a8307734bb1b/docs/img/calls.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/38fba2d150958c03900209c875b2a8307734bb1b/docs/img/vault.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/38fba2d150958c03900209c875b2a8307734bb1b/docs/img/settings.jpg
 platforms:
 - linux
 known_issues:

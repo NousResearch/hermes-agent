@@ -915,6 +915,7 @@ export interface ModelCapabilities {
   context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
@@ -5200,6 +5201,7 @@ export interface PromptHistoryAddParams {
 }
 export interface PromptHistoryAddResult {
   ok: boolean
+  remembered: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -5864,6 +5866,7 @@ export interface CanonicalReplaceQueuedParams {
   admission_id: string
   submission_id: string
   text: string
+  surface?: 'desktop' | 'tui' | 'cli' | null
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
@@ -6407,6 +6410,7 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  reply_surface?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -7772,9 +7776,9 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
-  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }

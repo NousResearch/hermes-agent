@@ -513,7 +513,7 @@ def _route_key(path: str) -> str:
     return ".".join(parts) or path
 
 
-def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
+def _result_dict(result: wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     error = getattr(result, "error", None)
     entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
     if result.files is not None:
@@ -587,7 +587,7 @@ def _error_dict(
         if value:
             error[key] = value
     if isinstance(failure, wire.ConnectorExecuteFailure) and failure.details is not None:
-        error["details"] = failure.details.model_dump()
+        error["details"] = failure.details.model_dump(exclude_none=True)
     if status is not None:
         error["status"] = status
     request_id = getattr(failure, "request_id", None) or request_id

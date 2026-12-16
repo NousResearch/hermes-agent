@@ -187,11 +187,25 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
   })
 }
 
+function handleEffortRefusal(ctx: GatewayEventContext): boolean {
+  const update = ctx.payload as Record<string, unknown> | undefined
+
+  if ((ctx.event.type as string) !== 'session.updated' || update?.operation !== 'reasoning' || update.status !== 'refused') {
+    return false
+  }
+
+  if (ctx.sessionId && ctx.fromActiveSource()) {
+    notifyError(new Error(String(update.detail ?? update.reason ?? 'refused')), translateNow('settings.model.reasoning'))
+  }
+
+  return true
+}
+
 export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   const { event, payload, sessionId } = ctx
 
   if (!sessionId) {
-    return false
+    return handleEffortRefusal(ctx)
   }
 
   if (event.type === 'notification.show' && (payload?.key === 'model_switch.dropped' || payload?.id === 'model_switch.dropped')) {
@@ -217,7 +231,7 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (update.operation !== 'model') {
-    return false
+    return handleEffortRefusal(ctx)
   }
 
   if (update.status === 'refused') {

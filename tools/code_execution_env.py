@@ -286,7 +286,7 @@ def _uses_hermes_python_environment(python_path: str) -> bool:
     return _python_environment_prefix(python_path) == os.path.realpath(sys.prefix)
 
 
-def _resolve_child_python(mode: str) -> str:
+def _resolve_child_python(mode: str, child_cwd: str = "") -> str:
     """Child interpreter: ``sys.executable`` in strict mode; in project mode the active
     VIRTUAL_ENV/CONDA_PREFIX python if it exists and passes the 3.8+ probe, else ``sys.executable``."""
     if mode != "project":
@@ -296,6 +296,9 @@ def _resolve_child_python(mode: str) -> str:
     subdir, exe_names = ("Scripts", ("python.exe", "python3.exe")) if _IS_WINDOWS else ("bin", ("python", "python3"))
     for var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         root = environ.get(var, "").strip()
+        if root and child_cwd and not os.path.isabs(root):
+            # Probe the same environment the child will launch, not the daemon's cwd.
+            root = os.path.join(os.path.realpath(child_cwd), root)
         for exe in exe_names if root else ():
             candidate = os.path.join(root, subdir, exe)
             if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):

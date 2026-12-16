@@ -103,12 +103,14 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
            session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False):
+    from tools.user_device.binding import current_process_owner  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
     # The device environment is shared by a chat and its children, not the owner of their jobs.
     call = current_call.get() if env_type == "device" else None
     if call is not None and call.active:
         task_id = call.owner_task_id
+    owner = current_process_owner() or task_id or effective_task_id
     common = dict(command=command, cwd=cwd, task_id=effective_task_id,
-                  owner_task_id=task_id or effective_task_id, session_key=session_key,
+                  owner_task_id=owner, session_key=session_key,
                   persist_on_release=persist_on_release)
     if env_type == "local":
         return process_registry.spawn_local(

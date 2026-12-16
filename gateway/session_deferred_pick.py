@@ -70,7 +70,8 @@ async def _commit(authority, ref, entry, operation):
     except AuthorityRefusal as exc:
         if exc.reason == 'session_busy':
             return None
-        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
+        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason,
+                **({'detail': exc.detail} if exc.field == 'payload.effort' and exc.detail else {})}
     except Exception:
         # Resolving the pick failed (provider auth, catalog, resolver crash). This runs before the
         # claim, so letting it escape would kill or wedge the drain on the same pick forever.
@@ -79,7 +80,7 @@ async def _commit(authority, ref, entry, operation):
                 'reason': operation + '_resolution_failed'}
 
 
-async def _commit_level(authority, ref, raw, pick):
+async def _commit_level(authority, ref, raw, pick, live):
     """Commit the level deferred in *pick* (stored as *raw*) and drop it from the slot. Returns the
     remaining slot value, or None when nothing is left or a worker still holds the transcript."""
     from gateway.session_persistence import authority_persistence
@@ -88,6 +89,7 @@ async def _commit_level(authority, ref, raw, pick):
         return None
     if result.get('status') == 'refused':
         logger.warning('Deferred reasoning pick on %s not applied: %s', ref.session_id, result['reason'])
+        live.event_stream.publish(ref.session_id, result, event_type='session.updated')
     runtime = authority_persistence(authority).aio.runtime
     if 'application_id' not in pick:
         await runtime.forget_deferred_pick(ref.session_id, stored=raw)
@@ -106,8 +108,12 @@ async def apply_deferred_pick(authority, ref, live):
         return
     raw = stored.stored
     pick = dict(stored.pick)
-    if 'reasoning' in pick:
-        raw = await _commit_level(authority, ref, raw, pick)
+    # A separately queued Persistent pick is meaningful only on the destination model.
+    # The model writer keeps a separate level in the durable slot until its own commit.
+    target_first = ('application_id' in pick and
+                    pick.get('reasoning', {}).get('payload', {}).get('effort') == 'persistent')
+    if 'reasoning' in pick and not target_first:
+        raw = await _commit_level(authority, ref, raw, pick, live)
         if raw is None:
             return
     if 'awaiting_confirm' in pick:
@@ -131,6 +137,11 @@ async def apply_deferred_pick(authority, ref, live):
         live.event_stream.publish(ref.session_id, {
             **result, 'payload': pick['payload'], 'committed_model': current.model if current else None,
             **({'committed_provider': provider} if provider else {})}, event_type='session.updated')
+        return
+    if target_first and result.get('status') != 'refused':
+        remaining = await store.aio.runtime.deferred_pick(ref.session_id)
+        if remaining and remaining.pick.get('reasoning') == pick['reasoning']:
+            await _commit_level(authority, ref, remaining.stored, dict(remaining.pick), live)
         return
     await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=raw)
     if result.get('status') == 'refused':

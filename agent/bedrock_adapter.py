@@ -1592,7 +1592,10 @@ def _extract_provider_from_arn(arn: str) -> str:
 
 # --- Bedrock model context lengths ---
 # Static fallback when the live probe is unavailable (agent/model_metadata.py). Keys match by longest
-# substring, so versioned entries win over the generic "anthropic.claude-opus-4".
+# substring, so versioned entries win over the generic "anthropic.claude-opus-4", but never across a minor
+# version ("zai.glm-5" does not size "zai.glm-5.4"). A model this table lacks is sized from the cached
+# models.dev ``amazon-bedrock`` registry, so a new model needs a row here only when its AWS card or a
+# measurement contradicts that registry, or to keep a first-run offline install (no registry cache) sized.
 
 BEDROCK_CONTEXT_LENGTHS: dict[str, int] = {
     # https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html
@@ -1619,8 +1622,8 @@ BEDROCK_CONTEXT_LENGTHS: dict[str, int] = {
     # Open-weight and third-party models: the "Context window" field of each AWS card
     # (docs.aws.amazon.com/bedrock/latest/userguide/model-card-<vendor>-<model>.html, read 2026-11-04). Their
     # model_metadata rows are vendor-direct windows (often larger), so they get their own rows. A card above the
-    # model_metadata row for the same id (MiniMax M2, DeepSeek V3.2, Nemotron 3, Qwen3 235B/Next/VL) waits for that
-    # row first, as every entry here stays <= it; Llama 4 is #106492 (measured windows differ from the cards).
+    # model_metadata row for the same id (MiniMax M2, DeepSeek V3.2, Nemotron 3, Qwen3 235B/Next/VL) gets no row, as
+    # every entry here stays <= it; models.dev sizes those. Llama 4 is #106492 (measured windows differ from the cards).
     "amazon.nova-2-lite": 1_000_000, "ai21.jamba-1-5": 256_000,
     **dict.fromkeys(("google.gemma-4-26b", "google.gemma-4-31b"), 256_000),
     **dict.fromkeys(("minimax.minimax-m2.1", "minimax.minimax-m2.5"), 196_000),
@@ -1645,7 +1648,7 @@ _DEFAULT_WINDOW_WARNED: set = set()  # one fallback WARNING per model id per pro
 # row above). A model one of them ships on Bedrock before this table lists it takes that catalog family window
 # (GPT-6.1 Terra was 128K here while the catalog had 1,050,000). Other issuers' catalog rows are vendor-direct
 # windows that overstate Bedrock (Llama 3 8B: card 8K, "llama" 131,072; Qwen3 32B: card 32K, "qwen" 131,072),
-# so those models keep the default.
+# so those models take the models.dev amazon-bedrock window or the default.
 _CATALOG_FAMILY_ID_RE = re.compile(r"(?:^|[./])(?:anthropic|openai|xai)\.([a-z0-9][a-z0-9.:-]*)$")
 
 # Probe padding tiers (tokens): a wildly oversized payload yields an opaque InternalServerException
@@ -1684,22 +1687,56 @@ def probe_bedrock_context_length(model_id: str, region: str) -> Optional[int]:
     return None
 
 
-def bedrock_static_context_length(model_id: str) -> Optional[int]:
-    """Offline window: the table row (longest substring), else the catalog family window for a covered issuer
-    (``_CATALOG_FAMILY_ID_RE``); None when neither knows the model. An application-profile ARN reads only the
-    per-process profile cache, so display callers never make a control-plane call."""
-    if _APPLICATION_PROFILE_ARN_RE.search(model_id):
-        model_id = _inference_profile_model_cache.get(model_id, model_id)
-    lowered = model_id.lower()
-    matches = [key for key in BEDROCK_CONTEXT_LENGTHS if key in lowered]
-    if matches:
-        return BEDROCK_CONTEXT_LENGTHS[max(matches, key=len)]
+_PROFILE_PREFIX_RE = re.compile(rf"^(?:{'|'.join(_BEDROCK_PROFILE_PREFIXES)})\.")
+
+
+def _table_window(lowered: str, *, across_versions: bool = False) -> Optional[int]:
+    """Longest table row in *lowered*. A row ending where the id continues with a digit or ``.<digit>`` is a
+    different minor version (``zai.glm-5`` in ``zai.glm-5.4``) and counts only with ``across_versions``."""
+    boundary = "" if across_versions else r"(?!\.?\d)"
+    matches = [key for key in BEDROCK_CONTEXT_LENGTHS if re.search(re.escape(key) + boundary, lowered)]
+    return BEDROCK_CONTEXT_LENGTHS[max(matches, key=len)] if matches else None
+
+
+def _models_dev_window(lowered: str) -> Optional[int]:
+    """Bedrock's own window from the cached models.dev ``amazon-bedrock`` registry (memory or disk only: no
+    network, no AWS call), trying the id, its ARN tail and the bare, ``global.`` and ``us.`` profile forms."""
+    from agent.models_dev import _extract_context, _iter_model_entries, _registry_models
+    model = lowered.rsplit("/", 1)[-1]
+    bare = _PROFILE_PREFIX_RE.sub("", model)
+    with suppress(Exception):  # a stubbed or malformed registry must not break context resolution
+        models = _registry_models("amazon-bedrock", allow_network=False) or {}
+        for candidate in dict.fromkeys((model, bare, f"global.{bare}", f"us.{bare}")):
+            for _mid, entry in _iter_model_entries(models, candidate, suffix_fallback=False):
+                if ctx := _extract_context(entry):
+                    return ctx
+    return None
+
+
+def _catalog_family_window(lowered: str) -> Optional[int]:
+    """model_metadata.DEFAULT_CONTEXT_LENGTHS window for an issuer in ``_CATALOG_FAMILY_ID_RE``, else None."""
     family = _CATALOG_FAMILY_ID_RE.search(lowered)
     if family is None:
         return None
     from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, _longest_key_match
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, family.group(1))
     return hit[1] if hit else None
+
+
+def bedrock_static_context_length(model_id: str) -> Optional[int]:
+    """Offline window: the table row (longest substring, same minor version), else the LOWER of the cached
+    models.dev ``amazon-bedrock`` window and the catalog family window for a covered issuer, else a table row
+    from an older minor version; None when nothing knows the model. An application-profile ARN reads only the
+    per-process profile cache, so display callers never make a control-plane call."""
+    if _APPLICATION_PROFILE_ARN_RE.search(model_id):
+        model_id = _inference_profile_model_cache.get(model_id, model_id)
+    lowered = model_id.lower()
+    if row := _table_window(lowered):
+        return row
+    # Over-claiming a window costs a provider overflow error, under-claiming only an early compression.
+    if windows := [w for w in (_models_dev_window(lowered), _catalog_family_window(lowered)) if w]:
+        return min(windows)
+    return _table_window(lowered, across_versions=True)
 
 
 def bedrock_table_context_length(model_id: str) -> int:
@@ -1713,7 +1750,7 @@ def bedrock_table_context_length(model_id: str) -> int:
 
 
 def get_bedrock_context_length(model_id: str, region: str = "", probe: bool = True) -> int:
-    """Context window: live probe (if ``probe`` and ``region``) → static table → catalog family → default. The
+    """Context window: live probe (if ``probe`` and ``region``) → static table → models.dev / catalog family → default. The
     table is fallback only: a stale substring match silently caps the window (a 1M Opus pinned to 200K via
     "opus-4"). An application-inference-profile ARN is first resolved to the model it wraps (#114476)."""
     profile_arn = model_id if _APPLICATION_PROFILE_ARN_RE.search(model_id) else ""

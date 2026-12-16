@@ -24,7 +24,7 @@ const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted
     requestProfile: vi.fn(),
     state: { connectionId: { get: () => 'local' }, focusedSessionOwner: null, profile: { get: () => 'default' } }
   },
-  storageMock: { get: vi.fn(), set: vi.fn() }
+  storageMock: { get: vi.fn(), remove: vi.fn(), set: vi.fn() }
 }))
 
 vi.mock('@hermes/plugin-sdk', async () => {
@@ -51,6 +51,7 @@ beforeEach(() => {
   faceOnlyMock.mockReturnValue(false)
   calls.length = 0
   $botMeta.set({})
+  storageMock.remove.mockResolvedValue(undefined)
   storageMock.set.mockResolvedValue(undefined)
   hostMock.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params: structuredClone(params ?? {}) })
@@ -343,5 +344,27 @@ describe('roster avatar sync (#102978)', () => {
     pullServerAvatars([row])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(reads()).toBe(2)
+  })
+
+  it('keeps pulled server avatars in memory without persisting data URLs to localStorage (#159315)', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const photo = 'data:image/png;base64,SERVER_PHOTO'
+
+    hostMock.request.mockResolvedValue({ data: photo, found: true })
+
+    pullServerAvatars([
+      {
+        connectionId: 'local',
+        has_avatar: true,
+        name: 'hephaestus',
+        route: { connectionId: 'local', mode: 'local', profile: 'hephaestus', targetProfile: 'hephaestus' },
+        sourceScoped: true
+      } as RosterRow
+    ])
+
+    await vi.waitFor(() => expect($botMeta.get()['local::hephaestus']?.image).toBe(photo))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(storageMock.set).not.toHaveBeenCalled()
+    expect(storageMock.remove).not.toHaveBeenCalled()
   })
 })

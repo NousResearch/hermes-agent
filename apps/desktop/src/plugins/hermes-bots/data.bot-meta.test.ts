@@ -218,6 +218,21 @@ describe('avatar asset sync fires only on a real change', () => {
 
     expect(uiMeta).toEqual({ title: 'Ops' })
   })
+
+  it('never persists inline avatar data URLs into localStorage (#159315)', async () => {
+    const png = 'data:image/png;base64,DDDD'
+
+    await saveBotMeta('ops', { image: png, imageKind: 'photo', title: 'Ops' })
+
+    // In-memory store keeps the image for rendering and profiles.set_asset sync.
+    expect($botMeta.get().ops).toMatchObject({ image: png, imageKind: 'photo', title: 'Ops' })
+
+    // Persisted plugin storage strips inline data URLs so localStorage stays tiny.
+    const [, value] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(value.ops).toEqual({ imageKind: 'photo', title: 'Ops' })
+    expect(Object.hasOwn(value.ops, 'image')).toBe(false)
+  })
 })
 
 describe('the disk load never clobbers a write from this session', () => {
@@ -302,6 +317,35 @@ describe('server metadata reconciliation', () => {
 
     expect(key).toBe('bot-meta')
     expect(Object.hasOwn(value.default, 'chat')).toBe(false)
+    // Persisted storage strips inline data URLs even while memory keeps them.
+    expect(Object.hasOwn(value.default, 'image')).toBe(false)
+  })
+
+  it('never writes back to legacy v1 bot-meta after v2 is active (#159315)', async () => {
+    vi.resetModules()
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+
+    storageMock.get.mockImplementation(async (key: string) => {
+      if (key === 'bot-meta-v2') {
+        return { 'local::default': { title: 'Before' } }
+      }
+
+      if (key === 'bot-meta-v2-migrated') {
+        return true
+      }
+
+      return null
+    })
+
+    await expect(data.migrateBotMeta(storageMock)).resolves.toBe(true)
+    storageMock.set.mockClear()
+
+    ops.mergeServerMeta([serverRow('default', { color: '#8b5cf6', title: 'After' })])
+    await vi.waitFor(() =>
+      expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta-v2')).toBe(true)
+    )
+    expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta')).toBe(false)
   })
 
   it('mirrors the server orb and a preserved custom photo into Redesign', () => {
@@ -351,9 +395,7 @@ describe('server metadata reconciliation', () => {
       } as RosterRow
     ])
 
-    await vi.waitFor(() =>
-      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
-    )
+    await vi.waitFor(() => expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local'))
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {

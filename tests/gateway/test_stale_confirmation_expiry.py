@@ -213,3 +213,18 @@ def test_stale_carrier_expires_only_its_handoff_and_keeps_the_carried_turn():
     assert "has EXPIRED and must not be acted on" in replayed_own["content"]
     assert "typed_ask" not in replayed_own.get("display_metadata", {})
     assert tool_carrier["content"].count("Confirm Forced Restart") == 1  # the caller's (stored) row is untouched
+
+
+def test_adjacent_user_rows_keep_their_own_expiry_on_resume():
+    from agent.replay_cleanup import canonicalize_replay_history
+    from session_rules.turns import repair_message_sequence
+
+    for order in ([0, 1], [1, 0]):
+        turns = [dict(role="user", content="confirm reboot", timestamp=100),
+                 dict(role="user", content="Remember the project name is Iris.", timestamp=200)]
+        rows = [turns[i] for i in order] + [dict(role="assistant", content="Noted.")]
+        repair_message_sequence(None, rows)
+        replay = canonicalize_replay_history(rows, now=201)
+        text = " ".join(m["content"] for m in replay)
+        assert "Iris" in text and "EXPIRED" in text and "confirm reboot" not in text
+        assert canonicalize_replay_history(replay, now=300) == replay

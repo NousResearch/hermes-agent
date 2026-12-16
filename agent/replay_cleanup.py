@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
 from agent.message_metadata import mark_redacted, typed_ask_text
+from session_rules.confirmations import DANGEROUS_CONFIRMATION_PATTERNS, is_dangerous_confirmation
 from session_rules.turns import (
     _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, _content_text_for_contains,
     _part_text, _with_part_text, drop_stale_api_content, drop_typed_ask, is_compaction_summary_message,
@@ -182,14 +183,6 @@ def canonicalize_replay_history(
 # expiry (#59607) ──────────────────────────────────────────────────────────────────────
 _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS = 60.0
 
-# Phrases that unlock destructive host actions; case-insensitive substring match so trailing punctuation /
-# extra context still matches. Includes i18n variants from the original incident.
-_DANGEROUS_CONFIRMATION_PATTERNS: tuple = (
-    "confirm forced restart", "confirm forced reboot", "confirm shutdown", "confirm reboot", "confirm power off",
-    "yes, delete everything", "confirm wipe", "confirm factory reset",
-    "確認強制重開機", "確認強制重開", "確認重啟",
-)
-
 # Redacting in place (not deleting the message) preserves strict user/assistant alternation in the replay.
 _EXPIRED_CONFIRMATION_SENTINEL = (
     "[A high-risk confirmation previously given here has EXPIRED and must "
@@ -200,16 +193,8 @@ _EXPIRED_CONFIRMATION_SENTINEL = (
 
 # A compaction summary can quote a confirmation verbatim. Only the phrase is replaced there: the rest of
 # the summary is unrelated context the resumed chat still needs.
-_DANGEROUS_CONFIRMATION_RE = re.compile("|".join(map(re.escape, _DANGEROUS_CONFIRMATION_PATTERNS)), re.IGNORECASE)
+_DANGEROUS_CONFIRMATION_RE = re.compile("|".join(map(re.escape, DANGEROUS_CONFIRMATION_PATTERNS)), re.IGNORECASE)
 _EXPIRED_QUOTED_CONFIRMATION = "[expired high-risk confirmation; ask the user to re-confirm]"
-
-
-def is_dangerous_confirmation(content: Any) -> bool:
-    """True if user-message text contains a known dangerous confirmation phrase."""
-    if not isinstance(content, str):
-        return False
-    lowered = content.strip().lower()
-    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
 
 
 def _is_expired(ts: Any, now: float, expiry_seconds: float) -> bool:

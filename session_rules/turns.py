@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.confirmations import is_dangerous_confirmation
 
 logger = logging.getLogger(__name__)
 
@@ -1672,6 +1673,10 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))
             and bool(prev.get("observed")) == bool(msg.get("observed"))
+            # A merge loses the second timestamp. Keep confirmation boundaries through expiry;
+            # provider sanitizers can combine the resulting copies just like /steer rows.
+            and not is_dangerous_confirmation(prev.get("content"))
+            and not is_dangerous_confirmation(msg.get("content"))
         ):
             prev_content, new_content = prev.get("content", ""), msg.get("content", "")
             merged_content = (

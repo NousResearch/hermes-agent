@@ -1,7 +1,7 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 627dec354e15d7d1cb7b77cd4aa87b041ec14d4e
+sha: 8e5be4b278ef7ac10d72ab04e807cb4733ba51bf
 subdir: packages/presence
 version: "0.1.4"
 description: >-

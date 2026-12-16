@@ -108,13 +108,20 @@ def _editable(folder: Path, unreadable: frozenset[str] = frozenset()) -> dict[st
 
 def _rules_fingerprint(path: Path, context_length: Optional[int], discovered: list) -> str:
     """Identity of the rules a new chat in *path* gets: the rendered project-context section (YAML frontmatter
-    stripped, truncated at the same cap), from the discovery snapshot. The folder's own path is masked, so
-    identical files in two folders match even where a truncation marker names their location. Rendered in a
-    copied context: a truncation here must not queue a warning onto the caller's next chat."""
-    from agent.prompt_builder import render_project_context
+    stripped, truncated at the same cap), from the discovery snapshot. Only the generated truncation marker
+    names the folder (its read_file pointer), so only that pointer is masked and identical files in two folders
+    match; the authored text is hashed as written. Rendered in a copied context with its own warning list:
+    ``drain_truncation_warnings`` empties the caller's list in place, so a copy would otherwise append to it
+    and queue the preview's truncation onto the caller's next chat."""
+    from agent import prompt_builder as pb
 
-    rendered = contextvars.copy_context().run(render_project_context, path, context_length, discovered)
-    return hashlib.sha256(rendered.replace(str(path), "<folder>").encode()).hexdigest()
+    def render() -> str:
+        pb._truncation_warnings.set(None)
+        return pb.render_project_context(path, context_length, discovered)
+
+    rendered = contextvars.copy_context().run(render)
+    hint = pb.TRUNCATION_READ_HINT
+    return hashlib.sha256(rendered.replace(hint + str(path), hint + "<folder>").encode()).hexdigest()
 
 
 def folder_instructions(folder: str, *, primary: bool,

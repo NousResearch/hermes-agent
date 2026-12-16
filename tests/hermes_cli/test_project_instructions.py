@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from agent import prompt_builder as pb
 from agent.prompt_builder import build_context_files_prompt
 from agent.runtime_scope import bind_state
 from hermes_cli import project_instructions as pi
@@ -73,6 +74,46 @@ def test_conflict_and_cutoff_follow_the_rendered_prompt(tmp_path):
 
     (tmp_path / "b" / ".hermes.md").write_text("---\nowner: bob\n---\nUse spaces.\n", encoding="utf-8")
     assert pi.project_instructions(folders, context_length=128_000)["conflict"] is True
+
+
+def test_conflict_reads_authored_paths_as_written_and_cutoff_sizes_the_stripped_body(tmp_path):
+    """A folder path inside the instructions is content (same text = no conflict, different text = conflict);
+    only the truncation marker's pointer to each folder's own file is not. A .hermes.md whose frontmatter
+    pushes the raw file past the cap but whose rendered body fits is not reported truncated."""
+    cap = pb._get_context_file_max_chars(None)
+    a, b = tmp_path / "alpha", tmp_path / "bravo"
+    for folder in (a, b):
+        (folder / ".git").mkdir(parents=True)
+    folders = [(str(a), True), (str(b), False)]
+
+    def conflict(text_a: str, text_b: str) -> bool:
+        (a / ".hermes.md").write_text(text_a, encoding="utf-8")
+        (b / ".hermes.md").write_text(text_b, encoding="utf-8")
+        return pi.project_instructions(folders)["conflict"]
+
+    assert conflict(f"Build in {a}/out.\n", f"Build in {a}/out.\n") is False
+    assert conflict(f"Build in {a}/out.\n", f"Build in {b}/out.\n") is True
+    big = "Use tabs.\n" + "x" * (cap + 500) + "\n"
+    assert conflict(big, big) is False and f"tool: {a}" in build_context_files_prompt(cwd=str(a), skip_soul=True)
+
+    fits = "y" * (cap - len("## .hermes.md\n\n") - 10)
+    (a / ".hermes.md").write_text(f"---\nowner: ann\nnotes: {'z' * 200}\n---\n{fits}\n", encoding="utf-8")
+    assert "[...truncated" not in build_context_files_prompt(cwd=str(a), skip_soul=True)
+    assert [s["status"] for s in pi.project_instructions(folders)["folders"][0]["sources"]] == ["loaded"]
+
+
+def test_preview_queues_no_warning_after_a_prior_truncation(tmp_path):
+    """A chat build that truncated and was drained leaves an empty list bound in this context; the preview
+    rendering the same over-cap file must not append to it for the next chat to surface."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".hermes.md").write_text("x" * (pb._get_context_file_max_chars(None) + 500), encoding="utf-8")
+    pb.drain_truncation_warnings()
+    build_context_files_prompt(cwd=str(tmp_path), skip_soul=True)
+    assert len(pb.drain_truncation_warnings()) == 1
+    pi.project_instructions([(str(tmp_path), True)])
+    assert pb.drain_truncation_warnings() == []
+    build_context_files_prompt(cwd=str(tmp_path), skip_soul=True)
+    assert len(pb.drain_truncation_warnings()) == 1
 
 
 @pytest.mark.skipif(not hasattr(os, "fchmod") or os.geteuid() == 0, reason="POSIX modes, non-root reads")

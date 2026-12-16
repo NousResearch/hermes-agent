@@ -1526,6 +1526,10 @@ def _build_skills_system_prompt_inner(
     return result
 
 
+# The truncation marker's pointer to the full file; the only place a rendered section names a file's location.
+TRUNCATION_READ_HINT = "If you need the full instructions, read the complete file with the read_file tool: "
+
+
 def _truncate_content(
     content: str, filename: str, max_chars: Optional[int] = None, context_length: Optional[int] = None,
     read_path: Optional[str] = None, queue_warning: bool = True,
@@ -1554,8 +1558,7 @@ def _truncate_content(
     sections = f" Omitted sections: {'; '.join(omitted)}." if omitted else ""
     marker = (
         f"\n\n[...truncated {filename}: kept {head_chars}+{tail_chars} of {len(content)} chars. The middle is "
-        f"omitted.{sections} If you need the full instructions, read the complete file with the read_file "
-        f"tool: {read_path or filename}]\n\n"
+        f"omitted.{sections} {TRUNCATION_READ_HINT}{read_path or filename}]\n\n"
     )
     return content[:head_chars] + marker + content[-tail_chars:]
 

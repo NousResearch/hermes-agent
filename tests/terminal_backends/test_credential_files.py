@@ -706,6 +706,34 @@ class TestIterCacheFiles:
         assert fifth == {"fresh.txt", "newer.txt"}
         assert str(pruned_dir) in scanned
 
+    @pytest.mark.parametrize("stale_at_first_scan", [False, True])
+    def test_same_name_rewrite_of_archive_is_synced_by_mtime(self, tmp_path, monkeypatch, stale_at_first_scan):
+        """A rewritten archive keeps syncing on its live mtime even when the filename is reused."""
+        import terminal_backends.credential_files as cred_mod
+        from tools.results import _write_to_spillover
+
+        hermes_home = tmp_path / ".hermes"
+        spill_dir = hermes_home / "cache" / "spillover"
+        spill_dir.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        base_now = time.time()
+        archive = spill_dir / "call_1.txt"
+        archive.write_text("old")
+        age = 25 * 3600 if stale_at_first_scan else 23 * 3600
+        os.utime(archive, (base_now - age, base_now - age))
+        os.utime(spill_dir, (base_now - 10, base_now - 10))
+        iter_cache_files()  # populates the directory snapshot
+
+        if stale_at_first_scan:
+            # Excluded from the snapshot: non-exclusive spillover overwrite must bump the dir signature.
+            assert _write_to_spillover("new", archive.name) == str(archive)
+        else:
+            # In-place overwrite leaves the dir signature alone; snapshot hit must age by live mtime.
+            archive.write_text("new")
+        monkeypatch.setattr(cred_mod.time, "time", lambda: base_now + 2 * 3600)
+
+        assert [Path(e["host_path"]).name for e in iter_cache_files()] == ["call_1.txt"]
+
     def test_racy_mtime_dir_is_not_cached(self, tmp_path, monkeypatch):
         """A directory whose mtime is still in the racy window is not cached."""
         import terminal_backends.credential_files as cred_mod

@@ -326,7 +326,7 @@ _CACHE_SNAPSHOT_MAX_ENTRIES = 256
 class _CacheDirSnapshot:
     dir_sigs: tuple[tuple[str, tuple[int, int, int, int]], ...]
     cutoff: float
-    entries: tuple[tuple[float, str, str], ...]
+    entries: tuple[tuple[str, str], ...]
 
 
 _cache_dir_snapshots_lock = threading.Lock()
@@ -490,6 +490,19 @@ def _dir_sigs_match(dir_sigs: tuple[tuple[str, tuple[int, int, int, int]], ...])
     return True
 
 
+def _restat_snapshot(
+    entries: tuple[tuple[str, str], ...], cutoff: float,
+) -> Iterator[tuple[str, str, tuple[int, int, int, int]]]:
+    """Age *entries* by their live mtime: an in-place rewrite leaves the directory signature alone."""
+    for host_path, container_path in entries:
+        try:
+            st = os.lstat(host_path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff:
+            yield host_path, container_path, file_signature(st)
+
+
 def _scan_cache_dir(
     host_dir: Path, root: str, cutoff: float | None,
 ) -> list[tuple[str, str, tuple[int, int, int, int] | None]]:
@@ -499,10 +512,10 @@ def _scan_cache_dir(
         with _cache_dir_snapshots_lock:
             snapshot = _cache_dir_snapshots.get(cache_key)
         if snapshot is not None and cutoff >= snapshot.cutoff and _dir_sigs_match(snapshot.dir_sigs):
-            return [(hp, cp, None) for mtime, hp, cp in snapshot.entries if mtime >= cutoff]
+            return list(_restat_snapshot(snapshot.entries, cutoff))
 
     results: list[tuple[str, str, tuple[int, int, int, int] | None]] = []
-    kept_for_cache: list[tuple[float, str, str]] = []
+    kept_for_cache: list[tuple[str, str]] = []
     dir_sigs: list[tuple[str, tuple[int, int, int, int]]] = []
     cacheable = cutoff is not None
     stack: list[tuple[str, str]] = [(str(host_dir), "")]
@@ -540,17 +553,21 @@ def _scan_cache_dir(
                     container_path = f"{root}/{rel}"
                     results.append((entry.path, container_path, file_signature(st)))
                     if cacheable:
-                        kept_for_cache.append((st.st_mtime, entry.path, container_path))
+                        kept_for_cache.append((entry.path, container_path))
         except OSError:
             cacheable = False
             continue
 
-    if cacheable and cutoff is not None and dir_sigs:
-        snap = _CacheDirSnapshot(tuple(dir_sigs), cutoff, tuple(kept_for_cache))
+    if cutoff is not None:
         with _cache_dir_snapshots_lock:
-            if len(_cache_dir_snapshots) >= _CACHE_SNAPSHOT_MAX_ENTRIES:
-                _cache_dir_snapshots.clear()
-            _cache_dir_snapshots[cache_key] = snap
+            if cacheable and dir_sigs:
+                if len(_cache_dir_snapshots) >= _CACHE_SNAPSHOT_MAX_ENTRIES:
+                    _cache_dir_snapshots.clear()
+                _cache_dir_snapshots[cache_key] = _CacheDirSnapshot(
+                    tuple(dir_sigs), cutoff, tuple(kept_for_cache),
+                )
+            else:
+                _cache_dir_snapshots.pop(cache_key, None)
     return results
 
 

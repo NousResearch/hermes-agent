@@ -1,8 +1,8 @@
 name: agent-quota
 title: Agent Quota
 repo: https://github.com/kooleelee/agent-quota
-sha: "1e46c7935cde6621dcca22ef479c963bc7819593"
-version: "2.5.1"
+sha: "30ceea8cf20c736c1718198de9ef46d73b22f286"
+version: "2.5.2"
 requires_hermes: ">=0.21.6"
 description: >-
   Check remaining Codex, Claude Code and Antigravity (Gemini) quotas and reset times with /acc in
@@ -17,7 +17,7 @@ maintainer: kooleelee
 tier: community
 category: tools
 platforms: [macos]
-docs_url: https://github.com/kooleelee/agent-quota/blob/1e46c7935cde6621dcca22ef479c963bc7819593/README.en.md
+docs_url: https://github.com/kooleelee/agent-quota/blob/30ceea8cf20c736c1718198de9ef46d73b22f286/README.en.md
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -737,6 +737,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:connection:applied', listener)
   },
+  // A Settings apply moved `detail.profile`'s untagged route (none: the app-wide
+  // mode). Arrives before the old route is torn down or redialed.
+  onConnectionRouteChanged: callback => {
+    const listener = (_event, detail) => callback(detail && typeof detail === 'object' ? detail : {})
+    ipcRenderer.on('hermes:connection:route-changed', listener)
+
+    return () => ipcRenderer.removeListener('hermes:connection:route-changed', listener)
+  },
   onPowerResume: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:power-resume', listener)

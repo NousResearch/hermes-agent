@@ -26,10 +26,12 @@ export interface InstructionDraftSlot {
 }
 
 const drafts = new Map<string, InstructionDraft>()
-// Bumped by every forget. `forgotten` maps a connection (`[connection]`) or one agent on it
-// (`[connection, profile]`) to the tick it was last forgotten at; a slot opened before that is dead.
+// Bumped by every forget. `forgottenAgents` maps one agent on a connection (`[connection, profile]`)
+// to the tick it was last forgotten at; `forgottenConnections` maps a connection to the tick every
+// agent on it was last forgotten at, bar the profiles in `keep`. A slot opened before that is dead.
 let tick = 0
-const forgotten = new Map<string, number>()
+const forgottenAgents = new Map<string, number>()
+const forgottenConnections = new Map<string, { keep: ReadonlySet<string>; tick: number }>()
 
 // Same split as registryBackendScopeKey: `'local'` is this machine, while a missing connection is
 // the legacy profile route, which a global remote mode or a per-profile remote override points at
@@ -59,9 +61,10 @@ export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is 
     return false
   }
 
+  const whole = forgottenConnections.get(slot.connection)
   const since = Math.max(
-    forgotten.get(JSON.stringify([slot.connection])) ?? -1,
-    forgotten.get(JSON.stringify([slot.connection, slot.profile])) ?? -1
+    whole && !whole.keep.has(slot.profile) ? whole.tick : -1,
+    forgottenAgents.get(JSON.stringify([slot.connection, slot.profile])) ?? -1
   )
 
   return since < slot.opened
@@ -105,14 +108,37 @@ export function onInstructionOwnerLost(owner: ProjectInstructionsOwner | undefin
   return () => watchers.delete(check)
 }
 
-/** The agent `profile` on `connectionId` (with no profile: every agent there) is no longer the one
- *  its drafts were written for. Drafts of every other owner stay. */
-export function forgetInstructionDrafts(connectionId: null | string | undefined, profile?: null | string): void {
-  const connection = connectionOf(connectionId)
-  const agent = profile === undefined ? undefined : profileOf(profile)
+// Marks a forget at the current tick: one agent, or every agent on the connection bar `keep`.
+function markForgotten(connection: string, agent: string | undefined, keep: ReadonlySet<string>): void {
+  if (agent !== undefined) {
+    forgottenAgents.set(JSON.stringify([connection, agent]), tick)
 
+    return
+  }
+
+  const previous = forgottenConnections.get(connection)
+
+  // One record per connection: a profile kept now but not by the previous forget stays dead from then.
+  for (const profile of keep) {
+    if (previous && !previous.keep.has(profile)) {
+      const key = JSON.stringify([connection, profile])
+      forgottenAgents.set(key, Math.max(forgottenAgents.get(key) ?? -1, previous.tick))
+    }
+  }
+
+  forgottenConnections.set(connection, { keep, tick })
+}
+
+// `editorsOnly`: end the editors and requests opened before now, but keep the stored drafts.
+type ForgetTarget = { agent?: string; connection: string; editorsOnly?: true; keep?: ReadonlySet<string> }
+
+function forget(targets: ForgetTarget[]): void {
   tick += 1
-  forgotten.set(JSON.stringify(agent === undefined ? [connection] : [connection, agent]), tick)
+
+  for (const { agent, connection, keep } of targets) {
+    markForgotten(connection, agent, keep ?? new Set())
+  }
+
   tick += 1
 
   for (const check of [...watchers]) {
@@ -122,8 +148,47 @@ export function forgetInstructionDrafts(connectionId: null | string | undefined,
   for (const key of [...drafts.keys()]) {
     const [draftConnection, draftProfile] = JSON.parse(key) as [string, string]
 
-    if (draftConnection === connection && (agent === undefined || draftProfile === agent)) {
+    if (
+      targets.some(
+        ({ agent, connection, editorsOnly, keep }) =>
+          !editorsOnly &&
+          draftConnection === connection &&
+          (agent === undefined ? !keep?.has(draftProfile) : draftProfile === agent)
+      )
+    ) {
       drafts.delete(key)
     }
   }
+}
+
+/** The agent `profile` on `connectionId` (with no profile: every agent there) is no longer the one
+ *  its drafts were written for. Drafts of every other owner stay. */
+export function forgetInstructionDrafts(connectionId: null | string | undefined, profile?: null | string): void {
+  forget([{ agent: profile === undefined ? undefined : profileOf(profile), connection: connectionOf(connectionId) }])
+}
+
+/** The untagged (legacy profile) route moved to another endpoint, announced before any redial:
+ *  Settings applied a connection mode or a per-profile remote override (SSH included). The draft key
+ *  alone cannot tell endpoint A from endpoint B for the same profile, so the old endpoint's drafts and
+ *  live editors go here.
+ *
+ *  With `profile`: only that agent's route moved. Its untagged drafts and editors go. An explicit
+ *  `'local'` editor of it shares the same backend pool, so it stops before it reaches the new
+ *  endpoint, but its drafts stay: they were written against this machine's files, which did not
+ *  move. With no profile: the app-wide mode moved every untagged agent except those in `keep`, which
+ *  ride their own override. Registry connections (an agent of the same name on one too) and every
+ *  other agent stay. */
+export function forgetRouteInstructionDrafts({ keep, profile }: { keep?: Iterable<string>; profile?: null | string }) {
+  if (profile !== undefined && profile !== null && profile.trim()) {
+    const agent = profileOf(profile)
+
+    forget([
+      { agent, connection: connectionOf(null) },
+      { agent, connection: 'local', editorsOnly: true }
+    ])
+
+    return
+  }
+
+  forget([{ connection: connectionOf(null), keep: new Set([...(keep ?? [])].map(profileOf)) }])
 }

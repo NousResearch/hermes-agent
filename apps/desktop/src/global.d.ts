@@ -831,6 +831,9 @@ declare global {
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
       onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // A Settings apply moved `detail.profile`'s untagged route (none: the app-wide mode),
+      // sent before the old route is torn down or redialed.
+      onConnectionRouteChanged?: (callback: (detail?: { profile?: string }) => void) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void

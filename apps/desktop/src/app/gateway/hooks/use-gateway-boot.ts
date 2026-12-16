@@ -94,7 +94,8 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
-import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
+import { forgetInstructionDrafts, forgetRouteInstructionDrafts } from '@/store/project-instruction-drafts'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -1518,6 +1519,15 @@ export function useGatewayBoot({
     // (remote/cloud have no local process whose death would drop the socket —
     // they'd keep streaming ghost events); a materially edited one is
     // disposed AND re-dialed so its sockets target the new endpoint.
+    // A Settings apply moved an untagged route (one profile's override, or the app-wide mode), told
+    // before main tears it down or this window redials: drafts and requests for the endpoint it left
+    // end now. An app-wide move spares profiles riding their own override.
+    const offConnectionRouteChanged = desktop.onConnectionRouteChanged?.(detail =>
+      forgetRouteInstructionDrafts(
+        detail?.profile ? { profile: detail.profile } : { keep: Object.keys($profileRemoteOverrides.get()) }
+      )
+    )
+
     const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
       if (!payload || typeof payload.connectionId !== 'string') {
         return
@@ -1959,6 +1969,7 @@ export function useGatewayBoot({
       offPowerResume?.()
       offConnectionApplied?.()
       offConnectionsChanged?.()
+      offConnectionRouteChanged?.()
       offPrimaryRecovery()
       offGatewayReconnect()
       offActiveGatewayReauth()

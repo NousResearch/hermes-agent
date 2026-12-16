@@ -9651,6 +9651,19 @@ function sendConnectionApplied() {
   webContents.send('hermes:connection:applied')
 }
 
+// A Settings apply moved the untagged (legacy profile) route of one profile,
+// or with none the app-wide mode. Sent to every window before the old route is
+// cancelled, torn down (SSH too) or redialed, so state kept for the endpoint it
+// left (unsaved project instructions, their requests) ends first. Registry
+// connections are untouched: they announce themselves via connections:changed.
+function broadcastConnectionRouteChanged(profile: null | string) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('hermes:connection:route-changed', profile ? { profile } : {})
+    }
+  }
+}
+
 // Registry lifecycle push: a connection was removed or materially edited, so
 // every window must tear down (and, for edits, re-dial) its secondary sockets
 // scoped to that connection. Without this, a removed remote/cloud source keeps
@@ -14620,6 +14633,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
     apply: () =>
       applyConnectionChange({
         cancelAndWait: value => sshBootstrapCoordinator.cancelAndWait(value),
+        invalidateRoute: () => broadcastConnectionRouteChanged(key || null),
         isPrimary: !key || key === primaryProfileKey(),
         rehomePrimary: () =>
           rehomePrimaryConnection({

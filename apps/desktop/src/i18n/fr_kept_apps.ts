@@ -59,12 +59,14 @@ export const frKeptApps: KeptAppsCopy = {
     runConfirm: 'Proposer',
     proposed: target => `Proposé dans ${target}`,
     snapshot: 'Instantané',
-    snapshotTitle: 'Instantané en lecture seule',
+    snapshotTitle: 'Copie hors ligne des entrées enregistrées',
     snapshotDescription:
-      'Un fichier hors ligne avec les entrées actuelles. Sans données en direct ni boutons : qui l’ouvre n’agit jamais en votre nom.',
+      'Exporte un fichier statique avec les entrées que cette app a enregistrées, votre dernière modification comprise. C’est une copie à lire, pas l’app : sans données en direct ni boutons, et rien de ce qui y est saisi ou cliqué n’est enregistré, donc qui l’ouvre n’agit jamais en votre nom.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · de l’agent ${agent} · ${when} · ${entries} entrées enregistrées`,
     snapshotSave: 'Enregistrer le fichier',
+    snapshotUnsaved: 'Instantané non pris : votre dernière modification n’a pas pu être enregistrée',
+    snapshotFailed: 'Impossible de prendre l’instantané',
     proposals: 'Éléments proposés',
     proposalsTitle: 'Propositions et boutons',
     proposalsDescription:

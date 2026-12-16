@@ -56,12 +56,14 @@ export const jaKeptApps: KeptAppsCopy = {
     runConfirm: '提案',
     proposed: target => `${target} に提案しました`,
     snapshot: 'スナップショット',
-    snapshotTitle: '読み取り専用スナップショット',
+    snapshotTitle: '保存済みエントリーのオフラインコピー',
     snapshotDescription:
-      '現在のエントリーを含むオフラインのファイルです。ライブデータもボタンも含まないため、開いた人があなたとして操作することはありません。',
+      'このアプリが保存したエントリーを、最新の変更も含めて 1 つの静的ファイルに書き出します。閲覧用のコピーでありアプリではありません。ライブデータもボタンも含まず、中で入力やクリックをしても保存されないため、開いた人があなたとして操作することはありません。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · エージェント ${agent} · ${when} · 保存済み ${entries} 件`,
     snapshotSave: 'ファイルを保存',
+    snapshotUnsaved: 'スナップショットを作成しませんでした: 最新の変更を保存できませんでした',
+    snapshotFailed: 'スナップショットを作成できませんでした',
     proposals: '提案された項目',
     proposalsTitle: '提案とボタン',
     proposalsDescription:

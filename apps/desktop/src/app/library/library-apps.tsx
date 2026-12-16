@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { composeKeptAppDocument, readKeptAppEntries } from '@/lib/kept-app-document'
+import { createKeptAppSaveQueue } from '@/lib/kept-app-saves'
 import { fmtDateTime } from '@/lib/time'
 import {
   $focusedKeptAppsOwnerKey,
@@ -122,6 +123,7 @@ export function KeptAppView({
   const { t } = useI18n()
   const ownerKey = useStore($focusedKeptAppsOwnerKey)
   const copy = t.artifactPreview.keepApp
+  const saveFailed = copy.saveFailed
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [opened, setOpened] = useState<null | OpenedApp>(null)
   const [error, setError] = useState<unknown>(null)
@@ -151,45 +153,37 @@ export function KeptAppView({
     }
   }, [app.id, app.revision, owner])
 
+  // One save queue per app and agent: a focus change flushes what is pending to the agent the
+  // entries were typed under, and the Snapshot waits on this queue before it reads the disk.
+  const saves = useMemo(
+    () =>
+      createKeptAppSaveQueue(
+        entries => saveKeptAppEntries(owner, app.id, entries),
+        reason => notifyError(reason, saveFailed),
+        SAVE_DELAY_MS
+      ),
+    [app.id, owner, saveFailed]
+  )
+
+  useEffect(() => () => saves.flush(), [saves])
+
   useEffect(() => {
     if (opened?.app.upkeep !== 'stateful') {
       return
-    }
-
-    let timer: null | number = null
-    let pending: null | Record<string, string> = null
-
-    const flush = () => {
-      timer = null
-
-      if (pending) {
-        const entries = pending
-        pending = null
-        void saveKeptAppEntries(owner, app.id, entries).catch(reason => notifyError(reason, copy.saveFailed))
-      }
     }
 
     const onMessage = (event: MessageEvent) => {
       const entries = event.source === frameRef.current?.contentWindow ? readKeptAppEntries(event.data, channel) : null
 
       if (entries) {
-        pending = entries
-        timer ??= window.setTimeout(flush, SAVE_DELAY_MS)
+        saves.queue(entries)
       }
     }
 
     window.addEventListener('message', onMessage)
 
-    return () => {
-      window.removeEventListener('message', onMessage)
-
-      if (timer !== null) {
-        window.clearTimeout(timer)
-      }
-
-      flush()
-    }
-  }, [app.id, channel, copy.saveFailed, opened, owner])
+    return () => window.removeEventListener('message', onMessage)
+  }, [channel, opened, saves])
 
   const srcDoc = useMemo(
     () =>
@@ -264,6 +258,7 @@ export function KeptAppView({
               actions={opened.app.actions ?? []}
               appId={app.id}
               appTitle={app.title}
+              beforeSnapshot={saves.settled}
               onApproved={action =>
                 setOpened(
                   current =>

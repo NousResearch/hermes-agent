@@ -55,12 +55,14 @@ export const arKeptApps: KeptAppsCopy = {
     runConfirm: 'اقتراح',
     proposed: target => `تم الاقتراح في ${target}`,
     snapshot: 'لقطة',
-    snapshotTitle: 'لقطة للقراءة فقط',
+    snapshotTitle: 'نسخة دون اتصال من الإدخالات المحفوظة',
     snapshotDescription:
-      'ملف واحد دون اتصال يضم الإدخالات الحالية. لا يحمل بيانات حية ولا أزرارًا، فلا يتصرف من يفتحه باسمك أبدًا.',
+      'يصدّر ملفًا ثابتًا واحدًا يضم الإدخالات التي حفظها هذا التطبيق، بما فيها آخر تغيير أجريته. إنه نسخة للقراءة وليس التطبيق: لا يحمل بيانات حية ولا أزرارًا، ولا يُحفظ شيء يُكتب أو يُنقر فيه، فلا يتصرف من يفتحه باسمك أبدًا.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · من الوكيل ${agent} · ${when} · ${entries} إدخالات محفوظة`,
     snapshotSave: 'حفظ الملف',
+    snapshotUnsaved: 'لم تُلتقط اللقطة: تعذّر حفظ آخر تغيير أجريته',
+    snapshotFailed: 'تعذّر التقاط اللقطة',
     proposals: 'العناصر المقترحة',
     proposalsTitle: 'المقترحات والأزرار',
     proposalsDescription:

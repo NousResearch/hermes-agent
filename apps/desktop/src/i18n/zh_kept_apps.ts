@@ -54,11 +54,14 @@ export const zhKeptApps: KeptAppsCopy = {
     runConfirm: '提议',
     proposed: target => `已提议到 ${target}`,
     snapshot: '快照',
-    snapshotTitle: '只读快照',
-    snapshotDescription: '包含当前条目的离线文件。不含实时数据和按钮,打开它的人不会以你的身份操作。',
+    snapshotTitle: '已保存条目的离线副本',
+    snapshotDescription:
+      '导出一个静态文件,包含此应用已保存的条目(含你最近的更改)。它是供阅读的副本,不是应用本身:不含实时数据和按钮,在其中输入或点击的内容都不会保存,打开它的人不会以你的身份操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 来自代理 ${agent} · ${when} · ${entries} 条已保存条目`,
     snapshotSave: '保存文件',
+    snapshotUnsaved: '未生成快照:你最近的更改未能保存',
+    snapshotFailed: '无法生成快照',
     proposals: '已提议的条目',
     proposalsTitle: '提议与按钮',
     proposalsDescription: '此应用已批准按钮提议的内容，保存在这台电脑上。页面无法读取或更改此列表。',

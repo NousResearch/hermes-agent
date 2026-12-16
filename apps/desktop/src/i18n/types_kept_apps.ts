@@ -61,6 +61,9 @@ export interface KeptAppActionsCopy {
   snapshotDescription: string
   snapshotPanel: (source: string, agent: string, when: string, entries: number) => string
   snapshotSave: string
+  /** Toast title: the page's latest change did not save, so no snapshot was taken. */
+  snapshotUnsaved: string
+  snapshotFailed: string
   proposals: string
   proposalsTitle: string
   proposalsDescription: string

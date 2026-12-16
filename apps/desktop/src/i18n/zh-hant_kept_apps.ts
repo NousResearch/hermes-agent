@@ -54,11 +54,14 @@ export const zhHantKeptApps: KeptAppsCopy = {
     runConfirm: '提議',
     proposed: target => `已提議到 ${target}`,
     snapshot: '快照',
-    snapshotTitle: '唯讀快照',
-    snapshotDescription: '包含目前項目的離線檔案。不含即時資料和按鈕,開啟它的人不會以你的身分操作。',
+    snapshotTitle: '已儲存項目的離線副本',
+    snapshotDescription:
+      '匯出一個靜態檔案,包含此應用程式已儲存的項目(含你最近的變更)。它是供閱讀的副本,不是應用程式本身:不含即時資料和按鈕,在其中輸入或點擊的內容都不會儲存,開啟它的人不會以你的身分操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 來自代理 ${agent} · ${when} · ${entries} 筆已儲存項目`,
     snapshotSave: '儲存檔案',
+    snapshotUnsaved: '未建立快照:你最近的變更無法儲存',
+    snapshotFailed: '無法建立快照',
     proposals: '已提議的項目',
     proposalsTitle: '提議與按鈕',
     proposalsDescription: '此應用程式已核准按鈕提議的內容，儲存在這台電腦上。頁面無法讀取或變更此清單。',

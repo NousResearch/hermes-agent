@@ -55,12 +55,14 @@ export const enKeptApps: KeptAppsCopy = {
     runConfirm: 'Propose',
     proposed: target => `Proposed on ${target}`,
     snapshot: 'Snapshot',
-    snapshotTitle: 'Read-only snapshot',
+    snapshotTitle: 'Offline copy of saved entries',
     snapshotDescription:
-      'One offline file with the entries as they are now. It carries no live data and no buttons, so whoever opens it never acts as you.',
+      'Exports one static file with the entries this app has saved, your latest change included. It is a copy to read, not the app: it has no live data and no buttons, and nothing typed or clicked in it is saved, so whoever opens it never acts as you.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · from agent ${agent} · ${when} · ${entries} saved ${entries === 1 ? 'entry' : 'entries'}`,
     snapshotSave: 'Save file',
+    snapshotUnsaved: 'Snapshot not taken: your latest change could not be saved',
+    snapshotFailed: 'Could not take the snapshot',
     proposals: 'Proposed items',
     proposalsTitle: 'Proposed items and buttons',
     proposalsDescription:

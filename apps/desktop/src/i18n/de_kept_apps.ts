@@ -59,12 +59,14 @@ export const deKeptApps: KeptAppsCopy = {
     runConfirm: 'Vorschlagen',
     proposed: target => `Vorgeschlagen für ${target}`,
     snapshot: 'Momentaufnahme',
-    snapshotTitle: 'Schreibgeschützte Momentaufnahme',
+    snapshotTitle: 'Offline-Kopie der gespeicherten Einträge',
     snapshotDescription:
-      'Eine Offline-Datei mit den aktuellen Einträgen. Ohne Live-Daten und ohne Schaltflächen, daher handelt niemand, der sie öffnet, in deinem Namen.',
+      'Exportiert eine statische Datei mit den Einträgen, die diese App gespeichert hat, einschließlich deiner letzten Änderung. Sie ist eine Kopie zum Lesen, nicht die App: ohne Live-Daten und ohne Schaltflächen, und nichts, was darin eingegeben oder angeklickt wird, wird gespeichert. Daher handelt niemand, der sie öffnet, in deinem Namen.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · von Agent ${agent} · ${when} · ${entries} gespeicherte Einträge`,
     snapshotSave: 'Datei speichern',
+    snapshotUnsaved: 'Keine Momentaufnahme erstellt: Deine letzte Änderung konnte nicht gespeichert werden',
+    snapshotFailed: 'Die Momentaufnahme konnte nicht erstellt werden',
     proposals: 'Vorgeschlagene Einträge',
     proposalsTitle: 'Vorschläge und Schaltflächen',
     proposalsDescription:

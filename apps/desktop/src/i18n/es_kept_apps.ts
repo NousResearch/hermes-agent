@@ -58,12 +58,14 @@ export const esKeptApps: KeptAppsCopy = {
     runConfirm: 'Proponer',
     proposed: target => `Propuesto en ${target}`,
     snapshot: 'Instantánea',
-    snapshotTitle: 'Instantánea de solo lectura',
+    snapshotTitle: 'Copia sin conexión de las entradas guardadas',
     snapshotDescription:
-      'Un archivo sin conexión con las entradas actuales. No lleva datos en vivo ni botones, así que quien lo abra nunca actúa como tú.',
+      'Exporta un archivo estático con las entradas que esta app ha guardado, incluido tu último cambio. Es una copia para leer, no la app: no lleva datos en vivo ni botones, y nada de lo que se escriba o pulse en ella se guarda, así que quien la abra nunca actúa como tú.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · del agente ${agent} · ${when} · ${entries} entradas guardadas`,
     snapshotSave: 'Guardar archivo',
+    snapshotUnsaved: 'No se tomó la instantánea: no se pudo guardar tu último cambio',
+    snapshotFailed: 'No se pudo tomar la instantánea',
     proposals: 'Elementos propuestos',
     proposalsTitle: 'Propuestas y botones',
     proposalsDescription:

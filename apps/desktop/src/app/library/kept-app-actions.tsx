@@ -6,15 +6,17 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
+import { downloadBlob } from '@/lib/download'
 import { fmtDateTime } from '@/lib/time'
 import {
+  $focusedKeptAppsOwnerKey,
   approveKeptAppAction,
   exportKeptAppSnapshot,
   type KeptAppsOwner,
   newActionRequestId,
   runKeptAppAction
 } from '@/store/kept-apps'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 
 import { KeptAppProposals } from './kept-app-proposals'
 
@@ -22,9 +24,16 @@ interface KeptAppActionsProps {
   actions: readonly KeptAppAction[]
   appId: string
   appTitle: string
+  /** Resolves once the page's latest entries are on disk; rejects when they could not be saved. */
+  beforeSnapshot: () => Promise<void>
   onApproved: (action: KeptAppAction) => void
   onRevoked: (actionId: string) => void
   owner: KeptAppsOwner
+}
+
+/** The file name a snapshot is offered under: the app's title, without path or shell characters. */
+function snapshotFileName(appTitle: string): string {
+  return `${appTitle.replace(/[^\w -]+/g, '').trim() || 'app'} snapshot.html`
 }
 
 /**
@@ -32,7 +41,15 @@ interface KeptAppActionsProps {
  * has no way to press them. Each press asks first, naming the agent and the one item it adds;
  * the request id is minted when the confirmation opens, so a double click proposes one item.
  */
-export function KeptAppActions({ actions, appId, appTitle, onApproved, onRevoked, owner }: KeptAppActionsProps) {
+export function KeptAppActions({
+  actions,
+  appId,
+  appTitle,
+  beforeSnapshot,
+  onApproved,
+  onRevoked,
+  owner
+}: KeptAppActionsProps) {
   const { t } = useI18n()
   const copy = t.artifactPreview.keepApp.actions
   const [running, setRunning] = useState<null | { action: KeptAppAction; requestId: string }>(null)
@@ -42,6 +59,34 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, onRevoked
   const [target, setTarget] = useState('')
   const [snapshot, setSnapshot] = useState<KeptAppSnapshotResult | null>(null)
   const [reviewing, setReviewing] = useState(false)
+  const [taking, setTaking] = useState(false)
+
+  // The snapshot reads the saved entries from disk, so the page's last change is saved first;
+  // when that save fails the user is told and no file is offered. A result that lands after the
+  // window moved to another agent is dropped: it is never offered under the agent now on screen.
+  const takeSnapshot = async () => {
+    setTaking(true)
+
+    try {
+      try {
+        await beforeSnapshot()
+      } catch (reason) {
+        notifyError(reason, copy.snapshotUnsaved)
+
+        return
+      }
+
+      const result = await exportKeptAppSnapshot(owner, appId)
+
+      if ($focusedKeptAppsOwnerKey.get() === owner.key) {
+        setSnapshot(result)
+      }
+    } catch (reason) {
+      notifyError(reason, copy.snapshotFailed)
+    } finally {
+      setTaking(false)
+    }
+  }
 
   return (
     <>
@@ -65,8 +110,10 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, onRevoked
         {copy.proposals}
       </Button>
       <Button
+        aria-busy={taking || undefined}
         data-slot="kept-app-snapshot"
-        onClick={() => void exportKeptAppSnapshot(owner, appId).then(setSnapshot)}
+        disabled={taking}
+        onClick={() => void takeSnapshot()}
         size="sm"
         variant="secondary"
       >
@@ -135,11 +182,7 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, onRevoked
             return
           }
 
-          const link = document.createElement('a')
-          link.href = URL.createObjectURL(new Blob([snapshot.html], { type: 'text/html' }))
-          link.download = `${appTitle.replace(/[^\w -]+/g, '').trim() || 'app'} snapshot.html`
-          link.click()
-          URL.revokeObjectURL(link.href)
+          downloadBlob(new Blob([snapshot.html], { type: 'text/html' }), snapshotFileName(appTitle))
         }}
         open={snapshot !== null}
         title={copy.snapshotTitle}

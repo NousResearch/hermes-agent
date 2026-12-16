@@ -33,7 +33,6 @@ import {
   applyVoiceEndpointFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig,
-  rememberSttEnabled,
   rememberVoiceMaxRecordingSeconds
 } from '@/store/voice-prefs'
 import { setChatFontFamilyFromConfig } from '@/themes/chat-font'
@@ -89,7 +88,6 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         // A take from this owner starts on the cap even if its own config read fails. Only
         // the publishing attempt writes it: a superseded one holds an older config.
         rememberVoiceMaxRecordingSeconds(owner, config)
-        rememberSttEnabled(owner, config)
 
         const personality = normalizePersonalityValue(
           typeof config.display?.personality === 'string' ? config.display.personality : ''

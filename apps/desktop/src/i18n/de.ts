@@ -5934,6 +5934,7 @@ export const deOverrides = {
     newChatsProfile: name => `Neue Chats verwenden Profil ${name}.`,
     setProfileFailed: 'Profil konnte nicht gesetzt werden',
     sttDisabled: 'Sprach-zu-Text ist in den Einstellungen deaktiviert.',
+    sttCheckFailed: 'Konnte nicht prüfen, ob Sprach-zu-Text für diesen Agenten aktiviert ist. Versuche es erneut.',
     stopFailed: 'Stopp fehlgeschlagen',
     stopRetry: 'Erneut versuchen',
     regenerateFailed: 'Regenerieren fehlgeschlagen',

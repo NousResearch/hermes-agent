@@ -1775,6 +1775,7 @@
     "desktop.steerAttachmentsIgnoredBody",
     "desktop.stopFailed",
     "desktop.stopRetry",
+    "desktop.sttCheckFailed",
     "desktop.sttDisabled",
     "desktop.unarchiveFailed",
     "desktop.unknownProfile",

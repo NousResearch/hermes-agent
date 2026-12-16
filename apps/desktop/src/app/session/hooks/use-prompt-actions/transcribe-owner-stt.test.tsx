@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { hermesApiAs } from '@/api/client'
 import { transcribeAudio } from '@/hermes'
-import { rememberSttEnabled } from '@/store/voice-prefs'
+import { STT_GATE_TIMEOUT_MS } from '@/lib/stt-gate'
+import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
 import { actRender, Harness, type HarnessHandle } from './prompt-actions-harness'
 
@@ -23,9 +24,16 @@ vi.mock('@/api/client', async importOriginal => ({
 
 vi.mock('@/lib/voice-client-direct', () => ({ transcribeAudioClientDirect: vi.fn(async () => null) }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.mocked(transcribeAudio).mockClear()
+  vi.mocked(transcribeAudioClientDirect).mockClear()
+})
 
-it("dictation follows the recording owner's speech-to-text switch, not the app's gateway profile", async () => {
+const clip = new Blob(['x'], { type: 'audio/webm' })
+
+async function mount(): Promise<HarnessHandle> {
   let handle: HarnessHandle | null = null
 
   // The harness's app-wide config (the gateway profile) has speech-to-text off.
@@ -37,23 +45,57 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
     />
   )
 
+  return handle!
+}
+
+it("dictation follows the recording owner's speech-to-text switch, not the app's gateway profile", async () => {
+  const handle = await mount()
   const chatAgent = { connectionId: 'local', profile: 'writer' }
   const mutedAgent = { connectionId: 'local', profile: 'quiet' }
-  rememberSttEnabled(chatAgent, { stt: { enabled: true } })
-  rememberSttEnabled(mutedAgent, { stt: { enabled: false } })
-  const clip = new Blob(['x'], { type: 'audio/webm' })
   let mutedConfig = { stt: { enabled: false } }
-  vi.mocked(hermesApiAs).mockImplementation(async () => mutedConfig as never)
 
-  await expect(handle!.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')
+  vi.mocked(hermesApiAs).mockImplementation(async owner =>
+    ((owner as typeof chatAgent).profile === 'quiet' ? mutedConfig : { stt: { enabled: true } }) as never
+  )
+
+  await expect(handle.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')
   expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent)
 
   vi.mocked(transcribeAudio).mockClear()
-  await expect(handle!.transcribeVoiceAudio(clip, mutedAgent)).rejects.toThrow('Speech-to-text is disabled')
+  await expect(handle.transcribeVoiceAudio(clip, mutedAgent)).rejects.toThrow('Speech-to-text is disabled')
   expect(transcribeAudio).not.toHaveBeenCalled()
 
   // Turned on in that agent's Voice settings: the next take (dictation or Voice Chat) goes through.
   mutedConfig = { stt: { enabled: true } }
-  await expect(handle!.transcribeVoiceAudio(clip, mutedAgent)).resolves.toBe('hello there')
-  expect(hermesApiAs).toHaveBeenCalledWith(mutedAgent, { path: '/api/config' })
+  await expect(handle.transcribeVoiceAudio(clip, mutedAgent)).resolves.toBe('hello there')
+  expect(hermesApiAs).toHaveBeenCalledWith(mutedAgent, expect.objectContaining({ path: '/api/config' }))
+})
+
+it('an agent switched off after an earlier take: a failed re-read refuses before any provider call', async () => {
+  const handle = await mount()
+  const agent = { connectionId: 'local', profile: 'writer' }
+
+  vi.mocked(hermesApiAs).mockResolvedValueOnce({ stt: { enabled: true } } as never)
+  await expect(handle.transcribeVoiceAudio(clip, agent)).resolves.toBe('hello there')
+
+  // The user turns speech-to-text off; this take's config read then fails.
+  vi.mocked(transcribeAudio).mockClear()
+  vi.mocked(transcribeAudioClientDirect).mockClear()
+  vi.mocked(hermesApiAs).mockRejectedValueOnce(new Error('gateway unreachable'))
+
+  await expect(handle.transcribeVoiceAudio(clip, agent)).rejects.toThrow("Couldn't check whether speech-to-text is on")
+  expect(transcribeAudioClientDirect).not.toHaveBeenCalled()
+  expect(transcribeAudio).not.toHaveBeenCalled()
+})
+
+it('a config read that never answers refuses at the short deadline', async () => {
+  const handle = await mount()
+  vi.useFakeTimers()
+  vi.mocked(hermesApiAs).mockReturnValueOnce(new Promise(() => {}) as never)
+
+  const take = handle.transcribeVoiceAudio(clip, { connectionId: 'local', profile: 'writer' })
+  const outcome = expect(take).rejects.toThrow("Couldn't check")
+  await vi.advanceTimersByTimeAsync(STT_GATE_TIMEOUT_MS)
+  await outcome
+  expect(transcribeAudioClientDirect).not.toHaveBeenCalled()
 })

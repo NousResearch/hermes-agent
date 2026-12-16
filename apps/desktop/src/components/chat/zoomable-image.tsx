@@ -166,6 +166,13 @@ function lightboxLayout(editing: boolean, panning: boolean, scale: number) {
   }
 }
 
+// After an owner re-read, Save must use the displayed bytes, not the cached transcript image.
+function useDisplayedImageDownload(src: string, displaySrc: string, download: () => void, saving: boolean) {
+  const reread = displaySrc !== src
+  const current = useImageDownload(reread ? displaySrc : undefined)
+  return reread ? current : { download, saving }
+}
+
 export function ImageLightbox({
   alt,
   copy,
@@ -212,11 +219,7 @@ export function ImageLightbox({
     ownerIsCurrent: pins.ownerIsCurrent,
     src
   })
-  // Save takes the bytes on screen: after an owner re-read that is not the transcript's cached `src`.
-  const reread = brush.displaySrc !== src
-  const rereadDownload = useImageDownload(reread ? brush.displaySrc : undefined)
-  const save = reread ? rereadDownload.download : onClick
-  const busy = reread ? rereadDownload.saving : saving
+  const { download: save, saving: busy } = useDisplayedImageDownload(src, brush.displaySrc, onClick, saving)
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {

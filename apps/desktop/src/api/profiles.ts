@@ -39,6 +39,7 @@ export async function createProfile(
   body: ProfileCreatePayload,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
+  const owner = deviceAgent(body.name, scope)
   const created = await hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
@@ -50,8 +51,7 @@ export async function createProfile(
   if (created.ok) {
     // A fresh agent under a name that may have existed before (deleted elsewhere, or by an older
     // window): nothing the old one left unsaved belongs to it.
-    const agent = deviceAgent(created.name || body.name, scope)
-    forgetInstructionDrafts(agent.connectionId, agent.profile)
+    forgetInstructionDrafts(owner.connectionId, created.name || owner.profile)
   }
 
   return created

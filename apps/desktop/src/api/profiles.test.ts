@@ -155,6 +155,22 @@ describe('profile lifecycle and unsaved project instructions', () => {
     window.hermesDesktop = original
   })
 
+  it('clears drafts on the machine where creation started even if the window switches', async () => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
+    keepInstructionDraft(slot('one', 'work'), draft)
+    keepInstructionDraft(slot('two', 'work'), draft)
+    setApiRequestConnection('one')
+    try {
+      const creating = createProfile({ name: 'work' })
+      setApiRequestConnection('two')
+      await creating
+      expect(readInstructionDraft(slot('two', 'work'))).toEqual(draft)
+      expect(readInstructionDraft(slot('one', 'work'))).toBeUndefined()
+    } finally {
+      setApiRequestConnection(null)
+    }
+  })
+
   it.each(['delete', 'create', 'rename'])('%s forgets only that agent drafts', async action => {
     window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
     keepInstructionDraft(slot('box', 'work'), draft)

@@ -78,7 +78,7 @@ function row(title: string): HTMLElement {
 
 afterEach(() => {
   cleanup()
-  delete document.documentElement.dataset.hermesDesktopHost
+  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.clearAllMocks()
 })
 
@@ -188,7 +188,7 @@ it('opens built-in memory files only in Webapp, scoped to the agent being viewed
   expect(screen.queryByRole('button', { name: 'Edit USER.md' })).toBeNull()
   view.unmount()
 
-  document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
   render(panel)
   expect(getMemoryDocument).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Edit MEMORY.md' })).toBeTruthy()

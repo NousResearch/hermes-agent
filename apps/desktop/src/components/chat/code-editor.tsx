@@ -223,7 +223,10 @@ export function CodeEditor({
     const isDark = resolvedMode === 'dark'
 
     const save = () => {
-      if (!onSaveRef.current) return false
+      if (!onSaveRef.current) {
+        return false
+      }
+
       onSaveRef.current()
 
       return true

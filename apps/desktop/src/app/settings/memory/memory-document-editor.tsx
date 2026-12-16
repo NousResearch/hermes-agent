@@ -55,7 +55,9 @@ export function MemoryDocumentEditor({
         }
       })
       .catch(err => {
-        if (!cancelled) setError(String(err))
+        if (!cancelled) {
+          setError(String(err))
+        }
       })
     return () => {
       cancelled = true
@@ -76,7 +78,10 @@ export function MemoryDocumentEditor({
 
   async function save() {
     const currentOwner = resolveOwnerNow()
-    if (!base || !canSave || action.current || !sameScope(currentOwner, ambient)) return
+    if (!base || !canSave || action.current || !sameScope(currentOwner, ambient)) {
+      return
+    }
+
     action.current = 'save'
     setBusy(true)
     setError('')
@@ -101,10 +106,15 @@ export function MemoryDocumentEditor({
   }
 
   async function cancel() {
-    if (action.current) return
+    if (action.current) {
+      return
+    }
+
     action.current = 'close'
     try {
-      if (!dirty || (await confirm({ destructive: true, title: m.editorDiscard }))) onClose()
+      if (!dirty || (await confirm({ destructive: true, title: m.editorDiscard }))) {
+        onClose()
+      }
     } finally {
       action.current = null
     }

@@ -37,7 +37,9 @@ export function MemoryDocumentDialog({
   const { t } = useI18n()
 
   const requestSave = () => {
-    if (canSave && !saving) onSave()
+    if (canSave && !saving) {
+      onSave()
+    }
   }
 
   return (

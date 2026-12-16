@@ -4141,8 +4141,8 @@ def _housekeeping_checkpoint_prune() -> None:
 
 
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-    """Drain each profile's worker queue through its matching live adapters. A credential-less satellite
-    profile (no bot of its own) drains through the primary's adapters routed by its own profile routes."""
+    """Drain each profile's worker queue through its own bots or, on platforms it doesn't own,
+    through the primary's routed native bots or the shared Relay."""
     from cron import scheduler as cron_scheduler
     from cron import scheduler_preflight as sched_preflight
 
@@ -4174,7 +4174,7 @@ def _start_gateway_housekeeping(
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
-        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt, tend_reserve)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4189,7 +4189,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:

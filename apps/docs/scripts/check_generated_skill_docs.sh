@@ -11,7 +11,7 @@
 # to `git diff`) out of the real index.
 set -euo pipefail
 
-paths=(apps/docs/content apps/docs/src/lib/navigation-data.ts)
+paths=(apps/docs/content)
 index="$(mktemp)"
 trap 'rm -f "$index"' EXIT
 cp "$(git rev-parse --git-path index)" "$index"

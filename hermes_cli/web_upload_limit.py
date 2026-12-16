@@ -20,9 +20,15 @@ CHAT_FILE_BODY_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES + 64 * 1024
 CHAT_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 CHAT_IMAGE_BODY_MAX_BYTES = 4 * -(-CHAT_IMAGE_MAX_BYTES // 3) + 64 * 1024
 
+# Largest decoded audio file or video /api/chat/media-upload stores (OpenAI's per-request audio
+# ceiling); its JSON body is bounded the same way as an image's.
+CHAT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
+CHAT_MEDIA_BODY_MAX_BYTES = 4 * -(-CHAT_MEDIA_MAX_BYTES // 3) + 64 * 1024
+
 _BODY_MAX_BYTES = {
     "/api/chat/file-upload": CHAT_FILE_BODY_MAX_BYTES,
     "/api/chat/image-upload": CHAT_IMAGE_BODY_MAX_BYTES,
+    "/api/chat/media-upload": CHAT_MEDIA_BODY_MAX_BYTES,
 }
 
 

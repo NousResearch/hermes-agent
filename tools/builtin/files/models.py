@@ -354,10 +354,15 @@ def tail_start(total_lines: int, lines: int | None, offset: int) -> int:
     return offset if lines is None else max(1, (total_lines or 0) - lines + 1)
 
 
-def cell_read_fields(content: str, programmatic: bool) -> dict[str, str]:
-    """Extra fields for a cell's read: ``text``, the page without its ``N|`` gutter, so code can
-    parse or rewrite it without stripping prefixes. The model's own reads get none."""
-    return {"text": _GUTTER.sub("", content or "")} if programmatic else {}
+def cell_read_fields(content: str, programmatic: bool, *, offset: int, limit: int,
+                     total_lines: int) -> dict[str, Any]:
+    """Give cells unguttered text and the next whole-line page, never a cursor past EOF."""
+    if not programmatic:
+        return {}
+    fields: dict[str, Any] = {"text": _GUTTER.sub("", content or "")}
+    if offset + limit <= total_lines:
+        fields["next_offset"] = offset + limit
+    return fields
 
 
 def _dir_entry(entry: os.DirEntry) -> dict | None:

@@ -39,6 +39,13 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+vi.mock('@/api/system', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkHermesUpdate: () => Promise.resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+}))
+
 vi.mock('@/store/gateway-reconnect', () => ({
   reconnectGateway: vi.fn().mockResolvedValue(undefined)
 }))
@@ -249,7 +256,7 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
       await runA
       await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1))
 
-      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+      expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'conn-a'] }))
     } finally {
       $connectionsRegistry.set(prevRegistry)
       window.hermesDesktop = prevDesktop
@@ -344,7 +351,7 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
       await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1))
 
       // Joined Machine A's in-flight update -> exclude conn-a, NOT newly focused conn-b!
-      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+      expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'conn-a'] }))
     } finally {
       $connectionsRegistry.set(prevRegistry)
       window.hermesDesktop = prevDesktop
@@ -442,7 +449,7 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
 
       await vi.advanceTimersByTimeAsync(1500)
       await Promise.all([runA, everythingRun])
-      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+      expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'conn-a'] }))
     } finally {
       $connectionsRegistry.set(prevRegistry)
       window.hermesDesktop = prevDesktop

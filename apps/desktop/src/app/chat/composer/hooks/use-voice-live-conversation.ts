@@ -25,6 +25,7 @@ import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
+import { createLiveMicFeed, type LiveMicFeed } from './live-mic-feed'
 import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
@@ -164,6 +165,10 @@ export function useVoiceLiveConversation({
   levelStoreRef.current ??= atom(0)
 
   const levelStore = levelStoreRef.current
+  // The call's live mic words + loudness, display only (the call strip's live line and waveform).
+  const micFeedRef = useRef<LiveMicFeed | null>(null)
+  micFeedRef.current ??= createLiveMicFeed()
+  const micFeed = micFeedRef.current
   // Mirrors delegationRef for the reply-drive effect: a new delegation must
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
@@ -264,7 +269,8 @@ export function useVoiceLiveConversation({
             delegatedThroughRef.current = filed
           }
         },
-        isSpeaking: () => speakingRef.current
+        isSpeaking: () => speakingRef.current,
+        onInterim: text => micFeed.words.set(text)
       })
   )
 
@@ -378,10 +384,11 @@ export function useVoiceLiveConversation({
     ledger.clear()
     speakingRef.current = false
     session?.close()
+    micFeed.reset()
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [finishedNote, ledger, levelStore, setDelegation, spokenLines])
+  }, [finishedNote, ledger, levelStore, micFeed, setDelegation, spokenLines])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -450,7 +457,7 @@ export function useVoiceLiveConversation({
       if (action === 'steer' && busyRef.current && steer) {
         redirectRunningTurn(steer, prompt, generation, submit)
       } else if (action === 'aside' && busyRef.current && delegationRef.current && note) {
-        noteRunningTurn(note, prompt, generation, submit)
+        return noteRunningTurn(note, prompt, generation, submit)
       } else {
         submit()
       }
@@ -464,7 +471,8 @@ export function useVoiceLiveConversation({
       submit: () => void
     ) => {
       idleHoldMsRef.current = STEER_SETTLE_MS
-      void Promise.resolve(note(prompt))
+      // Keep GPT-Live's queued reading on hold until a refused note has replaced the request.
+      return Promise.resolve(note(prompt))
         .catch(() => false)
         .then(accepted => {
           if (accepted && delegationGenRef.current === generation) {
@@ -502,6 +510,13 @@ export function useVoiceLiveConversation({
     const asksStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
       action !== 'cancel' && taskInCallRef.current && isVoiceStatusQuestion(prompt)
 
+    /** Not a Hermes turn: a status question (above), or a hand-off with nothing the user said and
+     *  no request the engine named. That one is the voice's own words: GPT-Live at call start voiced
+     *  an invented "user" question and delegated it, and the transcript filed as the request had
+     *  Hermes answer it. A hand-off carries only words the user's input transcription produced. */
+    const notForHermes = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
+      (action !== 'cancel' && !prompt) || asksStatus(prompt, action)
+
     /** A status question said in the same breath as a change ("…swap Paris for Rome. How's it
      *  going?": one utterance, the pause between them is under the settle) is still the voice's to
      *  answer: only the change reaches Hermes. A bare status question stays whole for asksStatus. */
@@ -521,12 +536,22 @@ export function useVoiceLiveConversation({
         : { heard, owned }
     }
 
+    /** A callback from this call, dropped once the call is no longer the current one (hung up, or
+     *  replaced by a newer call) before it touches shared state or schedules work. */
+    const whileCurrent =
+      <A extends unknown[]>(callback: (...args: A) => void) =>
+      (...args: A) => {
+        if (sessionRef.current === session) {
+          callback(...args)
+        }
+      }
+
     const handlers: VoiceLiveHandlers = {
-      onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
+      onAuthFallback: whileCurrent(fallback => latest.current.onAuthFallback?.(fallback, modeRef.current)),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
       // never delegates it, so the spoken stop phrase is judged on the user
       // transcript once the utterance settles.
-      onTranscript: fragment => {
+      onTranscript: whileCurrent(fragment => {
         if (fragment.speaker !== 'user') {
           spokenLines.voiceSaid(fragment)
 
@@ -577,8 +602,18 @@ export function useVoiceLiveConversation({
             }, STOP_FOLLOW_UP_MS)
           }
         }, UTTERANCE_SETTLE_MS)
+      }),
+      onTranscriptCut: whileCurrent((item, heard) => spokenLines.voiceCut(item, heard)),
+      onUserHearing: text => {
+        if (sessionRef.current === session) {
+          spokenLines.userHearing(text)
+        }
       },
-      onTranscriptCut: (item, heard) => spokenLines.voiceCut(item, heard),
+      onMicStream: stream => {
+        if (sessionRef.current === session) {
+          micFeed.attach(stream)
+        }
+      },
       onClosed: (reason, usageSeconds) => {
         if (sessionRef.current !== session) {
           return
@@ -586,6 +621,7 @@ export function useVoiceLiveConversation({
 
         sessionRef.current = null
         spokenLines.flush()
+        micFeed.reset()
         setDelegation(null)
         setStatus('idle')
 
@@ -624,7 +660,7 @@ export function useVoiceLiveConversation({
             ? // Judged whole: "Use Rome. How's it going?" is a change even though "Use Rome." alone is
               // too short to read as one; Hermes still gets only the change (heardPrompt).
               !(await asideForTask(utterance, options.request ?? ''))
-            : asksStatus(heardPrompt, options?.action)
+            : notForHermes(heardPrompt, options?.action)
 
         if (ignored) {
           // The voice answers a status question itself: those words are handled, never the next
@@ -731,27 +767,27 @@ export function useVoiceLiveConversation({
           })
         }
 
-        joinRunningTurn(options?.action, prompt, generation, submit, request)
+        return joinRunningTurn(options?.action, prompt, generation, submit, request)
       },
-      onError: (message, fatal) => {
+      onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
-      },
-      onUserSpeaking: speaking => {
+      }),
+      onUserSpeaking: whileCurrent(speaking => {
         floor.userSpeakingChange(speaking, Date.now())
 
         if (speaking) {
           resultFlowingRef.current = false
           finishedNote.send()
         }
-      },
-      onSpeakingChange: speaking => {
+      }),
+      onSpeakingChange: whileCurrent(speaking => {
         floor.mouthSpeakingChange(speaking, Date.now())
         speakingRef.current = speaking
 
         corrections.voiceSpeaking(speaking, Date.now())
         levelStore.set(speaking ? 0.6 : 0)
         refreshStatus()
-      }
+      })
     }
 
     const sessionMode = modeRef.current
@@ -775,6 +811,7 @@ export function useVoiceLiveConversation({
     } catch (error) {
       if (sessionRef.current === session) {
         sessionRef.current = null
+        micFeed.reset()
       }
 
       session.close()
@@ -803,6 +840,7 @@ export function useVoiceLiveConversation({
     finishedNote,
     forgetUnsaid,
     levelStore,
+    micFeed,
     refreshStatus,
     setDelegation,
     spokenLines,
@@ -1026,7 +1064,23 @@ export function useVoiceLiveConversation({
   }, [enabled, end, start])
 
   useEffect(() => () => void end(), [end])
-  useEffect(() => () => spokenLines.dispose(), [spokenLines])
+  useEffect(
+    () => () => {
+      spokenLines.dispose()
+      micFeed.reset()
+    },
+    [micFeed, spokenLines]
+  )
 
-  return { end, levelStore, muted, start, status, stopTurn, toggleMute }
+  return {
+    end,
+    levelStore,
+    micLevelStore: micFeed.level,
+    muted,
+    start,
+    status,
+    stopTurn,
+    toggleMute,
+    wordsStore: micFeed.words
+  }
 }

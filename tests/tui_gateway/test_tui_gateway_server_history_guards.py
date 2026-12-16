@@ -1,4 +1,7 @@
 """History-mutating RPC guards while a turn is running (split from test_tui_gateway_server.py)."""
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+
 from persistence.conversation.messages import ReplaceResult
 import pytest
 from tui_gateway import server
@@ -38,6 +41,44 @@ def test_session_undo_rejects_while_running():
         assert len(server._sessions["sid"]["history"]) == 2
     finally:
         server._sessions.pop("sid", None)
+
+
+def test_undo_inspects_checkpoints_off_the_rpc_reader(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "hi"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    inspected = []
+
+    def inspect_hint(*args):
+        inspected.append(threading.current_thread())
+
+    monkeypatch.setattr("tui_gateway.checkpoints.undo_rollback_hint_for", inspect_hint)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+    assert server.dispatch(req, transport) is None
+    assert written.get(timeout=5)["result"]["removed"] == 1
+    assert len(inspected) == 1 and inspected[0] is not threading.current_thread()
+
+
+def test_queued_undo_never_removes_a_newer_turn(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "first"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        pool.submit(release.wait, 10)
+        try:
+            req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+            assert server.dispatch(req, transport) is None
+            with session["history_lock"]:
+                session["history"].append({"role": "user", "content": "new"})
+                session["history_version"] = session.get("history_version", 0) + 1
+        finally:
+            release.set()
+    assert session["history"][-1]["content"] == "new"
+    assert written.get_nowait()["error"]["code"] == 4009
 
 
 def test_session_undo_allowed_when_idle():

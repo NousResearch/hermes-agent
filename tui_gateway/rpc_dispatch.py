@@ -2,8 +2,28 @@
 
 from __future__ import annotations
 
+import contextvars
+
 from .method_ctx import bind_module
 from .methods_projects import _TREE_RPC_METHODS, _tree_pool
+
+
+_undo_origin: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("undo_origin", default=None)
+
+
+def _capture_undo_origin(params):
+    # An inline submit can finish while undo waits for a pool worker. Never rewind that newer turn.
+    sid = params.get("session_id")
+    session = _sessions.get(sid) if isinstance(sid, str) else None
+    _undo_origin.set((session, session.get("history_version", 0) if session else None,
+                      bool(session and session.get("running"))))
+
+
+def _undo_target_changed(session):
+    if (origin := _undo_origin.get()) is None:  # synchronous handle_request
+        return False
+    original, version, was_running = origin
+    return original is not session or was_running or version != session.get("history_version", 0)
 
 
 def handle_request(req: dict) -> dict | None:
@@ -78,6 +98,8 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
             return _err(req.get("id"), 5035, "backend is retiring; reconnect to continue")
         try:
             ctx = contextvars.copy_context()  # the pool worker must see the bound transport
+            if normalized[1] == "session.undo":
+                ctx.run(_capture_undo_origin, normalized[2])
             owner = normalized[2].get("owner")
             if normalized[1] in _CONNECTOR_RPC_METHODS and isinstance(owner, dict) and owner.get("type") == "session":
                 ctx.run(_capture_connector_rpc_owner, normalized[2])

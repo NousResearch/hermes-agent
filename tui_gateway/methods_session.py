@@ -1899,7 +1899,7 @@ def _(rid, params: dict, session: dict) -> dict:
         return busy
     removed, rewound = 0, None
     with session["history_lock"]:
-        if session.get("running"):
+        if session.get("running") or _undo_target_changed(session):
             return busy
         history = _history_without_ephemeral_scaffolding(session.get("history", []))
         # Truncate from the last *real* user turn (not a timeline marker / compaction handoff).

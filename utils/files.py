@@ -431,7 +431,7 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
     wrote at umask, and silently tightening every fresh cache/state file to 0600 breaks shared
     volume mounts; an existing target with no *mode* keeps mkstemp's bits, as before. *fsync_dir*
     also fsyncs the resolved target's parent so the rename itself is durable. *before_replace* runs once
-    the payload is staged, right before the rename (a compare-and-swap check; raising aborts). The temp file is
+    the payload is staged, right before the rename (raising aborts; this is not atomic compare-and-swap). The temp file is
     removed on any failure — ``BaseException`` on purpose, so KeyboardInterrupt / SystemExit still
     clean up.
     """

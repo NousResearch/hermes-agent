@@ -8,8 +8,8 @@ context-file limit) are reported as a conflict: a new chat follows the rules of 
 file is read once, under the context-file read deadline.
 
 A save writes only the folder's own ``.hermes.md`` (or an existing ``HERMES.md`` at the folder root) and
-only when the caller's revision still matches the file on disk, so an edit made outside the app is never
-overwritten. It refuses a symlinked target and a hosted scope (where this host's project files are not
+only after verifying both revision and file identity. The check and rename are separate operations;
+an external editor can still win the gap between them. It refuses a symlinked target and a hosted scope (where this host's project files are not
 loaded at all). Context files are read when a chat's system prompt is built, so a save changes new chats
 only; a running chat keeps its prompt.
 """
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import os
 import threading
 from pathlib import Path
 from typing import Any, Optional
@@ -59,17 +60,30 @@ def _editable_path(folder: Path) -> Path:
 def _current_revision(path: Path) -> str:
     """Revision of *path* on disk, read under the context-file deadline. A file that cannot be read (timeout,
     permissions) refuses the save: what is in it is unknown, so it is never overwritten."""
-    from agent.prompt_builder import read_bytes_with_timeout
+    from agent.prompt_builder import _read_with_timeout
+
+    def read_revision() -> tuple[os.stat_result, str]:
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            data = stream.read()
+        return opened, revision_of(data)
 
     try:
-        data = read_bytes_with_timeout(path)
+        result = _read_with_timeout(path, read_revision, None)
+        if not isinstance(result, tuple):
+            raise PermissionError("read timed out")
+        opened, revision = result
+        # An editor can replace the name while we hash the old inode. Also
+        # reject in-place writes and a newly inserted symlink, without following it.
+        current = path.lstat()
+        if (not os.path.samestat(opened, current) or opened.st_size != current.st_size
+                or opened.st_mtime_ns != current.st_mtime_ns or opened.st_ctime_ns != current.st_ctime_ns):
+            raise StaleRevision(_UNREADABLE_REVISION)
+        return revision
     except FileNotFoundError:
         return ""
     except OSError as exc:
         raise PermissionError(f"{path.name} could not be read: {exc}") from exc
-    if data is None:
-        raise PermissionError(f"{path.name} could not be read in time")
-    return revision_of(data)
 
 
 def _editable(folder: Path, unreadable: frozenset[str] = frozenset()) -> dict[str, Any]:

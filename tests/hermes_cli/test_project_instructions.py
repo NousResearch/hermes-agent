@@ -15,6 +15,29 @@ from tui_gateway.contracts.projects_pets import ProjectInstructionsResult
 from utils import files
 
 
+def test_external_replace_during_final_digest_survives(tmp_path, monkeypatch):
+    rules = tmp_path / ".hermes.md"
+    rules.write_bytes(b"original")
+    digest = pi.revision_of
+    seen = digest(rules.read_bytes())
+    calls = 0
+
+    def replace_while_hashing(data):
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # the final check has read the old bytes, but has not returned its digest
+            other = tmp_path / "other"
+            other.write_bytes(b"external")
+            other.replace(rules)
+        return digest(data)
+
+    monkeypatch.setattr(pi, "revision_of", replace_while_hashing)
+    with pytest.raises(pi.StaleRevision):
+        pi.save_instructions(str(tmp_path), "mine", seen)
+    assert rules.read_bytes() == b"external"
+    assert not list(tmp_path.glob("..hermes.md.*"))
+
+
 def test_managed_scope_neither_reads_nor_overwrites_project_rules(tmp_path):
     (tmp_path / ".git").mkdir()
     rules = tmp_path / ".hermes.md"

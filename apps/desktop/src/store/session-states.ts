@@ -46,7 +46,7 @@ import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './c
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
-import { dialedGatewayModeFor } from './gateway'
+import { dialedGatewayModeFor } from './gateway-dialed-mode'
 import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {

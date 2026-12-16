@@ -45,7 +45,6 @@ const {
   closeLegacySecondaryGateways,
   closeSecondaryGateways,
   configureGatewayRegistry,
-  dialedGatewayModeFor,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
@@ -54,6 +53,7 @@ const {
   setPrimaryGatewayConnectionId,
   SECONDARY_MIN_LIFETIME_MS
 } = await import('./gateway')
+const { dialedGatewayModeFor } = await import('./gateway-dialed-mode')
 
 const { setApiRequestConnection } = await import('@/hermes')
 

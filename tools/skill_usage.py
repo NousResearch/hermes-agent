@@ -650,9 +650,21 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     return True, f"{action}d to {dest}"
 
 
+def _skill_mutation_lock(skill_name: str):
+    """skill_manage's per-skill locks (thread-re-entrant), so an archive or restore never moves a skill dir
+    inside an approval replay's stale-check-then-write window. Call-time import: skill_manager_tool imports us."""
+    from tools import skill_manager_tool
+    return skill_manager_tool._skill_mutation_lock(skill_name)
+
+
 def archive_skill(skill_name: str) -> tuple[bool, str]:
     """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision). Never hub;
     bundled built-ins only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
+    with _skill_mutation_lock(skill_name):
+        return _archive_skill_locked(skill_name)
+
+
+def _archive_skill_locked(skill_name: str) -> tuple[bool, str]:
     skill_dir = _find_skill_dir(skill_name)
     if skill_dir is None and _find_external_skill_dir(skill_name) is not None:
         return False, _external_read_only_message(skill_name)
@@ -683,6 +695,11 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
 def restore_skill(skill_name: str) -> tuple[bool, str]:
     """Move an archived skill back to the flat layout (nesting NOT reconstructed). Refuses a name now colliding with
     a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
+    with _skill_mutation_lock(skill_name):
+        return _restore_skill_locked(skill_name)
+
+
+def _restore_skill_locked(skill_name: str) -> tuple[bool, str]:
     if is_hub_installed(skill_name):
         return False, f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
     if is_bundled(skill_name) and not _prune_builtins_enabled():

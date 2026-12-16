@@ -849,16 +849,19 @@ def _persist_submit_user_row(session: dict, text: Any, display_kind: str | None,
         session["_submit_user_row"] = staged
 
 
-def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> None:
+def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> dict | None:
     """Hand the row written at submit to the turn as its user dict (``agent._pending_cli_user_message``,
     adopted by ``_stage_turn_user_message`` when the content matches). A prompt the prologue rewrote
     (@-expansion, image parts) first updates that row so the durable transcript replays what the model
     was sent and the ``api_content`` sidecar can address it; ``_row_id`` rides along for that stamp.
     ``text`` is THIS turn's raw submit: a staged row from an earlier send (its turn ended before the agent
-    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text."""
+    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text.
+
+    Returns the dict it adopted, so the turn end can address the row this turn OWNS by id instead of
+    matching its text in the store (a queued prompt may carry the same text); None when it adopted nothing."""
     staged = session.pop("_submit_user_row", None)
     if not isinstance(staged, dict) or agent is None or staged.get("content") != text:
-        return
+        return None
     if staged["content"] != persist_user_message:
         from session_rules.turns import _durable_content
         with _session_db(session) as db, _persistence_for(db) as persistence:
@@ -878,6 +881,7 @@ def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text
     from agent.session_persistence import _persist_lock
     with _persist_lock(agent):
         agent._pending_cli_user_message = staged
+    return staged
 
 
 # Yielded by _workdir_owner_db when the profile db failed to OPEN (vs "no store in this context"); row creation fails loud.

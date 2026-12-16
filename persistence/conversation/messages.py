@@ -1263,6 +1263,10 @@ class MessageRepository(Protocol):
         """Stamp ``display_kind`` when given and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or both arguments are empty."""
         ...
 
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Merge one row's committed presentation into the row itself: ``display_kind`` when given, and ``display_metadata`` as a merge patch (its keys win, keys another writer added such as reactions stay). Addressed by id, so a second row with the same content is never touched; False when the row is not an active row of the session or both arguments are empty."""
+        ...
+
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
         """Stamp ``api_content`` on the newest active ``user`` row when its content equals ``content``; False otherwise. Only safe when the caller knows that row is the message it sent; ``set_message_api_content`` addresses a row by id."""
         ...

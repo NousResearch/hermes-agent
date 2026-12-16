@@ -16,6 +16,7 @@ from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
+from .session_workdir import _SUBMIT_ROW_SESSION_KEY
 
 _registry = HandlerRegistry()
 
@@ -562,6 +563,9 @@ class _TurnRun:
     history_version: int = 0
     compression_count: int | None = None
     run_kwargs: Any = None
+    # The submit/accept/drain row this turn adopted (``_adopt_submit_user_row``): the durable address
+    # of the user row the turn owns, so turn end can stamp it by id rather than by its text.
+    submit_row: Any = None
     error_retained: bool = False
     error_detail: str = ""
     prompt_text: str = ""
@@ -888,7 +892,8 @@ def _invoke_agent(
         prelude = onboarding_prelude(agent, st.history)
         if prelude is not None:
             run_kwargs["prelude"] = prelude
-    _adopt_submit_user_row(session, agent, run_kwargs["persist_user_message"], text)
+    st.submit_row = _adopt_submit_user_row(
+        session, agent, run_kwargs["persist_user_message"], text)
     # Live-rename hook: auto-titling fires inside the turn prologue.
     _title_key = session.get("session_key") or sid
     agent._on_session_title = lambda t, _src, _k=_title_key: _emit(
@@ -912,30 +917,80 @@ def _invoke_agent(
         _usage_thread.join()
 
 
+def _turn_owned_user_row(session: dict, st: _TurnRun, text: Any) -> tuple[str, int] | None:
+    """``(owning session id, row id)`` of the user row THIS turn owns, or None when it has none.
+
+    The row adopted at turn start is the authority: it was written by this turn's own submit / busy
+    accept / drain and recorded the session it was written under (``_write_submit_user_row``), and a
+    mid-turn rotation cannot invalidate that key. The turn's own flush (``result["messages"]``, the
+    transcript the agent just persisted) is the fallback for an agent whose row the gateway did not
+    write. NEVER a content match against the store: a second prompt with the same text can be queued
+    for its own turn, and stamping it would overwrite its quote and clear its queue marker.
+    """
+    owner = str(getattr(st.agent, "session_id", None) or session.get("session_key") or "")
+    staged = st.submit_row
+    if isinstance(staged, dict) and isinstance(staged.get("_row_id"), int):
+        # The session id recorded by the write that produced the row (a rotation may have moved ours).
+        return str(staged.get(_SUBMIT_ROW_SESSION_KEY) or owner), staged["_row_id"]
+    messages = st.result.get("messages") if isinstance(st.result, dict) else None
+    if not isinstance(messages, list):
+        return None
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user" and message.get("content") == text:
+            row_id = message.get("_row_id") or message.get("row_id")
+            if isinstance(row_id, int) and not isinstance(row_id, bool):
+                return owner, row_id
+    return None
+
+
+def _stamp_turn_display_fields(session: dict, st: _TurnRun, text: Any, display_kind: str | None,
+                               display_metadata) -> None:
+    """Write the turn's committed presentation onto the row the turn OWNS, merging only its fields.
+
+    A merge (not a replacement) keeps what another writer added while the answer was running — an
+    emoji reaction on a quoted row survives its turn completing. The raw text fallback is kept for a
+    synthesized turn (a display_kind the agent, not the gateway, persisted): it is the only address
+    such a row has, and an ordinary quote (no display_kind) never takes it.
+    """
+    persistence = getattr(st.agent, "persistence", None)
+    if persistence is None:
+        return
+    try:
+        owned = _turn_owned_user_row(session, st, text)
+        if owned is not None:
+            owner, row_id = owned
+            # A mid-turn in-place compaction re-sequences the row: follow its clone or drop the stamp.
+            live = persistence.messages.resolve_active_row_id(owner, row_id) or row_id
+            persistence.messages.merge_message_display_metadata(
+                owner, live, display_kind=display_kind, display_metadata=display_metadata)
+            return
+        if display_kind:
+            persistence.messages.set_latest_matching_message_display_kind(
+                getattr(st.agent, "session_id", None) or session.get("session_key"),
+                role="user", content=text, display_kind=display_kind,
+                display_metadata=display_metadata)
+    except Exception:  # health: allow BLE001 -- turn-end presentation stamp is best-effort; the turn must complete
+        from tui_gateway.server import logger
+        logger.debug("failed to stamp the turn's display fields", exc_info=True)
+
+
 def _absorb_turn_result(
     sid: str, session: dict, st: _TurnRun, text: Any, display_kind: str | None, display_metadata
 ) -> str | None:
     """Stamp, restore /moa, commit history, re-sync the session key; returns the history warning."""
-    result, agent = st.result, st.agent
+    result = st.result
     if isinstance(text, str) and (display_kind or display_metadata):
-        # Post-turn fallback stamp of a synthesized turn's display kind / committed display metadata
-        # (DB row + result). A normal user turn's quote target has no display_kind.
-        persistence = getattr(agent, "persistence", None)
-        current_session_id = getattr(agent, "session_id", None) or session.get("session_key")
-        if persistence is not None:
-            try:
-                persistence.messages.set_latest_matching_message_display_kind(
-                    current_session_id, role="user", content=text, display_kind=display_kind,
-                    display_metadata=display_metadata)
-            except Exception:
-                logger.debug("failed to stamp synthetic display kind", exc_info=True)
+        # Post-turn stamp of the turn's committed presentation (a synthesized turn's display kind, a
+        # quote reply's target): the row this turn owns, merged, plus the result dict the client reads.
+        _stamp_turn_display_fields(session, st, text, display_kind, display_metadata)
         if isinstance(result, dict) and isinstance(result.get("messages"), list):
             for message in reversed(result["messages"]):
                 if message.get("role") == "user" and message.get("content") == text:
                     if display_kind:
                         message["display_kind"] = display_kind
                     if display_metadata:
-                        message["display_metadata"] = display_metadata
+                        message["display_metadata"] = {
+                            **(message.get("display_metadata") or {}), **display_metadata}
                     break
     if "moa_one_shot_restore" in session:
         # Undo a /moa one-shot through the switch path: resetting model_override alone

@@ -6,9 +6,11 @@ quote target after a reload.
 """
 import types
 
-from persistence.conversation.messages import ConversationRequest, TranscriptRead
+from persistence.conversation.messages import (
+    QUEUED_PROMPT_METADATA_KEY, ConversationRequest, TranscriptRead,
+)
 from persistence_assembly import open_persistence, profile_scope
-from tests.fixtures.storage_read import conversation, transcript_rows
+from tests.fixtures.storage_read import conversation, message_reactions, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from tui_gateway import server
 
@@ -93,7 +95,6 @@ def test_busy_submit_carries_reply_to_through_accept_and_drain(monkeypatch, tmp_
         accepted = [row for row in transcript_rows(db, key, TranscriptRead()) if row["content"] == "why?"]
         assert len(accepted) == 1
         assert accepted[0]["display_metadata"]["reply_to"] == REPLY
-        from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
         assert accepted[0]["display_metadata"][QUEUED_PROMPT_METADATA_KEY] is True
         assert session["queued_prompt"]["_queued_display_metadata"] == {"reply_to": REPLY}
 
@@ -119,29 +120,122 @@ def test_busy_submit_carries_reply_to_through_accept_and_drain(monkeypatch, tmp_
         db.close()
 
 
-def test_absorb_turn_result_backfills_metadata_without_a_display_kind(monkeypatch):
-    """A normal turn (no display_kind) still stamps reply metadata onto the persisted row and result."""
-    from tui_gateway import prompt_turn
+def _absorb(monkeypatch, session, st, text, display_kind, display_metadata):
+    """Run the turn-end absorb the way the turn thread does (server-bound globals), minus history writes."""
+    monkeypatch.setattr(server, "_commit_turn_history", lambda *args: None, raising=False)
+    monkeypatch.setattr(server, "_sync_session_key_after_compress", lambda *args, **kwargs: None, raising=False)
+    server._absorb_turn_result("ui-1", session, st, text, display_kind, display_metadata)
 
+
+def test_absorb_turn_result_merges_metadata_onto_the_turn_row(monkeypatch):
+    """A normal turn (no display_kind) merges reply metadata into the row it owns, never by text."""
     calls = {}
 
     class Messages:
-        def set_latest_matching_message_display_kind(self, session_id, **kwargs):
-            calls["session_id"] = session_id
-            calls.update(kwargs)
+        def resolve_active_row_id(self, session_id, message_id):
+            calls["resolved"] = (session_id, message_id)
+            return message_id
+
+        def merge_message_display_metadata(self, session_id, message_id, *, display_kind, display_metadata):
+            calls["merge"] = (session_id, message_id, display_kind, display_metadata)
             return True
 
+        def set_latest_matching_message_display_kind(self, *_args, **_kwargs):
+            raise AssertionError("an owned row is addressed by id, never by content")
+
     agent = types.SimpleNamespace(session_id="s1", persistence=types.SimpleNamespace(messages=Messages()))
-    result = {"messages": [{"role": "user", "content": "why?"}]}
-    st = types.SimpleNamespace(result=result, agent=agent, history=[], history_version=0)
-    monkeypatch.setattr(prompt_turn, "_commit_turn_history", lambda *args: None, raising=False)
-    monkeypatch.setattr(prompt_turn, "_sync_session_key_after_compress", lambda *args, **kwargs: None, raising=False)
-    prompt_turn._absorb_turn_result(
-        "ui-1", {"session_key": "s1"}, st, "why?", None, {"reply_to": REPLY})
-    assert calls["display_kind"] is None
-    assert calls["display_metadata"] == {"reply_to": REPLY}
-    assert result["messages"][0]["display_metadata"] == {"reply_to": REPLY}
+    result = {"messages": [{"role": "user", "content": "why?", "display_metadata": {"reactions": ["kept"]}}]}
+    st = types.SimpleNamespace(result=result, agent=agent, history=[], history_version=0,
+                               submit_row={"_row_id": 7, "_submit_row_session_id": "s-parent"})
+    _absorb(monkeypatch, {"session_key": "s1"}, st, "why?", None, {"reply_to": REPLY})
+    # The row was written under the session its submit recorded, not the (possibly rotated) live one.
+    assert calls["resolved"] == ("s-parent", 7)
+    assert calls["merge"] == ("s-parent", 7, None, {"reply_to": REPLY})
+    assert result["messages"][0]["display_metadata"] == {"reactions": ["kept"], "reply_to": REPLY}
     assert "display_kind" not in result["messages"][0]
+
+
+def test_absorb_turn_result_never_restamps_an_unowned_ordinary_quote_by_text(monkeypatch):
+    """No row of its own (a failed submit write) → an ordinary quote writes nothing: the newest
+    same-text row may belong to a prompt still waiting in the queue."""
+    class Messages:
+        def merge_message_display_metadata(self, *_args, **_kwargs):
+            raise AssertionError("no owned row to merge into")
+
+        def set_latest_matching_message_display_kind(self, *_args, **_kwargs):
+            raise AssertionError("an ordinary quote must not be matched by text")
+
+    agent = types.SimpleNamespace(session_id="s1", persistence=types.SimpleNamespace(messages=Messages()))
+    st = types.SimpleNamespace(result={"messages": []}, agent=agent, history=[], history_version=0)
+    _absorb(monkeypatch, {"session_key": "s1"}, st, "why?", None, {"reply_to": REPLY})
+
+
+def test_completing_a_quoted_turn_leaves_a_queued_same_text_prompt_alone(monkeypatch, tmp_path):
+    """Turn A completes while turn B — the SAME text, another quote — waits in the queue.
+
+    The completion write addresses A's own row, so B keeps its own ``reply_to`` and its
+    ``_queued_prompt`` marker (a restart still retires a prompt that never ran).
+    """
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    server._ensure_session_db_row(session)
+    monkeypatch.setattr(server, "_session_compression_in_flight", lambda _session: False)
+    second_quote = {**REPLY, "excerpt": "a different earlier answer", "row_id": 13}
+    try:
+        # Turn A: quoted idle submit — its row is durable before the agent runs.
+        server._persist_submit_user_row(session, "why?", None, display_metadata={"reply_to": REPLY})
+        staged = session.pop("_submit_user_row")
+        assert staged["content"] == "why?"
+        with session["history_lock"]:
+            session["running"] = True
+            server._start_inflight_turn(session, "why?")
+        # Turn B: same text, a different quote, typed while A runs → queued, durable at accept.
+        accepted = server._handle_busy_submit(
+            "b1", sid, session, "why?", "ws-1", display_metadata={"reply_to": second_quote})
+        assert accepted["result"]["status"] == "queued", accepted
+
+        agent = types.SimpleNamespace(session_id=key, persistence=db)
+        st = types.SimpleNamespace(result={"messages": []}, agent=agent, history=[], history_version=0,
+                                   submit_row=staged)
+        _absorb(monkeypatch, session, st, "why?", None, {"reply_to": REPLY})
+
+        rows = [row for row in transcript_rows(db, key, TranscriptRead()) if row["content"] == "why?"]
+        assert len(rows) == 2, rows
+        finished, queued = rows  # transcript order: A's row, then B's accept row
+        assert finished["display_metadata"]["reply_to"] == REPLY
+        assert QUEUED_PROMPT_METADATA_KEY not in finished["display_metadata"]
+        assert queued["display_metadata"]["reply_to"] == second_quote
+        assert queued["display_metadata"][QUEUED_PROMPT_METADATA_KEY] is True
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_completing_a_quoted_turn_keeps_a_reaction_added_mid_turn(monkeypatch, tmp_path):
+    """A reaction stored while the quoted answer streams survives the completion stamp."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    server._ensure_session_db_row(session)
+    try:
+        server._persist_submit_user_row(session, "why?", None, display_metadata={"reply_to": REPLY})
+        staged = session.pop("_submit_user_row")
+        assert db.messages.set_reaction(key, staged["_row_id"], "\U0001f44d", author="user")
+
+        agent = types.SimpleNamespace(session_id=key, persistence=db)
+        st = types.SimpleNamespace(result={"messages": []}, agent=agent, history=[], history_version=0,
+                                   submit_row=staged)
+        _absorb(monkeypatch, session, st, "why?", None, {"reply_to": REPLY})
+
+        rows = [row for row in transcript_rows(db, key, TranscriptRead()) if row["content"] == "why?"]
+        assert len(rows) == 1
+        assert rows[0]["display_metadata"]["reply_to"] == REPLY
+        assert [(r.emoji, r.author) for r in message_reactions(db, key, staged["_row_id"])] == [
+            ("\U0001f44d", "user")]
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
 
 
 def test_queued_reply_merge_into_an_ordinary_envelope_keeps_the_quote_separate():

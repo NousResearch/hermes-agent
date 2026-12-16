@@ -479,6 +479,38 @@ class AttachmentsSection(SectionSchema):
     storage: str
 
 
+# ---- Wave 2 registered sections -----------------------------------------------------------------
+
+
+class ToolOutputSection(SectionSchema):
+    SECTION_PATH = ("tool_output",)
+    FIELDS = (
+        FieldSpec(
+            "max_bytes",
+            50_000,
+            FieldKind.INT,
+            min_value=1,
+            hint="Set tool_output.max_bytes to a positive integer.",
+        ),
+        FieldSpec(
+            "max_lines",
+            2000,
+            FieldKind.INT,
+            min_value=1,
+            hint="Set tool_output.max_lines to a positive integer.",
+        ),
+        FieldSpec(
+            "max_line_length",
+            2000,
+            FieldKind.INT,
+            min_value=1,
+            hint="Set tool_output.max_line_length to a positive integer.",
+        ),
+    )
+    max_bytes: int
+    max_lines: int
+    max_line_length: int
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

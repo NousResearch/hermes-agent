@@ -13,6 +13,7 @@ from hermes_cli.config_schema import (
     FallbackSection,
     RuntimeSection,
     SessionSection,
+    ToolOutputSection,
 )
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -534,7 +535,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Tool-output truncation. max_bytes: terminal_tool output cap in chars (head+tail kept; 50_000 ≈
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.
     # max_line_length: per-line cap in read_file's line-numbered view (chars).
-    "tool_output": {"max_bytes": 50000, "max_lines": 2000, "max_line_length": 2000},
+    "tool_output": ToolOutputSection.defaults(),
     # Tool loop guardrails: warnings and the identical-call steer (not run again, turn continues) are
     # on everywhere; hard_stop_enabled only governs the same_tool_failure turn halt.
     "tool_loop_guardrails": {

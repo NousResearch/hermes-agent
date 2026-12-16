@@ -60,7 +60,6 @@ def _captured_context_cwd(agent):
     return captured["cwd"]
 
 
-
 @pytest.mark.parametrize("flag", [False, True])
 def test_environment_probe_flag_gates_backend_probe(flag):
     """``agent.environment_probe`` also gates the remote-backend probe (#131409): the agent's
@@ -74,6 +73,7 @@ def test_environment_probe_flag_gates_backend_probe(flag):
     ):
         build_system_prompt_parts(_make_agent(_environment_probe=flag))
     assert seen == [flag]
+
 
 @pytest.mark.parametrize("task_id, expected", [(None, False), ("t_worker", True)])
 def test_kanban_guidance_requires_worker_task_at_agent_init(monkeypatch, task_id, expected):

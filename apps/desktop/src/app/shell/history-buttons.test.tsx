@@ -112,7 +112,11 @@ describe('mouse back/forward buttons', () => {
       return <span>{useLocation().pathname}</span>
     }
 
-    const view = render(<HashRouter useTransitions={false}><Buttons /></HashRouter>)
+    const view = render(
+      <HashRouter useTransitions={false}>
+        <Buttons />
+      </HashRouter>
+    )
 
     fireEvent.mouseDown(window.document.body, { button: 3 })
     await view.findByText(NEW_CHAT_ROUTE)

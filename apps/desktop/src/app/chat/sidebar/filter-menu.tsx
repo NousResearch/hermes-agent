@@ -498,9 +498,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
 
           {/* One way back rather than two near-identical ones: this drops the
               grouping and sort too, which "clear filters" left behind. */}
-          {isCustomized && (
-            <DropdownMenuItem onSelect={resetClassicSidebarView}>{f.resetToDefaults}</DropdownMenuItem>
-          )}
+          {isCustomized && <DropdownMenuItem onSelect={resetClassicSidebarView}>{f.resetToDefaults}</DropdownMenuItem>}
         </DropdownMenuGroup>
 
         <DropdownMenuSeparator />

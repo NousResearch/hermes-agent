@@ -42,7 +42,11 @@ afterEach(() => {
 })
 
 const open = () =>
-  fireEvent.pointerDown(screen.getByTestId('report-export-trigger'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  fireEvent.pointerDown(screen.getByTestId('report-export-trigger'), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: 'mouse'
+  })
 
 describe('ReportExportMenu', () => {
   it('names a missing converter before export and exports the text shown when the menu opened', async () => {
@@ -52,15 +56,24 @@ describe('ReportExportMenu', () => {
       pdf: { available: false, reason: 'libreoffice_missing' }
     })
     api.exportReport.mockResolvedValue({
-      formats: { docx: { available: true }, md: { available: true }, pdf: { available: false, reason: 'libreoffice_missing' } },
+      formats: {
+        docx: { available: true },
+        md: { available: true },
+        pdf: { available: false, reason: 'libreoffice_missing' }
+      },
       out_dir: '/r/report-export',
-      outputs: { docx: { path: '/r/report-export/report.docx', verified: true }, md: { path: '/r/report-export/report.md', verified: true } }
+      outputs: {
+        docx: { path: '/r/report-export/report.docx', verified: true },
+        md: { path: '/r/report-export/report.md', verified: true }
+      }
     })
     const view = render(<ReportExportMenu filePath="/r/report.md" text="approved text" />)
 
     open()
     expect(await screen.findByText('LibreOffice is not installed')).toBeTruthy()
-    expect(screen.getByText('PDF (.pdf)').closest('[role="menuitemcheckbox"]')?.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('PDF (.pdf)').closest('[role="menuitemcheckbox"]')?.getAttribute('aria-disabled')).toBe(
+      'true'
+    )
 
     view.rerender(<ReportExportMenu filePath="/other/file.md" text="edited after opening" />)
     await act(async () => {
@@ -108,7 +121,11 @@ describe('ReportExportMenu', () => {
 
   it('opens the export on the session and gateway that wrote it, after the window switched gateways', async () => {
     api.owner = { connectionId: 'gateway-a', profile: 'work' }
-    api.preflightReportExport.mockResolvedValue({ docx: { available: false }, md: { available: true }, pdf: { available: false } })
+    api.preflightReportExport.mockResolvedValue({
+      docx: { available: false },
+      md: { available: true },
+      pdf: { available: false }
+    })
     api.exportReport.mockResolvedValue({
       formats: { md: { available: true } },
       out_dir: '/r/report-export',
@@ -140,7 +157,11 @@ describe('ReportExportMenu', () => {
   })
 
   it('reports the full location of a Word-only result without offering a text preview', async () => {
-    api.preflightReportExport.mockResolvedValue({ docx: { available: true }, md: { available: true }, pdf: { available: false } })
+    api.preflightReportExport.mockResolvedValue({
+      docx: { available: true },
+      md: { available: true },
+      pdf: { available: false }
+    })
     api.exportReport.mockResolvedValue({
       formats: { docx: { available: true } },
       out_dir: '/work/report-export',

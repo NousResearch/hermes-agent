@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { provisionalTranscriptPaint } from '@/app/session/hooks/use-session-actions/provisional-transcript'
 import type { ChatMessage } from '@/lib/chat-messages/types'
-import { $messages, $selectedStoredSessionId } from '@/store/session'
+import { closeRightRail, openPreview, previewTabId, setPreviewTabPinned } from '@/store/preview'
+import { $connection, $messages, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $transcriptTailBySessionId } from '@/store/transcript-tail'
 import { saveTranscriptTail } from '@/store/transcript-tail-cache'
 
+import { PreviewTilePane } from './preview'
 import { MarkdownPreview } from './preview-file'
 import { ReportOwnerFollowsFocus } from './report-owner-messages'
 import { ReportReader } from './report-reader'
@@ -79,6 +81,54 @@ afterEach(() => {
 })
 
 describe('ReportReader on a partly loaded chat', () => {
+  it('a pinned preview keeps its file but follows the focused chat for report evidence', async () => {
+    const path = '/work/ice.md'
+    const target = {
+      kind: 'file',
+      label: 'ice.md',
+      language: 'markdown',
+      path,
+      previewKind: 'text',
+      source: path,
+      url: `file://${path}`
+    } as const
+    const tabId = previewTabId(target, 'ice')
+    const desktop = window.hermesDesktop
+    const connection = $connection.get()
+    try {
+      $connection.set({ mode: 'local' } as never)
+      window.hermesDesktop = {
+        readFileText: vi.fn(async () => ({ byteSize: REPORT.length, path, text: REPORT }))
+      } as never
+      $selectedStoredSessionId.set('ice')
+      $messages.set([read('https://example.com/ice', 'https://example.com/ice')])
+      openPreview(target, 'ice')
+      setPreviewTabPinned(tabId, true)
+      const { container } = render(<PreviewTilePane tabId={tabId} />)
+      const toggle = () => container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')
+      await waitFor(() => expect(toggle()).toBeTruthy())
+      fireEvent.click(toggle()!)
+      const nav = container.querySelector<HTMLElement>('[data-slot="report-outline"]')!
+      fireEvent.click(within(nav).getByRole('button', { name: 'Findings' }))
+      const credited = () =>
+        container
+          .querySelector('[data-retrieval-status="ok"]')
+          ?.closest('[data-citation-id]')
+          ?.getAttribute('data-citation-id')
+      await waitFor(() => expect(credited()).toBe('1'))
+      act(() => {
+        $selectedStoredSessionId.set('water')
+        $messages.set([read('https://example.org/density', 'https://example.org/density')])
+      })
+      await waitFor(() => expect(credited()).toBe('2'))
+    } finally {
+      cleanup()
+      closeRightRail()
+      window.hermesDesktop = desktop
+      $connection.set(connection)
+    }
+  })
+
   it('never claims "no read" for an empty or older-rows-unloaded owner, keeps the reads it finds, and follows the tail state', async () => {
     // The selected chat is still loading: nothing is loaded, so nothing is claimed absent.
     $selectedStoredSessionId.set('owner-1')
@@ -89,7 +139,10 @@ describe('ReportReader on a partly loaded chat', () => {
 
     // A side chat whose tail page left older rows unloaded: its one read still shows.
     $sessionStates.set({
-      'runtime-2': { messages: [read('https://example.org/density', 'https://example.org/density')], storedSessionId: 'owner-2' }
+      'runtime-2': {
+        messages: [read('https://example.org/density', 'https://example.org/density')],
+        storedSessionId: 'owner-2'
+      }
     } as never)
     $transcriptTailBySessionId.set({
       [JSON.stringify(['', 'default', 'owner-2'])]: { nextOffset: 50, possiblyTruncated: true }
@@ -154,7 +207,11 @@ describe('ReportReader on a partly loaded chat', () => {
     }))
 
     // 41 messages; the cache keeps the newest 40, dropping the ice read.
-    saveTranscriptTail('cold', [read('https://example.com/ice', 'https://example.com/ice'), ...filler] as never, 'default')
+    saveTranscriptTail(
+      'cold',
+      [read('https://example.com/ice', 'https://example.com/ice'), ...filler] as never,
+      'default'
+    )
     $selectedStoredSessionId.set('cold')
     const paint = provisionalTranscriptPaint('cold', () => true)
     paint.paint('default')

@@ -104,6 +104,12 @@ describe('preprocessMarkdown / raw-URL autolinking inside markdown links', () =>
     }
   })
 
+  it('keeps escaped brackets literal in indented code while repairing adjacent prose', () => {
+    const code = '    const pattern = /\\[/\n    const second = /\\[/'
+    const input = `Use \\[x here\n\n${code}\n\nUse \\[y here`
+    expect(preprocessMarkdown(input)).toBe(`Use &#x5B;x here\n\n${code}\n\nUse &#x5B;y here`)
+  })
+
   it('reads an escaped opening bracket as text, not an unclosed link, under streaming repair', () => {
     const streamed = (text: string) => tailBoundedRemend(preprocessMarkdown(text))
 

@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { deleteLearningNode, editLearningNode, getLearningNode } from '@/hermes'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
@@ -201,7 +201,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
       ) : (
         <ConfirmDialog
           confirmLabel="Delete"
-          description="This memory is removed permanently."
+          description="Removes it from saved memory, so new chats stop loading it. Past chats, chats already open and any external memory provider keep their copies."
           destructive
           dismissOnConfirm
           onClose={() => setDeleting(null)}
@@ -219,6 +219,9 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
                 if (!res.ok) {
                   throw new Error(res.message)
                 }
+
+                // The receipt: what the delete removed and what it left in place (chats, provider).
+                notify({ durationMs: 12_000, kind: 'success', message: res.message, title: `Deleted ${label}` })
               }),
               rollback,
               err => notifyError(err, label)

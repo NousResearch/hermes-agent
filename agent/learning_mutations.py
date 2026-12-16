@@ -116,7 +116,8 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
     result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
-    return {"ok": True, "message": message}
+    # A delete dropping an oversized entry keeps a .bak snapshot that still holds its text.
+    return {"ok": True, "message": message, **({"backup": result["drift_backup"]} if result.get("drift_backup") else {})}
 
 
 def _clear_skill_cache() -> None:
@@ -181,7 +182,86 @@ def _delete_skill(name: str) -> dict[str, Any]:
 
 
 def _delete_memory(node_id: str) -> dict[str, Any]:
-    return _mutate_memory(node_id, None)
+    """Remove the entry, then report what the delete did NOT reach (LIFE-035): saved chats that
+    still contain its text, chats already open, and an external memory provider Hermes never
+    contacts from here. The receipt is read-only; it deletes nothing beyond the entry."""
+    try:
+        text = _memory_detail(node_id)["content"]
+    except (ValueError, IndexError):
+        text = ""
+    result = _mutate_memory(node_id, None)
+    if result.get("ok") and text:
+        receipt = forget_receipt(_MEMORY_FILES[_parse_memory_id(node_id)[0]], text, result.pop("backup", None))
+        result.update(receipt=receipt, message=_receipt_message(receipt))
+    return result
+
+
+_RECEIPT_CHAT_LIMIT = 5
+
+
+def _chats_containing(text: str) -> dict[str, Any]:
+    """Saved chats whose transcript still holds *text*, matched as one phrase on its first words.
+
+    ``found``/``none`` when the profile's session store answered, ``unknown`` when it could not
+    be read: a failed lookup is never reported as "no chats"."""
+    from hermes_constants import get_hermes_home
+
+    words = " ".join(text.replace('"', " ").split()[:12])
+    if not words or not (get_hermes_home() / "state.db").exists():
+        return {"status": "none", "count": 0, "sessions": []}
+    try:
+        from persistence_assembly import open_persistence_reader
+
+        with open_persistence_reader(get_hermes_home()) as store:
+            hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True)
+    except Exception:
+        return {"status": "unknown", "count": 0, "sessions": []}
+    sessions = list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None)))
+    return {"status": "found" if sessions else "none", "count": len(sessions),
+            "sessions": sessions[:_RECEIPT_CHAT_LIMIT]}
+
+
+def _external_memory_provider() -> str:
+    """The configured external memory provider (``memory.provider``), or "" for built-in only."""
+    try:
+        from agent.memory_provider import is_core_memory_provider
+        from hermes_cli.config import load_config
+
+        provider = str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
+    except Exception:
+        return ""
+    return "" if is_core_memory_provider(provider) else provider
+
+
+def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict[str, Any]:
+    """What one memory delete removed, and what it left in place."""
+    provider = _external_memory_provider()
+    return {
+        "removed": {"file": file_name, "text": text},
+        "chats": _chats_containing(text),
+        "openChats": "unchanged until a new chat starts",
+        # Journey writes the file directly; no provider hook runs, so its copy is untouched.
+        "provider": {"name": provider, "status": "not_contacted"} if provider else None,
+        "backup": backup,
+    }
+
+
+def _receipt_message(receipt: dict[str, Any]) -> str:
+    chats = receipt["chats"]
+    parts = [f"Deleted this memory from {receipt['removed']['file']}; new chats will not load it."]
+    if chats["status"] == "found":
+        noun = "chat still contains" if chats["count"] == 1 else "chats still contain"
+        parts.append(f"{chats['count']} saved {noun} it; chat history was not changed.")
+    elif chats["status"] == "unknown":
+        parts.append("Saved chats could not be checked; chat history was not changed.")
+    else:
+        parts.append("No saved chat contains it word for word; chat history was not changed.")
+    parts.append("Chats already open keep it until you start a new one.")
+    if receipt["provider"]:
+        parts.append(f"{receipt['provider']['name']} was not asked to forget it and may still recall it.")
+    if receipt["backup"]:
+        parts.append(f"A safety copy holding it remains at {receipt['backup']}.")
+    return " ".join(parts)
 
 
 # ── Edit ────────────────────────────────────────────────────────────────────

@@ -254,3 +254,28 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     # The clicked card is gone now; its id must not fall back to whatever sits at that index.
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
+
+def test_forget_receipt_names_what_a_memory_delete_left_in_place(home):
+    """LIFE-035: deleting a memory removes the entry only. The receipt reports the chat that still
+    holds it (history untouched), open chats, and an external provider Hermes never contacted,
+    and the delete never claims a global erasure."""
+    from hermes_state import SessionDB
+
+    (home / "config.yaml").write_text("memory:\n  provider: honcho\n", encoding="utf-8")
+    db = SessionDB(home / "state.db")
+    db.create_session("chat-origin", "cli")
+    db.append_message("chat-origin", "user", "remember this: user profile note")
+    db.close()
+
+    res = lm.delete_node("memory:profile:2")
+
+    assert res["ok"] and (home / "memories" / "USER.md").read_text(encoding="utf-8").strip() == ""
+    receipt = res["receipt"]
+    assert receipt["removed"] == {"file": "USER.md", "text": "user profile note"}
+    assert receipt["chats"]["status"] == "found" and receipt["chats"]["sessions"] == ["chat-origin"]
+    assert receipt["provider"] == {"name": "honcho", "status": "not_contacted"}
+    assert "1 saved chat still contains it" in res["message"] and "honcho was not asked" in res["message"]
+    assert "permanent" not in res["message"].lower()
+    db = SessionDB(home / "state.db", read_only=True)
+    assert "user profile note" in db.get_messages("chat-origin")[0]["content"]  # history kept
+    db.close()

@@ -4627,15 +4627,39 @@ export interface LearningNodeParams {
 export interface LearningDetailResult {
   ok: boolean
   message?: string | null
+  receipt?: ForgetReceipt | null
   kind?: string | null
   id?: string | null
   label?: string | null
   content?: string | null
 }
+/** What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``). */
+export interface ForgetReceipt {
+  removed: ForgetRemoved
+  chats: ForgetChats
+  openChats: string
+  provider?: ForgetProvider | null
+  backup?: string | null
+}
+export interface ForgetRemoved {
+  file: string
+  text: string
+}
+/** Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable. */
+export interface ForgetChats {
+  status: string
+  count: number
+  sessions: string[]
+}
+export interface ForgetProvider {
+  name: string
+  status: string
+}
 /** ``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``. */
 export interface LearningMutationResult {
   ok: boolean
   message?: string | null
+  receipt?: ForgetReceipt | null
 }
 export interface LearningEditParams {
   id?: string | null

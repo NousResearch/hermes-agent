@@ -338,11 +338,40 @@ class LearningEditParams(LearningNodeParams):
     content: str | None = None
 
 
+class ForgetRemoved(Result):
+    file: str
+    text: str
+
+
+class ForgetChats(Result):
+    """Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable."""
+
+    status: str
+    count: int
+    sessions: list[str]
+
+
+class ForgetProvider(Result):
+    name: str
+    status: str  # ``not_contacted``: the journey delete never reaches an external provider
+
+
+class ForgetReceipt(Result):
+    """What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``)."""
+
+    removed: ForgetRemoved
+    chats: ForgetChats
+    openChats: str
+    provider: ForgetProvider | None = None
+    backup: str | None = None
+
+
 class LearningMutationResult(Result):
     """``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``."""
 
     ok: bool
     message: str | None = None
+    receipt: ForgetReceipt | None = None
 
 
 class LearningDetailResult(LearningMutationResult):

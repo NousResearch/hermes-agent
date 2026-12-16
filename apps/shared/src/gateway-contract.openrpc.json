@@ -20324,6 +20324,118 @@
         "title": "ForeignTurn",
         "type": "object"
       },
+      "ForgetChats": {
+        "additionalProperties": false,
+        "description": "Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable.",
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "count",
+          "sessions"
+        ],
+        "title": "ForgetChats",
+        "type": "object"
+      },
+      "ForgetProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "ForgetProvider",
+        "type": "object"
+      },
+      "ForgetReceipt": {
+        "additionalProperties": false,
+        "description": "What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``).",
+        "properties": {
+          "removed": {
+            "$ref": "#/components/schemas/ForgetRemoved"
+          },
+          "chats": {
+            "$ref": "#/components/schemas/ForgetChats"
+          },
+          "openChats": {
+            "title": "Openchats",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backup"
+          }
+        },
+        "required": [
+          "removed",
+          "chats",
+          "openChats"
+        ],
+        "title": "ForgetReceipt",
+        "type": "object"
+      },
+      "ForgetRemoved": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "text"
+        ],
+        "title": "ForgetRemoved",
+        "type": "object"
+      },
       "FreeTierAckNoticeResult": {
         "additionalProperties": false,
         "properties": {
@@ -24180,6 +24292,17 @@
             "default": null,
             "title": "Message"
           },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "kind": {
             "anyOf": [
               {
@@ -24481,6 +24604,17 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

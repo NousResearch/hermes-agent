@@ -34,6 +34,7 @@ const GATEWAY_URL_STORAGE_KEY = "hermes.gateway.baseUrl";
 
 const DEFAULT_FALLBACK_ORIGIN = "http://127.0.0.1:8787";
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const AUTH_RPC_TIMEOUT_MS = 5_000;
 const TURN_RPC_TIMEOUT_MS = 300_000;
 
@@ -61,11 +62,17 @@ export interface WebSocketLike {
 
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
+export interface NormalizeGatewayUrlOptions {
+  allowInsecureHttp?: boolean;
+}
+
 export interface GatewayClientOptions {
   baseUrl?: string;
   wsPath?: string;
   fallbackWsPath?: string | null;
   bearerToken?: string;
+  allowInsecureHttp?: boolean;
+  connectTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   webSocketFactory?: WebSocketFactory;
 }
@@ -77,17 +84,38 @@ export interface StreamChatCallbacks {
   onError?: (message: string) => void;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  const bare = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+  if (bare === "localhost" || bare === "::1") {
+    return true;
+  }
+  return /^127(?:\.\d{1,3}){3}$/.test(bare);
+}
+
 export function getDefaultGatewayUrl(): string {
   if (typeof window !== "undefined" && window.location?.origin) {
     const origin = window.location.origin;
-    if (origin.startsWith("http://") || origin.startsWith("https://")) {
+    if (origin.startsWith("https://")) {
       return origin;
+    }
+    if (origin.startsWith("http://")) {
+      try {
+        if (isLoopbackHostname(new URL(origin).hostname)) {
+          return origin;
+        }
+      } catch {
+        // Fall back to the loopback default below.
+      }
     }
   }
   return DEFAULT_FALLBACK_ORIGIN;
 }
 
-export function normalizeGatewayBaseUrl(raw?: string): string {
+export function normalizeGatewayBaseUrl(
+  raw?: string,
+  options: NormalizeGatewayUrlOptions = {},
+): string {
   const candidate = (raw ?? "").trim();
   if (!candidate) {
     return getDefaultGatewayUrl();
@@ -95,6 +123,15 @@ export function normalizeGatewayBaseUrl(raw?: string): string {
   const parsed = new URL(candidate);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Gateway URL must use http:// or https://");
+  }
+  if (
+    parsed.protocol === "http:" &&
+    !options.allowInsecureHttp &&
+    !isLoopbackHostname(parsed.hostname)
+  ) {
+    throw new Error(
+      "Cleartext http:// gateway URLs are only permitted for loopback hosts (use https:// instead)",
+    );
   }
   parsed.username = "";
   parsed.password = "";
@@ -107,8 +144,12 @@ export function normalizeGatewayBaseUrl(raw?: string): string {
  * Build a sanitized WebSocket endpoint URL without any query string, fragment,
  * or embedded credentials so bearer tokens can never appear in URLs.
  */
-export function buildWebSocketUrl(baseUrl: string, wsPath = "/ws"): string {
-  const normalized = normalizeGatewayBaseUrl(baseUrl);
+export function buildWebSocketUrl(
+  baseUrl: string,
+  wsPath = "/ws",
+  options?: NormalizeGatewayUrlOptions,
+): string {
+  const normalized = normalizeGatewayBaseUrl(baseUrl, options);
   const url = new URL(normalized);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const cleanPath = wsPath.startsWith("/") ? wsPath : `/${wsPath}`;
@@ -381,6 +422,8 @@ export class HermesGatewayClient {
   #wsPath: string;
   #fallbackWsPath: string | null;
   #bearerToken: string;
+  #allowInsecureHttp: boolean;
+  #connectTimeoutMs: number;
   #useSessionStorageFallback: boolean;
   #fetchImpl: typeof fetch;
   #webSocketFactory: WebSocketFactory;
@@ -388,13 +431,25 @@ export class HermesGatewayClient {
   #socket: WebSocketLike | null = null;
   #state: ConnectionState = "disconnected";
   #nextRequestId = 1;
+  #connectGeneration = 0;
+  #rejectPendingConnect: ((error: Error) => void) | null = null;
+  #connectTimer: ReturnType<typeof setTimeout> | null = null;
   #pending = new Map<number | string, PendingRpc>();
   #eventListeners = new Set<(notification: GatewayEventNotification) => void>();
   #stateListeners = new Set<(state: ConnectionState) => void>();
   #activeWsUrl = "";
 
   constructor(options: GatewayClientOptions = {}) {
-    this.#baseUrl = normalizeGatewayBaseUrl(options.baseUrl);
+    this.#allowInsecureHttp = Boolean(options.allowInsecureHttp);
+    this.#connectTimeoutMs =
+      typeof options.connectTimeoutMs === "number" &&
+      Number.isFinite(options.connectTimeoutMs) &&
+      options.connectTimeoutMs > 0
+        ? options.connectTimeoutMs
+        : CONNECT_HANDSHAKE_TIMEOUT_MS;
+    this.#baseUrl = normalizeGatewayBaseUrl(options.baseUrl, {
+      allowInsecureHttp: this.#allowInsecureHttp,
+    });
     this.#wsPath = options.wsPath ?? "/ws";
     this.#fallbackWsPath =
       options.fallbackWsPath === undefined ? "/api/ws" : options.fallbackWsPath;
@@ -431,10 +486,22 @@ export class HermesGatewayClient {
     return this.#effectiveBearerToken().length > 0;
   }
 
-  configure(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }): void {
+  configure(update: {
+    baseUrl?: string;
+    bearerToken?: string;
+    wsPath?: string;
+    allowInsecureHttp?: boolean;
+  }): void {
+    const nextAllowInsecureHttp =
+      update.allowInsecureHttp !== undefined ? update.allowInsecureHttp : this.#allowInsecureHttp;
     if (update.baseUrl !== undefined) {
-      this.#baseUrl = normalizeGatewayBaseUrl(update.baseUrl);
+      this.#baseUrl = normalizeGatewayBaseUrl(update.baseUrl, {
+        allowInsecureHttp: nextAllowInsecureHttp,
+      });
+    } else if (update.allowInsecureHttp === false) {
+      this.#baseUrl = normalizeGatewayBaseUrl(this.#baseUrl, { allowInsecureHttp: false });
     }
+    this.#allowInsecureHttp = nextAllowInsecureHttp;
     if (update.bearerToken !== undefined) {
       this.#bearerToken = update.bearerToken.trim();
       this.#useSessionStorageFallback = false;
@@ -481,7 +548,7 @@ export class HermesGatewayClient {
     const started = typeof performance !== "undefined" ? performance.now() : Date.now();
     const response = await this.#fetchImpl(`${this.#baseUrl}/healthz`, {
       method: "GET",
-      headers: this.#authHeaders({ Accept: "application/json" }),
+      headers: { Accept: "application/json" },
       signal,
     });
     if (!response.ok) {
@@ -562,52 +629,74 @@ export class HermesGatewayClient {
     const decoder = new TextDecoder();
     let buffer = "";
     let fullText = "";
+    let sawDone = false;
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
+    const processLine = (line: string): boolean => {
+      if (!line.startsWith("data:")) {
+        return false;
       }
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.startsWith("data:")) {
-          continue;
-        }
-        const frame = parseOpenAiSseData(line.slice(5));
-        if (!frame) {
-          continue;
-        }
-        if (frame.done) {
-          return fullText;
-        }
-        if (frame.errorMessage) {
-          callbacks.onError?.(frame.errorMessage);
-          throw new Error(frame.errorMessage);
-        }
-        if (frame.role) {
-          callbacks.onRole?.(frame.role);
-        }
-        if (frame.contentDelta) {
-          fullText += frame.contentDelta;
-          callbacks.onDelta(frame.contentDelta);
-        }
-        if (frame.finishReason !== undefined && frame.finishReason !== null) {
-          callbacks.onFinish?.(frame.finishReason);
-        }
+      const frame = parseOpenAiSseData(line.slice(5));
+      if (!frame) {
+        return false;
       }
-    }
-
-    if (buffer.startsWith("data:")) {
-      const frame = parseOpenAiSseData(buffer.slice(5));
-      if (frame?.contentDelta) {
+      if (frame.done) {
+        sawDone = true;
+        return true;
+      }
+      if (frame.errorMessage) {
+        callbacks.onError?.(frame.errorMessage);
+        throw new Error(frame.errorMessage);
+      }
+      if (frame.role) {
+        callbacks.onRole?.(frame.role);
+      }
+      if (frame.contentDelta) {
         fullText += frame.contentDelta;
         callbacks.onDelta(frame.contentDelta);
       }
-    }
+      if (typeof frame.finishReason === "string" && frame.finishReason.length > 0) {
+        sawDone = true;
+        callbacks.onFinish?.(frame.finishReason);
+      }
+      return false;
+    };
 
-    return fullText;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (processLine(line)) {
+            return fullText;
+          }
+        }
+      }
+
+      buffer += decoder.decode();
+      if (buffer.length > 0) {
+        for (const line of buffer.split(/\r?\n/)) {
+          if (processLine(line)) {
+            return fullText;
+          }
+        }
+      }
+
+      if (!sawDone) {
+        const message = "Streaming response ended unexpectedly before completion";
+        callbacks.onError?.(message);
+        throw new Error(message);
+      }
+
+      return fullText;
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
 
   async #readErrorMessage(response: Response): Promise<string> {
@@ -622,23 +711,56 @@ export class HermesGatewayClient {
     return `Gateway request failed (${response.status})`;
   }
 
+  #clearConnectTimer(): void {
+    if (this.#connectTimer !== null) {
+      clearTimeout(this.#connectTimer);
+      this.#connectTimer = null;
+    }
+  }
+
+  #detachAndCloseSocket(socket: WebSocketLike, code?: number, reason?: string): void {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      if (code !== undefined) {
+        socket.close(code, reason);
+      } else {
+        socket.close();
+      }
+    } catch {
+      // Ignore close errors on already-closed sockets.
+    }
+  }
+
   async connect(): Promise<void> {
     this.disconnect();
-    const primaryUrl = buildWebSocketUrl(this.#baseUrl, this.#wsPath);
+    const generation = ++this.#connectGeneration;
+    const urlOptions: NormalizeGatewayUrlOptions = {
+      allowInsecureHttp: this.#allowInsecureHttp,
+    };
+    const primaryUrl = buildWebSocketUrl(this.#baseUrl, this.#wsPath, urlOptions);
     try {
-      await this.#openSocket(primaryUrl);
+      await this.#openSocket(primaryUrl, generation);
       return;
     } catch (primaryError) {
+      if (generation !== this.#connectGeneration) {
+        throw primaryError;
+      }
       if (primaryError instanceof GatewayRpcError) {
         this.#setState("error");
         throw primaryError;
       }
       if (this.#fallbackWsPath && this.#fallbackWsPath !== this.#wsPath) {
-        const fallbackUrl = buildWebSocketUrl(this.#baseUrl, this.#fallbackWsPath);
+        const fallbackUrl = buildWebSocketUrl(this.#baseUrl, this.#fallbackWsPath, urlOptions);
         try {
-          await this.#openSocket(fallbackUrl);
+          await this.#openSocket(fallbackUrl, generation);
           return;
-        } catch {
+        } catch (fallbackError) {
+          if (generation !== this.#connectGeneration) {
+            throw fallbackError;
+          }
           this.#setState("error");
           throw primaryError;
         }
@@ -648,7 +770,10 @@ export class HermesGatewayClient {
     }
   }
 
-  #openSocket(url: string): Promise<void> {
+  #openSocket(url: string, generation: number): Promise<void> {
+    if (generation !== this.#connectGeneration) {
+      return Promise.reject(new Error("WebSocket disconnected"));
+    }
     this.#setState("connecting");
     this.#activeWsUrl = url;
 
@@ -658,74 +783,119 @@ export class HermesGatewayClient {
       const socket = this.#webSocketFactory(url);
       this.#socket = socket;
 
-      socket.onopen = () => {
-        if (this.#socket !== socket) {
+      const isCurrent = (): boolean =>
+        generation === this.#connectGeneration && this.#socket === socket;
+
+      let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearHandshakeTimer = (): void => {
+        if (handshakeTimer !== null) {
+          clearTimeout(handshakeTimer);
+          if (this.#connectTimer === handshakeTimer) {
+            this.#connectTimer = null;
+          }
+          handshakeTimer = null;
+        }
+      };
+
+      const settleReject = (error: Error): void => {
+        if (settled) {
           return;
         }
+        settled = true;
+        clearHandshakeTimer();
+        if (this.#rejectPendingConnect === settleReject) {
+          this.#rejectPendingConnect = null;
+        }
+        reject(error);
+      };
+
+      const settleResolve = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearHandshakeTimer();
+        if (this.#rejectPendingConnect === settleReject) {
+          this.#rejectPendingConnect = null;
+        }
+        resolve();
+      };
+
+      this.#rejectPendingConnect = settleReject;
+      this.#clearConnectTimer();
+      handshakeTimer = setTimeout(() => {
+        if (this.#connectTimer === handshakeTimer) {
+          this.#connectTimer = null;
+        }
+        handshakeTimer = null;
+        if (!isCurrent() || settled || authenticating) {
+          return;
+        }
+        this.#socket = null;
+        this.#detachAndCloseSocket(socket, 4000, "handshake timeout");
+        settleReject(
+          new Error(`WebSocket handshake timed out after ${this.#connectTimeoutMs}ms for ${url}`),
+        );
+      }, this.#connectTimeoutMs);
+      this.#connectTimer = handshakeTimer;
+
+      socket.onopen = () => {
+        if (!isCurrent() || settled) {
+          return;
+        }
+        clearHandshakeTimer();
         const token = this.#effectiveBearerToken();
         if (token.length > 0) {
           authenticating = true;
           void this.request<AuthResult>("auth", { token }, AUTH_RPC_TIMEOUT_MS)
             .then(() => {
               authenticating = false;
-              if (this.#socket !== socket || settled) {
+              if (!isCurrent() || settled) {
                 return;
               }
-              settled = true;
               this.#setState("connected");
-              resolve();
+              settleResolve();
             })
             .catch((error: unknown) => {
               authenticating = false;
-              const isCurrent = this.#socket === socket;
-              if (isCurrent) {
+              const authError =
+                error instanceof Error ? error : new Error("WebSocket authentication failed");
+              if (isCurrent()) {
                 this.#socket = null;
-                socket.onopen = null;
-                socket.onmessage = null;
-                socket.onerror = null;
-                socket.onclose = null;
-                try {
-                  socket.close(4001, "authentication failed");
-                } catch {
-                  // Ignore close errors on already-closed sockets.
-                }
+                this.#detachAndCloseSocket(socket, 4001, "authentication failed");
                 this.#setState("error");
               }
-              if (!settled) {
-                settled = true;
-                reject(
-                  error instanceof Error ? error : new Error("WebSocket authentication failed"),
-                );
-              }
+              settleReject(authError);
             });
           return;
         }
-        settled = true;
         this.#setState("connected");
-        resolve();
+        settleResolve();
       };
 
       socket.onmessage = (event: MessageEvent) => {
-        if (this.#socket !== socket) {
+        if (!isCurrent()) {
           return;
         }
         this.#handleIncomingFrame(event.data);
       };
 
       socket.onerror = () => {
-        if (this.#socket !== socket) {
+        if (!isCurrent()) {
           return;
         }
         if (!settled && !authenticating) {
-          settled = true;
-          reject(new Error(`WebSocket connection failed for ${url}`));
+          this.#socket = null;
+          this.#detachAndCloseSocket(socket);
+          settleReject(new Error(`WebSocket connection failed for ${url}`));
         }
       };
 
       socket.onclose = () => {
-        if (this.#socket !== socket) {
+        if (!isCurrent()) {
           return;
         }
+        clearHandshakeTimer();
         this.#socket = null;
         this.#rejectAllPending(new Error("WebSocket connection closed"));
         if (authenticating) {
@@ -733,9 +903,8 @@ export class HermesGatewayClient {
           return;
         }
         if (!settled) {
-          settled = true;
           this.#setState("error");
-          reject(new Error(`WebSocket closed before handshake for ${url}`));
+          settleReject(new Error(`WebSocket closed before handshake for ${url}`));
         } else {
           this.#setState("disconnected");
         }
@@ -744,21 +913,19 @@ export class HermesGatewayClient {
   }
 
   disconnect(): void {
+    this.#connectGeneration += 1;
+    this.#clearConnectTimer();
+    const rejectPendingConnect = this.#rejectPendingConnect;
+    this.#rejectPendingConnect = null;
     const socket = this.#socket;
     this.#socket = null;
-    this.#rejectAllPending(new Error("WebSocket disconnected"));
+    const disconnectError = new Error("WebSocket disconnected");
+    this.#rejectAllPending(disconnectError);
     if (socket) {
-      socket.onopen = null;
-      socket.onmessage = null;
-      socket.onerror = null;
-      socket.onclose = null;
-      try {
-        socket.close(1000, "client disconnect");
-      } catch {
-        // Ignore close errors on already-closed sockets.
-      }
+      this.#detachAndCloseSocket(socket, 1000, "client disconnect");
     }
     this.#setState("disconnected");
+    rejectPendingConnect?.(disconnectError);
   }
 
   #rejectAllPending(error: Error): void {

@@ -32,6 +32,10 @@ interface FakeClientHandle {
       ) => Promise<ApprovalRespondResult>
     >
   >;
+  configure: ReturnType<
+    typeof vi.fn<(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }) => void>
+  >;
+  connect: ReturnType<typeof vi.fn<() => Promise<void>>>;
 }
 
 function createFakeClient(initialState: ConnectionState = "connected"): FakeClientHandle {
@@ -69,6 +73,12 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     ) => Promise<ApprovalRespondResult>
   >(async (approvalId) => ({ approval_id: approvalId, accepted: true }));
 
+  const configure =
+    vi.fn<(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }) => void>();
+  const connect = vi.fn<() => Promise<void>>(async () => {
+    state = "connected";
+  });
+
   const stub = {
     baseUrl: "http://127.0.0.1:8787",
     get connectionState(): ConnectionState {
@@ -83,13 +93,29 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
       stateListeners.add(listener);
       return () => stateListeners.delete(listener);
     },
+    getHealth: vi.fn(async () => ({
+      health: { status: "ok", protocol: "hermes-gateway-v1", version: "0.2.0" },
+      latencyMs: 1,
+    })),
+    connect,
+    rpcHealth: vi.fn(async () => ({
+      status: "ok",
+      protocol: "hermes-gateway-v1",
+      version: "0.2.0",
+    })),
+    listModels: vi.fn(async () => []),
+    listCronJobs: vi.fn(async () => []),
+    listToolsOptional: vi.fn(async () => null),
+    listSkillsOptional: vi.fn(async () => null),
+    listMemoryOptional: vi.fn(async () => null),
+    listKanbanOptional: vi.fn(async () => null),
     listSessions: vi.fn(async () => []),
     createSession,
     getSessionHistory,
     sendTurn,
     respondApproval,
     disconnect: vi.fn(),
-    configure: vi.fn(),
+    configure,
   } as unknown as HermesGatewayClient;
 
   return {
@@ -109,6 +135,8 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     getSessionHistory,
     sendTurn,
     respondApproval,
+    configure,
+    connect,
   };
 }
 
@@ -499,5 +527,91 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     expect(fake.respondApproval).toHaveBeenCalledTimes(1);
     expect(result.current.respondingApproval).toBe(false);
     expect(result.current.pendingApprovalCount).toBe(0);
+  });
+
+  it("clears reused bearer token on origin change, preserves explicit new tokens, and rejects invalid URLs", async () => {
+    window.sessionStorage.clear();
+    const fake = createFakeClient("disconnected");
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    try {
+      // Save initial token on http://127.0.0.1:8787.
+      await act(async () => {
+        await result.current.updateConnectionSettings(
+          "http://127.0.0.1:8787",
+          "tok-origin-a",
+          true,
+        );
+      });
+      expect(result.current.bearerToken).toBe("tok-origin-a");
+      expect(window.sessionStorage.getItem("hermes.gateway.bearerToken")).toBe("tok-origin-a");
+      expect(fake.configure).toHaveBeenLastCalledWith({
+        baseUrl: "http://127.0.0.1:8787",
+        bearerToken: "tok-origin-a",
+      });
+
+      // Same-origin subpath change retains the token without warning.
+      await act(async () => {
+        await result.current.updateConnectionSettings(
+          "http://127.0.0.1:8787/gw",
+          "tok-origin-a",
+          true,
+        );
+      });
+      expect(result.current.bearerToken).toBe("tok-origin-a");
+      expect(result.current.statusBanner).toBeNull();
+
+      // Switching to a different origin with the same token clears it and warns.
+      await act(async () => {
+        await result.current.updateConnectionSettings(
+          "https://gateway-b.example",
+          "tok-origin-a",
+          true,
+        );
+      });
+      expect(result.current.gatewayUrl).toBe("https://gateway-b.example");
+      expect(result.current.bearerToken).toBe("");
+      expect(window.sessionStorage.getItem("hermes.gateway.bearerToken")).toBeNull();
+      expect(fake.configure).toHaveBeenLastCalledWith({
+        baseUrl: "https://gateway-b.example",
+        bearerToken: "",
+      });
+      expect(result.current.statusBanner?.level).toBe("warn");
+      expect(result.current.statusBanner?.message).toMatch(/origin changed/i);
+
+      // Switching origin while explicitly supplying a distinct token uses the new token.
+      await act(async () => {
+        await result.current.updateConnectionSettings(
+          "https://gateway-c.example",
+          "tok-origin-c",
+          true,
+        );
+      });
+      expect(result.current.bearerToken).toBe("tok-origin-c");
+      expect(fake.configure).toHaveBeenLastCalledWith({
+        baseUrl: "https://gateway-c.example",
+        bearerToken: "tok-origin-c",
+      });
+
+      // Cleartext non-loopback http:// URL sets error banner without throwing or mutating client.
+      const configureCallsBefore = fake.configure.mock.calls.length;
+      const connectCallsBefore = fake.connect.mock.calls.length;
+      await act(async () => {
+        await result.current.updateConnectionSettings(
+          "http://insecure.example:8787",
+          "tok-origin-c",
+          true,
+        );
+      });
+      expect(fake.configure.mock.calls.length).toBe(configureCallsBefore);
+      expect(fake.connect.mock.calls.length).toBe(connectCallsBefore);
+      expect(result.current.gatewayUrl).toBe("https://gateway-c.example");
+      expect(result.current.statusBanner?.level).toBe("error");
+      expect(result.current.lastError).toMatch(/loopback/i);
+    } finally {
+      window.sessionStorage.clear();
+    }
   });
 });

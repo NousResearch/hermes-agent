@@ -150,6 +150,12 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const [kanban, setKanban] = useState<KanbanCardItem[]>(DEFAULT_KANBAN_PREVIEW);
   const [usingOfflineCatalog, setUsingOfflineCatalog] = useState(true);
 
+  const gatewayUrlRef = useRef(gatewayUrl);
+  gatewayUrlRef.current = gatewayUrl;
+
+  const bearerTokenRef = useRef(bearerToken);
+  bearerTokenRef.current = bearerToken;
+
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
 
@@ -469,20 +475,50 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
 
   const updateConnectionSettings = useCallback(
     async (nextUrl: string, nextToken: string, persistInSession: boolean) => {
-      const normalized = normalizeGatewayBaseUrl(nextUrl);
+      let normalized: string;
+      try {
+        normalized = normalizeGatewayBaseUrl(nextUrl);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Invalid gateway URL";
+        setLastError(message);
+        setStatusBanner({ level: "error", message });
+        return;
+      }
+      const previousUrl = gatewayUrlRef.current;
+      const previousToken = bearerTokenRef.current.trim();
       const trimmedToken = nextToken.trim();
+      let originChanged = false;
+      try {
+        originChanged = new URL(normalized).origin !== new URL(previousUrl).origin;
+      } catch {
+        originChanged = normalized !== previousUrl;
+      }
+      const clearedForOriginChange =
+        originChanged && trimmedToken.length > 0 && trimmedToken === previousToken;
+      const effectiveToken = clearedForOriginChange ? "" : trimmedToken;
+
+      gatewayUrlRef.current = normalized;
+      bearerTokenRef.current = effectiveToken;
       setGatewayUrl(normalized);
-      setBearerToken(trimmedToken);
+      setBearerToken(effectiveToken);
       setPersistTokenInSession(persistInSession);
       writeStoredGatewayUrl(normalized);
-      writeSessionBearerToken(trimmedToken, persistInSession);
-      clientRef.current?.configure({ baseUrl: normalized, bearerToken: trimmedToken });
+      writeSessionBearerToken(effectiveToken, persistInSession);
+      clientRef.current?.configure({ baseUrl: normalized, bearerToken: effectiveToken });
+      if (clearedForOriginChange) {
+        setStatusBanner({
+          level: "warn",
+          message:
+            "Gateway origin changed; cleared the saved bearer token. Re-enter a token for the new gateway if required.",
+        });
+      }
       await connectGateway();
     },
     [connectGateway],
   );
 
   const clearBearerToken = useCallback(() => {
+    bearerTokenRef.current = "";
     setBearerToken("");
     clearSessionBearerToken();
     clientRef.current?.configure({ bearerToken: "" });

@@ -6,6 +6,7 @@ import {
   GatewayRpcError,
   HermesGatewayClient,
   normalizeAgentEvent,
+  normalizeGatewayBaseUrl,
   parseOpenAiSseData,
   type WebSocketLike,
   writeSessionBearerToken,
@@ -20,6 +21,7 @@ class MockWebSocket implements WebSocketLike {
   onmessage: ((event: MessageEvent) => void) | null = null;
   readonly sent: string[] = [];
   readonly url: string;
+  readonly closeCalls: Array<{ code?: number; reason?: string }> = [];
 
   constructor(url: string) {
     this.url = url;
@@ -44,7 +46,8 @@ class MockWebSocket implements WebSocketLike {
     this.sent.push(data);
   }
 
-  close(): void {
+  close(code?: number, reason?: string): void {
+    this.closeCalls.push({ code, reason });
     this.readyState = 3;
   }
 }
@@ -317,9 +320,7 @@ describe("HermesGatewayClient", () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.endsWith("/healthz")) {
-        expect((init?.headers as Record<string, string>)?.Authorization).toBe(
-          "Bearer tok-header-only",
-        );
+        expect((init?.headers as Record<string, string>)?.Authorization).toBeUndefined();
         return new Response(
           JSON.stringify({ status: "ok", protocol: "hermes-gateway-v1", version: "0.2.0" }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -407,5 +408,245 @@ describe("HermesGatewayClient", () => {
     await expect(unscoped).resolves.toEqual({ approval_id: "call-2", accepted: false });
 
     client.disconnect();
+  });
+
+  it("rejects connect immediately on disconnect during handshake without opening fallback or setting error", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const connectPromise = client.connect();
+    expect(sockets).toHaveLength(1);
+    expect(client.connectionState).toBe("connecting");
+
+    client.disconnect();
+    await expect(connectPromise).rejects.toThrow("WebSocket disconnected");
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.closeCalls).toHaveLength(1);
+    expect(client.connectionState).toBe("disconnected");
+  });
+
+  it("prevents a superseded connect attempt during auth from clobbering a newer connect", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: "tok-1",
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const first = client.connect();
+    const ws1 = sockets[0];
+    expect(ws1).toBeDefined();
+    ws1?.open();
+    // ws1 is now awaiting its first-frame auth RPC response.
+    expect(ws1?.sent).toHaveLength(1);
+
+    const second = client.connect();
+    expect(sockets).toHaveLength(2);
+    const ws2 = sockets[1];
+    expect(ws2?.url).toBe("ws://127.0.0.1:8787/ws");
+
+    await expect(first).rejects.toThrow("WebSocket disconnected");
+    // Must not have opened /api/ws fallback or flipped state to error.
+    expect(sockets).toHaveLength(2);
+    expect(client.connectionState).toBe("connecting");
+
+    // Even if stale ws1 receives a late frame/close, ws2 stays authoritative.
+    ws1?.emitServerJson({ jsonrpc: "2.0", id: 1, error: { code: -32001, message: "late" } });
+    ws1?.fail();
+    expect(client.connectionState).toBe("connecting");
+
+    ws2?.open();
+    const auth2 = JSON.parse(ws2?.sent[0] ?? "{}") as RpcRequest;
+    ws2?.emitServerJson({ jsonrpc: "2.0", id: auth2.id, result: { authenticated: true } });
+    await expect(second).resolves.toBeUndefined();
+    expect(client.connectionState).toBe("connected");
+    expect(sockets).toHaveLength(2);
+
+    client.disconnect();
+  });
+
+  it("times out stalled WebSocket handshakes and closes the socket", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: MockWebSocket[] = [];
+      const client = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        fallbackWsPath: null,
+        connectTimeoutMs: 250,
+        webSocketFactory: (url) => {
+          const ws = new MockWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      const connectPromise = client.connect();
+      const expectation = expect(connectPromise).rejects.toThrow(/handshake timed out/i);
+      await vi.advanceTimersByTimeAsync(250);
+      await expectation;
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]?.closeCalls).toEqual([{ code: 4000, reason: "handshake timeout" }]);
+      expect(client.connectionState).toBe("error");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects cleartext non-loopback http:// URLs unless allowInsecureHttp is enabled", async () => {
+    expect(normalizeGatewayBaseUrl("http://localhost:8787/")).toBe("http://localhost:8787");
+    expect(normalizeGatewayBaseUrl("http://127.0.0.1:8787/")).toBe("http://127.0.0.1:8787");
+    expect(normalizeGatewayBaseUrl("http://127.0.0.2:8787")).toBe("http://127.0.0.2:8787");
+    expect(normalizeGatewayBaseUrl("http://[::1]:8787/")).toBe("http://[::1]:8787");
+    expect(normalizeGatewayBaseUrl("https://gateway.example.test:8443/")).toBe(
+      "https://gateway.example.test:8443",
+    );
+
+    for (const bad of [
+      "http://gateway.example.test:8787",
+      "http://10.0.0.5:8787",
+      "http://0.0.0.0:8787",
+      "http://localhost.evil.test:8787",
+    ]) {
+      expect(() => normalizeGatewayBaseUrl(bad)).toThrow(/loopback/i);
+      expect(() => buildWebSocketUrl(bad)).toThrow(/loopback/i);
+    }
+
+    expect(normalizeGatewayBaseUrl("http://10.0.0.5:8787/", { allowInsecureHttp: true })).toBe(
+      "http://10.0.0.5:8787",
+    );
+
+    const urls: string[] = [];
+    const client = new HermesGatewayClient({
+      baseUrl: "http://10.0.0.5:8787",
+      allowInsecureHttp: true,
+      webSocketFactory: (url) => {
+        urls.push(url);
+        const ws = new MockWebSocket(url);
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    });
+    await client.connect();
+    expect(urls).toEqual(["ws://10.0.0.5:8787/ws"]);
+    expect(() => client.configure({ allowInsecureHttp: false })).toThrow(/loopback/i);
+    expect(client.baseUrl).toBe("http://10.0.0.5:8787");
+    client.disconnect();
+  });
+
+  it("cancels and unlocks SSE readers on early [DONE], truncated EOF, and trailing error frames", async () => {
+    const encoder = new TextEncoder();
+
+    // 1. Early [DONE] while stream remains open must cancel and unlock reader.
+    let cancelledEarly = false;
+    const openStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\ndata: [DONE]\n\n',
+          ),
+        );
+      },
+      cancel() {
+        cancelledEarly = true;
+      },
+    });
+    const earlyClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async () =>
+        new Response(openStream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    });
+    const earlyText = await earlyClient.streamChatCompletions(
+      { model: "hermes", messages: [{ role: "user", content: "hi" }], stream: true },
+      { onDelta: () => {} },
+    );
+    expect(earlyText).toBe("ok");
+    expect(cancelledEarly).toBe(true);
+    expect(openStream.locked).toBe(false);
+
+    // 2. Truncated EOF without [DONE] or finish_reason must throw and unlock reader.
+    const truncatedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'),
+        );
+        controller.close();
+      },
+    });
+    const truncatedErrors: string[] = [];
+    const truncatedClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async () =>
+        new Response(truncatedStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    });
+    await expect(
+      truncatedClient.streamChatCompletions(
+        { model: "hermes", messages: [{ role: "user", content: "hi" }], stream: true },
+        { onDelta: () => {}, onError: (msg) => truncatedErrors.push(msg) },
+      ),
+    ).rejects.toThrow(/unexpectedly|completion/i);
+    expect(truncatedErrors).toHaveLength(1);
+    expect(truncatedStream.locked).toBe(false);
+
+    // 3. Trailing error frame without newline must be flushed, thrown, and unlock reader.
+    const errStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"error":{"message":"backend boom"}}'));
+        controller.close();
+      },
+    });
+    const trailingErrors: string[] = [];
+    const errClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async () =>
+        new Response(errStream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    });
+    await expect(
+      errClient.streamChatCompletions(
+        { model: "hermes", messages: [{ role: "user", content: "hi" }], stream: true },
+        { onDelta: () => {}, onError: (msg) => trailingErrors.push(msg) },
+      ),
+    ).rejects.toThrow("backend boom");
+    expect(trailingErrors).toEqual(["backend boom"]);
+    expect(errStream.locked).toBe(false);
+
+    // 4. Split UTF-8 chunk with trailing finish_reason frame and no trailing newline succeeds.
+    const bytes = encoder.encode(
+      'data: {"choices":[{"delta":{"content":"café"},"finish_reason":"stop"}]}',
+    );
+    const splitAt = bytes.indexOf(0xc3) + 1;
+    const utf8Stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, splitAt));
+        controller.enqueue(bytes.slice(splitAt));
+        controller.close();
+      },
+    });
+    const finishReasons: Array<string | null> = [];
+    const utf8Client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async () =>
+        new Response(utf8Stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    });
+    const utf8Text = await utf8Client.streamChatCompletions(
+      { model: "hermes", messages: [{ role: "user", content: "hi" }], stream: true },
+      { onDelta: () => {}, onFinish: (reason) => finishReasons.push(reason) },
+    );
+    expect(utf8Text).toBe("café");
+    expect(finishReasons).toEqual(["stop"]);
+    expect(utf8Stream.locked).toBe(false);
   });
 });

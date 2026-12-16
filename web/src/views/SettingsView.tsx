@@ -14,7 +14,7 @@ import {
   Unplug,
 } from "lucide-react";
 import type React from "react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { getDefaultGatewayUrl } from "@/api/gatewayClient";
 import type { ConnectionState, HealthResponse } from "@/api/types";
 
@@ -58,6 +58,10 @@ export function SettingsView({
   const [revealToken, setRevealToken] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTokenDraft(bearerToken);
+  }, [bearerToken]);
 
   const urlInputId = useId();
   const tokenInputId = useId();

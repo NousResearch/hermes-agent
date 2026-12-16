@@ -162,3 +162,14 @@ def test_new_lane_bootstrap_is_opt_in_failure_keeps_lane_and_edit_needs_consent(
     log = [json.loads(line) for line in (get_hermes_home() / "logs" / "lane_setup.jsonl").read_text().splitlines()]
     assert [(row["status"], row["tasks"][0]["returncode"]) for row in log] == [
         ("needs_consent", None), ("ready", 0), ("failed", 4), ("needs_consent", None)]
+
+
+@pytest.mark.platforms("posix")
+def test_unverifiable_interpreter_script_is_blocked_even_with_opt_in(tmp_path):
+    root = _checkout(tmp_path, "proj")
+    tasks = project_setup.configured_tasks({"hooks": {"project_setup": [{"command": "sh build"}]}})
+    assert project_setup.consent_state(tasks[0], root=str(root)) == "unverifiable"
+    report = project_setup.run_setup(tasks, root=str(root), phase="init", accept=True, interactive=False)
+    assert report["status"] == "failed" and report["tasks"][0]["status"] == "error"
+    assert "cannot verify" in report["tasks"][0]["error"]
+    assert shell_hooks.allowlist_entry_for("project_setup", "sh build") is None

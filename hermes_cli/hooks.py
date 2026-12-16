@@ -378,7 +378,8 @@ def _doctor_one(spec, shell_hooks) -> int:
 _SETUP_EXIT = {"ready": 0, "no_tasks": 0, "plan": 0, "failed": 1, "not_a_worktree": 1, "needs_consent": 2,
                "cancelled": 130}
 _CONSENT_LABEL = {"approved": "approved", "needs_consent": "needs consent",
-                  "changed": "script changed since approval: needs consent again"}
+                  "changed": "script changed since approval: needs consent again",
+                  "unverifiable": "cannot verify setup script; check the interpreter arguments and file in this checkout"}
 
 
 def _cmd_setup(args) -> None:

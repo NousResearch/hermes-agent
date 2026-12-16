@@ -31,7 +31,7 @@ export interface LaneSetupTaskRow {
   status: LaneSetupTaskStatus
   returncode?: null | number
   error?: null | string
-  consent?: 'approved' | 'changed' | 'needs_consent'
+  consent?: 'approved' | 'changed' | 'needs_consent' | 'unverifiable'
 }
 
 export interface LaneSetupReport {

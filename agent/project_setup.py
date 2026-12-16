@@ -133,7 +133,9 @@ def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[Setup
 
 
 def consent_state(task: SetupTask, *, root: Optional[str] = None) -> str:
-    """``approved`` | ``needs_consent`` (never approved) | ``changed`` (script differs from the approved one)."""
+    """Report approval, missing consent, script drift or an unverifiable script operand."""
+    if not shell_hooks.script_identity_verifiable(task.command, cwd=root):
+        return "unverifiable"
     entry = shell_hooks.allowlist_entry_for(EVENT, task.command)
     if not entry:
         return "needs_consent"
@@ -177,6 +179,11 @@ def run_setup(tasks: list[SetupTask], *, root: str, phase: str, accept: bool, in
             rows.append({"command": task.command, "status": "skipped"})
             continue
         consent = consent_state(task, root=root)
+        if consent == "unverifiable":
+            rows.append({"command": task.command, "status": "error",
+                         "error": "cannot verify setup script; check the interpreter arguments and file in this checkout"})
+            overall = "failed"
+            continue
         if consent != "approved" and not renew_consent(task, root=root, accept=accept, interactive=interactive):
             rows.append({"command": task.command, "status": consent})
             overall = "needs_consent"

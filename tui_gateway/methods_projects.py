@@ -97,7 +97,6 @@ def _new_chat_context_length() -> int | None:
     call, no credential refresh), so the preview truncates where that chat will; None (the flat floor) when
     the resolver could only guess."""
     from gateway.session_tui_reads import _idle_lookup
-    from tui_gateway.agent_factory import _resolve_model
     try:
         return _idle_lookup(_load_cfg(), _resolve_model()) or None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except (OSError, ValueError, TypeError, KeyError):  # an unresolvable route previews at the floor

@@ -16,10 +16,12 @@ import signal
 import time
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
+from functools import partial
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
+from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
@@ -46,6 +48,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger("gateway.run")
 # What adapters' ``get_chat_info`` reports for a chat every member reads (a handoff home that is no DM).
 _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "supergroup", "thread"})
+
+
+def _record_replayed_cron(row: dict, result: Any) -> None:
+    # The ledger is shared, but reply markers belong to the receiving adapter's profile.
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import get_process_hermes_home
+
+    with _log_suppressed(logging.DEBUG, "cron replay marker update failed", exc_info=True):
+        profile = row.get("profile")
+        home = get_profile_dir(profile) if profile and profile != "default" else get_process_hermes_home()
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
 
 
 def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[str]:
@@ -526,12 +541,14 @@ class GatewayStartupMixin:
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
-                if getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay":
-                    result = await send_relay_obligation(self, adapter, row, content, metadata)
-                    if result is None:
-                        continue  # deferred before sending; the claim's attempt was refunded
-                else:
-                    result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
+                relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
+                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
+                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                if (row.get("session_key") or "").startswith("cron:"):
+                    send = recording_cron_delivery(send, partial(_record_replayed_cron, row))
+                result = await send
+                if relay and result is None:
+                    continue  # deferred before sending; the claim's attempt was refunded
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None

@@ -1823,7 +1823,7 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        note = resolve_verified_sender_note(event, source, config=self.config)
+        note = resolve_verified_sender_note(event, source, config=getattr(self, "config", None))
         return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}", sender_note=note)
 
     async def _prepare_profile_scoped_inbound_message_text(

@@ -837,7 +837,7 @@ class GatewayBusySessionMixin:
         # Shared sessions: the same gateway-verified sender note + defang as a normal turn, ahead
         # of all user-supplied text (the gateway-authored origin block stays first).
         from gateway.session import resolve_verified_sender_note, wrap_with_verified_sender_note
-        sender_note = resolve_verified_sender_note(event, source, config=self.config, redact_pii=redact_pii)
+        sender_note = resolve_verified_sender_note(event, source, config=getattr(self, "config", None), redact_pii=redact_pii)
         if sender_note is not None:
             text = wrap_with_verified_sender_note(text, sender_note)
         return (

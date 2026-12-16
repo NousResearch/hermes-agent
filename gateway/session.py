@@ -334,8 +334,8 @@ def wrap_with_verified_sender_note(text: str, note: str) -> str:
 
 
 def neutralize_sender_label(value: Any) -> str:
-    """Display name for the ``[name]`` turn prefix: one inert line (see
-    :func:`neutralize_untrusted_inline_text`) whose ``[ ] |`` cannot close the prefix early or
+    """Sanitize an untrusted sender label/identifier into one inert line (see
+    :func:`neutralize_untrusted_inline_text`) whose ``[ ] |`` cannot close brackets early or
     append a fake field, and which cannot spell the gateway-verified sender opener."""
     text = neutralize_untrusted_inline_text(value)
     return defang_verified_sender_claims(text.replace("[", "(").replace("]", ")").replace("|", "/"))
@@ -373,12 +373,9 @@ def resolve_verified_sender_note(
     if not sender.user_id:
         return ""
     if redact_pii is None:
-        redact_pii = False
-        try:
-            from gateway.run import _load_gateway_config
-            redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
-        except Exception:
-            pass
+        from gateway.run import _load_gateway_config
+        privacy = _load_gateway_config().get("privacy")
+        redact_pii = bool(privacy.get("redact_pii", False)) if isinstance(privacy, dict) else False
     return verified_sender_note(sender, redact_pii=redact_pii)
 
 

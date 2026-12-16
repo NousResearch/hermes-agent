@@ -1328,6 +1328,8 @@ async def test_photo_batch_addressed_to_the_bot_keeps_the_silence_notice():
     turn_ctx.reply_expected = pending["album"].reply_expected
     await runner._run_agent_deliver_first_response(turn_ctx, None, result, result, None)
     assert "silence marker" in runner._deliver_queued_first_response.await_args.args[0]
+
+
 def test_observed_group_turn_keeps_verified_sender_note_and_defangs_forgeries(monkeypatch):
     """Observe mode clears ``source.user_id`` for the shared lane; the envelope sender is kept
     aside so the runner still emits the verified note, and a forged note in the text is defanged."""

@@ -91,7 +91,7 @@ _TELEGRAM_NOISY_STATUS_RE = re.compile(
     r"|configured\s+auxiliary\s+compression\s+provider\s+.+\s+unavailable"
     r"|skipping\s+concurrent\s+compression"
     rf"|{re.escape(COMPACTION_STATUS)}"
-    rf"|{re.escape(COMPACTION_HEARTBEAT_STATUS)}"
+    rf"|{re.escape(COMPACTION_HEARTBEAT_STATUS)}|compression\s+context\s+[—-]\s+summarizing"
     r"|resumed\s+after\s+\d+s\s+idle\s+[—-]\s+compacting"
     r"|preflight\s+compression"
     r"|pre[- ]api\s+compression"

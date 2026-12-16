@@ -21,10 +21,11 @@ import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { parseCompactionProgress } from '@/lib/compaction-progress'
 import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
-import { sessionCompacting } from '@/store/compaction'
+import { sessionCompacting, sessionCompactionProgress } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
@@ -149,26 +150,40 @@ function useLocalModelLoad(active: boolean): (LocalModelLoadProgress & { model: 
   return progress
 }
 
-/** Wait hint with a real progress bar for managed-local model loads and
- * prompt processing. The percents come from llama-server itself (per-tensor
- * load callback / live prefill counter, via the gateway's wait frames), so a
- * determinate bar is honest — a 40s cold load or a long prefill reads as
- * visible progress instead of an alarming stall. */
+/** Wait hint with a real progress bar for managed-local model loads, prompt
+ * processing, and context compression. The load/prefill percents come from
+ * llama-server itself (per-tensor load callback / live prefill counter, via the
+ * gateway's wait frames); a compression percent is the gateway's own narration
+ * (summary text streamed against the output size its prompt asked for). Both are
+ * honest fractions of work actually done, so a long cold load, a long prefill or
+ * a multi-minute compress reads as visible progress instead of an alarming stall. */
 const WaitHint: FC<{ hint: string }> = ({ hint }) => {
   const { t } = useI18n()
   const load = parseModelLoadWait(hint)
 
-  if (!load) {
-    return <HintText>{hint}</HintText>
+  if (load) {
+    const label =
+      load.kind === 'load' ? t.assistant.thread.loadingLocalModel(load.model) : t.assistant.thread.processingPrompt
+
+    return <ProgressHint label={label} percent={load.percent} />
   }
 
-  const label =
-    load.kind === 'load' ? t.assistant.thread.loadingLocalModel(load.model) : t.assistant.thread.processingPrompt
+  const compaction = parseCompactionProgress(hint)
 
-  return <ProgressHint label={label} percent={load.percent} />
+  if (compaction) {
+    return <ProgressHint decimals={2} label={compaction.label} percent={compaction.percent} />
+  }
+
+  return <HintText>{hint}</HintText>
 }
 
-const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, percent }) => (
+/** `decimals` is set only by the callers whose number is a live estimate (compression):
+ *  the bar is a range, so the row shows the same precision the gateway narrates. */
+const ProgressHint: FC<{ decimals?: number; label: string; percent: null | number }> = ({
+  decimals,
+  label,
+  percent
+}) => (
   <span className="flex min-w-0 flex-1 items-center gap-2">
     <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 shrink truncate')}>{label}</span>
     {percent !== null && (
@@ -179,7 +194,9 @@ const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, pe
             style={{ width: `${Math.max(2, percent)}%` }}
           />
         </span>
-        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0 tabular-nums')}>{percent}%</span>
+        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0 tabular-nums')}>
+          {decimals === undefined ? percent : percent.toFixed(decimals)}%
+        </span>
       </>
     )}
   </span>
@@ -199,6 +216,7 @@ function useThreadSessionStatus() {
   const busy = useStore(view.$busy)
   const turnStartedAt = useStore(view.$turnStartedAt)
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId), [sessionId]))
+  const compaction = useStore(useMemo(() => sessionCompactionProgress(sessionId), [sessionId]))
   const drafting = useStore(useMemo(() => sessionDraftingTool(sessionId), [sessionId]))
   const providerWait = useStore(useMemo(() => sessionProviderWait(sessionId), [sessionId]))
   // A pending clarify / approval / sudo / secret means the turn is paused on the
@@ -210,6 +228,9 @@ function useThreadSessionStatus() {
     awaitingInput,
     busy,
     compacting,
+    // `''` when the gateway has not narrated this phase yet, so the caller's
+    // `||` fallback picks the static label.
+    compactionProgress: compaction?.text ?? '',
     drafting,
     providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
@@ -228,7 +249,12 @@ const DRAFTING_REVEAL_MS = 200
  * What to call the wait, if it deserves a name. Compaction outranks a draft —
  * it's rarer, slower, and explains a transcript that looks like it reset.
  */
-function useStatusHint(compacting: boolean, drafting: DraftingTool | null, providerWait: string): string {
+function useStatusHint(
+  compacting: boolean,
+  compactionProgress: string,
+  drafting: DraftingTool | null,
+  providerWait: string
+): string {
   const [revealed, setRevealed] = useState(false)
   const name = drafting?.name ?? ''
 
@@ -245,7 +271,9 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   }, [name])
 
   if (compacting) {
-    return COMPACTION_LABEL
+    // The gateway's own line carries the percent while the summary streams;
+    // the fixed label is only the fallback for a phase it has not narrated yet.
+    return compactionProgress || COMPACTION_LABEL
   }
 
   if (providerWait) {
@@ -280,7 +308,7 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const { compacting, compactionProgress, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
   const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
   // Track when hidden reasoning started separately from turnStartedAt so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
@@ -294,7 +322,7 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   }
 
   const thinkingElapsed = useElapsedSeconds(thinking, undefined, thinkingState.since)
-  const hint = useStatusHint(compacting, drafting, providerWait)
+  const hint = useStatusHint(compacting, compactionProgress, drafting, providerWait)
   // Renderer-synthesized load bar: covers loads the backend's wait loop
   // can't narrate (gateway still initializing, or an auxiliary call — not
   // the main request — triggered the autoload). A real wait frame wins.
@@ -449,8 +477,9 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // timer read "quiet for 12s" rather than the age of this component, which is
   // the whole turn so far.
   const [quietSince, setQuietSince] = useState<number | undefined>(undefined)
-  const { awaitingInput, busy, compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
-  const hint = useStatusHint(compacting, drafting, providerWait)
+  const { awaitingInput, busy, compacting, compactionProgress, drafting, providerWait, turnStartedAt } =
+    useThreadSessionStatus()
+  const hint = useStatusHint(compacting, compactionProgress, drafting, providerWait)
 
   // A tool run at the tail already narrates the wait — its summary counts the
   // calls, its ticker names the current one, and it carries its own timer. A

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- live compression progress: the streamed assistant-text counter is the only forward measure a single aux call has; the projection into a percent lives in conversation_compression_progress.py
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -329,13 +330,32 @@ def _tick_hook(local: threading.local, label: str) -> None:
         logger.debug("aux %s hook failed", label, exc_info=True)
 
 
-def _notify_aux_progress() -> None:
-    """Tick the installed forward-progress hook, if any."""
+def _notify_aux_progress(chars: int | None = None) -> None:
+    """Tick the installed forward-progress hook, if any.
+
+    ``chars`` is the assistant text streamed so far by this call. A consumer that installed the
+    hook to keep a deadline alive ignores it; one that narrates progress (compression) turns it
+    into "how far along", which is the only forward measure a single streamed call has.
+    """
+    if chars is not None:
+        _aux_progress.chars = chars
     _tick_hook(_aux_progress, "progress")
+
+
+def aux_progress_chars() -> int:
+    """Assistant-text characters this thread's aux call has streamed so far (0 before the first token).
+
+    Thread-local by construction: the hook fires on the thread that consumes the stream, so a
+    consumer reads it from inside the hook and never sees another call's counter.
+    """
+    return int(getattr(_aux_progress, "chars", 0) or 0)
 
 
 def _notify_aux_dispatch() -> None:
     """Record an actual provider dispatch without claiming response progress."""
+    # A retry re-dispatches: the new attempt's summary starts from zero, so a percent the previous
+    # attempt reported cannot survive into it.
+    _aux_progress.chars = 0
     _tick_hook(_aux_dispatch, "dispatch")
 
 
@@ -6907,6 +6927,9 @@ class _ChatStreamAccumulator:
         # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
         self._host_deadline = host_deadline
         self.content_parts: list[str] = []
+        # Running length of ``content_parts``: narrating progress needs "how much has the summary
+        # written", and re-joining the parts per chunk would be quadratic.
+        self.content_chars = 0
         self.reasoning_parts: list[str] = []
         self.reasoning_details: list[Any] = []
         self.tool_calls_acc: dict[int, dict[str, Any]] = {}
@@ -7001,6 +7024,7 @@ class _ChatStreamAccumulator:
         piece = flatten_message_text(getattr(delta, "content", None), sep="")
         if piece:
             self.content_parts.append(piece)
+            self.content_chars += len(piece)
             made_progress = True
         reasoning_piece = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
         if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
@@ -7013,7 +7037,7 @@ class _ChatStreamAccumulator:
         made_progress |= self._feed_reasoning_details(delta)
         made_progress |= self._feed_tool_calls(delta)
         if made_progress:
-            _notify_aux_progress()
+            _notify_aux_progress(self.content_chars)
         return made_progress
 
     def finish(self) -> Any:

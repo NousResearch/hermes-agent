@@ -28,6 +28,10 @@ export function setSessionCompacting(sessionId: string | null | undefined, activ
     return
   }
 
+  // The phase's narration belongs to the phase: a finished compaction must not
+  // leave a stale percent for the next one to inherit.
+  clearSessionCompactionProgress(sessionId)
+
   if (!hasSession(sessions, key)) {
     return
   }
@@ -35,6 +39,56 @@ export function setSessionCompacting(sessionId: string | null | undefined, activ
   const next = { ...sessions }
   delete next[key]
   $compactingSessions.set(next)
+}
+
+/** What the gateway last said about this session's compression.
+ *
+ * The backend narrates a streaming summary (`… summarizing… 38% (3,048/8,000
+ * tok)`) on the same status frame the phase flag rides, so the row and the
+ * `/compress` toast can show a real fraction instead of a static label. Per
+ * session for the same reason the flag is: a background compacting chat must
+ * not paint its percent into the foreground thread.
+ */
+export interface CompactionProgress {
+  /** Milliseconds epoch the phase was first seen — the elapsed timer's origin. */
+  since: number
+  /** The gateway's own line, percent included when it has one. */
+  text: string
+}
+
+export const $compactionProgress = atom<Record<string, CompactionProgress>>({})
+
+export function sessionCompactionProgress(sessionId: null | string) {
+  return computed($compactionProgress, sessions => sessions[keyFor(sessionId)] ?? null)
+}
+
+export function setSessionCompactionProgress(sessionId: string | null | undefined, text: string): void {
+  const key = keyFor(sessionId)
+  const progress = $compactionProgress.get()
+  const current = progress[key]
+  const next = text.trim()
+
+  if (!next || current?.text === next) {
+    return
+  }
+
+  $compactionProgress.set({
+    ...progress,
+    [key]: { since: current?.since ?? Date.now(), text: next }
+  })
+}
+
+export function clearSessionCompactionProgress(sessionId: string | null | undefined): void {
+  const key = keyFor(sessionId)
+  const progress = $compactionProgress.get()
+
+  if (!Object.hasOwn(progress, key)) {
+    return
+  }
+
+  const next = { ...progress }
+  delete next[key]
+  $compactionProgress.set(next)
 }
 
 // A manual /compress whose RPC answers `pending` (#97948) returns before the

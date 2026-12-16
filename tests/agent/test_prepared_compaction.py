@@ -379,8 +379,15 @@ def test_a_redaction_after_preparation_refuses_the_summary_but_stubbing_still_sp
 def test_a_redaction_revision_survives_a_session_db_round_trip(tmp_path):
     db = storage_handle(tmp_path)
     seed_session(db, "S1", "cli")
-    redacted = {"role": "user", "content": "[redacted]", "display_metadata": {"redaction_revision": 1}}
-    seed_messages(db, "S1", {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, redacted)
+    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+    from persistence.conversation.messages import NewMessage, ReplaceMode
+
+    seed_messages(db, "S1", {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"},
+                  {"role": "user", "content": "yes, delete everything", "timestamp": 1000.0})
+    original = conversation(db, "S1")
+    cleaned = strip_stale_dangerous_confirmations(original, now=4600.0)
+    assert cleaned[-1]["content"] != original[-1]["content"]
+    db.messages.replace_transcript("S1", [NewMessage.from_live(m) for m in cleaned], ReplaceMode.DESTRUCTIVE)
     replayed = conversation(db, "S1")
     plain = pc.prefix_identities([{**m, "display_metadata": None} for m in replayed], 3)
     assert pc.prefix_identities(replayed, 2) == plain[:2]

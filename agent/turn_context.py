@@ -1358,8 +1358,12 @@ def build_turn_context(
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
 
-    # Copy so the caller's list is never mutated.
-    messages = list(conversation_history) if conversation_history else []
+    # Compaction can consume an old summary before the first wire copy is built.
+    # Expire only prior confirmations, without trimming tool tails or touching the caller's rows.
+    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+    messages = strip_stale_dangerous_confirmations(
+        list(conversation_history or ()), now=agent._current_turn_timestamp,
+    )
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,

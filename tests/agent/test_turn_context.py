@@ -173,6 +173,19 @@ def _build(agent, **overrides):
     return build_turn_context(**kwargs)
 
 
+def test_turn_start_compaction_only_sees_expired_copy_of_old_confirmation():
+    from agent.turn_context_compaction import run_turn_start_compaction
+
+    text = "yes, delete everything"
+    prior = [{"role": "user", "content": text, "timestamp": 1000.0, "api_content": text},
+             {"role": "assistant", "content": "done"}]
+    with patch("agent.turn_context_compaction.run_turn_start_compaction", wraps=run_turn_start_compaction) as start:
+        _build(_FakeAgent(), conversation_history=prior, user_message=text)
+    rows = start.call_args.kwargs["messages"]
+    assert rows[0]["content"] != text and not rows[0].get("api_content")
+    assert rows[-1]["content"] == prior[0]["content"] == text
+
+
 def test_returns_turn_context_with_user_message_appended():
     agent = _FakeAgent()
     ctx = _build(agent)

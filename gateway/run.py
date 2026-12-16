@@ -1238,9 +1238,7 @@ def _has_replayable_sidecar(role: Any, content: Any, msg: dict[str, Any]) -> boo
 def _build_gateway_agent_history(
     history: list[dict[str, Any]], *, channel_prompt: Optional[str] = None,
     inject_timestamps: bool = False) -> tuple[list[dict[str, Any]], Optional[str]]:
-    """Convert stored gateway transcript rows into agent replay messages.
-
-    Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
+    """Convert stored rows for replay, keeping observed context out of consecutive-user repair."""
     from hermes_time import get_timezone as _get_msg_tz
     from gateway.message_timestamps import (
         render_user_content_with_timestamp as _render_msg_ts,
@@ -1265,9 +1263,9 @@ def _build_gateway_agent_history(
             observed_group_context.append(str(content).strip())
             continue
 
-        # Rich tool_calls/tool-result rows pass through intact (valid assistant→tool sequences); a summary carrier keeps its stamp.
+        # Keep summary timestamps for expiry even when older stores lost the metadata flag.
+        carrier = role == "assistant" and (is_compaction_scaffolding(msg) or is_compaction_summary_message(msg))
         if "tool_calls" in msg or "tool_call_id" in msg or role == "tool":
-            carrier = role == "assistant" and (is_compaction_scaffolding(msg) or is_compaction_summary_message(msg))
             dropped = {"observed"} if carrier else {"timestamp", "observed"}
             agent_history.append({k: v for k, v in msg.items() if k not in dropped})
         elif content or _has_replayable_sidecar(role, content, msg):
@@ -1284,9 +1282,7 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Stale-confirmation expiry (agent/replay_cleanup.py) needs user AND summary stamps: summaries quote them.
-            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(
-                role == "user" or is_compaction_scaffolding(msg) or is_compaction_summary_message(msg)))
+            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user" or carrier))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.

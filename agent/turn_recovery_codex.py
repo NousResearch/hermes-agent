@@ -114,7 +114,7 @@ def _repair_sent_replay(
 
     if (
         retry.classified_replay_input_unproven or transport._last_input_overridden
-        or getattr(rejected, "_hermes_relay_input_overridden", False)
+        or rejected.__dict__.get("_hermes_relay_input_overridden", False)
     ):
         return False
     issuer, model = transport._last_issuer_kind, transport._last_issuer_model
@@ -170,7 +170,11 @@ def _wire_items(error: Any) -> list:
     """The ``input`` the rejected request serialized. ``extra_body`` and request middleware apply after preflight, so
     only the request body the SDK sent is authoritative; without one nothing is attributable."""
     try:
-        body = json.loads((getattr(error, "request", None) or error.response.request).content)
+        try:
+            request = error.request
+        except AttributeError:
+            request = None
+        body = json.loads((request or error.response.request).content)
     except (AttributeError, RuntimeError, TypeError, ValueError):  # no request, or an unread/undecodable body
         return []
     items = body.get("input") if isinstance(body, dict) else None

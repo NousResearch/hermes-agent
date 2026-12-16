@@ -19,7 +19,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
-    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, tool_call_uid_from_history,
+    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, stamp_message_uid, tool_call_uid_from_history,
 )
 from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
 from agent.transcript_repair import sync_flushed_message_markers
@@ -158,8 +158,7 @@ def _db_flush_seed_ids(agent) -> set:
 
 
 def _db_flush_store_uids(agent) -> set:
-    """``message_uid``s this agent saw durable in its CURRENT session (flushed by it, or scanned as already-durable
-    history): the provenance that lets the write path skip a marker-stripped copy of one of them (#134799)."""
+    """IDs seen durable or issued here for tool results in this session, not proof of commit."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
     if not (isinstance(scope, tuple) and scope[0] == session_id):
@@ -290,9 +289,8 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
     batch_rows: list[dict[str, Any]] = []
     batch_msgs: list[dict] = []
     tool_uid_owners: dict = {}  # tool_call_uid_from_history memo; the scanned dicts outlive this loop
-    # Durable-uid re-insert guard: a row whose uid this agent already saw durable is marked RESTORED_FROM_STORE;
-    # resolve_and_repair_transcript_batch skips it only if that uid is still ACTIVE, inside the write
-    # transaction, and never for a snapshot-carrying dict (the CAS rewrite owns its live edit).
+    # Uids proven ours (durable, or reserved for a tool batch) let the writer skip a re-sent copy; it skips only an
+    # ACTIVE row with the same replay payload, checked inside the write transaction.
     store_uids = _db_flush_store_uids(agent)
     for msg_idx in range(_db_flush_scan_start(agent, messages), len(messages)):
         msg = messages[msg_idx]
@@ -358,7 +356,9 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
 
 
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
-    """One transaction for the turn's new rows: on failure nothing lands and no markers are stamped."""
+    """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
+    may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
+    the retry sends the same ids."""
     if not batch_rows:
         return
     from agent.agent_init_session import agent_interface
@@ -367,6 +367,12 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
     if (store := agent_interface(agent)) is not None:
+        # A commit can outlive its acknowledgement. Give a new tool result the same ID on retry,
+        # without treating an ID supplied by a caller as evidence of a previous write.
+        for row, msg in zip(batch_rows, batch_msgs):
+            if row["role"] == "tool" and not row.get(MESSAGE_UID) and row.get("_row_id") is None:
+                row[MESSAGE_UID] = stamp_message_uid(msg)
+                _db_flush_store_uids(agent).add(row[MESSAGE_UID])
         result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.

@@ -71,3 +71,31 @@ def test_combined_review_runs_memory_only_without_skill_manage(hook_results, ski
     assert {"memory", "extra"} <= admitted[0]
     assert ("skill_manage" in admitted[0]) is not skipped
     assert message.startswith(bg._MEMORY_REVIEW_PROMPT) is skipped
+    assert ("skill_manage" in message.split("Exception —")[-1]) is not skipped
+
+
+def test_overlapping_sessions_both_apply_the_review_policy():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from hermes_cli.plugins import PluginManager
+
+    manager = PluginManager()
+    entered, release = Event(), Event()
+    decision = {"action": "skip_skills"}
+
+    def guard(*, session_id, **_):
+        if session_id == "first":
+            entered.set()
+            assert release.wait(10)
+        return decision
+
+    manager._hooks["pre_background_review"] = [guard]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(manager.invoke_hook, "pre_background_review", session_id="first")
+        try:
+            assert entered.wait(5)
+            assert manager.invoke_hook("pre_background_review", session_id="second") == [decision]
+        finally:
+            release.set()
+        assert first.result() == [decision]

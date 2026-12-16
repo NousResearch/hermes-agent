@@ -32,10 +32,44 @@ _OPENCODE_GO = ("Upstream request failed: [invalid_request_error] decoded body e
     # OpenCode Go's 48 MiB cap: its "Upstream request failed" prefix also reads as a transient upstream error.
     (_OPENCODE_GO, 400, None),
     (_OPENCODE_GO, None, None),
+    # Hosted 400 byte caps (anomalyco/opencode#68824): parenthetical byte size and bare max-size wording.
+    ("The message size (30037042 bytes) exceeds 30.000MB limit.", 400, None),
+    ("Request exceeds the maximum size", 400, None),
 ])
 def test_request_body_byte_cap_compresses(message, status, body):
     result = classify_api_error(_APIError(message, status_code=status, body=body))
     assert (result.reason, result.retryable, result.should_compress) == (FailoverReason.payload_too_large, True, True)
+
+
+@pytest.mark.parametrize("message,reason", [
+    ("Request Entity Too Large", FailoverReason.payload_too_large),
+    ('{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}',
+     FailoverReason.payload_too_large),
+    ("Rate limit exceeded: too many requests, try again in 20s", FailoverReason.rate_limit),
+    ("prompt is too long: 250000 tokens > 200000 maximum", FailoverReason.context_overflow),
+    # Groq reports per-request TPM oversize as HTTP 413 with rate_limit_exceeded: waiting never shrinks
+    # a single oversized body (Requested > Limit), so it must compact rather than spin on backoff.
+    ("Request too large for model `llama-3.3-70b-versatile` on tokens per minute (TPM): "
+     "Limit 6000, Requested 7934, please reduce your message size (code: rate_limit_exceeded)",
+     FailoverReason.context_overflow),
+    # A body echoing request fields names ``max_tokens``, which is not token wording on its own.
+    ('Error code: 413 - {"error": "request too large", "max_tokens": 4096}', FailoverReason.payload_too_large),
+    # A byte-cap 413 mentioning "tokens" in advice must still fit images rather than byte-blind compact.
+    ("Request body too large (25MB > 20MB). Reduce images or tokens.", FailoverReason.payload_too_large),
+    # Bare (TPM) marker without "tokens per minute" and shorthand "8k tokens" still compact.
+    ("Request too large (TPM): Limit 6000, Requested 7934", FailoverReason.context_overflow),
+    ("Request body too large. Max size: 8k tokens.", FailoverReason.context_overflow),
+])
+def test_413_is_three_way(message, reason):
+    """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""
+    assert classify_api_error(_APIError(message, status_code=413)).reason == reason
+
+
+@pytest.mark.parametrize("status", [400, None])
+def test_whole_payload_byte_cap_is_payload_too_large(status):
+    """NVIDIA NIM's cap covers the whole request, so it is a payload byte error, not one large image."""
+    message = "Please make sure your payload is below 26214400 bytes in size. For larger payloads, please use the Assets API."
+    assert classify_api_error(_APIError(message, status_code=status)).reason == FailoverReason.payload_too_large
 
 
 @pytest.mark.parametrize("message", [
@@ -45,6 +79,11 @@ def test_request_body_byte_cap_compresses(message, status, body):
     "response body size exceeds the maximum allowed",
     "response body exceeds 50331648 bytes",
     "response: body exceeds 50331648 bytes",
+    "response message size (30037042 bytes) exceeds 30.000MB limit.",
+    "message size exceeds 1000 characters",
+    "tool message size exceeds 1 kb limit",
+    "image message size exceeds 5 mb",
+    "Request exceeds the maximum size of 100 tools",
     "request size parameter page_size exceeds the maximum of 100",
     # Token cap in byte wording (GitHub Models / Azure AI Inference, code tokens_limit_reached).
     "Request body too large for gpt-4.1 model. Max size: 8000 tokens.",
@@ -70,3 +109,19 @@ def test_sdk_400_field_length_is_not_a_body_byte_cap(body):
     assert isinstance(error, openai.BadRequestError)
     result = classify_api_error(error)
     assert (result.reason, result.should_compress) == (FailoverReason.format_error, False), str(error)
+
+
+def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
+    """Groq 413 TPM classifies as context_overflow so the request compacts, but its TPM Limit
+    must never be parsed as the model's context_length and cached into metadata."""
+    from agent.model_metadata import get_context_length_from_provider_error, parse_context_limit_from_error
+
+    msg = "Request too large for model `llama-3.3-70b-versatile` on tokens per minute (TPM): Limit 6000, Requested 12000"
+    assert classify_api_error(_APIError(msg, status_code=413)).reason == FailoverReason.context_overflow
+    assert parse_context_limit_from_error(msg) is None
+    assert get_context_length_from_provider_error(msg, 128_000) is None
+
+
+def test_max_tokens_maximum_size_400_stays_context_overflow():
+    result = classify_api_error(_APIError("request exceeds the maximum size allowed for max_tokens", status_code=400))
+    assert result.reason == FailoverReason.context_overflow

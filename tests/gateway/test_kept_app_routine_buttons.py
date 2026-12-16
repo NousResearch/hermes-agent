@@ -1,0 +1,140 @@
+"""A kept app's routine button (DEV-060), driven through the real authority dispatch.
+
+Synthetic only: the routine is a job in a throwaway home's cron store and no scheduler ticks, so a
+run is observed as the run-now cron recorded, never as a launched agent or a delivered message.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+class _Transport:
+    def __init__(self):
+        self.frames = []
+
+    def write(self, frame):
+        self.frames.append(frame)
+        return True
+
+    def close(self):
+        pass
+
+
+async def _gateway(tmp_path, monkeypatch):
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from tui_gateway import server
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(server, "_hermes_home", str(home))
+    monkeypatch.setattr(server, "_db", None)
+    store = SessionStore(home / "sessions", GatewayConfig())
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False, adapters={},
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
+                             _peek_session_state=lambda key: None)
+    authority = await initialize_session_authority(runner, profile_id=str(home), instance_id="owner")
+    return SimpleNamespace(home=home, authority=authority)
+
+
+def _connect(gw, *, native=True, operator=True):
+    from gateway.session_controls import AuthorityConnection
+    identity = {"user_id": "uid:1", "provider": "local", "profile_id": str(gw.home), "instance_id": "owner",
+                "native_bootstrap": native}
+    transport = _Transport()
+    return SimpleNamespace(connection=AuthorityConnection(gw.authority, transport, identity, operator=operator),
+                           transport=transport)
+
+
+async def _call(peer, method, params):
+    from tui_gateway.ws import _dispatch_request
+    reply = await _dispatch_request(peer.connection, {"jsonrpc": "2.0", "id": 1, "method": method,
+                                                      "params": params}, method, peer.transport)
+    return reply.get("result"), (reply.get("error") or {}).get("message")
+
+
+def _setup_app_and_routine():
+    from cron.jobs import create_job
+    from hermes_cli import kept_apps
+    app = kept_apps.keep_app(title="Tracker", html="<p>t</p>", upkeep="stateful", network=False)
+    job = create_job(prompt="Summarize open issues", schedule="every 1h", name="issue digest", deliver="local")
+    return app["id"], job["id"]
+
+
+@pytest.mark.asyncio
+async def test_owner_approves_runs_once_and_every_pin_refuses_drift(tmp_path, monkeypatch):
+    from cron.jobs import get_job, pause_job, remove_job, resume_job, update_job
+    from hermes_cli import kept_apps
+    gw = await _gateway(tmp_path, monkeypatch)
+    owner = _connect(gw)
+    app_id, job_id = _setup_app_and_routine()
+
+    preview, err = await _call(owner, "apps.routine.preview", {"id": app_id, "routine": job_id})
+    assert err is None and preview["routine"]["destination"] == "local" and preview["agent"] == str(gw.home)
+    bind = {"id": app_id, "routine": job_id, "label": "Digest now", "fingerprint": preview["fingerprint"],
+            "app_revision": preview["app_revision"]}
+    # An approval of something other than what was shown is refused.
+    assert (await _call(owner, "apps.routine.bind", {**bind, "fingerprint": "0" * 64}))[1] == "routine_changed"
+    got, err = await _call(owner, "apps.routine.bind", bind)
+    binding = got["binding"]["id"]
+    run = {"id": app_id, "binding": binding, "request_id": "click-0001"}
+
+    # Only the pinned button: no prompt, destination or other value rides along.
+    assert (await _call(owner, "apps.routine.run", {**run, "extra_prompt": "rm -rf"}))[1] == "invalid_params"
+    assert get_job(job_id).get("manual_run_at") is None
+
+    first, err = await _call(owner, "apps.routine.run", run)
+    assert err is None and first["receipt"]["repeated"] is False
+    stamped = get_job(job_id)["manual_run_at"]
+    assert stamped and get_job(job_id)["manual_run_prompt"] is None
+    again, _ = await _call(owner, "apps.routine.run", run)  # a double click / resent frame
+    assert again["receipt"]["repeated"] is True and again["receipt"]["id"] == first["receipt"]["id"]
+    assert get_job(job_id)["manual_run_at"] == stamped
+    assert (await _call(owner, "apps.routine.run", {**run, "request_id": "click-0002"}))[1] == "run_pending"
+
+    # Each drift refuses the run and shows on the button's status.
+    update_job(job_id, {"manual_run_at": None})
+    monkeypatch.setattr(kept_apps, "ROUTINE_RUN_COOLDOWN_MS", 0)
+    update_job(job_id, {"deliver": "telegram"})
+    listed, _ = await _call(owner, "apps.routine.list", {"id": app_id})
+    assert listed["bindings"][0]["status"] == "routine_changed"
+    assert (await _call(owner, "apps.routine.run", {**run, "request_id": "click-0003"}))[1] == "routine_changed"
+    update_job(job_id, {"deliver": "local"})
+    pause_job(job_id)
+    assert (await _call(owner, "apps.routine.run", {**run, "request_id": "click-0004"}))[1] == "routine_paused"
+    assert get_job(job_id)["enabled"] is False  # the refusal did not resume the schedule
+    resume_job(job_id)
+    app_meta = tmp_path / ".hermes" / "apps" / app_id / "app.json"
+    app_meta.write_text(app_meta.read_text().replace('"revision": 1', '"revision": 2'))  # a page update
+    assert (await _call(owner, "apps.routine.run", {**run, "request_id": "click-0005"}))[1] == "app_changed"
+    remove_job(job_id)
+    assert (await _call(owner, "apps.routine.run", {**run, "request_id": "click-0006"}))[1] == "routine_deleted"
+
+
+@pytest.mark.asyncio
+async def test_non_owner_connections_are_refused_before_any_read(tmp_path, monkeypatch):
+    from cron.jobs import get_job
+    from hermes_cli import kept_apps
+    from tui_gateway import server
+    gw = await _gateway(tmp_path, monkeypatch)
+    app_id, job_id = _setup_app_and_routine()
+    preview = kept_apps.preview_routine(app_id, job_id, agent=str(gw.home))
+    binding = kept_apps.bind_routine(app_id, job_id, label="Digest", fingerprint=preview["fingerprint"],
+                                     app_revision=preview["app_revision"], agent=str(gw.home))
+    run = {"id": app_id, "binding": binding["id"], "request_id": "click-0001"}
+    for peer in (_connect(gw, operator=False), _connect(gw, native=False)):
+        for method, params in (("apps.routine.run", run), ("apps.routine.list", {"id": app_id}),
+                               ("apps.routine.preview", {"id": app_id, "routine": job_id})):
+            assert (await _call(peer, method, params))[1] == "permission_denied"
+    assert get_job(job_id).get("manual_run_at") is None
+    # No ungated twin: the legacy sidecar does not serve these verbs at all.
+    assert not [name for name in server._methods if name.startswith("apps.routine.")]
+    # A button approved for one agent does not run in another's.
+    with pytest.raises(kept_apps.RoutineRefused, match="another agent"):
+        kept_apps.run_routine(app_id, binding["id"], request_id="click-0002", agent="/elsewhere")

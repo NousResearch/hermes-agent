@@ -10,7 +10,7 @@ from pydantic import Field
 
 from .base import Result
 from .common import OkResult, ProfileParams
-from .registry import method
+from .registry import canonical_method, method
 
 
 class KeptAppAction(Result):
@@ -148,3 +148,103 @@ method("apps.proposals", params=KeptAppIdParams, result=KeptAppProposalsResult,
        doc="Items approved actions proposed for this app, oldest first.")
 method("apps.snapshot", params=KeptAppIdParams, result=KeptAppSnapshotResult,
        doc="One offline read-only HTML file of the app and its entries, without actions or live data.")
+
+
+# -- Routine buttons: the authority serves these only, for the owner on this machine ----------
+
+
+class KeptAppRoutineView(Result):
+    """What the owner reads before approving: the routine as it is now."""
+
+    id: str
+    name: str
+    schedule: str
+    destination: str | None = None
+    prompt: str
+    script: bool
+    skills: list[str] = Field(default_factory=list)
+    model: str | None = None
+
+
+class KeptAppRoutinePreviewParams(KeptAppIdParams):
+    routine: str
+
+
+class KeptAppRoutinePreviewResult(Result):
+    """``fingerprint``, ``agent`` and ``app_revision`` are the pins an approval echoes back."""
+
+    routine: KeptAppRoutineView
+    fingerprint: str
+    agent: str
+    app_revision: int
+
+
+class KeptAppRoutineBinding(Result):
+    id: str
+    label: str
+    routine: str
+    routine_name: str
+    fingerprint: str
+    destination: str | None = None
+    agent: str
+    app_revision: int
+    approved_at: int
+
+
+class KeptAppRoutineBindingStatus(KeptAppRoutineBinding):
+    """``status`` is ``ready`` or the refusal a run would get now (``routine_changed`` ...)."""
+
+    status: str
+
+
+class KeptAppRoutineBindParams(KeptAppRoutinePreviewParams):
+    label: str
+    fingerprint: str
+    app_revision: int
+
+
+class KeptAppRoutineBindResult(Result):
+    binding: KeptAppRoutineBinding
+
+
+class KeptAppRoutineParams(KeptAppIdParams):
+    binding: str
+
+
+class KeptAppRoutineRunParams(KeptAppRoutineParams):
+    """No value, prompt or destination: the button runs the approved routine exactly as pinned."""
+
+    request_id: str
+
+
+class KeptAppRoutineListResult(Result):
+    bindings: list[KeptAppRoutineBindingStatus]
+
+
+class KeptAppRoutineReceipt(Result):
+    id: str
+    binding: str
+    routine: str
+    routine_name: str
+    destination: str | None = None
+    agent: str
+    at: int
+    repeated: bool
+
+
+class KeptAppRoutineRunResult(Result):
+    receipt: KeptAppRoutineReceipt
+
+
+canonical_method("apps.routine.preview", params=KeptAppRoutinePreviewParams, result=KeptAppRoutinePreviewResult,
+                 doc="Owner only: an existing routine as it is now, with the pins an approval binds to.")
+canonical_method("apps.routine.bind", params=KeptAppRoutineBindParams, result=KeptAppRoutineBindResult,
+                 doc="Owner only: approve a button for that routine exactly as previewed "
+                     "(routine_changed / app_changed when it moved since).")
+canonical_method("apps.routine.unbind", params=KeptAppRoutineParams, result=OkResult,
+                 doc="Owner only: withdraw a routine button.")
+canonical_method("apps.routine.list", params=KeptAppIdParams, result=KeptAppRoutineListResult,
+                 doc="Owner only: the app's routine buttons, each with whether a run would go ahead now.")
+canonical_method("apps.routine.run", params=KeptAppRoutineRunParams, result=KeptAppRoutineRunResult,
+                 doc="Owner only: run the approved routine once per request id; refuses a changed, deleted "
+                     "or paused routine, another agent, a changed app and a run already pending.")

@@ -308,6 +308,189 @@ def export_snapshot(app_id: str) -> dict:
             "panels": [{"panel": "entries", **stamp, "keys": sorted(entries)}]}
 
 
+# -- Routine buttons (DEV-060) ----------------------------------------------------------------
+#
+# A host-rendered button that runs one of the profile's EXISTING routines (a cron job), never a
+# connector call, a page script or a new job. The owner approves it against what they were shown:
+# the routine's exact definition (``fingerprint`` over cron's authored fields), its destination,
+# the agent (profile home) and the app revision. A run re-checks every pin under the cron store
+# lock and refuses a changed, deleted or paused routine; its only effect is the scheduler's own
+# run-now of that job, without an extra prompt or any other caller-supplied value. Callers are
+# authorized by the gateway (``gateway/session_app_routines.py``); nothing here reads a client
+# claim of who is asking. Bindings live in ``routines.json``, which the page frame never reaches.
+
+MAX_ROUTINE_BINDINGS = 4
+MAX_ROUTINE_RECEIPTS = 50
+ROUTINE_RUN_COOLDOWN_MS = 60_000
+
+
+class RoutineRefused(ValueError):
+    """A routine binding or run the pins refuse; ``reason`` is the bounded wire code."""
+
+    def __init__(self, reason: str, detail: str):
+        self.reason = reason
+        super().__init__(detail)
+
+
+def routine_fingerprint(job: dict) -> str:
+    """Digest of what the routine does and where it delivers: cron's authored fields plus its id.
+    Scheduler bookkeeping (next run, counters, pause state) is outside it."""
+    import hashlib
+
+    from cron.job_definition import JOB_DEFINITION_FIELDS
+    body = {key: job[key] for key in sorted(JOB_DEFINITION_FIELDS) if key in job}
+    body["id"] = job.get("id")
+    raw = json.dumps(body, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _routine(job_id: str) -> dict:
+    from cron.jobs import get_job
+    job = get_job(str(job_id or "")) if job_id else None
+    if job is None:
+        raise RoutineRefused("routine_deleted", "this routine no longer exists")
+    return job
+
+
+def _routine_view(job: dict) -> dict:
+    return {"id": job["id"], "name": str(job.get("name") or job["id"]),
+            "schedule": str(job.get("schedule_display") or ""),
+            "destination": job.get("deliver"), "prompt": str(job.get("prompt") or "")[:500],
+            "script": bool(job.get("script")), "skills": list(job.get("skills") or []),
+            "model": job.get("model")}
+
+
+def _require_runnable(job: dict) -> None:
+    from cron.jobs import is_job_runnable, is_terminal_job
+    # A run-now on a paused job would resume its schedule too: refuse instead of widening the effect.
+    if is_terminal_job(job) or not is_job_runnable(job):
+        raise RoutineRefused("routine_paused", "this routine is paused or finished")
+
+
+def preview_routine(app_id: str, job_id: str, *, agent: str) -> dict:
+    """What the owner approves: the routine as it is now, its fingerprint and the pins it binds to."""
+    app = _meta(_app_dir(app_id))
+    job = _routine(job_id)
+    return {"routine": _routine_view(job), "fingerprint": routine_fingerprint(job), "agent": agent,
+            "app_revision": int(app.get("revision", 0))}
+
+
+def _routines_store(path: Path) -> tuple[list[dict], dict[str, dict]]:
+    store = read_json_or_empty(path / "routines.json")
+    bindings = [b for b in store.get("bindings") or [] if isinstance(b, dict)]
+    receipts = store.get("receipts")
+    return bindings, (receipts if isinstance(receipts, dict) else {})
+
+
+def _save_routines(path: Path, bindings: list[dict], receipts: dict[str, dict]) -> None:
+    kept = dict(sorted(receipts.items(), key=lambda kv: kv[1].get("at", 0))[-MAX_ROUTINE_RECEIPTS:])
+    atomic_json_write(path / "routines.json", {"bindings": bindings, "receipts": kept})
+
+
+def bind_routine(app_id: str, job_id: str, *, label: str, fingerprint: str, app_revision: int,
+                 agent: str) -> dict:
+    """Approve a button for routine *job_id* exactly as previewed; approving the same routine
+    again replaces its pins (the owner re-approved a changed routine)."""
+    from cron.jobs import _jobs_lock
+    label = _clean_title(label)[:60]
+    _app_dir(app_id)
+    with _apps_lock(), _jobs_lock():
+        path = _app_dir(app_id)
+        if int(_meta(path).get("revision", 0)) != int(app_revision):
+            raise RoutineRefused("app_changed", "the app changed after this was previewed")
+        job = _routine(job_id)
+        if routine_fingerprint(job) != fingerprint:
+            raise RoutineRefused("routine_changed", "the routine changed after this was previewed")
+        _require_runnable(job)
+        bindings, receipts = _routines_store(path)
+        others = [b for b in bindings if b.get("routine") != job["id"]]
+        if len(others) >= MAX_ROUTINE_BINDINGS:
+            raise ValueError(f"an app keeps at most {MAX_ROUTINE_BINDINGS} routine buttons")
+        binding = {"id": f"r-{uuid.uuid4().hex[:10]}", "label": label, "routine": job["id"],
+                   "routine_name": str(job.get("name") or job["id"]), "fingerprint": fingerprint,
+                   "destination": job.get("deliver"), "agent": agent, "app_revision": int(app_revision),
+                   "approved_at": int(time.time() * 1000)}
+        _save_routines(path, [*others, binding], receipts)
+        return binding
+
+
+def unbind_routine(app_id: str, binding_id: str) -> None:
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        bindings, receipts = _routines_store(path)
+        _save_routines(path, [b for b in bindings if b.get("id") != binding_id], receipts)
+
+
+def _binding_problem(binding: dict, job: dict | None, app: dict, agent: str) -> RoutineRefused | None:
+    """The first pin that no longer holds, checked in the order the owner would read them."""
+    if job is None:
+        return RoutineRefused("routine_deleted", "this routine no longer exists")
+    checks = (
+        (binding.get("agent") == agent, "agent_changed", "this button was approved for another agent"),
+        (int(app.get("revision", 0)) == binding.get("app_revision"), "app_changed",
+         "the app changed since this button was approved"),
+        (routine_fingerprint(job) == binding.get("fingerprint"), "routine_changed",
+         "the routine changed since this button was approved"),
+        (job.get("deliver") == binding.get("destination"), "routine_changed",
+         "the routine's destination changed since this button was approved"),
+    )
+    for held, reason, detail in checks:
+        if not held:
+            return RoutineRefused(reason, detail)
+    try:
+        _require_runnable(job)
+    except RoutineRefused as refused:
+        return refused
+    return None
+
+
+def list_routine_bindings(app_id: str, *, agent: str) -> list[dict]:
+    """Each button with ``status``: ``ready``, or the refusal a run would get now."""
+    from cron.jobs import get_job
+    path = _app_dir(app_id)
+    app, (bindings, _) = _meta(path), _routines_store(path)
+    out = []
+    for binding in bindings:
+        problem = _binding_problem(binding, get_job(str(binding.get("routine") or "")), app, agent)
+        out.append({**binding, "status": problem.reason if problem else "ready"})
+    return out
+
+
+def run_routine(app_id: str, binding_id: str, *, request_id: str, agent: str) -> dict:
+    """Run an approved routine button once per *request_id*. Every pin is re-checked under the cron
+    store lock, so an edit can never slip in between the check and the run-now; a repeated request
+    id returns its first receipt and runs nothing."""
+    from cron.jobs import _jobs_lock, get_job, trigger_job
+    if not _REQUEST_ID_RE.match(str(request_id or "")):
+        raise ValueError("a routine run needs a request id")
+    _app_dir(app_id)
+    with _apps_lock(), _jobs_lock():
+        path = _app_dir(app_id)
+        bindings, receipts = _routines_store(path)
+        if request_id in receipts:
+            if receipts[request_id].get("binding") != binding_id:
+                raise RoutineRefused("request_reused", "this request id belongs to another button")
+            return {**receipts[request_id], "repeated": True}
+        binding = next((b for b in bindings if b.get("id") == binding_id), None)
+        if binding is None:
+            raise RoutineRefused("not_approved", "this routine button is not approved for this app")
+        job = get_job(str(binding.get("routine") or ""))
+        if (problem := _binding_problem(binding, job, _meta(path), agent)) or job is None:
+            raise problem or RoutineRefused("routine_deleted", "this routine no longer exists")
+        now = int(time.time() * 1000)
+        last = max((r.get("at", 0) for r in receipts.values() if r.get("binding") == binding_id), default=0)
+        if job.get("manual_run_at") or now - last < ROUTINE_RUN_COOLDOWN_MS:
+            raise RoutineRefused("run_pending", "this routine was just asked to run")
+        trigger_job(job["id"])
+        receipt = {"id": uuid.uuid4().hex[:12], "binding": binding_id, "routine": job["id"],
+                   "routine_name": binding["routine_name"], "destination": binding["destination"],
+                   "agent": agent, "at": now}
+        receipts[request_id] = receipt
+        _save_routines(path, bindings, receipts)
+        return {**receipt, "repeated": False}
+
+
 def remove_app(app_id: str) -> None:
     _app_dir(app_id)
     with _apps_lock():

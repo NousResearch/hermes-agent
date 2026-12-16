@@ -24650,6 +24650,473 @@
         "title": "KeptAppResult",
         "type": "object"
       },
+      "KeptAppRoutineBindParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "routine": {
+            "title": "Routine",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "routine",
+          "label",
+          "fingerprint",
+          "app_revision"
+        ],
+        "title": "KeptAppRoutineBindParams",
+        "type": "object"
+      },
+      "KeptAppRoutineBindResult": {
+        "additionalProperties": false,
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/KeptAppRoutineBinding"
+          }
+        },
+        "required": [
+          "binding"
+        ],
+        "title": "KeptAppRoutineBindResult",
+        "type": "object"
+      },
+      "KeptAppRoutineBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "routine": {
+            "title": "Routine",
+            "type": "string"
+          },
+          "routine_name": {
+            "title": "Routine Name",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destination"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          },
+          "approved_at": {
+            "title": "Approved At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "routine",
+          "routine_name",
+          "fingerprint",
+          "agent",
+          "app_revision",
+          "approved_at"
+        ],
+        "title": "KeptAppRoutineBinding",
+        "type": "object"
+      },
+      "KeptAppRoutineBindingStatus": {
+        "additionalProperties": false,
+        "description": "``status`` is ``ready`` or the refusal a run would get now (``routine_changed`` ...).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "routine": {
+            "title": "Routine",
+            "type": "string"
+          },
+          "routine_name": {
+            "title": "Routine Name",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destination"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          },
+          "approved_at": {
+            "title": "Approved At",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "routine",
+          "routine_name",
+          "fingerprint",
+          "agent",
+          "app_revision",
+          "approved_at",
+          "status"
+        ],
+        "title": "KeptAppRoutineBindingStatus",
+        "type": "object"
+      },
+      "KeptAppRoutineListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/KeptAppRoutineBindingStatus"
+            },
+            "title": "Bindings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "KeptAppRoutineListResult",
+        "type": "object"
+      },
+      "KeptAppRoutineParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "binding"
+        ],
+        "title": "KeptAppRoutineParams",
+        "type": "object"
+      },
+      "KeptAppRoutinePreviewParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "routine": {
+            "title": "Routine",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "routine"
+        ],
+        "title": "KeptAppRoutinePreviewParams",
+        "type": "object"
+      },
+      "KeptAppRoutinePreviewResult": {
+        "additionalProperties": false,
+        "description": "``fingerprint``, ``agent`` and ``app_revision`` are the pins an approval echoes back.",
+        "properties": {
+          "routine": {
+            "$ref": "#/components/schemas/KeptAppRoutineView"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routine",
+          "fingerprint",
+          "agent",
+          "app_revision"
+        ],
+        "title": "KeptAppRoutinePreviewResult",
+        "type": "object"
+      },
+      "KeptAppRoutineReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "routine": {
+            "title": "Routine",
+            "type": "string"
+          },
+          "routine_name": {
+            "title": "Routine Name",
+            "type": "string"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destination"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "integer"
+          },
+          "repeated": {
+            "title": "Repeated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "binding",
+          "routine",
+          "routine_name",
+          "agent",
+          "at",
+          "repeated"
+        ],
+        "title": "KeptAppRoutineReceipt",
+        "type": "object"
+      },
+      "KeptAppRoutineRunParams": {
+        "additionalProperties": false,
+        "description": "No value, prompt or destination: the button runs the approved routine exactly as pinned.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "binding",
+          "request_id"
+        ],
+        "title": "KeptAppRoutineRunParams",
+        "type": "object"
+      },
+      "KeptAppRoutineRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/KeptAppRoutineReceipt"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "title": "KeptAppRoutineRunResult",
+        "type": "object"
+      },
+      "KeptAppRoutineView": {
+        "additionalProperties": false,
+        "description": "What the owner reads before approving: the routine as it is now.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "schedule": {
+            "title": "Schedule",
+            "type": "string"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destination"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "script": {
+            "title": "Script",
+            "type": "boolean"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "schedule",
+          "prompt",
+          "script"
+        ],
+        "title": "KeptAppRoutineView",
+        "type": "object"
+      },
       "KeptAppSnapshotPanel": {
         "additionalProperties": false,
         "properties": {
@@ -55243,6 +55710,96 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptResponseResult"
+        }
+      }
+    },
+    {
+      "name": "apps.routine.bind",
+      "summary": "Owner only: approve a button for that routine exactly as previewed (routine_changed / app_changed when it moved since).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppRoutineBindParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppRoutineBindResult"
+        }
+      }
+    },
+    {
+      "name": "apps.routine.list",
+      "summary": "Owner only: the app's routine buttons, each with whether a run would go ahead now.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppRoutineListResult"
+        }
+      }
+    },
+    {
+      "name": "apps.routine.preview",
+      "summary": "Owner only: an existing routine as it is now, with the pins an approval binds to.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppRoutinePreviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppRoutinePreviewResult"
+        }
+      }
+    },
+    {
+      "name": "apps.routine.run",
+      "summary": "Owner only: run the approved routine once per request id; refuses a changed, deleted or paused routine, another agent, a changed app and a run already pending.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppRoutineRunParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppRoutineRunResult"
+        }
+      }
+    },
+    {
+      "name": "apps.routine.unbind",
+      "summary": "Owner only: withdraw a routine button.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppRoutineParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/OkResult"
         }
       }
     },

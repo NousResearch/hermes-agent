@@ -5206,6 +5206,92 @@ export interface ListedProfileRoom {
   event?: RoomEvent | null
   profile: string
 }
+export interface KeptAppRoutinePreviewParams {
+  profile?: string | null
+  id: string
+  routine: string
+}
+/** ``fingerprint``, ``agent`` and ``app_revision`` are the pins an approval echoes back. */
+export interface KeptAppRoutinePreviewResult {
+  routine: KeptAppRoutineView
+  fingerprint: string
+  agent: string
+  app_revision: number
+}
+/** What the owner reads before approving: the routine as it is now. */
+export interface KeptAppRoutineView {
+  id: string
+  name: string
+  schedule: string
+  destination?: string | null
+  prompt: string
+  script: boolean
+  skills?: string[]
+  model?: string | null
+}
+export interface KeptAppRoutineBindParams {
+  profile?: string | null
+  id: string
+  routine: string
+  label: string
+  fingerprint: string
+  app_revision: number
+}
+export interface KeptAppRoutineBindResult {
+  binding: KeptAppRoutineBinding
+}
+export interface KeptAppRoutineBinding {
+  id: string
+  label: string
+  routine: string
+  routine_name: string
+  fingerprint: string
+  destination?: string | null
+  agent: string
+  app_revision: number
+  approved_at: number
+}
+export interface KeptAppRoutineParams {
+  profile?: string | null
+  id: string
+  binding: string
+}
+export interface KeptAppRoutineListResult {
+  bindings: KeptAppRoutineBindingStatus[]
+}
+/** ``status`` is ``ready`` or the refusal a run would get now (``routine_changed`` ...). */
+export interface KeptAppRoutineBindingStatus {
+  id: string
+  label: string
+  routine: string
+  routine_name: string
+  fingerprint: string
+  destination?: string | null
+  agent: string
+  app_revision: number
+  approved_at: number
+  status: string
+}
+/** No value, prompt or destination: the button runs the approved routine exactly as pinned. */
+export interface KeptAppRoutineRunParams {
+  profile?: string | null
+  id: string
+  binding: string
+  request_id: string
+}
+export interface KeptAppRoutineRunResult {
+  receipt: KeptAppRoutineReceipt
+}
+export interface KeptAppRoutineReceipt {
+  id: string
+  binding: string
+  routine: string
+  routine_name: string
+  destination?: string | null
+  agent: string
+  at: number
+  repeated: boolean
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -7842,6 +7928,16 @@ export interface CanonicalRpcMethods {
   /** Forward one A2A input into the conversation its identity tuple names. */
   'a2a.forward': { params: A2aForwardParams; result: A2aForwardResult }
   'approval.respond': { params: CanonicalApprovalParams; result: PromptResponseResult }
+  /** Owner only: approve a button for that routine exactly as previewed (routine_changed / app_changed when it moved since). */
+  'apps.routine.bind': { params: KeptAppRoutineBindParams; result: KeptAppRoutineBindResult }
+  /** Owner only: the app's routine buttons, each with whether a run would go ahead now. */
+  'apps.routine.list': { params: KeptAppIdParams; result: KeptAppRoutineListResult }
+  /** Owner only: an existing routine as it is now, with the pins an approval binds to. */
+  'apps.routine.preview': { params: KeptAppRoutinePreviewParams; result: KeptAppRoutinePreviewResult }
+  /** Owner only: run the approved routine once per request id; refuses a changed, deleted or paused routine, another agent, a changed app and a run already pending. */
+  'apps.routine.run': { params: KeptAppRoutineRunParams; result: KeptAppRoutineRunResult }
+  /** Owner only: withdraw a routine button. */
+  'apps.routine.unbind': { params: KeptAppRoutineParams; result: OkResult }
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
@@ -7949,6 +8045,11 @@ export type CanonicalRpcMethod = keyof CanonicalRpcMethods
 export const CANONICAL_RPC_METHODS = [
   'a2a.forward',
   'approval.respond',
+  'apps.routine.bind',
+  'apps.routine.list',
+  'apps.routine.preview',
+  'apps.routine.run',
+  'apps.routine.unbind',
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',

@@ -20,6 +20,7 @@ import {
   type ComposerAttachment,
   type ComposerAttachmentPatch,
   createComposerAttachmentOccurrenceId,
+  mainDraftGeneration,
   patchMainComposerAttachmentOccurrence,
   removeComposerAttachment,
   setComposerTerminalSelection,
@@ -756,7 +757,12 @@ export function useComposerActions({
   const pasteClipboardImage = useCallback(
     async ({ silent = false }: { silent?: boolean } = {}) => {
       try {
+        const generation = mainDraftGeneration
         const path = await window.hermesDesktop?.saveClipboardImage()
+
+        if (scope === MAIN_ACTIONS_SCOPE && generation !== mainDraftGeneration) {
+          return false
+        }
 
         if (!path) {
           if (!silent) {
@@ -781,7 +787,7 @@ export function useComposerActions({
         return false
       }
     },
-    [attachImagePath, copy.clipboard, copy.clipboardPasteFailed, copy.noClipboardImage]
+    [attachImagePath, copy.clipboard, copy.clipboardPasteFailed, copy.noClipboardImage, scope]
   )
 
   /**

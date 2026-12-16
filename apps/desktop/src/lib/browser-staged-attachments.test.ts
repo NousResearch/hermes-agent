@@ -663,9 +663,8 @@ describe('browser staging follows the receiving conversation owner', () => {
   it('keeps the captured owner when the window switches machines while the picker is open', async () => {
     const { fetchMock, result } = await installOwnerHost()
 
-    // The window sits on the owner's own machine under another profile: the file-owner scope
-    // would drop an ambient connection id, so only the pinned staging target keeps the pick on
-    // the owner's relay after the window moves away.
+    // A remote ambient connection has already loaded its saved registry entry.
+    await window.hermesDesktop.connections!.list()
     setApiRequestConnection('mini')
     $connection.set({ connectionId: 'mini', mode: 'remote', profile: 'host-profile' } as never)
 
@@ -690,5 +689,41 @@ describe('browser staging follows the receiving conversation owner', () => {
     })
 
     expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
+  })
+
+  it('pins a promoted image to the ambient pair captured when the picker opened, across a mid-pick switch', async () => {
+    const { fetchMock, result } = await installOwnerHost()
+
+    let pickerInput: HTMLInputElement | undefined
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      pickerInput = this
+    })
+
+    let picking: Promise<void> | undefined
+    act(() => {
+      picking = result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    setApiRequestConnection('elsewhere')
+    $connection.set({ connectionId: 'elsewhere', mode: 'remote', profile: 'other' } as never)
+
+    await act(async () => {
+      Object.defineProperty(pickerInput!, 'files', {
+        configurable: true,
+        value: [
+          new File(['png-bytes'], 'photo.png', { type: 'image/png' }),
+          new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })
+        ]
+      })
+      pickerInput!.dispatchEvent(new Event('change'))
+      await picking
+    })
+
+    // The image keeps the host and profile frozen when the picker opened; the PDF rides the
+    // captured owner whatever machine the window moved to.
+    expect(uploadUrls(fetchMock)).toEqual([
+      '/api/chat/file-upload?profile=host-profile',
+      '/api/relay/mini/api/chat/file-upload?profile=agent-a'
+    ])
   })
 })

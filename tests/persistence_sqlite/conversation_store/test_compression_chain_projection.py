@@ -66,6 +66,30 @@ class TestChainStepSkipsSubagentRows:
         _worker_row(store, "chat", "worker")
         assert store.lineage.tip("chat") == "chat-c1"
 
+    def test_search_only_matches_the_chats_own_segments(self, store, db):
+        seed_session(store, "chat", "telegram", **ROUTE)
+        _compress(db, "chat", "chat-c1", "telegram")
+        _worker_row(store, "chat", "worker")
+        db._write_sql("UPDATE sessions SET title = 'side job' WHERE id = 'worker'")
+
+        def matches(**query):
+            return [row["id"] for row in list_sessions_rich(db, order_by_last_active=True, **query)]
+
+        assert matches(id_query="chat-c1") == ["chat-c1"]
+        assert (matches(id_query="worker"), matches(search_query="side job")) == ([], [])
+
+    def test_new_worker_activity_does_not_promote_the_chat(self, store, db):
+        seed_session(store, "chat", "telegram", **ROUTE)
+        _compress(db, "chat", "chat-c1", "telegram")
+        seed_session(store, "other", "telegram")
+        _worker_row(store, "chat", "worker")
+        now = time.time()
+        for sid, age in (("chat", 40), ("chat-c1", 30), ("other", 20), ("worker", 10)):
+            db._write_sql("UPDATE sessions SET last_activity_at = ? WHERE id = ?", (now - age, sid))
+            db._write_sql("UPDATE messages SET timestamp = ? WHERE session_id = ?", (now - age, sid))
+        rows = list_sessions_rich(db, order_by_last_active=True, limit=1)
+        assert [row["id"] for row in rows] == ["other"]
+
     def test_a_chat_the_user_adopted_a_worker_row_onto_still_continues(self, store):
         seed_session(store, "chat", "telegram", **ROUTE)
         seed_session(store, "adopted", "subagent", parent_session_id="chat", model_config={"_chat_adopted": True})
@@ -125,6 +149,9 @@ class TestChainStepSkipsSubagentRows:
             monkeypatch.setattr(holder, "_read_ctx", counting_read_ctx)
             assert reader.lineage.tip("chat") == "chat-c2"
         assert len(missing_column_errors) <= 1
+        with open_persistence_reader(tmp_path / "state.db") as reader:
+            rows = list_sessions_rich(raw_holder(reader), order_by_last_active=True, id_query="chat-c2")
+            assert [row["id"] for row in rows] == ["chat-c2"]
 
 
 class _ErrorCountingConn:

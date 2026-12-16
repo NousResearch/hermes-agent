@@ -918,6 +918,31 @@
   grid-area: words;
 }
 
+/* The status stays mounted for assistive technology without taking up space when empty. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback {
+  display: contents;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback[data-pending] {
+  display: block;
+  grid-area: words;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  padding-inline: 6px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending:empty {
+  position: absolute;
+  padding: 0;
+}
+
 /* Nothing typed yet: the empty field folds away, so the words lead the card. */
 :root[data-shell='portal']
   [data-portal-composer]

@@ -133,5 +133,15 @@ export function useSimplifiedSessionSearch(query: string) {
     }
   }, [ambientConnection, query, scopeKey])
 
-  return state
+  // A recents refresh does not replace a search-only hit for an unchanged query.
+  function saveUnread(row: SessionInfo, unread: boolean) {
+    const key = sessionRowKey(row)
+    setState(current => {
+      const index = current.rows.findIndex(hit => sessionRowKey(hit) === key)
+
+      return index < 0 ? current : { ...current, rows: current.rows.with(index, { ...current.rows[index], unread }) }
+    })
+  }
+
+  return { ...state, saveUnread }
 }

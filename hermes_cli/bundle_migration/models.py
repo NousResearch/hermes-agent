@@ -23,6 +23,7 @@ class SourceGitState:
     is_default_managed_path: bool
     safe_to_delete: bool
     keep_reasons: tuple[str, ...] = ()
+    safe_to_switch: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -132,6 +133,7 @@ MigrationStatus = Literal[
     "switched_only",
     "cleaned_dangling_shims",
     "live_work_blocked",
+    "deferred",
     "refused",
     "failed",
     "nothing_to_migrate",

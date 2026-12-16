@@ -124,3 +124,17 @@ def test_snapshot_is_inert_whatever_the_page_runs_and_shows_entries_as_text():
     text = "".join(outer.text)
     assert "Snapshot of Bug <tracker>" in text and "2 saved entries" in text
     assert '[\n  "Crash",\n  "<b>x</b>"\n]' in text and "plain & text" in text
+
+
+def test_snapshot_page_carries_no_link_element_so_resource_hints_cannot_reach_the_network():
+    # Preconnect/dns-prefetch/prerender links connect outside the snapshot's content policy.
+    page = ('<LINK rel=preconnect href="http://127.0.0.1:9/"><link\nrel="prerender" href="/p">'
+            '<link-card>kept</link-card><p>a <linkx> b</p>')
+    app = _call("apps.keep", {"title": "Hints", "html": page, "upkeep": "stateful", "network": False,
+                              "source": "s:html:hints"})["app"]
+    outer = _Outer()
+    outer.feed(_call("apps.snapshot", {"id": app["id"]})["html"])
+    framed = _Outer()
+    framed.feed(outer.frames[0]["srcdoc"])
+    assert [t for t, _ in framed.tags] == ["link-card", "p", "linkx"]
+    assert "live actions (any controls shown do nothing)" in "".join(outer.text)

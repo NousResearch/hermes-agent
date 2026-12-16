@@ -287,6 +287,13 @@ _SNAPSHOT_STYLE = (
     "overflow-wrap:anywhere}")
 
 
+# Resource hints (preconnect, dns-prefetch, prerender) reach the network outside the policy
+# above, so the page's markup carries no <link> at all: the "<" opening one becomes text. The
+# parser cannot build a link element without those literal characters, and a stylesheet or icon
+# link loads nothing under that policy anyway.
+_LINK_TAG = re.compile(r"<(?=link(?:[\t\n\f\r />]|$))", re.IGNORECASE)
+
+
 def _entry_text(value: str) -> str:
     """An entry as a person reads it: structured JSON indented, anything else verbatim."""
     try:
@@ -321,13 +328,14 @@ def export_snapshot(app_id: str) -> dict:
     header = (f'<header data-hermes-snapshot><h1>Snapshot of {title}</h1>'
               f'<p>Revision {app.get("revision")} from Hermes profile {_html.escape(identity)}, '
               f'taken <time datetime="{when.isoformat()}">{when:%Y-%m-%d %H:%M} UTC</time>. '
-              f'Read-only copy with {count}: no live data, no buttons, nothing in this file runs '
+              f'Read-only copy with {count}: no live data or live actions (any controls shown do '
+              f'nothing), nothing in this file runs '
               f'or connects anywhere.</p></header>')
     page = (f'<section><h2>The page, as kept</h2><p>Shown with its layout and styles but without '
             f'its scripts, so anything the app draws or fills in while running (including from '
             f'its saved entries) is missing here; the entries are listed in full below.</p>'
             f'<div class="frame"><iframe sandbox title="{title}" referrerpolicy="no-referrer" '
-            f'srcdoc="{_html.escape(got["html"])}"></iframe></div></section>')
+            f'srcdoc="{_html.escape(_LINK_TAG.sub("&lt;", got["html"]))}"></iframe></div></section>')
     data = f'<section><h2>Saved entries ({count})</h2>{_entries_section(entries)}</section>'
     doc = (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv='
            f'"Content-Security-Policy" content="{_SNAPSHOT_POLICY}">'

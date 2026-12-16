@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
@@ -530,6 +530,16 @@ function PickStep({ busy, choices, error, onBack, onChange, onSave, p, preview }
   )
 }
 
+function candidateLabel(candidate: PreferenceImportCandidate, p: PreferenceImportTranslations) {
+  if (candidate.kind === 'duplicate') {
+    if (candidate.reason === 'pending') {
+      return p.kindPending
+    }
+    return candidate.existing ? p.kind.duplicate : p.kindRepeated
+  }
+  return inPaste(candidate) ? p.kindInPaste : p.kind[candidate.kind]
+}
+
 interface CandidateRowProps {
   candidate: PreferenceImportCandidate
   choice: PreferenceChoice
@@ -540,9 +550,8 @@ interface CandidateRowProps {
 function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
   const pasteConflict = inPaste(candidate)
   const pending = candidate.kind === 'duplicate' && candidate.reason === 'pending'
-  const repeated = candidate.kind === 'duplicate' && !candidate.existing && !pending
   const checkable = candidate.kind === 'new' || candidate.kind === 'action' || pasteConflict
-  const id = `preference-import-${candidate.kind}-${encodeURIComponent(candidate.text).slice(0, 40)}`
+  const id = useId()
 
   return (
     <li
@@ -562,15 +571,7 @@ function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
           <span className="min-w-0 break-words text-sm" id={id}>
             {candidate.text}
           </span>
-          <Badge variant={KIND_VARIANT[candidate.kind]}>
-            {pasteConflict
-              ? p.kindInPaste
-              : pending
-                ? p.kindPending
-                : repeated
-                  ? p.kindRepeated
-                  : p.kind[candidate.kind]}
-          </Badge>
+          <Badge variant={KIND_VARIANT[candidate.kind]}>{candidateLabel(candidate, p)}</Badge>
         </div>
         {candidate.existing && candidate.kind !== 'new' ? (
           <span className="text-xs text-(--ui-text-tertiary)">

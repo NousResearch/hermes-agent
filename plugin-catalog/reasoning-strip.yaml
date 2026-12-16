@@ -1,0 +1,18 @@
+name: reasoning-strip
+repo: https://github.com/CastIronPlatypus/hermes-reasoning-strip
+sha: 341d619e224112959474e7e30ec342f5de5c025c
+title: Reasoning Strip
+description: "Keeps reasoning/thinking visible in chat but stops replaying reasoning tokens from completed turns back to the model, so high reasoning settings stop eating the context window. A provider-agnostic llm_request middleware strips reasoning carriers (reasoning_content, reasoning, reasoning_details, codex_reasoning_items, Anthropic thinking blocks, Responses API reasoning items) from past-turn messages of every outgoing request; the in-flight turn is kept by default so echo-dependent providers keep working, compaction checkpoints are never stripped, and the request fails open. Reasoning still streams live to the chat UI and the transcript keeps it; the context meter (provider-reported usage) stops counting stripped reasoning automatically. /reasoning-saved reports estimated tokens kept out of the wire per session. Disclosure — no network calls, no credentials, no shell commands, no stored data; it only rewrites the outgoing LLM request payload in-process."
+maintainer: CastIronPlatypus
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/CastIronPlatypus/hermes-reasoning-strip#readme
+version: "1.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware:
+  - llm_request
+  requires_env: []

@@ -164,6 +164,7 @@ def _worker_producer_scope(producer):
 
 def _worker_event(authority, session_id, generation, frame):
     """Handle non-terminal tool events and background work started by this turn."""
+    from gateway.run_turn_progress import publish_worker_tool_event
     return worker_producer_frame(frame) or publish_worker_tool_event(authority, session_id, generation, frame)
 
 
@@ -744,7 +745,6 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
 
 
 async def execute_managed(authority, ref, row, policy):
-    from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
     from gateway.session_context_refs import managed_turn_text, refused_turn_result
     _mark_spawning(authority, ref, row)

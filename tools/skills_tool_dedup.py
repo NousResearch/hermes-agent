@@ -29,6 +29,12 @@ _pending_inline_blocks: dict[tuple[str, str], tuple[tuple[str, str], _Entry]] = 
 _skill_view_tracker_lock = threading.Lock()
 _SKILL_VIEW_DEDUP_CAP = 200
 _INLINE_BLOCK_CHAR_CAP = 4 * 1024 * 1024
+_KNOWN_INLINE_PREFIXES = (
+    "[IMPORTANT: ",
+    "[Loaded as part of the ",
+)
+# Atomic snapshot (min_block_len, unique_guard_prefixes) updated under _skill_view_tracker_lock.
+_pending_inline_guard: tuple[int, tuple[str, ...]] = (0, ())
 
 _SKILL_VIEW_DEDUP_MESSAGE = (
     "Skill content unchanged since it was loaded earlier in this "
@@ -58,6 +64,24 @@ def _remember(cache: dict[tuple[str, str], _V], key: tuple[str, str], value: _V)
         del cache[next(iter(cache))]
 
 
+def _inline_guard_prefix(block: str) -> str:
+    for prefix in _KNOWN_INLINE_PREFIXES:
+        if block.startswith(prefix):
+            return prefix
+    return block[:16]
+
+
+def _refresh_pending_inline_guard() -> None:
+    """Recompute the lock-free fast-path guard from _pending_inline_blocks. Caller holds lock."""
+    global _pending_inline_guard
+    if not _pending_inline_blocks:
+        _pending_inline_guard = (0, ())
+        return
+    min_len = min(len(k[1]) for k in _pending_inline_blocks)
+    prefixes = tuple(dict.fromkeys(_inline_guard_prefix(k[1]) for k in _pending_inline_blocks))
+    _pending_inline_guard = (min_len, prefixes)
+
+
 def register_inline_skill_block(block: str, payload: dict, content: str) -> None:
     """Keep a bounded record of the exact rendered block and its served body digest.
 
@@ -75,11 +99,17 @@ def register_inline_skill_block(block: str, payload: dict, content: str) -> None
         _remember(_pending_inline_blocks, pending_key, (key, entry))
         while len(_pending_inline_blocks) > 1 and sum(len(k[1]) for k in _pending_inline_blocks) > _INLINE_BLOCK_CHAR_CAP:
             del _pending_inline_blocks[next(iter(_pending_inline_blocks))]
+        _refresh_pending_inline_guard()
 
 
 def bind_inline_skill_views(task_id: str | None, message: str) -> None:
     """Bind only blocks present in THIS turn, under the ID the tool executor will use."""
-    if not task_id or is_background_review():
+    if not task_id:
+        return
+    min_len, prefixes = _pending_inline_guard
+    if not prefixes or len(message) < min_len or not any(p in message for p in prefixes):
+        return
+    if is_background_review():
         return
     home = hermes_home_key()
     with _skill_view_tracker_lock:
@@ -149,5 +179,6 @@ def reset_skill_view_dedup(task_id: str | None = None) -> None:
         if task_id is None:
             _skill_view_tracker.clear()
             _pending_inline_blocks.clear()
+            _refresh_pending_inline_guard()
         else:
             _skill_view_tracker.pop(str(task_id), None)

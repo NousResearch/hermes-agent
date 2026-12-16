@@ -146,3 +146,53 @@ def test_release_replaced_skill_view_coexists_with_inline_entry(skill):
     release_replaced_skill_view(TASK, "call_ref", "[spilled preview]")
     assert _view().get("dedup") is True
     assert "Detailed demo reference." in _view(file_path="references/guide.md").get("content", "")
+
+
+def test_bind_fast_path_skips_home_lookup_on_non_skill_turns(skill, monkeypatch):
+    from unittest.mock import Mock
+
+    import tools.skills_tool_dedup as dedup
+
+    home_spy = Mock(wraps=dedup.hermes_home_key)
+    monkeypatch.setattr(dedup, "hermes_home_key", home_spy)
+
+    # Empty pending registry: O(1) return without resolving home.
+    dedup.bind_inline_skill_views(TASK, "Just a normal message.")
+    assert home_spy.call_count == 0
+
+    inline_msg = _inline("slash")
+    assert home_spy.call_count == 1  # registration resolved home once
+    home_spy.reset_mock()
+
+    # Short normal turn (< min block length) and long normal turn (marker absent) both skip home lookup.
+    dedup.bind_inline_skill_views(TASK, "Short non-skill turn.")
+    dedup.bind_inline_skill_views(TASK, "Normal log line without skill markers.\n" * 200)
+    assert home_spy.call_count == 0
+
+    # Actual inline message passes the guard and binds the dedup entry.
+    dedup.bind_inline_skill_views(TASK, inline_msg)
+    assert home_spy.call_count == 1
+    assert _view().get("dedup") is True
+
+
+def test_bind_fast_path_matches_auto_load_and_custom_blocks(skill):
+    from agent.skill_commands import _build_skill_message
+    import tools.skills_tool_dedup as dedup
+
+    # Gateway auto-load prefix ("[IMPORTANT: The ...") is distinct from slash/cron invocation text.
+    raw = _view(task="probe-load")
+    auto_msg = _build_skill_message(
+        raw, skill.parent,
+        f'[IMPORTANT: The "{NAME}" skill is auto-loaded. Follow its instructions for this session.]',
+    )
+    _stage(auto_msg, task="task-auto")
+    assert _view(task="task-auto").get("dedup") is True
+
+    # Arbitrary non-standard block prefix still binds with zero false skips.
+    reset_skill_view_dedup()
+    assert dedup._pending_inline_guard == (0, ())
+    custom_block = f"CUSTOM-INLINE-HEADER::{NAME}\n\n{raw['content']}"
+    dedup.register_inline_skill_block(custom_block, raw, raw["content"])
+    _stage("Prefix\n" + custom_block, task="task-custom")
+    assert _view(task="task-custom").get("dedup") is True
+

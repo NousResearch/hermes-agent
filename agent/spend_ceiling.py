@@ -131,6 +131,18 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
 _UNGATED_API_MODES = frozenset({"codex_app_server"})
 
 
+def stop_after_request(agent: Any, api_call_count: int, result: Optional[dict[str, Any]]) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """Check even a final reply. A concurrent provider refusal already stops the run:
+    keep its clean history and durable boundary for gateway cleanup, adding only the
+    receipt that determines the CLI exit code.
+    """
+    stop = stop_before_call(agent, api_call_count)
+    if stop and result and result.get("failure_reason") == "content_policy_blocked":
+        result["spend_ceiling"] = stop[2]
+        return None
+    return stop
+
+
 def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
     """The turn's result when a bound ceiling cannot be enforced on *agent*'s runtime, else None.
     Refused before anything is sent (exit 5, like an unpriced route under ``--require-pricing``),

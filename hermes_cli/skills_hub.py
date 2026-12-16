@@ -558,6 +558,17 @@ def _invalid_path(c: Console, bundle, exc: ValueError, q_path: Optional[Path] = 
     _install_blocked(c, bundle, f"{exc}\n", "invalid_path", str(exc), q_path=q_path)
 
 
+def _refused_replacement(c: Console, bundle, exc: ValueError, q_path: Path, attempt: dict, *,
+                         kept_edits: bool) -> None:
+    """Report an install_from_quarantine refusal: the copy was edited after the update checked it
+    (kept as-is), or the bundle/target is invalid."""
+    if kept_edits:
+        c.print(f"[yellow]Not updated:[/] {exc}\n")
+        return
+    _invalid_path(c, bundle, exc, q_path)
+    attempt["failure_class"] = "invalid_bundle"
+
+
 def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
                              name_override: str, skip_confirm: bool) -> bool:
     """Name a URL-sourced bundle whose SKILL.md has none: --name override, else TTY prompt,
@@ -839,11 +850,13 @@ def _record_skill_install(identifier: str, bundle, outcome: str, attempt: Option
 def do_install(identifier: str, category: str = "", force: bool = False,
                console: Optional[Console] = None, skip_confirm: bool = False,
                invalidate_cache: bool = True, name_override: str = "",
-               source_id: Optional[str] = None, reinstall_existing: bool = False) -> Optional[bool]:
+               source_id: Optional[str] = None, reinstall_existing: bool = False,
+               expected_hash: Optional[str] = None) -> Optional[bool]:
     """Fetch, quarantine, scan, confirm, and install a skill. ``source_id`` pins resolution to one
     adapter; callers that know the provenance (``do_update``) must pass it so a bare identifier
     cannot resolve to a same-named skill elsewhere. ``reinstall_existing`` lets update flows replace
-    an installed copy without ``force``'s Skills Guard override.
+    an installed copy without ``force``'s Skills Guard override; ``expected_hash`` (an update keeping
+    local edits) refuses to replace a copy edited since the caller checked it.
 
     A first install is recorded once as an extension install; updates and ``--force`` reinstalls
     of an installed skill run through here too and are not installs, nor is a cancelled prompt.
@@ -877,7 +890,8 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         try:
             bundle, outcome, installed = _install_skill(identifier, category, force, console or _console,
                                                         skip_confirm, invalidate_cache, name_override, source_id,
-                                                        attempt=attempt, reinstall_existing=reinstall_existing)
+                                                        attempt=attempt, reinstall_existing=reinstall_existing,
+                                                        expected_hash=expected_hash)
         except Exception as exc:
             if fresh:
                 _record_skill_install(identifier, None, "failed", attempt, error=exc)
@@ -889,7 +903,8 @@ def do_install(identifier: str, category: str = "", force: bool = False,
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
                    invalidate_cache: bool, name_override: str, source_id: Optional[str],
-                   attempt: Optional[dict] = None, reinstall_existing: bool = False) -> tuple:
+                   attempt: Optional[dict] = None, reinstall_existing: bool = False,
+                   expected_hash: Optional[str] = None) -> tuple:
     """``do_install``'s body: ``(bundle, outcome, installed)``. ``outcome`` is the extension-install
     event (None when this was no new install); ``installed`` is ``do_install``'s return value.
     ``attempt`` collects the metric's ``registry`` (adapter id) and, on a failed exit, its
@@ -897,7 +912,8 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
     from tools.skills_hub import HubLockFile, ensure_hub_dirs, skills_hub_http_session
-    from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub_install import (
+        LocalEditsChanged, discard_quarantine, install_from_quarantine, quarantine_bundle)
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
     from tools.skills_sync_bundled_ops import bundled_skill_for_install
@@ -984,10 +1000,10 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
             return bundle, None, None
 
         try:
-            install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result)
+            install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result,
+                                                  expected_hash=expected_hash)
         except ValueError as exc:
-            _invalid_path(c, bundle, exc, q_path)
-            attempt["failure_class"] = "invalid_bundle"
+            _refused_replacement(c, bundle, exc, q_path, attempt, kept_edits=isinstance(exc, LocalEditsChanged))
             return bundle, failed, False
     finally:
         discard_quarantine(q_path)
@@ -1161,7 +1177,10 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         # skill updatable without the prompt skip_confirm suppresses.
         if do_install(entry["identifier"], category=category, console=c, skip_confirm=True,
                       reinstall_existing=True, name_override=entry["name"],
-                      source_id=entry.get("source", "") or None) is False:
+                      source_id=entry.get("source", "") or None,
+                      # Re-checked under the skill lock at replace time: an approved skill write
+                      # landing during the fetch/scan is kept, not rmtree-replaced.
+                      expected_hash=None if force else (installed or {}).get("content_hash") or None) is False:
             failed.append(entry["name"])
 
     updated = len(updates) - len(skipped_local) - len(failed)

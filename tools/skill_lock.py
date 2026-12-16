@@ -415,13 +415,24 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
     home, hermes_home = os.path.expanduser("~"), str(get_hermes_home())
     text = code.replace("$HERMES_HOME", hermes_home).replace("~", home)
     skills_root = os.path.realpath(_skill_usage()._skills_dir())
-    if ".usage.json" in text:
+    flat = _flat(text)
+    if ".usage.json" in flat:
         return RECORD_REFUSAL
     for name, root in locked:
         rel = os.path.relpath(root, skills_root) if skills_root and _inside(root, skills_root) else ""
-        if root in text or (rel and f"skills/{rel}" in text) or f"skills/{os.path.basename(root)}" in text:
-            return skill_refusal(name)
+        candidates = [root, f"skills/{os.path.basename(root)}"]
+        if rel:
+            candidates.append(f"skills/{rel}")
+        for candidate in candidates:
+            pattern = r"(?<![\w./-])" + re.escape(_flat(candidate)) + r"(?=$|[/\s'\"),;])"
+            if re.search(pattern, flat):
+                return skill_refusal(name)
     return None
+
+
+def _flat(text: str) -> str:
+    flat = os.path.normcase(text.replace("\\", "/")).replace("\\", "/")
+    return re.sub(r"/{2,}", "/", flat)
 
 
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -469,4 +480,15 @@ def command_refusal(command: str, cwd: str) -> str | None:
     elif not locked:
         return None
     reason = _command_refusal(command, cwd or os.getcwd(), locked, _record_path())
+    return UNREADABLE_RECORD_REFUSAL.format(detail=unreadable) if unreadable and reason else reason
+
+
+def code_refusal(code: str, cwd: str = "") -> str | None:
+    """Check local code for obvious writes to user-locked skill paths."""
+    locked, unreadable = _guard_state()
+    if unreadable:
+        locked = _skill_dirs(None)
+    elif not locked:
+        return None
+    reason = _code_refusal(code, locked, _record_path(), cwd)
     return UNREADABLE_RECORD_REFUSAL.format(detail=unreadable) if unreadable and reason else reason

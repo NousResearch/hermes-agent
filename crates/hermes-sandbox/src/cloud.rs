@@ -11,8 +11,8 @@
 //!   (`reqwest::redirect::Policy::none()`);
 //! - never exposes credentials through `Debug`, which renders every token
 //!   as `[REDACTED]`;
-//! - bounds response bodies to [`MAX_CLOUD_BODY_BYTES`] with per-stream
-//!   head-and-tail capture and secret redaction; and
+//! - bounds response bodies to [`MAX_CLOUD_BODY_BYTES`] with combined
+//!   head-and-tail output capture and secret redaction; and
 //! - tracks an explicit sandbox lifecycle through
 //!   [`CloudSandboxBackend::create_sandbox`] and
 //!   [`CloudSandboxBackend::destroy_sandbox`].
@@ -29,9 +29,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
+use hermes_core::{HermesError, HermesResult, SecretScope, TerminalBackendKind};
 use hermes_security::{Redactor, SsrfPolicy};
-use hermes_terminal::{ExecOutput, ExecRequest, TerminalBackend, capture_bounded};
+use hermes_terminal::{
+    ExecOutput, ExecRequest, MAX_TIMEOUT_SECS, TerminalBackend, capture_bounded,
+};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Response, redirect};
 use serde::Deserialize;
@@ -40,12 +42,13 @@ use url::Url;
 
 /// Maximum bytes read from a single cloud sandbox HTTP response body.
 ///
-/// The envelope bound is deliberately larger than the per-stream default so a
-/// response carrying two near-limit streams still parses.
+/// The envelope bound is deliberately larger than the combined output default
+/// so a response carrying two near-limit streams still parses.
 pub const MAX_CLOUD_BODY_BYTES: usize = 1024 * 1024;
 
-/// Default per-stream output capture bound for cloud executions, used when an
-/// [`ExecRequest`] carries no explicit `max_output_bytes`.
+/// Default combined `stdout` + `stderr` output capture bound for cloud
+/// executions, used when an [`ExecRequest`] carries no explicit
+/// `max_output_bytes`.
 pub const DEFAULT_CLOUD_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Default request timeout in seconds for cloud sandbox calls.
@@ -68,10 +71,10 @@ pub trait CloudSandboxBackend: TerminalBackend {
 
     /// Execute `req` on the backend and return bounded, redacted output.
     ///
-    /// Request `timeout_secs` and `max_output_bytes` overrides are honored;
-    /// the working directory field is ignored because cloud sandboxes do not
-    /// share local paths. The ambient environment of the sandbox service
-    /// applies; only `req.env` is forwarded.
+    /// Request `timeout_secs` and `max_output_bytes` overrides are clamped to
+    /// the backend limits. Caller-supplied working directories and environment
+    /// overrides are rejected because they refer to the caller's host, not the
+    /// remote sandbox.
     async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput>;
 
     /// Probe the backend health endpoint.
@@ -111,6 +114,13 @@ struct CloudExecResponse {
     stderr: String,
     #[serde(alias = "exit_code")]
     exit_code: i32,
+}
+
+/// Limits and request-scoped redaction applied to one cloud execution.
+struct CloudExecOptions<'a> {
+    timeout_secs: u64,
+    max_output_bytes: usize,
+    secrets: Option<&'a SecretScope>,
 }
 
 /// Wire contract for sandbox creation responses.
@@ -405,6 +415,14 @@ impl TerminalBackend for ModalTerminal {
         TerminalBackendKind::Modal
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.config.timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(DEFAULT_CLOUD_OUTPUT_BYTES)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         self.exec(req.clone()).await
     }
@@ -417,9 +435,15 @@ impl CloudSandboxBackend for ModalTerminal {
     }
 
     async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        validate_cloud_exec_request(&req, "modal")?;
         let headers = self.config.auth_headers()?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
-        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let timeout_secs = clamp_cloud_timeout(req.timeout_secs, self.max_timeout_secs());
+        let bound = clamp_cloud_output(
+            req.max_output_bytes,
+            self.max_output_bytes()
+                .unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES),
+        );
+        let secrets = req.secrets.clone();
         let mut body = json!({
             "command": req.command,
             "env": req.env,
@@ -440,8 +464,11 @@ impl CloudSandboxBackend for ModalTerminal {
             self.allow_private,
             headers,
             body,
-            timeout_secs,
-            bound,
+            CloudExecOptions {
+                timeout_secs,
+                max_output_bytes: bound,
+                secrets: secrets.as_deref(),
+            },
         )
         .await
     }
@@ -631,6 +658,14 @@ impl TerminalBackend for DaytonaTerminal {
         TerminalBackendKind::Daytona
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.config.timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(DEFAULT_CLOUD_OUTPUT_BYTES)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         self.exec(req.clone()).await
     }
@@ -643,9 +678,15 @@ impl CloudSandboxBackend for DaytonaTerminal {
     }
 
     async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        validate_cloud_exec_request(&req, "daytona")?;
         let headers = self.config.auth_headers()?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
-        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let timeout_secs = clamp_cloud_timeout(req.timeout_secs, self.max_timeout_secs());
+        let bound = clamp_cloud_output(
+            req.max_output_bytes,
+            self.max_output_bytes()
+                .unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES),
+        );
+        let secrets = req.secrets.clone();
         let target = self
             .sandbox
             .active_id()
@@ -666,8 +707,11 @@ impl CloudSandboxBackend for DaytonaTerminal {
             self.allow_private,
             headers,
             body,
-            timeout_secs,
-            bound,
+            CloudExecOptions {
+                timeout_secs,
+                max_output_bytes: bound,
+                secrets: secrets.as_deref(),
+            },
         )
         .await
     }
@@ -875,6 +919,14 @@ impl TerminalBackend for VercelSandboxTerminal {
         TerminalBackendKind::Vercel
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.config.timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(DEFAULT_CLOUD_OUTPUT_BYTES)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         self.exec(req.clone()).await
     }
@@ -887,11 +939,17 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
     }
 
     async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        validate_cloud_exec_request(&req, "vercel sandbox")?;
         let mut headers = self.config.auth_headers()?;
         insert_header(&mut headers, "x-vercel-project-id", &self.config.project_id)?;
         insert_header(&mut headers, "x-vercel-team-id", &self.config.team_id)?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
-        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let timeout_secs = clamp_cloud_timeout(req.timeout_secs, self.max_timeout_secs());
+        let bound = clamp_cloud_output(
+            req.max_output_bytes,
+            self.max_output_bytes()
+                .unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES),
+        );
+        let secrets = req.secrets.clone();
         let mut body = json!({
             "command": req.command,
             "env": req.env,
@@ -911,8 +969,11 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
             self.allow_private,
             headers,
             body,
-            timeout_secs,
-            bound,
+            CloudExecOptions {
+                timeout_secs,
+                max_output_bytes: bound,
+                secrets: secrets.as_deref(),
+            },
         )
         .await
     }
@@ -971,6 +1032,49 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
     }
 }
 
+/// Clamp an optional request timeout to the backend's configured maximum.
+fn clamp_cloud_timeout(requested: Option<u64>, maximum: u64) -> u64 {
+    let maximum = maximum.clamp(1, MAX_TIMEOUT_SECS);
+    requested.map_or(maximum, |value| value.clamp(1, maximum))
+}
+
+/// Clamp an optional request output limit to the backend's maximum.
+fn clamp_cloud_output(requested: Option<usize>, maximum: usize) -> usize {
+    requested.unwrap_or(maximum).min(maximum)
+}
+
+/// Reject host-local execution settings before any cloud request is sent.
+fn validate_cloud_exec_request(req: &ExecRequest, backend: &str) -> HermesResult<()> {
+    if !req.env.is_empty() {
+        return Err(HermesError::Security(format!(
+            "custom environment variables are not supported by the {backend} terminal backend"
+        )));
+    }
+    if req.cwd.is_some() {
+        return Err(HermesError::Security(format!(
+            "custom working directories are not supported by the {backend} terminal backend"
+        )));
+    }
+    Ok(())
+}
+
+/// Redact request-scoped secrets while preserving execution error categories.
+fn redact_cloud_error(error: HermesError, secrets: Option<&SecretScope>) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Tool(message) => HermesError::Tool(Redactor::redact_text(&message, secrets)),
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(Redactor::redact_text(&message, secrets))
+        }
+        HermesError::Timeout(message) => {
+            HermesError::Timeout(Redactor::redact_text(&message, secrets))
+        }
+        other => other,
+    }
+}
+
 /// Execute one command against a cloud sandbox and map the response.
 async fn exec_via_cloud(
     backend: &str,
@@ -978,8 +1082,7 @@ async fn exec_via_cloud(
     allow_private: bool,
     headers: HeaderMap,
     body: Value,
-    timeout_secs: u64,
-    max_output_bytes: usize,
+    options: CloudExecOptions<'_>,
 ) -> HermesResult<ExecOutput> {
     let started = Instant::now();
     let response = send_json_request(
@@ -989,22 +1092,27 @@ async fn exec_via_cloud(
         Method::POST,
         headers,
         Some(&body),
-        timeout_secs,
+        options.timeout_secs,
     )
-    .await?;
+    .await
+    .map_err(|error| redact_cloud_error(error, options.secrets))?;
     let parsed: CloudExecResponse = serde_json::from_slice(&response.bytes).map_err(|error| {
-        HermesError::Protocol(format!(
+        let message = format!(
             "{backend} execution response was not valid JSON (the body bound may have been exceeded): {error}"
-        ))
+        );
+        HermesError::Protocol(Redactor::redact_text(&message, options.secrets))
     })?;
-    let bound = max_output_bytes.max(1);
-    let (stdout, stdout_truncated) = stream_text(&parsed.stdout, bound);
-    let (stderr, stderr_truncated) = stream_text(&parsed.stderr, bound);
+    let (stdout, stderr, output_truncated) = bounded_streams(
+        &parsed.stdout,
+        &parsed.stderr,
+        options.max_output_bytes,
+        options.secrets,
+    );
     Ok(ExecOutput {
         exit_code: parsed.exit_code,
         stdout,
         stderr,
-        truncated: response.truncated || stdout_truncated || stderr_truncated,
+        truncated: response.truncated || output_truncated,
         timed_out: false,
         duration_ms: duration_millis(started.elapsed()),
     })
@@ -1199,10 +1307,20 @@ fn transport_error(backend: &str, timeout_secs: u64, error: reqwest::Error) -> H
     }
 }
 
-/// Apply bounded head-and-tail capture plus secret redaction to one stream.
-fn stream_text(value: &str, max_bytes: usize) -> (String, bool) {
-    let (captured, truncated) = capture_bounded(value.as_bytes(), max_bytes);
-    (Redactor::redact_text(&captured, None), truncated)
+/// Apply one combined output budget, redacting before truncating so small
+/// bounds cannot split a secret across `TRUNCATION_MARKER`.
+fn bounded_streams(
+    stdout: &str,
+    stderr: &str,
+    max_bytes: usize,
+    secrets: Option<&SecretScope>,
+) -> (String, String, bool) {
+    let stdout_redacted = Redactor::redact_text(stdout, secrets);
+    let stderr_redacted = Redactor::redact_text(stderr, secrets);
+    let stderr_max_bytes = max_bytes.saturating_sub(stdout_redacted.len().min(max_bytes));
+    let (stdout, stdout_truncated) = capture_bounded(stdout_redacted.as_bytes(), max_bytes);
+    let (stderr, stderr_truncated) = capture_bounded(stderr_redacted.as_bytes(), stderr_max_bytes);
+    (stdout, stderr, stdout_truncated || stderr_truncated)
 }
 
 /// Build a bearer `Authorization` header map.
@@ -1377,12 +1495,17 @@ mod tests {
         request: Request,
     ) -> (StatusCode, &'static str) {
         record(&state, request).await;
-        (StatusCode::INTERNAL_SERVER_ERROR, "backend exploded")
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "backend exploded: opaque-cloud-error-secret",
+        )
     }
 
     async fn modal_secret(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
         record(&state, request).await;
-        Json(json!({"stdout": "token=leaked-secret-value-987", "stderr": "", "exit_code": 0}))
+        Json(
+            json!({"stdout": "token=leaked-secret-value-987", "stderr": "opaque-cloud-request-secret", "exit_code": 0}),
+        )
     }
 
     async fn modal_large(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
@@ -1429,6 +1552,110 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn cloud_backends_report_configured_limits() {
+        let modal = ModalTerminal::new(
+            ModalConfig::new("https://api.modal.com", "ws", "app")
+                .with_timeout_secs(u64::MAX)
+                .with_bearer_token("modal-token"),
+        )
+        .unwrap();
+        let daytona = DaytonaTerminal::new(
+            DaytonaConfig::new("https://api.daytona.example", "sbx")
+                .with_timeout_secs(u64::MAX)
+                .with_bearer_token("daytona-token"),
+        )
+        .unwrap();
+        let vercel = VercelSandboxTerminal::new(
+            VercelSandboxConfig::new("https://api.vercel.example", "project", "team")
+                .with_timeout_secs(u64::MAX)
+                .with_bearer_token("vercel-token"),
+        )
+        .unwrap();
+
+        let backends: [&dyn TerminalBackend; 3] = [&modal, &daytona, &vercel];
+        for backend in backends {
+            assert_eq!(backend.max_timeout_secs(), MAX_TIMEOUT_SECS);
+            assert_eq!(backend.max_output_bytes(), Some(DEFAULT_CLOUD_OUTPUT_BYTES));
+        }
+    }
+
+    #[test]
+    fn cloud_request_limits_are_clamped() {
+        assert_eq!(clamp_cloud_timeout(None, 30), 30);
+        assert_eq!(clamp_cloud_timeout(Some(0), 30), 1);
+        assert_eq!(clamp_cloud_timeout(Some(u64::MAX), 30), 30);
+        assert_eq!(clamp_cloud_output(None, 128), 128);
+        assert_eq!(clamp_cloud_output(Some(0), 128), 0);
+        assert_eq!(clamp_cloud_output(Some(usize::MAX), 128), 128);
+    }
+
+    #[test]
+    fn cloud_output_limit_is_shared_by_stdout_and_stderr() {
+        let stdout = "x".repeat(32);
+        let stderr = "y".repeat(32);
+        let (stdout, stderr, truncated) = bounded_streams(&stdout, &stderr, 16, None);
+        assert!(truncated);
+        assert!(stdout.contains(TRUNCATION_MARKER));
+        assert_eq!(stderr, TRUNCATION_MARKER);
+        let retained = stdout.replace(TRUNCATION_MARKER, "").len()
+            + stderr.replace(TRUNCATION_MARKER, "").len();
+        assert_eq!(retained, 16);
+
+        // Redaction runs before truncation so a tight max_output_bytes cannot
+        // split a secret across TRUNCATION_MARKER and leak its halves.
+        let mut secrets = hermes_core::SecretScope::in_memory();
+        secrets
+            .set("CLOUD_SPLIT_SECRET", "opaque-cloud-request-secret")
+            .unwrap();
+        let (out, err, _) = bounded_streams(
+            "opaque-cloud-request-secret",
+            "opaque-cloud-request-secret",
+            26,
+            Some(&secrets),
+        );
+        assert!(!out.contains("opaque-cloud"), "{out}");
+        assert!(!out.contains("equest-secret"), "{out}");
+        assert!(!err.contains("opaque-cloud"), "{err}");
+        assert!(!err.contains("equest-secret"), "{err}");
+        assert_eq!(out, "[REDACTED]");
+        assert_eq!(err, "[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn cloud_backends_reject_host_cwd_and_environment() {
+        let modal = ModalTerminal::new(
+            ModalConfig::new("https://api.modal.com", "ws", "app").with_bearer_token("t"),
+        )
+        .unwrap();
+        let daytona = DaytonaTerminal::new(
+            DaytonaConfig::new("https://api.daytona.example", "sbx").with_bearer_token("t"),
+        )
+        .unwrap();
+        let vercel = VercelSandboxTerminal::new(
+            VercelSandboxConfig::new("https://api.vercel.example", "project", "team")
+                .with_bearer_token("t"),
+        )
+        .unwrap();
+
+        let backends: [&dyn TerminalBackend; 3] = [&modal, &daytona, &vercel];
+        for backend in backends {
+            let mut cwd_request = exec_request("printf should-not-run");
+            cwd_request.cwd = Some("/tmp".into());
+            let error = backend.execute(&cwd_request).await.unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)));
+            assert!(error.to_string().contains("working directories"));
+
+            let mut env_request = exec_request("printf should-not-run");
+            env_request
+                .env
+                .insert("CUSTOM_VALUE".to_owned(), "host-input".to_owned());
+            let error = backend.execute(&env_request).await.unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)));
+            assert!(error.to_string().contains("environment variables"));
+        }
+    }
+
     #[tokio::test]
     async fn modal_exec_roundtrip_against_mock_server() {
         let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
@@ -1451,7 +1678,10 @@ mod tests {
         // The TerminalBackend trait object routes through the same path.
         let backend: &dyn TerminalBackend = &terminal;
         assert_eq!(backend.kind(), TerminalBackendKind::Modal);
-        let output = backend.execute(&exec_request("echo modal")).await.unwrap();
+        let mut clamped = exec_request("echo clamped");
+        clamped.timeout_secs = Some(u64::MAX);
+        clamped.max_output_bytes = Some(usize::MAX);
+        let output = backend.execute(&clamped).await.unwrap();
         assert_eq!(output.stdout, "modal-out");
 
         let recorded = requests.lock().unwrap();
@@ -1467,6 +1697,10 @@ mod tests {
         assert_eq!(run.body["command"], "echo modal");
         assert_eq!(run.body["env"], serde_json::json!({}));
         assert_eq!(run.body["timeout_secs"], DEFAULT_CLOUD_TIMEOUT_SECS);
+        assert_eq!(recorded.len(), 2);
+        let clamped_run = &recorded[1];
+        assert_eq!(clamped_run.body["command"], "echo clamped");
+        assert_eq!(clamped_run.body["timeout_secs"], DEFAULT_CLOUD_TIMEOUT_SECS);
     }
 
     #[tokio::test]
@@ -1556,8 +1790,15 @@ mod tests {
         let endpoint = serve(app).await;
 
         let terminal = modal_terminal(&endpoint);
-        let error = terminal.exec(exec_request("echo modal")).await.unwrap_err();
+        let mut secrets = hermes_core::SecretScope::in_memory();
+        secrets
+            .set("CLOUD_ERROR_VALUE", "opaque-cloud-error-secret")
+            .unwrap();
+        let request = exec_request("echo modal").with_secrets(Arc::new(secrets));
+        let error = terminal.exec(request).await.unwrap_err();
         assert!(error.to_string().contains("500"), "{error}");
+        assert!(!error.to_string().contains("opaque-cloud-error-secret"));
+        assert!(error.to_string().contains("[REDACTED]"));
     }
 
     #[tokio::test]
@@ -1601,9 +1842,16 @@ mod tests {
         let endpoint = serve(app).await;
 
         let terminal = modal_terminal(&endpoint);
-        let output = terminal.exec(exec_request("env")).await.unwrap();
+        let mut secrets = hermes_core::SecretScope::in_memory();
+        secrets
+            .set("CLOUD_REQUEST_VALUE", "opaque-cloud-request-secret")
+            .unwrap();
+        let request = exec_request("env").with_secrets(Arc::new(secrets));
+        let output = terminal.exec(request).await.unwrap();
         assert_eq!(output.stdout.trim(), "token=[REDACTED]");
         assert!(!output.stdout.contains("leaked-secret-value-987"));
+        assert_eq!(output.stderr, "[REDACTED]");
+        assert!(!output.stderr.contains("opaque-cloud-request-secret"));
     }
 
     #[tokio::test]

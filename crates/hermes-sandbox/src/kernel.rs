@@ -957,9 +957,12 @@ mod tests {
             req.env.insert(key.to_owned(), value.to_owned());
         }
         req.env
-            .insert("HERMES_KERNEL_TEST_VALUE".to_owned(), "kept".to_owned());
+            .insert("HERMES_KERNEL_TEST_VALUE".to_owned(), "stripped".to_owned());
+        req.env
+            .insert("SANDBOX_KERNEL_TEST_VALUE".to_owned(), "kept".to_owned());
         let output = kernel.execute(req).await.unwrap();
-        assert!(output.stdout.contains("HERMES_KERNEL_TEST_VALUE=kept"));
+        assert!(output.stdout.contains("SANDBOX_KERNEL_TEST_VALUE=kept"));
+        assert!(!output.stdout.contains("HERMES_KERNEL_TEST_VALUE"));
         assert!(!output.stdout.contains("attacker"));
         assert!(!output.stdout.contains("evil.so"));
         assert!(!output.stdout.contains("evil-py"));

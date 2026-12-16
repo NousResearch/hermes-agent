@@ -4633,13 +4633,16 @@ export interface LearningDetailResult {
   label?: string | null
   content?: string | null
 }
-/** What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``). */
+/** What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``). ``chats``: possible matches by search. ``origin``: chats with a stored, successful memory call that saved exactly this text. ``prompts``: chats whose saved system prompt still holds it as whole lines. Each is ``unknown`` when its lookup could not run, never ``none``. */
 export interface ForgetReceipt {
   removed: ForgetRemoved
   chats: ForgetChats
+  origin?: ForgetChats | null
+  prompts?: ForgetChats | null
   openChats: string
   provider?: ForgetProvider | null
   backup?: string | null
+  review?: ForgetReview[] | null
 }
 export interface ForgetRemoved {
   file: string
@@ -4653,6 +4656,14 @@ export interface ForgetChats {
 export interface ForgetProvider {
   name: string
   status: string
+}
+/** A cleanup the user may run after reviewing; never run by the delete itself. */
+export interface ForgetReview {
+  kind: string
+  command: string
+  effect: string
+  session?: string | null
+  sessions?: string[] | null
 }
 /** ``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``. */
 export interface LearningMutationResult {

@@ -355,14 +355,31 @@ class ForgetProvider(Result):
     status: str  # ``not_contacted``: the journey delete never reaches an external provider
 
 
+class ForgetReview(Result):
+    """A cleanup the user may run after reviewing; never run by the delete itself."""
+
+    kind: str  # ``refresh_prompt`` (one chat's saved prompt) | ``review_chats`` (open the session picker)
+    command: str
+    effect: str
+    session: str | None = None
+    sessions: list[str] | None = None
+
+
 class ForgetReceipt(Result):
-    """What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``)."""
+    """What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``).
+
+    ``chats``: possible matches by search. ``origin``: chats with a stored, successful memory call that saved
+    exactly this text. ``prompts``: chats whose saved system prompt still holds it as whole lines. Each is
+    ``unknown`` when its lookup could not run, never ``none``."""
 
     removed: ForgetRemoved
     chats: ForgetChats
+    origin: ForgetChats | None = None
+    prompts: ForgetChats | None = None
     openChats: str
     provider: ForgetProvider | None = None
     backup: str | None = None
+    review: list[ForgetReview] | None = None
 
 
 class LearningMutationResult(Result):

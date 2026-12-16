@@ -41,7 +41,8 @@ from ._store.model_config import recent_model_config_key_ids, session_ids_with_m
 from ._store.portability import (
     cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
 )
-from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
+from ._store.prompt_refresh import (count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh,
+                                    stored_prompt_line_holders)
 from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
@@ -809,6 +810,12 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder):
             return count_sessions_with_stored_prompt(holder)
+
+    def stored_prompt_line_holders(self, line: str, *, limit: int = 20) -> tuple[int, tuple[SessionId, ...]]:
+        holder = self._store.holder()
+        with refusals(holder):
+            count, ids = stored_prompt_line_holders(holder, line, limit=limit)
+            return count, _ids(ids)
 
     def delete_targets(self, session_id: SessionId) -> tuple[SessionId, ...]:
         holder = self._store.holder()

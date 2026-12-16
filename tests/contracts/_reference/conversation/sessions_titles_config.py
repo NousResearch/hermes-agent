@@ -387,6 +387,14 @@ class SessionTitlesConfigMixin:
     def count_with_stored_prompt(self) -> int:
         return sum(1 for row in self._table(self._backend.scope).values() if row["system_prompt"] is not None)
 
+    def stored_prompt_line_holders(self, line: str, *, limit: int = 20) -> tuple[int, tuple[SessionId, ...]]:
+        if not line:
+            return 0, ()
+        ids = sorted(str(sid) for sid, row in self._table(self._backend.scope).items()
+                     if isinstance(row["system_prompt"], str)
+                     and ("\n" + line + "\n" in row["system_prompt"] or row["system_prompt"].endswith("\n" + line)))
+        return len(ids), tuple(SessionId(sid) for sid in ids[:max(0, limit)])
+
     def update_tool_pin(self, session_id: SessionId, tool_pin: Optional[JsonValue]) -> None:
         scope = self._backend.scope
         row = self._table(scope).get(session_id)

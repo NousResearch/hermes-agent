@@ -20373,13 +20373,35 @@
       },
       "ForgetReceipt": {
         "additionalProperties": false,
-        "description": "What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``).",
+        "description": "What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``).\n\n``chats``: possible matches by search. ``origin``: chats with a stored, successful memory call that saved\nexactly this text. ``prompts``: chats whose saved system prompt still holds it as whole lines. Each is\n``unknown`` when its lookup could not run, never ``none``.",
         "properties": {
           "removed": {
             "$ref": "#/components/schemas/ForgetRemoved"
           },
           "chats": {
             "$ref": "#/components/schemas/ForgetChats"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetChats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "prompts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetChats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "openChats": {
             "title": "Openchats",
@@ -20407,6 +20429,21 @@
             ],
             "default": null,
             "title": "Backup"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ForgetReview"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Review"
           }
         },
         "required": [
@@ -20429,6 +20466,58 @@
           "file"
         ],
         "title": "ForgetRemoved",
+        "type": "object"
+      },
+      "ForgetReview": {
+        "additionalProperties": false,
+        "description": "A cleanup the user may run after reviewing; never run by the delete itself.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "effect": {
+            "title": "Effect",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessions"
+          }
+        },
+        "required": [
+          "kind",
+          "command",
+          "effect"
+        ],
+        "title": "ForgetReview",
         "type": "object"
       },
       "FreeTierAckNoticeResult": {

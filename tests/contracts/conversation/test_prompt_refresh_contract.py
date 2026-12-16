@@ -67,3 +67,19 @@ def test_a_compression_child_keeps_the_parents_prompt_refresh_epoch(backend, sco
         require_compression_lease=False,
     )
     assert store.sessions.get("pr-tip").model_config == {"prompt_refresh_epoch": 3}
+
+
+def test_stored_prompt_line_holders_match_whole_lines_exactly(backend, scope_a, scope_b):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession("pl-mid", "cli", system_prompt="head\nlikes tea\n§\nnext"))
+    store.sessions.create(NewSession("pl-end", "cli", system_prompt="head\nlikes tea"))
+    store.sessions.create(NewSession("pl-longer", "cli", system_prompt="head\nlikes tea a lot\n"))
+    store.sessions.create(NewSession("pl-case", "cli", system_prompt="head\nLikes tea\n"))
+    store.sessions.create(NewSession("pl-bare", "cli"))
+    # CONTRACT: whole lines only (newline before, newline or end after), case-sensitive, ids in order.
+    assert store.sessions.stored_prompt_line_holders("likes tea") == (2, ("pl-end", "pl-mid"))
+    assert store.sessions.stored_prompt_line_holders("likes tea", limit=1) == (2, ("pl-end",))
+    assert store.sessions.stored_prompt_line_holders("") == (0, ())
+    store.sessions.update_system_prompt("pl-mid", "head\n")
+    assert store.sessions.stored_prompt_line_holders("likes tea") == (1, ("pl-end",))
+    assert backend.open(scope_b).sessions.stored_prompt_line_holders("likes tea") == (0, ())

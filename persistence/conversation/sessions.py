@@ -1197,6 +1197,10 @@ class SessionRepository(Protocol):
         """How many sessions hold a stored system prompt: the ones whose next turn a refresh rebuilds."""
         ...
 
+    def stored_prompt_line_holders(self, line: str, *, limit: int = 20) -> tuple[int, tuple[SessionId, ...]]:
+        """Sessions whose stored system prompt holds ``line`` as whole lines: the exact text preceded by a newline and followed by a newline or the end of the prompt. Returns the count of such sessions and up to ``limit`` of their ids in id order; ``(0, ())`` for an empty ``line``. A case-sensitive byte match, never a fuzzy one."""
+        ...
+
     def delete_targets(self, session_id: SessionId) -> tuple[SessionId, ...]:
         """What ``delete`` would remove: the session, its local lineage (sorted), its recursive delegate children (sorted); empty when absent."""
         ...

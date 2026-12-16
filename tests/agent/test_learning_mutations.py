@@ -255,17 +255,34 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
 
+def _memory_call(call_id: str, content: str) -> tuple[dict, ...]:
+    import json
+    args = {"target": "user", "operations": [{"action": "add", "content": content}]}
+    return ({"id": call_id, "type": "function", "function": {"name": "memory", "arguments": json.dumps(args)}},)
+
+
 def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, monkeypatch):
-    """LIFE-035: deleting a memory removes the entry only. The receipt reports the chat that still
-    holds it (history untouched), open chats, and an external provider Hermes never contacted,
-    and the delete never claims a global erasure."""
-    from hermes_state import SessionDB
+    """LIFE-035: deleting a memory removes the entry only. The receipt links the chat whose stored,
+    successful memory call saved exactly this text, the chats whose saved prompt still holds it as a
+    whole line, and an external provider Hermes never contacted. It offers review-only cleanups,
+    runs none of them, and never claims a global erasure."""
+    from persistence.conversation.messages import NewMessage as Msg
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
 
     (home / "config.yaml").write_text("memory:\n  provider: honcho\n", encoding="utf-8")
-    db = SessionDB(home / "state.db")
-    db.create_session("chat-origin", "cli")
-    db.append_message("chat-origin", "user", "remember this: user profile note")
-    db.close()
+    with open_persistence(profile_scope(home=home)) as store:
+        for sid in ("chat-origin", "chat-failed", "chat-prompt", "chat-prefix"):
+            store.sessions.create(NewSession(sid, "cli"))
+        add = store.messages.append
+        add("chat-origin", Msg("user", "remember this: user profile note"))
+        add("chat-origin", Msg("assistant", "", tool_calls=_memory_call("c1", "user profile note")))
+        add("chat-origin", Msg("tool", '{"success": true}', tool_name="memory", tool_call_id="c1"))
+        # Same words, but the save was refused: not an origin.
+        add("chat-failed", Msg("assistant", "", tool_calls=_memory_call("c2", "user profile note")))
+        add("chat-failed", Msg("tool", '{"success": false, "error": "full"}', tool_name="memory", tool_call_id="c2"))
+        store.sessions.update_system_prompt("chat-prompt", "header\nuser profile note\n§\nother")
+        store.sessions.update_system_prompt("chat-prefix", "header\nuser profile note and more\n")  # another line
 
     monkeypatch.setenv("HERMES_SEARCH_SLOW_MS", "0")
     with caplog.at_level("INFO"):
@@ -276,10 +293,33 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, m
     receipt = res["receipt"]
     assert receipt["removed"] == {"file": "USER.md"}
     assert "user profile note" not in str(res)
-    assert receipt["chats"]["status"] == "found" and receipt["chats"]["sessions"] == ["chat-origin"]
+    assert receipt["origin"] == {"status": "found", "count": 1, "sessions": ["chat-origin"]}
+    assert receipt["prompts"] == {"status": "found", "count": 1, "sessions": ["chat-prompt"]}
     assert receipt["provider"] == {"name": "honcho", "status": "not_contacted"}
-    assert "1 possible chat match" in res["message"] and "honcho was not asked" in res["message"]
-    assert "permanent" not in res["message"].lower()
-    db = SessionDB(home / "state.db", read_only=True)
-    assert "user profile note" in db.get_messages("chat-origin")[0]["content"]  # history kept
-    db.close()
+    assert [a["command"] for a in receipt["review"]] == ["hermes sessions refresh-prompts --session chat-prompt",
+                                                         "hermes sessions browse"]
+    assert "Saved in 1 chat (stored memory call): chat-origin." in res["message"]
+    assert "1 saved chat prompt still holds it until refreshed: chat-prompt." in res["message"]
+    assert "honcho was not asked" in res["message"]
+    assert "permanent" not in res["message"].lower() and "failed" not in res["message"].lower()
+    with open_persistence(profile_scope(home=home)) as store:
+        assert "user profile note" in store.messages.read_transcript("chat-origin")[0].content  # history kept
+        assert "user profile note" in store.sessions.get("chat-prompt").system_prompt  # suggested, never run
+
+
+def test_forget_receipt_reports_unknown_when_lookups_cannot_run(home, monkeypatch):
+    """A store that cannot be read is reported as unchecked, never as "nothing found"."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.count_sessions()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr("persistence_assembly.open_persistence_reader", broken)
+    res = lm.delete_node("memory:profile:2")
+    assert res["ok"] and all(res["receipt"][k]["status"] == "unknown" for k in ("chats", "origin", "prompts"))
+    assert res["receipt"]["review"] == []
+    assert "Could not check saved chats." in res["message"] and "Could not check saved chat prompts." in res["message"]
+    assert "No matching" not in res["message"]

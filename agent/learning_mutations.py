@@ -13,6 +13,7 @@ deleting a memory rewrites its file under the memory tool's lock.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -195,32 +196,96 @@ def _delete_memory(node_id: str) -> dict[str, Any]:
 
 
 _RECEIPT_CHAT_LIMIT = 5
+_UNKNOWN = {"status": "unknown", "count": 0, "sessions": []}
 
 
-def _chats_containing(text: str) -> dict[str, Any]:
-    """Possible matches for the first words, not proof of origin or an exhaustive search.
+def _found(sessions: list[str], count: int | None = None) -> dict[str, Any]:
+    count = len(sessions) if count is None else count
+    return {"status": "found" if count else "none", "count": count, "sessions": sessions[:_RECEIPT_CHAT_LIMIT]}
 
-    ``found``/``none`` when the profile's session store answered, ``unknown`` when it could not
-    be read: a failed lookup is never reported as "no chats"."""
+
+def _chats_containing(store: Any, words: str, _text: str) -> dict[str, Any]:
+    """Possible matches for the first words, not proof of origin or an exhaustive search."""
+    # Do not copy a deleted fact into slow-search logs or materialize chat snippets.
+    hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True,
+                                        sensitive=True, fields={"session_id", "source", "role"})
+    return _found(list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None))))
+
+
+def _saved_by_memory_call(calls: Any, text: str) -> list[str]:
+    """Ids of ``memory`` calls in one stored assistant row that wrote exactly ``text``."""
+    ids = []
+    for call in calls or ():
+        fn = (call.get("function") if isinstance(call, dict) else None) or {}
+        if fn.get("name") != "memory":
+            continue
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            continue
+        ops = args.get("operations") if isinstance(args.get("operations"), list) else [args]
+        if any(isinstance(op, dict) and op.get("action") in ("add", "replace") and op.get("content") == text
+               for op in ops):
+            ids.append(call.get("id"))
+    return [i for i in ids if i]
+
+
+def _call_succeeded(rows: Any, call_id: str) -> bool:
+    for row in rows:
+        if row.role == "tool" and row.tool_call_id == call_id and isinstance(row.content, str):
+            try:
+                return json.loads(row.content).get("success") is True
+            except (TypeError, ValueError, AttributeError):
+                return False
+    return False
+
+
+def _origin_chats(store: Any, words: str, text: str) -> dict[str, Any]:
+    """Chats where a successful ``memory`` call saved exactly this text: a stored record, not a guess.
+
+    Candidates come from the search index (assistant rows); each is confirmed against the stored call
+    arguments and that call's own result. Saves the index misses, or patches that produced this text,
+    are not found, so ``none`` means "no confirmed save", never "it came from nowhere"."""
+    hits = store.search.search_messages(f'"{words}"', role_filter=["assistant"], limit=50, include_inactive=True,
+                                        sensitive=True, fields={"id", "session_id"})
+    sessions = []
+    for hit in hits:
+        if not hit.session_id or hit.message_id is None or hit.session_id in sessions:
+            continue
+        rows = store.messages.read_around(hit.session_id, hit.message_id, window=8).window
+        anchor = next((r for r in rows if r.id == hit.message_id), None)
+        if anchor and any(_call_succeeded(rows, cid) for cid in _saved_by_memory_call(anchor.tool_calls, text)):
+            sessions.append(hit.session_id)
+    return _found(sessions)
+
+
+def _prompt_holders(store: Any, _words: str, text: str) -> dict[str, Any]:
+    """Chats whose saved system prompt still carries the entry as whole lines (exact match)."""
+    count, ids = store.sessions.stored_prompt_line_holders(text, limit=_RECEIPT_CHAT_LIMIT)
+    return _found(list(ids), count)
+
+
+def _session_records(text: str) -> dict[str, dict[str, Any]]:
+    """Each lookup reports ``found``/``none`` only when it ran; ``unknown`` when it could not."""
     from hermes_constants import get_hermes_home
 
+    lookups = {"chats": _chats_containing, "origin": _origin_chats, "prompts": _prompt_holders}
+    out = {name: dict(_UNKNOWN) for name in lookups}
     words = " ".join(text.replace('"', " ").split()[:12])
-    if not words:
-        return {"status": "unknown", "count": 0, "sessions": []}
+    if not words or not (get_hermes_home() / "state.db").exists():
+        return out
     try:
         from persistence_assembly import open_persistence_reader
 
-        if not (get_hermes_home() / "state.db").exists():
-            return {"status": "unknown", "count": 0, "sessions": []}
         with open_persistence_reader(get_hermes_home()) as store:
-            # Do not copy a deleted fact into slow-search logs or materialize chat snippets.
-            hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True,
-                                                sensitive=True, fields={"session_id", "source", "role"})
-    except Exception:  # health: allow BLE001 -- deletion committed; a search traceback may expose the deleted text
-        return {"status": "unknown", "count": 0, "sessions": []}
-    sessions = list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None)))
-    return {"status": "found" if sessions else "none", "count": len(sessions),
-            "sessions": sessions[:_RECEIPT_CHAT_LIMIT]}
+            for name, lookup in lookups.items():
+                try:
+                    out[name] = lookup(store, words, text)
+                except Exception:  # health: allow BLE001 -- deletion committed; one failed lookup stays unknown, its traceback may expose the text
+                    out[name] = dict(_UNKNOWN)
+    except Exception:  # health: allow BLE001 -- deletion committed; an unreadable store leaves every lookup unknown
+        return {name: dict(_UNKNOWN) for name in lookups}
+    return out
 
 
 def _external_memory_provider() -> str | None:
@@ -235,32 +300,63 @@ def _external_memory_provider() -> str | None:
         return None
 
 
+def _review_actions(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Separate cleanups the user may run after reviewing. Never run here: nothing else is deleted."""
+    actions = []
+    for sid in records["prompts"]["sessions"]:
+        actions.append({"kind": "refresh_prompt", "session": sid,
+                        "command": f"hermes sessions refresh-prompts --session {sid}",
+                        "effect": "rebuilds this chat's saved prompt from current memory on its next turn; history kept"})
+    chats = list(dict.fromkeys(records["origin"]["sessions"] + records["chats"]["sessions"]))
+    if chats:
+        actions.append({"kind": "review_chats", "sessions": chats, "command": "hermes sessions browse",
+                        "effect": "review only; a chat is removed only if you delete it there"})
+    return actions
+
+
 def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict[str, Any]:
     """What one memory delete removed, and what it left in place."""
     provider = _external_memory_provider()
+    records = _session_records(text)
     return {
         "removed": {"file": file_name},
-        "chats": _chats_containing(text),
+        **records,
         "openChats": "unchanged; resumed chats may reuse saved prompts",
         # Journey writes the file directly; no provider hook runs, so its copy is untouched.
         "provider": ({"name": "", "status": "unknown"} if provider is None else
                      {"name": provider, "status": "not_contacted"} if provider else None),
         "backup": backup,
+        "review": _review_actions(records),
     }
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 def _receipt_message(receipt: dict[str, Any]) -> str:
-    chats = receipt["chats"]
+    chats, origin, prompts = receipt["chats"], receipt["origin"], receipt["prompts"]
     parts = [f"Removed one entry from {receipt['removed']['file']}. Chats are unchanged."]
-    if chats["status"] == "found":
-        noun = "match" if chats["count"] == 1 else "matches"
-        parts.append(f"Found {chats['count']} possible chat {noun} in up to 50 message hits. Origin unknown.")
-        parts.append("Review separately with hermes sessions browse in this profile.")
-    elif chats["status"] == "unknown":
+    if origin["status"] == "found":
+        parts.append(f"Saved in {_plural(origin['count'], 'chat', 'chats')} (stored memory call): "
+                     f"{', '.join(origin['sessions'])}.")
+    elif chats["status"] == "found":
+        parts.append(f"Found {_plural(chats['count'], 'possible chat match', 'possible chat matches')} "
+                     "in up to 50 message hits. Origin unknown.")
+    if chats["status"] == "unknown" and origin["status"] == "unknown":
         parts.append("Could not check saved chats.")
-    else:
+    elif chats["status"] == "none" and origin["status"] != "found":
         parts.append("No matching messages found.")
-    parts.append("Saved prompts, resumed chats and other memory files may still contain it.")
+    if prompts["status"] == "found":
+        parts.append(f"{_plural(prompts['count'], 'saved chat prompt still holds', 'saved chat prompts still hold')} "
+                     f"it until refreshed: {', '.join(prompts['sessions'])}"
+                     f"{' and more' if prompts['count'] > len(prompts['sessions']) else ''}. "
+                     "Refresh one with hermes sessions refresh-prompts --session ID.")
+    elif prompts["status"] == "unknown":
+        parts.append("Could not check saved chat prompts.")
+    if any(a["kind"] == "review_chats" for a in receipt["review"]):
+        parts.append("Review separately with hermes sessions browse in this profile.")
+    parts.append("Resumed chats and other memory files may still contain it.")
     if receipt["provider"] and receipt["provider"]["status"] == "unknown":
         parts.append("Could not check the provider configuration. No external deletion was requested.")
     elif receipt["provider"]:

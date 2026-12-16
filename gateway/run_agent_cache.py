@@ -30,7 +30,8 @@ logger = logging.getLogger("gateway.run")
 
 # Override fields layered onto runtime kwargs when non-None (partial overrides don't clobber defaults).
 _OVERRIDE_APPLY_KEYS = (
-    "provider", "requested_provider", "api_key", "base_url", "api_mode", "credential_pool", "capabilities", "max_tokens",
+    "provider", "requested_provider", "api_key", "base_url", "api_mode",
+    "command", "args", "credential_pool", "capabilities", "max_tokens",
 )
 
 
@@ -42,6 +43,74 @@ def _first_agent(entry: Any) -> Any:
 def _tuple_agent(entry: Any) -> Any:
     """Agent of a ``(agent, sig, ...)`` cache tuple; None for any other entry shape."""
     return entry[0] if isinstance(entry, tuple) and entry else None
+
+
+def _hydrate_override_from_runtime(override: dict[str, Any], runtime: dict[str, Any], provider: str) -> None:
+    """Populate non-persisted runtime fields on a rehydrated /model override from a fresh resolution."""
+    for k in ("api_key", "api_mode", "credential_pool", "requested_provider", "max_tokens"):
+        override[k] = runtime.get(k)
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if _is_external_process_provider(provider) or runtime.get("command"):
+        override["command"] = runtime.get("command")
+        override["args"] = list(runtime.get("args") or [])
+    else:
+        for k in ("command", "args"):
+            override.pop(k, None)
+    if runtime.get("api_mode") == "codex_app_server":
+        if runtime.get("provider"):
+            override["runtime_provider"] = runtime["provider"]
+        if runtime.get("codex_model_provider"):
+            override["codex_model_provider"] = runtime["codex_model_provider"]
+    else:
+        for k in ("runtime_provider", "codex_model_provider"):
+            override.pop(k, None)
+    override["request_overrides"] = dict(runtime.get("request_overrides") or {})
+    override["capabilities"] = dict(runtime.get("capabilities") or {})
+    if not override.get("base_url") or provider.strip().lower() in LLAMACPP_ALIASES:
+        # The managed llama.cpp supervisor owns its live port; a persisted loopback URL from a
+        # boot that fell back to an ephemeral port would strand the session on a dead endpoint.
+        override["base_url"] = runtime.get("base_url")
+    from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
+    if (opencode_provider_family(provider) is not None and override.get("base_url")
+            and override.get("api_mode") != "codex_app_server"):
+        # api_mode was just re-derived from the target model; a relay URL persisted by an older
+        # build for another wire (/v1-stripped) or the other family is healed to match (#96066).
+        override["base_url"] = normalize_opencode_base_url(provider, override.get("api_mode"), override["base_url"])
+
+
+def _sync_override_codex_identity(
+    runtime_kwargs: dict[str, Any], override: dict[str, Any],
+    prev_provider: Any, prev_requested: Any, prev_codex_id: Any,
+) -> None:
+    """Keep provider/requested_provider/codex_model_provider and explicit_route_api_key
+    consistent after layering an override."""
+    if (override.get("api_key") is not None or override.get("provider") is not None
+            or override.get("requested_provider") is not None):
+        if override.get("explicit_route_api_key"):
+            runtime_kwargs["explicit_route_api_key"] = True
+        else:
+            runtime_kwargs.pop("explicit_route_api_key", None)
+    is_codex = runtime_kwargs.get("api_mode") == "codex_app_server"
+    if is_codex and override.get("runtime_provider"):
+        runtime_kwargs["provider"] = override["runtime_provider"]
+    if override.get("provider") is None and override.get("requested_provider") is None:
+        if not is_codex:
+            runtime_kwargs.pop("codex_native_route", None)
+        return
+    if override.get("requested_provider") is None and override.get("provider") is not None:
+        runtime_kwargs["requested_provider"] = override["provider"]
+    ov_prov = str(override.get("provider") or "").strip().lower()
+    if (is_codex and override.get("api_mode") is None and prev_codex_id
+            and ov_prov == str(prev_requested or "").strip().lower()):
+        runtime_kwargs["provider"], runtime_kwargs["codex_model_provider"] = prev_provider, prev_codex_id
+    elif is_codex and override.get("codex_model_provider"):
+        runtime_kwargs["codex_model_provider"] = override["codex_model_provider"]
+    else:
+        runtime_kwargs.pop("codex_model_provider", None)
+    if is_codex and override.get("codex_native_route"):
+        runtime_kwargs["codex_native_route"] = override["codex_native_route"]
+    elif not (is_codex and override.get("api_mode") is None and ov_prov == str(prev_requested or "").strip().lower()):
+        runtime_kwargs.pop("codex_native_route", None)
 
 
 class GatewayAgentCacheMixin:
@@ -126,7 +195,9 @@ class GatewayAgentCacheMixin:
                 model,
                 hashlib.sha256(_api_key.encode()).hexdigest() if _api_key else "",
                 runtime.get("base_url", ""), runtime.get("provider", ""),
-                runtime.get("requested_provider", ""), runtime.get("api_mode", ""),
+                runtime.get("requested_provider", ""), runtime.get("codex_model_provider", ""),
+                bool(runtime.get("explicit_route_api_key")),
+                runtime.get("api_mode", ""),
                 sorted((runtime.get("capabilities") or {}).items()),
                 sorted(enabled_toolsets) if enabled_toolsets else [],
                 # reasoning_config excluded — set per-message on the cached agent; no prompt/tool effect.
@@ -172,19 +243,7 @@ class GatewayAgentCacheMixin:
             # retries the resolution for that provider on each turn (default route + notice meanwhile).
             try:
                 runtime = resolve_override_runtime_kwargs(provider, persisted.get("model"), override.get("base_url"))
-                for k in ("api_key", "api_mode", "credential_pool", "requested_provider", "max_tokens"):
-                    override[k] = runtime.get(k)
-                override["request_overrides"] = dict(runtime.get("request_overrides") or {})
-                override["capabilities"] = dict(runtime.get("capabilities") or {})
-                if not override.get("base_url") or provider.strip().lower() in LLAMACPP_ALIASES:
-                    # The managed llama.cpp supervisor owns its live port; a persisted loopback URL from a
-                    # boot that fell back to an ephemeral port would strand the session on a dead endpoint.
-                    override["base_url"] = runtime.get("base_url")
-                from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-                if opencode_provider_family(provider) is not None and override.get("base_url"):
-                    # api_mode was just re-derived from the target model; a relay URL persisted by an older
-                    # build for another wire (/v1-stripped) or the other family is healed to match (#96066).
-                    override["base_url"] = normalize_opencode_base_url(provider, override.get("api_mode"), override["base_url"])
+                _hydrate_override_from_runtime(override, runtime, provider)
             except Exception:
                 logger.debug(
                     "Credential re-resolution failed for persisted override "
@@ -203,18 +262,22 @@ class GatewayAgentCacheMixin:
         override = self._session_model_override(session_key)
         if not override:
             return model, runtime_kwargs
+        prev = (runtime_kwargs.get("provider"), runtime_kwargs.get("requested_provider"), runtime_kwargs.get("codex_model_provider"))
         model = override.get("model", model)
         for key in _OVERRIDE_APPLY_KEYS:
             val = override.get(key)
             if val is not None:
-                runtime_kwargs[key] = val
+                runtime_kwargs[key] = list(val) if key == "args" and isinstance(val, (list, tuple)) else val
         # request_overrides reflects the switched-to provider; apply whenever the override recorded
         # it (even as None) so switching to a provider without configured overrides clears a stale
         # value left by the default provider's runtime resolution.
         if "request_overrides" in override:
             ro = override.get("request_overrides")
             runtime_kwargs["request_overrides"] = dict(ro) if isinstance(ro, dict) and ro else ro
-        if (
+        _sync_override_codex_identity(runtime_kwargs, override, *prev)
+        if override.get("explicit_route_api_key") or override.get("owns_credentials"):
+            runtime_kwargs["credential_pool"] = None
+        elif (
             runtime_kwargs.get("api_key")
             and runtime_kwargs.get("credential_pool") is None
             and override.get("provider")

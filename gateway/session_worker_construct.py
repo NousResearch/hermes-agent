@@ -158,7 +158,8 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     control asking which route the session itself runs). The one resolver an in-process turn
     (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
     from hermes_cli.runtime_provider import (
-        frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
+        _apply_codex_app_server_overlay, _tag, frozen_runtime_config,
+        resolve_runtime_provider, resolve_runtime_with_fallback,
     )
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
@@ -177,6 +178,11 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             explicit_api_key=key, explicit_base_url=launch_url,
             target_model=model, config=frozen)
         if runtime is not None:
+            if provider:
+                _tag(runtime, provider)
+            _apply_codex_app_server_overlay(
+                runtime, model_cfg=frozen.get('model') or {}, requested_provider=provider or '',
+                explicit_base_url=launch_url)
             return runtime, None
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
         # resolver already reads from the frozen scope, so a URL-matched credential pool still
@@ -220,8 +226,27 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+    from hermes_cli.auth import has_usable_secret
+    launch_key = construct.get('api_key')
+    explicit_launch = bool(runtime.get('explicit_route_api_key')) or (
+        isinstance(launch_key, str) and has_usable_secret(launch_key.strip())
+    )
+    overrides = {'api_key': launch_key or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+                 'api_mode': api_mode}
+    if explicit_launch:
+        overrides['explicit_route_api_key'] = True
+        overrides['credential_pool'] = None
+    elif runtime.get('credential_pool') is not None:
+        overrides['credential_pool'] = runtime['credential_pool']
+    if api_mode == 'codex_app_server' and runtime.get('provider') == 'custom':
+        model_cfg = frozen.get('model')
+        requested = runtime.get('requested_provider') or (model_cfg.get('provider') if isinstance(model_cfg, dict) else None)
+        overrides['provider'] = 'custom'
+        if requested:
+            overrides['requested_provider'] = requested
+        if runtime.get('codex_model_provider'):
+            overrides['codex_model_provider'] = runtime['codex_model_provider']
+    return overrides
 
 
 def checkpoint_agent_kwargs(config):

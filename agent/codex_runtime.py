@@ -576,14 +576,32 @@ def _start_codex_thread(agent) -> str:
         return agent._codex_session.ensure_started()
 
 
+def pin_codex_model_provider(agent, codex_model_provider: str | None) -> None:
+    """Pin the resolved codex ``modelProvider`` id against ``agent.requested_provider`` so a frozen
+    session route keeps its id even if live config.yaml later drops the entry, while an in-place
+    switch to another provider invalidates the pin."""
+    pinned = codex_model_provider.strip() if isinstance(codex_model_provider, str) and codex_model_provider.strip() else None
+    provider = str(getattr(agent, "provider", "") or "").strip().lower()
+    requested = str(getattr(agent, "requested_provider", "") or "").strip().lower() or provider
+    agent._codex_model_provider_pin = (requested, pinned) if pinned is not None and requested else None
+
+
 def _codex_model_provider(agent) -> str | None:
     """codex's ``[model_providers.<id>]`` for a named custom provider (``providers.<name>``); None means codex's
     own provider. Only the stable id is sent and codex resolves base_url/env_key itself, so Hermes' credential
     never enters the JSON-RPC payload (#75186)."""
-    if str(getattr(agent, "provider", "") or "").strip().lower() != "custom":
+    provider = str(getattr(agent, "provider", "") or "").strip().lower()
+    if not provider:
         return None
-    from hermes_cli.runtime_provider_custom import codex_model_provider_id
-    return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or ""))
+    requested = str(getattr(agent, "requested_provider", "") or "").strip().lower() or provider
+    pinned = getattr(agent, "_codex_model_provider_pin", None)
+    if isinstance(pinned, tuple) and len(pinned) == 2 and pinned[0] == requested:
+        return pinned[1]
+    from hermes_cli.runtime_provider_custom import _shadowed_by_builtin
+    if provider != "custom" and not provider.startswith("custom:") and _shadowed_by_builtin(provider):
+        return None
+    from hermes_cli.runtime_provider import _named_custom_codex_id
+    return _named_custom_codex_id(requested, base_url=str(getattr(agent, "base_url", "") or ""))
 
 
 def _codex_wire_model(agent, model_provider: str | None) -> str | None:

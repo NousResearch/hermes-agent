@@ -120,11 +120,9 @@ def list_custom_pool_providers() -> list[str]:
 
 
 def _get_custom_provider_config(pool_key: str) -> Optional[dict[str, Any]]:
-    """Return the custom_providers config entry matching a pool key like 'custom:together.ai'."""
-    if not pool_key.startswith(CUSTOM_POOL_PREFIX):
-        return None
-    suffix = pool_key[len(CUSTOM_POOL_PREFIX):]
-    return next((entry for norm_name, entry in _iter_custom_providers() if norm_name == suffix), None)
+    """Return the unique raw custom entry matching 'custom:<name>' (None if ambiguous)."""
+    from agent.custom_entry_pool import unique_custom_pool_owner
+    return unique_custom_pool_owner(pool_key)
 
 
 def get_pool_strategy(provider: str) -> str:
@@ -141,37 +139,26 @@ def _keyed_custom_pool_matches(
     pool_provider: str,
     provider_norm: str,
     base_url: Optional[str],
+    api_mode: Optional[str] = None,
 ) -> bool:
     """Match a durable ``providers.<key>`` pool against runtime identities."""
-    runtime_url = _norm_url(base_url)
-    if not runtime_url:
-        return False
     try:
-        for normalized_name, entry in _iter_custom_providers():
-            provider_key = _normalize_custom_pool_name(str(entry.get("provider_key") or ""))
-            if provider_key != pool_provider:
-                continue
-            aliases = _custom_entry_name_aliases(normalized_name, entry) | {f"{CUSTOM_POOL_PREFIX}{normalized_name}"}
-            if provider_key:
-                aliases.add(f"{CUSTOM_POOL_PREFIX}{provider_key}")
-            configured_url = _norm_url(entry.get("base_url"))
-            if provider_norm == "custom":
-                return runtime_url == configured_url and bare_custom_owns_keyed_pool(base_url, pool_provider)
-            runtime_aliases = _requested_custom_name_aliases(provider_norm)
-            return bool(runtime_aliases & aliases) and runtime_url == configured_url
+        from agent.custom_entry_pool import keyed_custom_pool_matches
+        return keyed_custom_pool_matches(pool_provider, provider_norm, base_url, api_mode=api_mode)
     except Exception:
         return False
-    return False
 
 
 def _legacy_custom_pool_matches(
     pool_provider: str,
     provider_norm: str,
     runtime_url: str,
+    api_mode: Optional[str] = None,
 ) -> bool:
     """Match a legacy ``custom:<name>`` pool against a named runtime identity."""
     try:
-        for normalized_name, entry in _iter_custom_providers():
+        from agent.custom_entry_pool import all_custom_provider_pairs, custom_pool_endpoint_matches
+        for normalized_name, entry in all_custom_provider_pairs():
             if f"{CUSTOM_POOL_PREFIX}{normalized_name}" != pool_provider:
                 continue
             aliases = {normalized_name}
@@ -185,24 +172,29 @@ def _legacy_custom_pool_matches(
             runtime_aliases = {_normalize_custom_pool_name(provider_norm)}
             if provider_norm.startswith(CUSTOM_POOL_PREFIX):
                 runtime_aliases.add(_normalize_custom_pool_name(provider_norm[len(CUSTOM_POOL_PREFIX):]))
-            return bool(runtime_aliases & aliases) and runtime_url == configured_url
+            same = custom_pool_endpoint_matches(
+                runtime_url, configured_url, entry=entry, provider_name=entry.get("provider_key") or normalized_name,
+                api_mode=api_mode,
+            )
+            if bool(runtime_aliases & aliases) and same:
+                return True
     except Exception:
         return False
     return False
 
 
-def credential_pool_entry_serves_endpoint(entry: Any, base_url: Any) -> bool:
+def credential_pool_entry_serves_endpoint(
+    entry: Any, base_url: Any, *, api_mode: Optional[str] = None,
+    provider_name: Optional[str] = None, owner_entry: Optional[dict[str, Any]] = None,
+) -> bool:
     """Whether a pooled credential may be bound to a session running at ``base_url``. ``_swap_credential``
     adopts the entry's base_url too, so a same-provider entry for another endpoint (public OpenAI vs. an
     Azure resource) would send the session's requests — and the entry's key — to the wrong host (#68237).
     Entries or sessions without endpoint metadata (legacy adapters, test doubles) cannot rebind and are accepted."""
-    if not isinstance(base_url, str) or not base_url:
-        return True
-    entry_url = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None)
-    if not isinstance(entry_url, str) or not entry_url:
-        return True
-    from hermes_cli.route_identity import normalize_route_base_url
-    return normalize_route_base_url(entry_url) == normalize_route_base_url(base_url)
+    from agent.custom_entry_pool import pool_entry_serves_endpoint
+    return pool_entry_serves_endpoint(
+        entry, base_url, api_mode=api_mode, provider_name=provider_name, owner_entry=owner_entry,
+    )
 
 
 def credential_pool_matches_provider(
@@ -210,6 +202,8 @@ def credential_pool_matches_provider(
     provider: Optional[str],
     *,
     base_url: Optional[str] = None,
+    api_mode: Optional[str] = None,
+    owner_entry: Optional[dict[str, Any]] = None,
 ) -> bool:
     """Return whether a pool belongs to the requested runtime provider.
 
@@ -232,10 +226,13 @@ def credential_pool_matches_provider(
     provider_norm = str(provider or "").strip().lower()
     if not pool_provider or not provider_norm:
         return False
+    if isinstance(owner_entry, dict) and base_url:
+        from agent.custom_entry_pool import pool_matches_owner_endpoint
+        return pool_matches_owner_endpoint(pool_provider, provider_norm, base_url, owner_entry, api_mode=api_mode)
     if not pool_provider.startswith(CUSTOM_POOL_PREFIX):
         if pool_provider == provider_norm:
             return True
-        return _keyed_custom_pool_matches(pool_provider, provider_norm, base_url)
+        return _keyed_custom_pool_matches(pool_provider, provider_norm, base_url, api_mode)
     if provider_norm == "custom":
         try:
             matched_pool = get_custom_provider_pool_key(base_url or "")
@@ -244,12 +241,14 @@ def credential_pool_matches_provider(
             candidates = custom_provider_pool_key_candidates(base_url or "")
         except Exception:
             return False
-        return pool_provider in {str(key).strip().lower() for key in candidates}
+        if pool_provider in {str(key).strip().lower() for key in candidates}:
+            return True
+        return bool(api_mode and _legacy_custom_pool_matches(pool_provider, provider_norm, _norm_url(base_url), api_mode))
 
     runtime_url = _norm_url(base_url)
     if not runtime_url:
         return False
-    return _legacy_custom_pool_matches(pool_provider, provider_norm, runtime_url)
+    return _legacy_custom_pool_matches(pool_provider, provider_norm, runtime_url, api_mode)
 
 
 def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -> str:
@@ -275,9 +274,11 @@ def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -
                 return str(candidate).strip().lower()
         else:
             # Named/exact custom runtimes are keyed by identity: search the
-            # configured candidates by identity before endpoint so a sibling
-            # sharing the URL cannot lend its pool.
-            for normalized_name, entry in _iter_custom_providers():
+            # exact named owner first (pre-dedup), then remaining candidates.
+            from agent.custom_entry_pool import all_custom_provider_pairs, named_custom_entry
+            named = named_custom_entry(provider_norm)
+            pairs = ([named] if named is not None else []) + all_custom_provider_pairs()
+            for normalized_name, entry in pairs:
                 for candidate in _pool_keys_for_custom_entry(normalized_name, entry):
                     if _accepts(candidate):
                         return candidate

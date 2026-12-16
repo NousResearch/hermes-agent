@@ -19,6 +19,7 @@ def _snapshot_agent_model_runtime(agent) -> dict:
     """Capture the current agent model runtime for a one-turn restore."""
     from agent.route_verdicts import primary_runtime_for_restore
     return {**{k: getattr(agent, k, "") for k in _RUNTIME_KEYS},
+            "explicit_route_api_key": bool(getattr(agent, "_pinned_route_api_key", False)),
             "reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None)),
             "primary_runtime": primary_runtime_for_restore(agent)}
 
@@ -31,10 +32,14 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
     # runtime restore paths below (primary_runtime may predate a session /reasoning change).
     if "reasoning_config" in snapshot:
         agent.reasoning_config = snapshot["reasoning_config"]
+    explicit_pin = bool(snapshot.get("explicit_route_api_key", False))
     primary = snapshot.get("primary_runtime")
     if primary and hasattr(agent, "_restore_primary_runtime"):
         try:
-            agent._primary_runtime = copy.deepcopy(primary)
+            primary_copy = copy.deepcopy(primary)
+            if isinstance(primary_copy, dict) and "explicit_route_api_key" in snapshot:
+                primary_copy["explicit_route_api_key"] = explicit_pin
+            agent._primary_runtime = primary_copy
             agent._fallback_activated = True
             agent._rate_limited_until = 0
             if agent._restore_primary_runtime():
@@ -47,7 +52,8 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
         model, provider, api_key, base_url, api_mode = (snapshot.get(k, "") for k in _RUNTIME_KEYS)
         agent.switch_model(
             new_model=model, new_provider=provider, api_key=api_key, base_url=base_url,
-            api_mode=api_mode, capabilities=snapshot.get("capabilities"))
+            api_mode=api_mode, capabilities=snapshot.get("capabilities"),
+            **({"explicit_route_api_key": True} if explicit_pin else {}))
         # Endpoint-stamped, so this applies only when the switch landed on the primary's URL; the model
         # check keeps a fallback that shares that URL from inheriting the primary's verdicts.
         if isinstance(primary, dict) and primary.get("model") == model:
@@ -262,7 +268,8 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             agent.switch_model(
                 new_model=result.new_model, new_provider=result.target_provider, api_key=result.api_key,
                 base_url=result.base_url, api_mode=result.api_mode,
-                capabilities=getattr(result, "runtime_capabilities", None))
+                capabilities=getattr(result, "runtime_capabilities", None),
+                **({"explicit_route_api_key": True} if getattr(result, "explicit_route_api_key", False) else {}))
         except Exception as exc:
             # The in-place swap rolled the agent back and re-raised. Abort the whole commit (worker
             # restart, persist, marker, override, config write) or the session pins a broken model.
@@ -316,7 +323,9 @@ def _apply_model_switch(
         raw_input=model_input, current_provider=current_provider, current_model=current_model,
         current_base_url=current_base_url, current_api_key=current_api_key, is_global=persist_global,
         explicit_provider=explicit_provider, user_providers=user_provs,
-        custom_providers=custom_provs)
+        custom_providers=custom_provs,
+        **({"current_explicit_route_api_key": True}
+           if agent is not None and bool(getattr(agent, "_pinned_route_api_key", False)) else {}))
     if not result.success:
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
@@ -354,7 +363,8 @@ def _apply_model_switch(
     if pin_session_override and isinstance(session, dict) and not one_turn:
         session["model_override"] = {
             "model": result.new_model, "provider": result.target_provider,
-            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode}
+            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode,
+            **({"explicit_route_api_key": True} if getattr(result, "explicit_route_api_key", False) else {})}
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
         persist_model_selection(result)

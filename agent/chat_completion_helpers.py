@@ -1818,7 +1818,7 @@ def _rebind_fallback_credential_pool(agent, fb_provider: str, fb_model: str, pre
     if getattr(agent, "_credential_pool", None) is None:
         try:
             from agent.custom_entry_pool import load_route_pool
-            fallback_pool = prefetched_pool or load_route_pool(fb_provider, getattr(agent, "base_url", None))
+            fallback_pool = prefetched_pool or load_route_pool(fb_provider, getattr(agent, "base_url", None), api_mode=getattr(agent, "api_mode", None))
             if fallback_pool and fallback_pool.has_credentials():
                 agent._credential_pool = fallback_pool
                 logger.info("Fallback to %s/%s: attached fallback credential pool", fb_provider, fb_model)

@@ -1524,9 +1524,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             max_iterations = room.max_iterations
             ctx.enabled_toolsets = list(room.enabled_toolsets)
         try:
-            model, runtime_kwargs = runner._resolve_session_agent_runtime(
-                source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
-            )
+            from gateway.session_api_turn import api_execution, prepare_api_runtime
+            from hermes_cli.route_transport_override import route_metadata_scope
+            # Only this turn-setup call feeds prepare_api_runtime; hygiene/compress callers stay
+            # outside route_metadata_scope so they receive pure AIAgent kwargs.
+            with route_metadata_scope(api_execution.get() is not None):
+                model, runtime_kwargs = runner._resolve_session_agent_runtime(
+                    source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
+                )
             # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
             # a fallback was resolved before any agent exists (#74349); one-shot per turn.
             from agent.primary_auth_fallback import (
@@ -1534,8 +1539,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
             pending_primary_auth = take_pending_primary_auth_failure()
             resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
-            from gateway.session_api_turn import prepare_api_runtime
-            model, runtime_kwargs = prepare_api_runtime(model, runtime_kwargs)
+            model, runtime_kwargs = prepare_api_runtime(
+                model, runtime_kwargs, gateway_session_key=ctx.session_key, session_id=ctx.session_id,
+            )
             if policy and policy.model and not pending_fallback_notice:
                 # The frozen route's model, unless resolution just fell back: the fallback entry's
                 # model is the one this agent must send (#112600).

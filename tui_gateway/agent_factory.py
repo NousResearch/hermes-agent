@@ -578,6 +578,10 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         if provider_norm == "custom" and override_base_url:
             # Failing identity recovery, still hand base_url to the direct-alias branch so pool/env credentials resolve.
             resolve_kwargs["explicit_base_url"] = override_base_url
+        if model_override.get("explicit_route_api_key") and isinstance(model_override.get("api_key"), str) and model_override["api_key"].strip():
+            resolve_kwargs["explicit_api_key"] = model_override["api_key"]
+            if override_base_url:
+                resolve_kwargs["explicit_base_url"] = override_base_url
         resolve_kwargs.update(requested=requested_provider, target_model=model or None)
         overrides = {k: model_override.get(k) for k in ("base_url", "api_key", "api_mode")}
         if not provider_norm and requested_provider:
@@ -616,6 +620,9 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         # now is called with the key resolved for it.
         overrides.pop("api_key", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
+    if isinstance(model_override, dict) and model_override.get("explicit_route_api_key"):
+        resolution.runtime["explicit_route_api_key"] = True
+        resolution.runtime["credential_pool"] = None
     if any(overrides.values()):
         _rederive_per_model_route(model, resolution.runtime)
     return model, resolution.runtime
@@ -718,7 +725,9 @@ def _make_agent(
             skip_context_files=ignore_rules, skip_memory=ignore_rules, fallback_model=_load_fallback_model(),
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
-            prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
+            prefill_messages=_load_prefill_messages() or None,
+            explicit_route_api_key=bool(runtime.get("explicit_route_api_key")),
+            **_agent_cbs(sid))
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

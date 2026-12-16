@@ -877,7 +877,11 @@ class ClientLifecycleMixin:
         latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
         runtime provider's config lookup instead.
         """
-        if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
+        if (
+            self.api_mode != "chat_completions"
+            or getattr(self, "_fallback_activated", False)
+            or getattr(self, "_pinned_route_api_key", False)
+        ):
             return False
         resolved = self._resolve_env_credentials()
         if resolved is None:
@@ -933,6 +937,8 @@ class ClientLifecycleMixin:
         """Re-mint the live credential through the provider profile's ``refresh_runtime_credentials``
         and rebuild the shared client (caller enforces the single-shot guard). ``reason``:
         ``unauthorized`` (401) or ``stale`` (a non-auth error the profile reads as a stale credential)."""
+        if getattr(self, "_pinned_route_api_key", False) and not getattr(self, "_fallback_activated", False):
+            return False
         from agent.conversation_loop import _credential_refresh_profile
         from agent.provider_route_hooks import ask_on_error_path
         profile = _credential_refresh_profile(self)
@@ -965,6 +971,7 @@ class ClientLifecycleMixin:
         if (
             self.api_mode != "anthropic_messages" or not hasattr(self, "_anthropic_api_key")
             or self.provider != "anthropic" or base_url_host_matches(anthropic_base_url, "azure.com")
+            or (getattr(self, "_pinned_route_api_key", False) and not getattr(self, "_fallback_activated", False))
         ):
             return False
         # A key the route was bound with explicitly (fallback entry api_key/key_env) is the operator's choice:
@@ -1068,12 +1075,13 @@ class ClientLifecycleMixin:
         cc = getattr(self, "context_compressor", None)
         if cc is not None and getattr(cc, "api_key", None) == old_token:
             cc.api_key = new_token
-        rt = getattr(self, "_primary_runtime", None) or {}
-        if rt.get("anthropic_api_key") == old_token:  # fallback restore rebuilds from the key + flag pair
-            rt["is_anthropic_oauth"] = self._is_anthropic_oauth
-        for k in ("api_key", "anthropic_api_key", "compressor_api_key"):
-            if rt.get(k) == old_token:
-                rt[k] = new_token
+        if not getattr(self, "_pinned_route_api_key", False):
+            rt = getattr(self, "_primary_runtime", None) or {}
+            if rt.get("anthropic_api_key") == old_token:  # fallback restore rebuilds from the key + flag pair
+                rt["is_anthropic_oauth"] = self._is_anthropic_oauth
+            for k in ("api_key", "anthropic_api_key", "compressor_api_key"):
+                if rt.get(k) == old_token:
+                    rt[k] = new_token
         # The turn's aux runtime was published before the first request triggered this refresh, so
         # same-turn `auto` aux calls (approvals, goal judge, plugin llm) would still send the revoked token.
         from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
@@ -1195,6 +1203,8 @@ class ClientLifecycleMixin:
         if getattr(self, "provider", None) == "xai-oauth":
             from hermes_cli.runtime_provider import pool_row_route_override
             runtime_base = pool_row_route_override("xai-oauth", runtime_base) or runtime_base
+        if isinstance(runtime_base, str) and runtime_base:
+            runtime_base = _normalize_swapped_opencode_base_url(self, runtime_base.rstrip("/"), entry=entry)
         from hermes_cli.providers import is_actual_route
         actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)
         if actual_route:
@@ -1216,7 +1226,7 @@ class ClientLifecycleMixin:
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
         self._credential_pool_entry_id = getattr(entry, "id", None)
-        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
+        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(stripped_base)
         old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
             with suppress(Exception):
@@ -1281,3 +1291,30 @@ class ClientLifecycleMixin:
     def _rebuild_anthropic_client(self) -> None:
         """Rebuild the Anthropic client after an interrupt/stale call (Bedrock SDK for bedrock; honors 1M-beta flag)."""
         self._anthropic_client = self._build_anthropic_client_for_key(self._request_anthropic_client_key())
+
+
+def _normalize_swapped_opencode_base_url(agent: Any, stripped_base: Any, entry: Any = None) -> Any:
+    """Keep swapped pool entries on the agent's active OpenCode URL using the same rule as
+    ``credential_pool_entry_serves_endpoint`` so rotation never silently moves the SDK to another
+    URL (even if live config was edited or a custom entry's own ``env:`` row carries a built-in
+    slug's URL). Module-level for unbound SimpleNamespace tests."""
+    active_base = getattr(agent, "base_url", None)
+    active_mode = str(getattr(agent, "api_mode", None) or "")
+    if not (isinstance(stripped_base, str) and stripped_base and isinstance(active_base, str) and active_base):
+        return stripped_base
+    from agent.custom_entry_pool import (
+        _ordered_route_identities, active_route_owner, entry_is_owner_env_row, resolve_pool_entry_swap_url,
+    )
+    owner = active_route_owner(agent)
+    if entry is not None and entry_is_owner_env_row(entry, owner, active_base):
+        return active_base.rstrip("/")
+    pool_prov = str(getattr(getattr(agent, "_credential_pool", None), "provider", "") or "")
+    ordered = _ordered_route_identities(
+        getattr(agent, "requested_provider", None), pool_prov, getattr(agent, "provider", None),
+    )
+    first, rest = (ordered[0], tuple(ordered[1:])) if ordered else ("", ())
+    resolved = resolve_pool_entry_swap_url(
+        stripped_base, active_base, active_api_mode=active_mode,
+        provider_name=first, extra_identities=rest, owner_entry=owner,
+    )
+    return resolved if resolved is not None else stripped_base

@@ -206,6 +206,56 @@ def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_ur
     return resolve(provider, target_model=model or None, base_url=base_url)
 
 
+def _override_missing_external_command(override: dict) -> bool:
+    """True when an external-process (ACP) override lacks its resolved binary command/args."""
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if not _is_external_process_provider(str(override.get("provider") or "")):
+        return False
+    is_tcp = str(override.get("base_url") or "").startswith("acp+tcp://")
+    return "command" not in override or (not is_tcp and not override.get("command"))
+
+
+def _hydrate_external_command_only(override: dict) -> bool:
+    """Resolve ONLY ``command`` and ``args`` for an external-process (ACP) override that already
+    holds its selected login (``api_key``), without touching or rotating the credential pool."""
+    provider = str(override.get("provider") or "").strip()
+    if not provider:
+        return False
+    from hermes_cli.auth import _external_process_spec, _registry_lookup
+    pconfig = _registry_lookup(provider)
+    if not pconfig or pconfig.auth_type != "external_process":
+        return False
+    command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
+    if not resolved_command and not base_url.startswith("acp+tcp://"):
+        return False
+    override["command"] = resolved_command or command
+    override["args"] = list(args or [])
+    return True
+
+
+def _session_override_ready_for_api(override: dict, runtime_kwargs: dict) -> bool:
+    """True when ``override`` already carries resolved credentials and transport (so
+    ``_select_agent_runtime`` can apply it directly without re-resolving and burning a
+    round-robin credential pool row on every turn)."""
+    if not (override.get("api_key") and override.get("base_url") and override.get("api_mode")):
+        return False
+    if _override_missing_external_command(override) and not _hydrate_external_command_only(override):
+        return False
+    ready = bool(runtime_kwargs.get("api_key")) or not _session_override_uses_managed_oauth(override)
+    if ready and override.get("credential_pool") is None:
+        if override.get("owns_credentials") or not override.get("provider"):
+            runtime_kwargs["credential_pool"] = None
+        else:
+            from agent.custom_entry_pool import load_route_pool
+            pool = load_route_pool(
+                override.get("provider"), override.get("base_url"),
+                override.get("requested_provider"), api_mode=override.get("api_mode"),
+                owner_provider=override.get("codex_model_provider"),
+            )
+            runtime_kwargs["credential_pool"] = pool if (pool is not None and pool.has_credentials()) else None
+    return ready
+
+
 def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
     runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
@@ -220,6 +270,11 @@ def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) ->
         # _apply_session_model_override reads this dict again: replacing only the returned
         # runtime would re-overlay the switch-time key and its obsolete pool.
         override.update(api_key=runtime["api_key"], credential_pool=runtime.get("credential_pool"))
+    elif not override.get("api_key") and not override.get("owns_credentials"):
+        # A credential-less rehydrated override just recovered; hydrate it so
+        # _apply_session_model_override keeps the resolved transport, command, and codex identity.
+        from gateway.run_agent_cache import _hydrate_override_from_runtime
+        _hydrate_override_from_runtime(override, runtime, str(override.get("provider") or ""))
     return runtime
 
 
@@ -234,11 +289,34 @@ def _log_missing_session_override(runner, skey, model) -> None:
         )
 
 
+def _fast_override_runtime(override: dict, *, managed_oauth: bool) -> Optional[dict]:
+    """Snapshot for the session-override fast path when ``override`` already holds usable
+    credentials (hydrating missing ACP ``command``/``args`` without rotating any pool), else None."""
+    if not override.get("api_key") or managed_oauth:
+        return None
+    if _override_missing_external_command(override) and not _hydrate_external_command_only(override):
+        return None
+    return _session_override_snapshot(override)
+
+
 def _session_override_snapshot(override: dict) -> dict:
     runtime = {key: override.get(key) for key in (
         "provider", "requested_provider", "api_key", "base_url", "api_mode",
         "max_tokens", "credential_pool", "request_overrides", "capabilities",
     )}
+    if "command" in override and override["command"] is not None:
+        runtime["command"] = override["command"]
+    if "args" in override and override["args"] is not None:
+        runtime["args"] = list(override["args"]) if isinstance(override["args"], (list, tuple)) else override["args"]
+    is_codex = override.get("api_mode") == "codex_app_server"
+    if is_codex and override.get("runtime_provider"):
+        runtime["provider"] = override["runtime_provider"]
+    if not runtime.get("requested_provider") and override.get("provider"):
+        runtime["requested_provider"] = override["provider"]
+    if is_codex and override.get("codex_model_provider"):
+        runtime["codex_model_provider"] = override["codex_model_provider"]
+    if override.get("explicit_route_api_key"):
+        runtime["explicit_route_api_key"] = True
     runtime["capabilities"] = dict(runtime["capabilities"] or {})
     return runtime
 
@@ -317,14 +395,17 @@ class GatewayTurnPrepareMixin:
         if override:
             override_model = override.get("model", model)
             override_runtime = _session_override_snapshot(override)
-            if override_runtime.get("api_key") and not managed_oauth:
-                if override_runtime.get("credential_pool") is None:
-                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model, override.get("base_url"))
+            if (fast_runtime := _fast_override_runtime(override, managed_oauth=managed_oauth)) is not None:
+                if (fast_runtime.get("credential_pool") is None
+                        and not fast_runtime.get("explicit_route_api_key")
+                        and not override.get("owns_credentials")):
+                    fast_runtime["credential_pool"] = _credential_pool_for_provider(
+                        override.get("provider"), override_model, override.get("base_url"))
                 logger.debug(
                     "Session model override (fast): session=%s config_model=%s -> override_model=%s provider=%s",
-                    skey or "", model, override_model, override_runtime.get("provider"),
+                    skey or "", model, override_model, fast_runtime.get("provider"),
                 )
-                return override_model, override_runtime
+                return override_model, fast_runtime
             # Managed OAuth keys are snapshots, not authority. Resolve them (and keyless
             # rehydrated overrides) for this provider, never over the default route.
             logger.debug(
@@ -408,6 +489,10 @@ class GatewayTurnPrepareMixin:
                 "credential_pool", "max_tokens", "capabilities",
             )
         }
+        if runtime_kwargs.get("codex_model_provider"):
+            runtime["codex_model_provider"] = runtime_kwargs["codex_model_provider"]
+        if runtime_kwargs.get("explicit_route_api_key"):
+            runtime["explicit_route_api_key"] = True
         runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
@@ -417,6 +502,7 @@ class GatewayTurnPrepareMixin:
             "signature": (
                 model, runtime["provider"], runtime["requested_provider"], runtime["base_url"],
                 runtime["api_mode"], runtime["command"], tuple(runtime["args"]),
+                runtime.get("codex_model_provider"), bool(runtime.get("explicit_route_api_key")),
             ),
         }
         if tier is _TIER_FROM_RUNNER:

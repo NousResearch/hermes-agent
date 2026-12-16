@@ -41,13 +41,18 @@ _Rotated = TypeVar("_Rotated", "PooledCredential", "Optional[PooledCredential]")
 AsCalled = Optional[Callable[[str], str]]
 
 
-def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = None) -> list:
+def _serving(
+    entries: list, endpoint_url: Optional[str], as_called: AsCalled = None,
+    *, api_mode: Optional[str] = None, owner_entry: Optional[dict[str, Any]] = None,
+) -> list:
     """``entries`` that serve ``endpoint_url`` (all of them when it is None); see ``AsCalled``."""
     from agent.credential_pool import credential_pool_entry_serves_endpoint as serves
     if endpoint_url is None:
         return entries
     if as_called is None:
-        return [e for e in entries if serves(e, endpoint_url)]
+        if api_mode is None and owner_entry is None:
+            return [e for e in entries if serves(e, endpoint_url)]
+        return [e for e in entries if serves(e, endpoint_url, api_mode=api_mode, owner_entry=owner_entry)]
     from hermes_cli.route_identity import normalize_route_base_url as norm
     target = norm(as_called(endpoint_url))
     return [e for e in entries
@@ -416,32 +421,45 @@ class CredentialPoolSelectionMixin:
             self._persist(  # ty: ignore[missing-attribute]
                 removed_ids=removed_ids, preserve_disk_order=not reordered and self._store_seen is None)
 
-    def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
-        entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+    def select(
+        self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+        api_mode: Optional[str] = None, owner_entry: Optional[dict[str, Any]] = None,
+    ) -> Optional[PooledCredential]:
+        entry, pending_refresh = self._select_under_lock(
+            model=model, endpoint_url=endpoint_url, api_mode=api_mode, owner_entry=owner_entry,
+        )
         if pending_refresh:
             self._refresh_pending_entries(pending_refresh)
             # Re-select now that the refreshed entries are back in the pool.
             if entry is None:
-                entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+                entry, _ = self._select_under_lock(
+                    model=model, endpoint_url=endpoint_url, api_mode=api_mode, owner_entry=owner_entry,
+                )
         if entry is not None:
             self._unmatched_rotation_streak = 0
         return entry
 
     def _select_under_lock(
         self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+        api_mode: Optional[str] = None, owner_entry: Optional[dict[str, Any]] = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         with self._lock:
             if self._store_seen is None:
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+                return self._select_unlocked(
+                    model=model, endpoint_url=endpoint_url, api_mode=api_mode, owner_entry=owner_entry,
+                )
             # Refresh due tokens first (network, outside the store lock), then pick and record the pick
             # in one store transaction, so runtimes resolving at once each see the others' uses.
             self._available_entries(clear_expired=True, refresh=True, model=model)
             with self._store_synced(counters=True):
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+                return self._select_unlocked(
+                    model=model, endpoint_url=endpoint_url, api_mode=api_mode, owner_entry=owner_entry,
+                )
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
-        endpoint_url: Optional[str] = None,
+        endpoint_url: Optional[str] = None, api_mode: Optional[str] = None,
+        owner_entry: Optional[dict[str, Any]] = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         """Select the best available entry; returns ``(entry, pending_refresh)``.
 
@@ -449,7 +467,7 @@ class CredentialPoolSelectionMixin:
         not going to serve a request (a forced-refresh target lookup).
         """
         available, pending_refresh = self._available_entries(clear_expired=True, refresh=refresh, model=model)
-        available = _serving(available, endpoint_url)
+        available = _serving(available, endpoint_url, api_mode=api_mode, owner_entry=owner_entry)
         if not available:
             self._current_id = None
             self._log_no_available_entries()
@@ -558,12 +576,16 @@ class CredentialPoolSelectionMixin:
         return entry
 
     def choose(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
-               as_called: AsCalled = None) -> Optional[PooledCredential]:
+               as_called: AsCalled = None, api_mode: Optional[str] = None,
+               owner_entry: Optional[dict[str, Any]] = None) -> Optional[PooledCredential]:
         """The entry ``select`` would pick now, without counting it, rotating the pool, refreshing a token
         or saving anything; ``commit`` records it once its key is actually used. Under ``random`` a later
         ``select`` may pick another entry."""
         with self._lock:
-            available = _serving(self._available_entries(model=model)[0], endpoint_url, as_called)
+            available = _serving(
+                self._available_entries(model=model)[0], endpoint_url, as_called,
+                api_mode=api_mode, owner_entry=owner_entry,
+            )
             return self._strategy_pick(available) if available else None
 
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,

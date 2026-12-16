@@ -14,6 +14,7 @@ from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
+from agent.custom_entry_pool import active_route_owner
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
@@ -601,6 +602,9 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     from agent.credential_pool import credential_pool_entry_serves_endpoint as _entry_serves_endpoint
     from agent.subagents.routes import child_profile_scope
     base_url = getattr(child, "base_url", None)
+    api_mode = getattr(child, "api_mode", None)
+    provider_name = getattr(child, "requested_provider", None)
+    owner_entry = active_route_owner(child)
     with child_profile_scope(child):
         leased_cred_id = child_pool.acquire_lease()
         if leased_cred_id is not None:
@@ -608,10 +612,16 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                 # Resolve the leased entry by id: the pool is shared with the parent/siblings, so current() is a
                 # mutable cursor that may already point at someone else's pick.
                 leased_entry = next((e for e in child_pool.entries() if e.id == leased_cred_id), None)
-                if not _entry_serves_endpoint(leased_entry, base_url):
+                if not _entry_serves_endpoint(
+                    leased_entry, base_url, api_mode=api_mode, provider_name=provider_name, owner_entry=owner_entry,
+                ):
                     child_pool.release_lease(leased_cred_id)
                     leased_entry = next(
-                        (e for e in child_pool.entries() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
+                        (e for e in child_pool.entries()
+                         if e.last_status != "dead"
+                         and _entry_serves_endpoint(
+                             e, base_url, api_mode=api_mode, provider_name=provider_name, owner_entry=owner_entry,
+                         )),
                         None,
                     )
                     leased_cred_id = child_pool.acquire_lease(leased_entry.id) if leased_entry is not None else None

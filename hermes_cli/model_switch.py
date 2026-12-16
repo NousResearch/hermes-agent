@@ -371,7 +371,6 @@ def resolve_startup_model_route(
             # An explicit --provider wins over the alias's own label; the alias contributes
             # model/base_url only.
             return StartupModelRoute(model=direct.model, provider=explicit_provider, base_url=direct.base_url)
-        # Same owner as the interactive /model and oneshot paths: credential for the alias HOST.
         # Resolve through the SAME owner the interactive /model and oneshot paths use: a URL-bearing alias
         # must resolve its credential for the alias HOST, never for its provider label — a label like
         # ``anthropic`` on a foreign URL would otherwise reach that provider's explicit-runtime branch and
@@ -452,10 +451,11 @@ class ModelSwitchResult:
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
     is_global: bool = False
-    # The resolved direct alias's own ``base_url`` (and the credential decided for it) replaced the
-    # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
-    # entry or a process provider's declared id, which name a model like a plain pick.
+    # True when a direct alias's own ``base_url``/credential replaced the provider's route.
     alias_endpoint_applied: bool = False
+    explicit_route_api_key: bool = False
+    runtime_provider: str = ""
+    codex_model_provider: str = ""
 
 
 @dataclass(frozen=True)
@@ -1150,7 +1150,7 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
     alias_key = direct_alias_api_key(da)
     same_host = _may_reuse_session_credential(st.base_url, da.base_url)
     if alias_key:
-        st.base_url, st.api_key = da.base_url, alias_key
+        st.base_url, st.api_key, st.explicit_route_api_key = da.base_url, alias_key, True
     elif st.api_key and st.api_key != "no-key-required" and same_host:
         # Same origin: the key is host-appropriate and re-resolving would only repeat the work.
         st.base_url = da.base_url
@@ -1162,12 +1162,10 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
         except Exception:
             alias_runtime = {}
         st.base_url = alias_runtime.get("base_url", "") or da.base_url
-        # The resolver reports "no key found" as the `no-key-required` placeholder; normalise so
-        # a same-host credential still outranks it.
-        resolved_key = alias_runtime.get("api_key", "")
-        if resolved_key == "no-key-required":
-            resolved_key = ""
+        # Normalise the "no key found" placeholder so a same-host credential still outranks it.
+        resolved_key = "" if (rk := alias_runtime.get("api_key", "")) == "no-key-required" else rk
         st.api_key = resolved_key or (st.api_key if same_host else "") or "no-key-required"
+        st.explicit_route_api_key = bool(alias_runtime.get("explicit_route_api_key")) if resolved_key else (st.explicit_route_api_key if (same_host and st.api_key != "no-key-required") else False)
 
     # providers.ollama refinement: pick up the configured key only for the configured native
     # root; drop key and provider-level headers for any other origin. Skipped when the alias
@@ -1177,10 +1175,10 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
         if ollama_cfg_base and _same_ollama_native_root(st.base_url, ollama_cfg_base):
             configured_key = _entry_configured_key(ollama_cfg, _scoped_key_env)
             if configured_key:
-                st.api_key = configured_key
+                st.api_key, st.explicit_route_api_key = configured_key, False
         else:
             # Different origin, or no configured root to safely associate the headers with.
-            st.validation_headers, st.suppress_ollama_headers, st.api_key = {}, True, "no-key-required"
+            st.validation_headers, st.suppress_ollama_headers, st.api_key, st.explicit_route_api_key = {}, True, "no-key-required", False
     st.api_key = st.api_key or "no-key-required"
     st.api_mode = ""  # clear so determine_api_mode re-detects from URL
 
@@ -1211,14 +1209,18 @@ class _Switch:
     explicit_provider: str
     user_providers: Optional[dict]
     custom_providers: Optional[list]
+    current_explicit_route_api_key: bool = False
     new_model: str = ""
     target_provider: str = ""
     resolved_alias: str = ""
     alias_endpoint_applied: bool = False
+    explicit_route_api_key: bool = False
     provider_label: str = ""
     api_key: str = ""
     base_url: str = ""
     api_mode: str = ""
+    runtime_provider: str = ""
+    codex_model_provider: str = ""
     validation_headers: dict = field(default_factory=dict)
     suppress_ollama_headers: bool = False
     validation: dict = field(default_factory=dict)
@@ -1235,12 +1237,11 @@ class _Switch:
         return self.target_provider != self.current_provider
 
     def resolve_runtime(self, **kwargs) -> None:
-        """Fill api_key / base_url / api_mode / validation_headers from ``resolve_runtime_provider``
-        for ``new_model``; headers keep their current value when the resolver returns none."""
+        """Fill runtime fields from ``resolve_runtime_provider`` for ``new_model``."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(target_model=self.new_model, **kwargs)
-        self.api_key, self.base_url = rt.get("api_key", ""), rt.get("base_url", "")
-        self.api_mode = rt.get("api_mode", "")
+        self.api_key, self.base_url, self.api_mode, self.explicit_route_api_key = rt.get("api_key", ""), rt.get("base_url", ""), rt.get("api_mode", ""), False
+        self.runtime_provider, self.codex_model_provider = (rt.get("provider") or "", rt.get("codex_model_provider") or "") if self.api_mode == "codex_app_server" else ("", "")
         self.validation_headers = rt.get("extra_headers") or self.validation_headers
 
 
@@ -1478,7 +1479,7 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             moved = not ukey and _saved_entry_on_other_origin(entry_name, user_pdef.base_url)
             st.api_key, st.base_url = "" if moved else st.api_key or ukey, st.base_url or user_pdef.base_url
         except Exception:
-            st.api_key, st.base_url, st.api_mode = ukey, user_pdef.base_url, ""
+            st.api_key, st.base_url, st.api_mode, st.explicit_route_api_key = ukey, user_pdef.base_url, "", False
         # The entry's own headers, not the resolver's: it reads the on-disk copy, which an unsaved
         # edit may have moved to a new host (those headers belong to the previous one).
         st.validation_headers = _extra_headers_from_config(ucfg)
@@ -1489,13 +1490,13 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         # With nothing configured the resolver either raises (st.* keep the session values) or
         # lands on OpenRouter's default or the ``OPENROUTER_BASE_URL`` mirror (#74143, #10622) —
         # the session endpoint is kept in all three cases.
-        key, url = st.current_api_key, st.current_base_url
+        key, url, explicit_key = st.current_api_key, st.current_base_url, st.current_explicit_route_api_key
         if st.current_provider != "custom":
             with suppress(Exception):
                 st.resolve_runtime(requested="custom")
             if st.base_url and not _fell_back_to_openrouter_default(st):
-                key, url = st.api_key, st.base_url
-        st.api_key, st.base_url = key, url
+                key, url, explicit_key = st.api_key, st.base_url, st.explicit_route_api_key
+        st.api_key, st.base_url, st.explicit_route_api_key = key, url, explicit_key
         st.api_mode = determine_api_mode(st.target_provider, st.base_url)
     else:
         # A URL-bearing LOCAL direct alias (ollama, vllm — labels that resolve to `custom`)
@@ -1561,7 +1562,7 @@ def _creds_for_current_provider(st: _Switch) -> None:
             st.current_provider in {"custom", "local"} and st.current_base_url
             and (not st.base_url or _fell_back_to_openrouter_default(st))
         ):
-            st.base_url, st.api_key = st.current_base_url, st.current_api_key
+            st.base_url, st.api_key, st.explicit_route_api_key = st.current_base_url, st.current_api_key, st.current_explicit_route_api_key
             st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         elif not st.api_key or not st.base_url:
             # Nothing re-resolved for the provider the session already runs on (#44490): keep its key on its origin.
@@ -1618,7 +1619,7 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     """COMMON PATH part 1: credentials, direct-alias endpoint override, and the api_mode for the
     final (provider, base_url) before validation."""
     st.provider_label = _switch_provider_label(st)
-    st.api_key, st.base_url = st.current_api_key, st.current_base_url
+    st.api_key, st.base_url, st.explicit_route_api_key = st.current_api_key, st.current_base_url, st.current_explicit_route_api_key
     if st.provider_changed or st.explicit_provider:
         fail = _creds_for_switched_provider(st)
         if fail is not None:
@@ -1751,50 +1752,48 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     from hermes_cli.runtime_provider_custom import persisted_provider_id
     st.target_provider = persisted_provider_id(st.target_provider, st.user_providers)
     derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
-    if derived is not None:
+    if derived is not None and st.api_mode != "codex_app_server":
         st.api_mode = derived
     if not st.api_mode:
         st.api_mode = determine_api_mode(st.target_provider, st.base_url, model=st.new_model)
 
-    # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends
-    # its own /v1/messages: strip for anthropic_messages, re-append for
-    # chat_completions/codex_responses (mirrors resolve_runtime_provider).
+    # Strip /v1 for anthropic_messages, re-append for OpenAI wire modes (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-    if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
+    if st.api_mode != "codex_app_server" and opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
-
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
     from agent.native_compaction import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
         model=st.new_model, base_url=st.base_url, provider=st.target_provider,
         is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
     model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
-
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
-
-    # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
-    # chat_template_kwargs) so the gateway applies them like the default-provider path does.
+    # Carry the switched provider's request_overrides and named-custom runtime identity.
     request_overrides = None
     try:
-        from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
+        from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides, codex_model_provider_id
         cp_for_ro = _get_named_custom_provider(st.target_provider)
         request_overrides = _custom_provider_request_overrides(cp_for_ro) or None if cp_for_ro else None
+        codex_custom = bool(cp_for_ro) and st.api_mode == "codex_app_server"
+        st.runtime_provider = (st.runtime_provider or "custom") if codex_custom else ""
+        st.codex_model_provider = (st.codex_model_provider or (codex_model_provider_id(st.target_provider) or "")) if codex_custom else ""
     except Exception:
         request_overrides = None
     return ModelSwitchResult(
-        success=True, new_model=st.new_model, target_provider=st.target_provider,
-        provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
-        request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
-        runtime_capabilities={
-            k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
-        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
+        success=True, new_model=st.new_model, target_provider=st.target_provider, provider_changed=st.provider_changed,
+        api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode, request_overrides=dict(request_overrides or {}),
+        warning_message=" | ".join(warnings) if warnings else "", provider_label=st.provider_label,
+        resolved_via_alias=st.resolved_alias, capabilities=capabilities,
+        runtime_capabilities={k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
+        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied,
+        explicit_route_api_key=st.explicit_route_api_key, runtime_provider=st.runtime_provider, codex_model_provider=st.codex_model_provider)
 
 
 def switch_model(
     raw_input: str, current_provider: str, current_model: str, current_base_url: str = "",
     current_api_key: str = "", is_global: bool = False, explicit_provider: str = "",
-    user_providers: dict | None = None, custom_providers: list | None = None) -> ModelSwitchResult:
+    user_providers: dict | None = None, custom_providers: list | None = None,
+    *, current_explicit_route_api_key: bool = False) -> ModelSwitchResult:
     """Core model-switching pipeline shared between CLI and gateway.
 
     Route (PATH A with ``--provider``, else PATH B) -> credentials -> validation -> result; each
@@ -1805,7 +1804,7 @@ def switch_model(
         raw_input=raw_input, current_provider=current_provider, current_model=current_model,
         current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
-        new_model=raw_input.strip(), target_provider=current_provider)
+        current_explicit_route_api_key=bool(current_explicit_route_api_key), new_model=raw_input.strip(), target_provider=current_provider)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
         fail = step(st)

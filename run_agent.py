@@ -280,9 +280,15 @@ class AIAgent(
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+        *,
+        codex_model_provider=None,
+        explicit_route_api_key=False,
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
-        init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
+        init_kwargs = {
+            k: v for k, v in locals().items()
+            if k not in ("self", "tool_delay", "explicit_route_api_key")
+        }
         if session_db is None and persistence is not None and not persistence.read_only:
             # A writer's storage interface handle passed alone is the agent's store as well.
             init_kwargs["session_db"] = persistence
@@ -292,6 +298,7 @@ class AIAgent(
         from agent.agent_init import init_agent
         from hermes_cli.profiles_run_elsewhere import require_home_runs_here
         require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
+        self._pinned_route_api_key = bool(explicit_route_api_key)
         init_agent(self, **init_kwargs)
 
     def _get_session_db_for_recall(self):

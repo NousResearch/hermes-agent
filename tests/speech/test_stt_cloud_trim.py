@@ -21,20 +21,11 @@ Contract under test:
 
 import shutil
 import struct
-import sys
-import types
 import wave
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-
-if "faster_whisper" not in sys.modules:
-    faster_whisper_stub = types.ModuleType("faster_whisper")
-    faster_whisper_stub.WhisperModel = MagicMock(name="WhisperModel")
-    from importlib.machinery import ModuleSpec
-    faster_whisper_stub.__spec__ = ModuleSpec("faster_whisper", loader=None)
-    sys.modules["faster_whisper"] = faster_whisper_stub
 
 from speech.transcription.settings import BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS
 from speech.transcription.audio import (
@@ -89,8 +80,12 @@ class TestProviderGating:
 
     def test_local_provider_never_trims(self, tmp_path):
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
+        # Local Whisper must read as installed; pin the import-time flag here rather
+        # than stubbing ``faster_whisper`` into sys.modules, which only works when this
+        # file is the first to import the transcriber and leaks into later files.
         with patch("speech.transcription.transcriber._load_stt_config",
                    return_value={"provider": "local", "enabled": True}), \
+             patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
              patch("speech.transcription.transcriber._trim_silence_for_cloud_stt") as trim, \
              patch("speech.transcription.transcriber._transcribe_local",
                    return_value={"success": True, "transcript": "ok"}):

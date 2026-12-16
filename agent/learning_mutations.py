@@ -213,7 +213,9 @@ def _chats_containing(text: str) -> dict[str, Any]:
         if not (get_hermes_home() / "state.db").exists():
             return {"status": "unknown", "count": 0, "sessions": []}
         with open_persistence_reader(get_hermes_home()) as store:
-            hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True)
+            # Do not copy a deleted fact into slow-search logs or materialize chat snippets.
+            hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True,
+                                                sensitive=True, fields={"session_id", "source", "role"})
     except Exception:  # health: allow BLE001 -- deletion committed; a search traceback may expose the deleted text
         return {"status": "unknown", "count": 0, "sessions": []}
     sessions = list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None)))
@@ -221,7 +223,7 @@ def _chats_containing(text: str) -> dict[str, Any]:
             "sessions": sessions[:_RECEIPT_CHAT_LIMIT]}
 
 
-def _external_memory_provider() -> str:
+def _external_memory_provider() -> str | None:
     """The configured external memory provider (``memory.provider``), or "" for built-in only."""
     try:
         from agent.memory_provider import is_core_memory_provider
@@ -230,7 +232,7 @@ def _external_memory_provider() -> str:
         provider = str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
         return "" if is_core_memory_provider(provider) else provider
     except Exception:  # health: allow BLE001 -- optional provider diagnostics must not turn a committed delete into a failure
-        return ""
+        return None
 
 
 def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict[str, Any]:
@@ -239,9 +241,10 @@ def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict
     return {
         "removed": {"file": file_name},
         "chats": _chats_containing(text),
-        "openChats": "unchanged until a new chat starts",
+        "openChats": "unchanged; resumed chats may reuse saved prompts",
         # Journey writes the file directly; no provider hook runs, so its copy is untouched.
-        "provider": {"name": provider, "status": "not_contacted"} if provider else None,
+        "provider": ({"name": "", "status": "unknown"} if provider is None else
+                     {"name": provider, "status": "not_contacted"} if provider else None),
         "backup": backup,
     }
 
@@ -251,12 +254,16 @@ def _receipt_message(receipt: dict[str, Any]) -> str:
     parts = [f"Removed one entry from {receipt['removed']['file']}. Chats are unchanged."]
     if chats["status"] == "found":
         noun = "match" if chats["count"] == 1 else "matches"
-        parts.append(f"Found {chats['count']} possible chat {noun}. Review chat history separately.")
+        parts.append(f"Found {chats['count']} possible chat {noun} in up to 50 message hits. Origin unknown.")
+        parts.append("Review separately with hermes sessions browse in this profile.")
     elif chats["status"] == "unknown":
         parts.append("Could not check saved chats.")
     else:
-        parts.append("No matches found in chat search.")
-    if receipt["provider"]:
+        parts.append("No matching messages found.")
+    parts.append("Saved prompts, resumed chats and other memory files may still contain it.")
+    if receipt["provider"] and receipt["provider"]["status"] == "unknown":
+        parts.append("Could not check the provider configuration. No external deletion was requested.")
+    elif receipt["provider"]:
         parts.append(f"{receipt['provider']['name']} was not asked to forget it and may still recall it.")
     else:
         parts.append("External memory was not changed.")

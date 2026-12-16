@@ -255,7 +255,7 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
 
-def test_forget_receipt_names_what_a_memory_delete_left_in_place(home):
+def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, monkeypatch):
     """LIFE-035: deleting a memory removes the entry only. The receipt reports the chat that still
     holds it (history untouched), open chats, and an external provider Hermes never contacted,
     and the delete never claims a global erasure."""
@@ -267,7 +267,10 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home):
     db.append_message("chat-origin", "user", "remember this: user profile note")
     db.close()
 
-    res = lm.delete_node("memory:profile:2")
+    monkeypatch.setenv("HERMES_SEARCH_SLOW_MS", "0")
+    with caplog.at_level("INFO"):
+        res = lm.delete_node("memory:profile:2")
+    assert "user profile note" not in caplog.text
 
     assert res["ok"] and (home / "memories" / "USER.md").read_text(encoding="utf-8").strip() == ""
     receipt = res["receipt"]

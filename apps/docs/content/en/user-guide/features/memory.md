@@ -283,7 +283,7 @@ The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat 
 Deleting a memory removes that one entry from `MEMORY.md` or `USER.md`. Journey reports what remains without copying the deleted text into the receipt:
 
 - **Saved chats** — possible matches from the first 50 search hits for up to 12 opening words. These results can include unrelated chats and miss paraphrases. They do not prove which chat taught the memory. Chat history is never changed by a memory delete; delete those chats separately if you want them gone. If the chat store cannot be read, the receipt says so instead of reporting none.
-- **Open chats** — a chat that is already running keeps the memory block it loaded at start until you begin a new chat.
+- **Open and resumed chats** — an existing chat may still use the saved prompt it started with. Starting a new chat does not erase older prompt snapshots, other memory files or derived records. The search covers messages, including tool output and automated sessions, not snapshots. Review candidates in the same profile with `hermes sessions browse`; any cleanup is a separate decision.
 - **External memory provider** — when `memory.provider` names one, the receipt says it was not asked to forget the entry and may still recall it; remove it with that provider's own tools.
 - **Safety copy** — deleting an over-limit entry first saves a `.bak` snapshot of the file; the receipt names its path.
 

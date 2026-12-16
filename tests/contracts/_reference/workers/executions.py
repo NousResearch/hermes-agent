@@ -20,7 +20,7 @@ from .._authority import authority_state, session_runtime
 from ..authority import admissions_rows as rows
 from ..authority.coordination import _claim_lease_row, _holder_process_is_dead, conversation_key
 from ..backend import register_repository
-from . import compaction, compression, compression_reads, receipt, sessions
+from . import compaction, compression, compression_reads, meetings, receipt, sessions
 from .compaction import InMemoryWorkerCompactionVerbs
 from .compression import InMemoryWorkerCompressionVerbs
 from .compression_reads import InMemoryWorkerCompressionReads, authorize
@@ -148,6 +148,9 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "session.tools": sessions._tools,
     "session.tail_role": sessions._tail_role,
     "session.row_role": sessions._row_role,
+    "session.meeting_tagged": meetings.meeting_tagged,
+    "session.inherit_meeting": meetings.inherit_meeting,
+    "session.mark_meeting": meetings.mark_meeting,
     "transcript.append": sessions._append,
     "turn.cleanup": _turn_cleanup,
     "compression.append": compaction._append,

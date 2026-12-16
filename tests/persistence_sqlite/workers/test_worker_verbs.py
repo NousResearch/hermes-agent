@@ -71,6 +71,13 @@ def _store_claimed(store: Any, epoch: int) -> None:
         delegation_id=DELEGATION, claim_id="c1"), worker_pid=os.getpid(), worker_birth=worker_birth())
 
 
+def _store_tagged_child(store: Any, epoch: int) -> None:
+    from persistence.conversation.sessions import NewSession, SessionLineageKind, meeting_tag_digest, meeting_tag_row
+    store.sessions.create(NewSession(session_id=SessionId(CHILD), source="cli", parent_session_id=SESSION,
+                                     lineage_kind=SessionLineageKind.DELEGATE))
+    store.state_meta.set(*meeting_tag_row(CHILD, *(meeting_tag_digest(kind, "x") for kind in ("meeting", "workspace", "profile"))))
+
+
 def _store_compression_lock(store: Any, epoch: int) -> None:
     _store_messages(store, epoch)
     store.coordination.try_acquire_compression_lock(session_id=SESSION, holder=LOCK, ttl_seconds=600)
@@ -122,6 +129,9 @@ CASES = [
          _w("set_session_billing_route", route=WorkerBillingRoute(provider="p", base_url="u", billing_mode=None))),
     Case("latest_conversation_role", _w("latest_conversation_role"), store_seed=_store_messages),
     Case("message_role", _w("message_role", row_id=1), store_seed=_store_messages),
+    Case("meeting_lineage_tagged", _w("meeting_lineage_tagged")),
+    Case("mark_meeting_session", _w("mark_meeting_session")),
+    Case("inherit_meeting_tags", _w("inherit_meeting_tags", source_session_id=SessionId(CHILD)), store_seed=_store_tagged_child),
     Case("renew_compression_lock", _w("renew_compression_lock", lease=WorkerTurnLease(holder="pid=1:lock", ttl_seconds=30.0)),
          store_seed=_store_lock),
     Case("compression_lock_holder", _w("compression_lock_holder"), store_seed=_store_lock),

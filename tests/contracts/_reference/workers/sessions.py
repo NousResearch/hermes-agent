@@ -32,6 +32,7 @@ from persistence.workers.sessions import (
 )
 from persistence.workers.vocabulary import SIDECAR_KEYS, TRANSCRIPT_BATCH_MAX, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
 
+from . import meetings
 from .receipt import Handler, Step, denied, refuse, text
 
 __all__ = ["InMemoryWorkerSessionVerbs", "append_rows", "check_rows", "new_message"]
@@ -408,6 +409,15 @@ class InMemoryWorkerSessionVerbs:
 
     def message_role(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, row_id: int) -> str | None:
         return self._session_op("session.row_role", {"row_id": row_id}, _row_role, epoch, execution_id, session_id, generation, sequence)  # type: ignore[no-any-return]
+
+    def meeting_lineage_tagged(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        return bool(self._session_op("session.meeting_tagged", {}, meetings.meeting_tagged, epoch, execution_id, session_id, generation, sequence))
+
+    def inherit_meeting_tags(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, source_session_id: SessionId) -> bool:
+        return bool(self._session_op("session.inherit_meeting", {"source": source_session_id}, meetings.inherit_meeting, epoch, execution_id, session_id, generation, sequence))
+
+    def mark_meeting_session(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        return bool(self._session_op("session.mark_meeting", {}, meetings.mark_meeting, epoch, execution_id, session_id, generation, sequence))
 
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
         payload = {"messages": [dict(m) if isinstance(m, Mapping) else m for m in messages], **options}

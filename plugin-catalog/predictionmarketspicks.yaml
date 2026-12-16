@@ -1,0 +1,17 @@
+name: predictionmarketspicks
+repo: https://github.com/predictionmarketspicks/mcp
+sha: 06a0d72af0b2ed16f3e9240158ade9b4d67c7b10
+title: Prediction Markets Quant
+description: "Prediction-market prices with the math done, for Kalshi, Polymarket US and Novig: search any topic, cheapest venue after fees, cross-venue gaps, EV and Kelly sizing, NFL/NBA/NHL boards and model edges, Fed odds, elections, weather and 15-minute markets. Hosted: nothing to install, no API key, no sign-in, any platform. 40+ tools plus the prediction-markets skill (portable Agent Plugins v1 package: mcp.json + skills/, no Python or executables). Disclosure — read-only: cannot trade, sign or move money; HTTPS calls go to predictionmarketspicks.com only; no API key, OAuth or env vars (a few Pro tools return requires_pro with an upgrade link instead of data); no local file access, shell, background processes or self-updating code; the plugin marks its server untrusted; the server logs per call the tool name and server, access tier and key id (never the key), client name, version and user-agent family, the success/gate/error code and an invalid field's name, the via tag, a salted IP hash, HMAC session ids, a hashed host user id where the host sends one, and a salted account hash for signed-in callers — never call arguments, results or raw IPs; the tool set is served by the remote MCP server at runtime and is not covered by the pinned sha. Not financial advice."
+maintainer: predictionmarketspicks
+tier: community
+category: tools
+docs_url: https://github.com/predictionmarketspicks/mcp#install-in-hermes-agent
+version: "1.0.1"
+requires_hermes: ">=0.21.6"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

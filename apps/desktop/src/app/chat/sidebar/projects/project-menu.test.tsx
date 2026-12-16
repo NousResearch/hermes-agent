@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { revealPath } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -149,5 +150,36 @@ describe('ProjectMenu', () => {
     expect(restoreAutoProject).not.toHaveBeenCalled()
     input.action?.onClick()
     expect(restoreAutoProject).toHaveBeenCalledWith('/auto/repo')
+  }, 15000)
+
+  // A file manager here cannot open a folder on another gateway's machine: the
+  // item stays (no layout shift) but cannot reveal a same-path local folder.
+  it("keeps Reveal disabled for another gateway's project", async () => {
+    const studioProject = { ...autoProject, connectionId: 'studio', profile: 'research' } as SidebarProjectTree
+
+    render(<ProjectMenu isActive={false} project={studioProject} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+    const reveal = await screen.findByRole('menuitem', { name: 'Reveal in file manager' })
+
+    expect(reveal.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(reveal)
+    expect(revealPath).not.toHaveBeenCalled()
+  }, 15000)
+
+  // A Webapp tab names the gateway serving it `local`; its folders are there, not here.
+  it("keeps Reveal disabled for a Webapp tab's own `local` project", async () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<ProjectMenu isActive={false} project={{ ...autoProject, connectionId: 'local' } as SidebarProjectTree} />)
+      openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+      const reveal = await screen.findByRole('menuitem', { name: 'Reveal in file manager' })
+
+      expect(reveal.getAttribute('aria-disabled')).toBe('true')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
   }, 15000)
 })

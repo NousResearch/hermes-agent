@@ -17,6 +17,7 @@ import pytest
 import pytest_asyncio
 
 from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+from persistence_assembly import close_stores_under
 
 
 class _Socket:
@@ -135,7 +136,7 @@ async def rig(tmp_path, monkeypatch):
             if task.done() and not task.cancelled():
                 task.exception()
         for authority in list(getattr(runner, 'session_authorities', None) or ()):
-            authority.db.close()
+            close_stores_under(authority.persistence.scope.profile_dir)
         for home in all_homes:
             process_ownership.release(Path(home))
 
@@ -416,3 +417,36 @@ async def test_frames_held_for_a_start_that_ended_before_the_disconnect_still_ru
     for request_id in ('held-0', 'held-1'):
         error = sock.replies[request_id].get('error') or {}
         assert error.get('message') not in ('profile_mismatch', 'internal error'), sock.replies[request_id]
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_a_live_session_on_another_served_profile_runs_beside_the_lane(rig, monkeypatch):
+    """One gateway serves every profile: a burst read naming a live session on a sibling profile is
+    as warm as one on the socket's own profile, so a slow catalog for it never holds the frames
+    behind it (it used to be checked against the primary's sessions only, read as cold, and queued)."""
+    from tui_gateway import ws as ws_mod
+
+    real_dispatch = ws_mod._dispatch_request
+    catalog_running, catalog_may_finish = asyncio.Event(), asyncio.Event()
+
+    async def gated_dispatch(connection, req, method, transport):
+        if req.get('id') == 'catalog':
+            catalog_running.set()
+            await asyncio.wait_for(catalog_may_finish.wait(), timeout=30)
+        return await real_dispatch(connection, req, method, transport)
+
+    monkeypatch.setattr(ws_mod, '_dispatch_request', gated_dispatch)
+    sock = await rig.connect()
+    rig.create(sock, 'alpha', 'alpha-chat')
+    sid = (await sock.reply('alpha-chat', timeout=10))['result']['session_id']
+    assert sid in rig.runner.session_authorities.for_home(rig.alpha).sessions
+    sock.inbound.put_nowait({'jsonrpc': '2.0', 'id': 'catalog', 'method': 'commands.catalog',
+                             'params': {'profile': 'alpha', 'session_id': sid}})
+    sock.inbound.put_nowait({'jsonrpc': '2.0', 'id': 'behind', 'method': 'ping', 'params': {}})
+    try:
+        await asyncio.wait_for(catalog_running.wait(), timeout=10)
+        assert 'result' in await sock.reply('behind', timeout=10)
+        assert 'catalog' not in sock.replies
+    finally:
+        catalog_may_finish.set()
+    assert 'result' in await sock.reply('catalog', timeout=30)

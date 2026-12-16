@@ -5,7 +5,9 @@ Handlers live here (not in ``hermes_cli/main.py``) so the LSP module ships self-
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from typing import Optional
 
 _STATUS_MARKERS = {"installed": "✓", "missing": "·", "manual-only": "?"}
 
@@ -75,7 +77,20 @@ def _status_for(server_id: str) -> str:
     if custom is not None:  # no install recipe: installed iff the configured command resolves
         cwd = os.getcwd()
         return "installed" if custom.build_spawn(cwd, ServerContext(cwd, install_strategy="manual")) else "manual-only"
-    return detect_status(_recipe_pkg_for(server_id))
+    status = detect_status(_recipe_pkg_for(server_id))
+    # A server with alternative binaries (emmylua_ls for Lua) is installed when any of them resolves.
+    return "installed" if status != "installed" and _resolved_command(server_id) else status
+
+
+def _resolved_command(server_id: str) -> Optional[str]:
+    """The binary a built-in server would start right now, resolving without installing anything."""
+    from agent.lsp.servers import SERVERS, ServerContext
+    srv = next((s for s in SERVERS if s.server_id == server_id), None)
+    if srv is None:
+        return None
+    cwd = os.getcwd()
+    spec = srv.build_spawn(cwd, ServerContext(cwd, install_strategy="manual"))
+    return spec.command[0] if spec is not None and spec.command else None
 
 
 def _cmd_status(emit_json: bool) -> int:
@@ -180,7 +195,7 @@ def _cmd_restart() -> int:
 
 def _cmd_which(server_id: str) -> int:
     from agent.lsp.install import INSTALL_RECIPES, _existing_binary
-    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id))
+    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id)) or _resolved_command(server_id)
     if resolved:
         sys.stdout.write(resolved + "\n")
         return 0

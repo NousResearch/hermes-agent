@@ -2,17 +2,17 @@
 local compression on the next preflight? (#100611)
 
 Runs the REAL ``AIAgent`` turn loop (``run_conversation``) against a local fake OpenAI
-Responses SSE server that plays the ChatGPT Codex backend role (``provider="openai-codex"``
-→ ``api_mode="codex_responses"``, ``is_codex_backend=True``). No mocks on the agent path
-except a counting wrapper around ``_compress_context`` (a real summarizer call would need
-a second LLM; the question under test is *whether it fires*, not what it writes).
+Responses SSE server. The agent sees the official Codex OAuth route; only the HTTP
+client redirects requests to loopback. A counting wrapper around ``_compress_context``
+records whether local compression fires without calling a second LLM. The probe writes
+its results before checking that native preflight and checkpoint replay actually ran.
 
 Scenarios (all deterministic, no network beyond 127.0.0.1):
 
 1. ``capture``  — turn 1 returns a ``compaction`` output item carrying N chars of
    ciphertext plus real usage below threshold; turn 2 in the SAME agent must reach the
    provider without local compression.
-2. ``restore``  — the turn-1 transcript is written to a real ``SessionDB``, the DB is
+2. ``restore``  — the turn-1 transcript is written to a real session store, the store is
    closed/reopened, a FRESH ``AIAgent`` resumes it; its first turn must reach the provider
    without local compression (idle pass armed too).
 3. ``over_threshold`` (negative) — same as ``capture`` but the provider's real usage after
@@ -36,6 +36,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -55,12 +57,17 @@ class _FakeResponses:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_a):
+            def log_message(self, format, *args):
                 pass
 
             def do_POST(self):
                 n = int(self.headers.get("content-length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                raw = self.rfile.read(n)
+                if sys.version_info >= (3, 14) and self.headers.get("content-encoding") == "zstd":
+                    from compression import zstd
+
+                    raw = zstd.decompress(raw)
+                body = json.loads(raw)
                 if not self.path.rstrip("/").endswith("/responses"):
                     self.send_response(404)
                     self.end_headers()
@@ -104,11 +111,37 @@ def _text_response(text: str, input_tokens: int, *, compaction_chars: int = 0) -
     }
 
 
-def _make_agent(base_url: str, session_id: str | None = None):
+def _make_agent(loopback_url: str, session_id: str | None = None):
+    from agent.codex_headers import CODEX_AUX_BASE_URL, codex_request_compression_hooks
+    from agent.context_compressor import ContextCompressor
     from run_agent import AIAgent
 
-    agent = AIAgent(
-        api_key="test-key", base_url=base_url, provider="openai-codex", model="gpt-5.6",
+    def redirect(request: httpx.Request) -> None:
+        if request.method != "POST" or request.url != f"{CODEX_AUX_BASE_URL}/responses":
+            raise AssertionError(f"Unexpected request in offline probe: {request.method} {request.url.path}")
+        request.url = httpx.URL(f"{loopback_url}/responses")
+        request.headers["Host"] = request.url.netloc.decode("ascii")
+
+    class LoopbackAgent(AIAgent):
+        compression_enabled: bool
+        codex_responses_native_compaction: bool
+        context_compressor: ContextCompressor
+        _ab_compress_calls: list[int]
+
+        @staticmethod
+        def _build_keepalive_http_client(base_url: str = "", *, verify=True) -> httpx.Client:
+            # Cover the initial client and every request-scoped rebuild, without using host proxies.
+            hooks = codex_request_compression_hooks(base_url) or {}
+            hooks.setdefault("request", []).append(redirect)
+            return httpx.Client(trust_env=False, event_hooks=hooks)
+
+        def _compress_context(self, messages, system_message, **kw):
+            self._ab_compress_calls.append(int(kw.get("approx_tokens") or 0))
+            prompt = system_message.get("content") if isinstance(system_message, dict) else system_message
+            return messages, kw.get("active_system_prompt") or prompt
+
+    agent = LoopbackAgent(
+        api_key="test-key", base_url=CODEX_AUX_BASE_URL, provider="openai-codex", model="gpt-5.6",
         quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[],
         max_iterations=3, session_id=session_id,
     )
@@ -117,16 +150,7 @@ def _make_agent(base_url: str, session_id: str | None = None):
     cc = agent.context_compressor
     cc.context_length = CONTEXT_LENGTH
     cc.threshold_tokens = THRESHOLD
-    calls: list[int] = []
-    original = agent._compress_context
-
-    def counting(messages, system_message, **kw):
-        calls.append(int(kw.get("approx_tokens") or 0))
-        return messages, kw.get("active_system_prompt") or (system_message.get("content") if isinstance(system_message, dict) else system_message)
-
-    agent._compress_context = counting  # type: ignore[method-assign]
-    agent._ab_compress_calls = calls
-    agent._ab_original_compress = original
+    agent._ab_compress_calls = []
     return agent
 
 
@@ -191,27 +215,30 @@ def scenario_capture(wire: _FakeResponses, *, usage_after: int, reload_history: 
 
 
 def scenario_restore(wire: _FakeResponses, tmp: Path) -> dict:
-    from hermes_state import SessionDB
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
 
     wire.requests.clear()
     wire.script[:] = [
         _text_response("checkpointed", 63_474, compaction_chars=CHECKPOINT_CHARS),
         _text_response("resumed", 115_802),
     ]
-    sid = "ab-native-restore"
+    sid = SessionId("ab-native-restore")
     agent = _make_agent(wire.base_url, session_id=sid)
     r1 = agent.run_conversation("first request")
-    db_path = tmp / "state.db"
-    db = SessionDB(db_path=db_path)
-    db.create_session(sid, source="cli")
+    scope = profile_scope(home=tmp)
+    db = open_persistence(scope, eager=True)
+    db.sessions.create(NewSession(session_id=sid, source="cli"))
     for m in r1["messages"]:
         if m.get("role") not in ("user", "assistant", "tool"):
             continue
         extra = {k: m[k] for k in ("codex_reasoning_items",) if m.get(k)}
-        db.append_message(sid, m["role"], m.get("content") or "", **extra)
+        db.messages.append(sid, NewMessage(role=m["role"], content=m.get("content") or "", **extra))
     db.close()
-    reopened = SessionDB(db_path=db_path)
-    history = reopened.get_messages_as_conversation(sid)
+    reopened = open_persistence(scope, eager=True)
+    history = [m.as_openai_message() for m in reopened.messages.read_conversation(sid)]
     reopened.close()
     restored_carrier = next((m for m in history if m.get("codex_reasoning_items")), None)
     fresh = _make_agent(wire.base_url, session_id=sid)
@@ -234,6 +261,24 @@ def scenario_restore(wire: _FakeResponses, tmp: Path) -> dict:
         "latch_after_resume": bool(fresh.context_compressor.awaiting_real_usage_after_compression),
         "last_real_prompt_tokens": fresh.context_compressor.last_real_prompt_tokens,
     }
+
+
+def _check_replay(name: str, scenario: dict) -> None:
+    # The scripted response includes a checkpoint even if the agent never requested one.
+    # Only the next outgoing request proves that the native path ran.
+    restored = name == "restore"
+    requests = scenario["requests"]
+    follow_up = 0 if restored else 1
+    if len(requests) <= follow_up:
+        raise AssertionError(f"{name}: missing follow-up request")
+    replay = requests[follow_up]
+    if replay["replayed_compaction_items"] != 1 or replay["replayed_compaction_chars"] != CHECKPOINT_CHARS:
+        raise AssertionError(f"{name}: expected one complete checkpoint on follow-up, got {replay}")
+    if not requests[0]["context_management"] or not replay["context_management"]:
+        raise AssertionError(f"{name}: missing context_management")
+    estimate = scenario["preflight_estimate_fresh_agent" if restored else "preflight_estimate_before_turn2"]
+    if estimate is None:
+        raise AssertionError(f"{name}: missing native preflight estimate")
 
 
 def main() -> int:
@@ -263,6 +308,9 @@ def main() -> int:
     print(json.dumps({k: (v if not isinstance(v, dict) else {
         kk: vv for kk, vv in v.items() if kk not in ("requests",)
     }) for k, v in result.items()}, indent=2, default=str))
+    for name, scenario in result.items():
+        if isinstance(scenario, dict):
+            _check_replay(name, scenario)
     return 0
 
 

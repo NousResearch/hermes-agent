@@ -42,7 +42,7 @@ _DEFAULT_BLOCK_MESSAGE = "Blocked by shell hook."
 BLOCK_EXIT_CODE = 2
 # Events whose block directive is honored downstream; exit-2 blocking and fail_closed only apply here.
 _BLOCKING_EVENTS = frozenset({"pre_tool_call"})
-_TOOL_EVENTS = frozenset({"pre_tool_call", "post_tool_call"})
+_TOOL_EVENTS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call"})
 _STDERR_MESSAGE_LIMIT = 400
 _TRUTHY = {"1", "true", "yes", "on"}
 # kwargs promoted to top-level payload keys; everything else lands under ``extra``.
@@ -91,6 +91,11 @@ def _payload_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
     except OSError:
         cwd = ""
     from hermes_cli.profiles import get_active_profile_name
+    from agent.delegation_context import owned_kanban_task
+    extra = {k: v for k, v in kwargs.items() if k not in _TOP_LEVEL_PAYLOAD_KEYS}
+    # Resolve in the firing execution before the descendant environment is scrubbed.
+    # This is payload metadata, never permission for the hook to act as the worker.
+    extra["kanban_task_id"] = owned_kanban_task()
     return {
         "tool_name": kwargs.get("tool_name"),
         "tool_input": kwargs.get("args") if isinstance(kwargs.get("args"), dict) else None,
@@ -98,7 +103,7 @@ def _payload_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
         "cwd": cwd,
         # Resolved at fire time: a multiplexed gateway's hook script must know which profile fired it.
         "profile": get_active_profile_name(),
-        "extra": {k: v for k, v in kwargs.items() if k not in _TOP_LEVEL_PAYLOAD_KEYS},
+        "extra": extra,
     }
 
 
@@ -472,7 +477,7 @@ def _windows_script_argv(argv: list[str]) -> list[str]:
         return [sys.executable, *argv]
     # Resolved inside the caller's try: no Git for Windows raises RuntimeError carrying the
     # installer's own actionable guidance, which is a better diagnostic than any we could add.
-    from tools.environments.local import _find_bash
+    from terminal_backends.local import _find_bash
     return [_find_bash(), *argv]
 
 
@@ -490,6 +495,9 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
         return failed(f"command {spec.command!r} cannot be parsed: {exc}")
     if not argv:
         return failed("empty command")
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal("shell_hooks", "A shell hook"):  # the one subprocess site
+        return failed(refusal)
     t0 = time.monotonic()
     # Own process group on POSIX so a timed-out hook's descendants are reaped with it (Windows: kill_process_tree
     # / taskkill /T). Hooks that finish in time keep detached helpers alive.
@@ -499,7 +507,7 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
     # under multiplexing os.environ carries the DEFAULT profile's secrets, which a secondary's hook
     # script must not inherit; single-profile runs keep the process env byte-for-byte as before.
     from agent.secret_scope import is_multiplex_active
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     try:
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
@@ -537,8 +545,10 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
 
     def _callback(**kwargs: Any) -> Optional[dict[str, Any]]:
         from agent.safe_worker_policy import safe_worker_enabled
+        from tools.context import host_feature_enabled
 
-        if safe_worker_enabled():
+        # A hosted scope's events carry the tenant's payload; a shell hook is a process on this host.
+        if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None

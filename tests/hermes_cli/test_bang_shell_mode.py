@@ -127,7 +127,7 @@ class TestBangExecution:
         real_import = builtins.__import__
 
         def block_sanitizer(name, *args, **kwargs):
-            if name == "tools.environments.local":
+            if name == "terminal_backends.local":
                 raise ImportError("environment sanitizer unavailable")
             return real_import(name, *args, **kwargs)
 

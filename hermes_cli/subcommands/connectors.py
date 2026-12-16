@@ -9,7 +9,8 @@ def build_connectors_parser(subparsers) -> None:
 
     parser = subparsers.add_parser(
         "connectors", help="Manage hosted app connectors and their accounts",
-        description="List, connect, rename and remove the app accounts Hermes uses through Nous Portal.")
+        description="List, connect, rename and remove the app accounts Hermes uses through Nous Portal, "
+                    "and choose which apps each agent (profile) may use.")
     actions = parser.add_subparsers(dest="connectors_action")
 
     actions.add_parser("list", aliases=["ls"], help="Show every connector and whether it is connected")
@@ -36,4 +37,16 @@ def build_connectors_parser(subparsers) -> None:
     disconnect.add_argument("--alias", help="Name or label of the account to remove")
     disconnect.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
 
+    for verb, what in (("enable", "Let this agent (profile) use an app"),
+                       ("disable", "Hide an app from this agent (profile); other agents keep it")):
+        toggle = actions.add_parser(verb, help=what)
+        toggle.add_argument("app", help="App to turn on or off, for example gmail")
+
     parser.set_defaults(func=cmd_connectors)
+    transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
+    transfer.set_defaults(func=_transfer)
+
+
+def _transfer(args) -> None:
+    from tools.connectors.gateway.device_transfer import main
+    main(args)

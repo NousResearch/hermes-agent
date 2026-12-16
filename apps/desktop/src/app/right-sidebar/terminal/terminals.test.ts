@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.terminals.v1'
 
@@ -12,6 +13,10 @@ async function loadTerminalStore() {
 
   return { ...(await import('./terminals')), $currentCwd }
 }
+
+afterAll(() => {
+  vi.doUnmock('@/store/session')
+})
 
 describe('terminal store persistence', () => {
   beforeEach(() => {
@@ -38,6 +43,23 @@ describe('terminal store persistence', () => {
       { auto: false, cwd: '/repo/one', id: 'term-one', kind: 'user', reviveBuffer: 'last output', title: 'zsh' },
       { auto: true, cwd: '/repo/two', id: 'term-two', kind: 'user', title: 'Terminal' }
     ])
+  })
+
+  it('a restored tab keeps the gateway it recorded; a later adoption never moves it', async () => {
+    const first = await loadTerminalStore()
+    const nasTab = first.createTerminal('/repo', { connectionId: 'nas', profile: 'work' })
+    const freshTab = first.createTerminal('/repo')
+
+    // Relaunch: the SSH tab must not come back gateway-less (it would follow the Sessions pick).
+    vi.resetModules()
+    const { $terminals, adoptTerminalGateway } = await loadTerminalStore()
+
+    expect($terminals.get().find(term => term.id === nasTab)).toMatchObject({ connectionId: 'nas', profile: 'work' })
+
+    adoptTerminalGateway(nasTab, { connectionId: 'local' })
+    adoptTerminalGateway(freshTab, { connectionId: 'local' })
+    expect($terminals.get().find(term => term.id === nasTab)).toMatchObject({ connectionId: 'nas', profile: 'work' })
+    expect($terminals.get().find(term => term.id === freshTab)?.connectionId).toBe('local')
   })
 
   it('persists user tabs and history synchronously, skipping agent mirrors', async () => {
@@ -119,6 +141,22 @@ describe('terminal store persistence', () => {
     updateTerminalReviveBuffer(id, 'late closed snapshot')
     expect($terminals.get()).toBe(closed)
     expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it('closing a just-opened tab returns to the tab it was opened from', async () => {
+    const { $activeTerminalId, createTerminal, removeExitedTerminal, selectTerminal } = await loadTerminalStore()
+    const [one, two, three] = [createTerminal('/r'), createTerminal('/r'), createTerminal('/r')]
+
+    selectTerminal(one)
+    removeExitedTerminal(createTerminal('/r'))
+    expect($activeTerminalId.get()).toBe(one) // the slot rule would land on `three`
+
+    // Fronting another tab first forgets the opener: the slot rule applies again.
+    const four = createTerminal('/r')
+    selectTerminal(two)
+    selectTerminal(four)
+    removeExitedTerminal(four)
+    expect($activeTerminalId.get()).toBe(three)
   })
 
   it('clears remembered tabs when all terminals close', async () => {
@@ -227,6 +265,30 @@ describe('session cwd → terminal tab linking', () => {
     selectTerminal(first)
     $currentCwd.set('/repo')
     expect($activeTerminalId.get()).toBe(first)
+  })
+
+  it("selects the session's own host's tab when two hosts share the path", async () => {
+    const { $activeTerminalId, $currentCwd, bindTerminalDefaultGateway, createTerminal } = await loadTerminalStore()
+    const $host = atom<{ connectionId: string } | undefined>({ connectionId: 'nas' })
+    bindTerminalDefaultGateway($host)
+
+    const nasTab = createTerminal('/repo', { connectionId: 'nas', profile: 'default' })
+    const localTab = createTerminal('/repo', { connectionId: 'local' })
+    createTerminal('/elsewhere', { connectionId: 'local' })
+
+    // The NAS session's /repo is the NAS tab, never This device's /repo.
+    $currentCwd.set('/repo')
+    expect($activeTerminalId.get()).toBe(nasTab)
+
+    // An active tab on the wrong host with the same path does not keep focus,
+    // even though the path string never changes.
+    $host.set({ connectionId: 'local' })
+    $currentCwd.set('/repo')
+    expect($activeTerminalId.get()).toBe(localTab)
+
+    $host.set({ connectionId: 'nas' })
+    $currentCwd.set('/repo')
+    expect($activeTerminalId.get()).toBe(nasTab)
   })
 })
 

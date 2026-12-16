@@ -10,6 +10,35 @@ const spyTransport = () => {
 }
 
 describe('JsonRpcRequestChannel', () => {
+  it.each(['desktop', 'tui'] as const)('only submits %s formatting to an opted-in gateway on this socket', async replySurface => {
+    const channel = new JsonRpcRequestChannel({ replySurface })
+    const { transport, last } = spyTransport()
+    const ready = (payload: object) => {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+    }
+    const send = async (method: string, params: Record<string, unknown> = {}) => {
+      const pending = channel.request(method, params)
+      const frame = last()
+
+      channel.handleFrame(JSON.stringify({ id: frame.id, result: {} }))
+      await pending
+
+      return frame
+    }
+
+    ready({ reply_surface: true })
+    expect(await send('prompt.submit')).toMatchObject({ params: { surface: replySurface } })
+    expect(await send('prompt.replace_queued')).toMatchObject({ params: { surface: replySurface } })
+    for (const surface of ['hud', 'voice-live']) {
+      expect(await send('prompt.submit', { surface })).toMatchObject({ params: { surface } })
+    }
+    expect(await send('session.resume')).not.toHaveProperty('params.surface')
+    ready({})
+    expect(await send('prompt.submit')).not.toHaveProperty('params.surface')
+  })
+
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
     const events: string[] = []
     const channel = new JsonRpcRequestChannel({ onEvent: ev => void events.push(ev.type), requestIdPrefix: 'x' })
@@ -253,6 +282,146 @@ describe('JsonRpcRequestChannel', () => {
     expect(params()).toHaveLength(3)
   })
 
+  it('announces which client it is in a call of its own after server_requests, once per connection', async () => {
+    const client = { kind: 'desktop', name: 'hermes-desktop', version: '2.1.0' }
+    const errors: unknown[] = []
+
+    const channel = new JsonRpcRequestChannel({
+      clientIdentity: () => client,
+      desktopLocal: () => true,
+      onUncorrelatedError: error => errors.push(error),
+      requestIdPrefix: 'c'
+    })
+
+    const ready = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } })
+
+    const settle = async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+
+    for (let generation = 0; generation < 2; generation += 1) {
+      const { sent, transport } = spyTransport()
+      const frames = () => sent.map(frame => JSON.parse(frame) as { id: string; method: string; params: unknown })
+
+      channel.attach(transport)
+      // The label is ready before gateway.ready: it still waits for server_requests.
+      await settle()
+      channel.handleFrame(ready)
+      await settle()
+      channel.handleFrame(ready)
+      await settle()
+      expect(frames().map(frame => frame.params)).toEqual([
+        { desktop_local: true },
+        { server_requests: true },
+        { client },
+        { server_requests: true }
+      ])
+
+      // An older backend refuses the unknown param for this one call; that is swallowed and the socket goes on.
+      for (const frame of frames()) {
+        channel.handleFrame(
+          JSON.stringify(
+            'client' in (frame.params as object)
+              ? { error: { code: 4000, message: 'invalid params for client.capabilities: client' }, id: frame.id, jsonrpc: '2.0' }
+              : { id: frame.id, jsonrpc: '2.0', result: {} }
+          )
+        )
+      }
+    }
+
+    expect(errors).toEqual([])
+
+    const plain = spyTransport()
+    const quiet = new JsonRpcRequestChannel({ requestIdPrefix: 'p' })
+    quiet.attach(plain.transport)
+    quiet.handleFrame(ready)
+    await settle()
+    expect(plain.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([{ server_requests: true }])
+  })
+
+  it('remembers client_activity from the capabilities answer for that connection only', async () => {
+    const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
+
+    const ready = () =>
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+
+    const first = spyTransport()
+    channel.attach(first.transport)
+    ready()
+    expect(channel.clientActivity).toBe(false)
+    channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } }))
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+
+    // A reconnect may land on an older backend: nothing carries over until it answers.
+    const second = spyTransport()
+    channel.attach(second.transport)
+    expect(channel.clientActivity).toBe(false)
+    ready()
+    channel.handleFrame(JSON.stringify({ id: second.last().id, jsonrpc: '2.0', result: { server_requests: [] } }))
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(false)
+  })
+
+  it('remembers client_activity_connection per connection, resets it on reconnect to an older backend and on detach', async () => {
+    const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
+
+    const ready = () =>
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+
+    const modern = spyTransport()
+    channel.attach(modern.transport)
+    ready()
+    expect(channel.clientActivityConnection).toBe(false)
+    channel.handleFrame(
+      JSON.stringify({
+        id: modern.last().id,
+        jsonrpc: '2.0',
+        result: { client_activity: true, client_activity_connection: true, server_requests: [] }
+      })
+    )
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+    expect(channel.clientActivityConnection).toBe(true)
+
+    // A reconnect to a session-only backend: it keeps per-session reports but no connection record.
+    const legacy = spyTransport()
+    channel.attach(legacy.transport)
+    expect(channel.clientActivityConnection).toBe(false)
+    ready()
+    channel.handleFrame(JSON.stringify({ id: legacy.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } }))
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+    expect(channel.clientActivityConnection).toBe(false)
+
+    const again = spyTransport()
+    channel.attach(again.transport)
+    ready()
+    channel.handleFrame(
+      JSON.stringify({ id: again.last().id, jsonrpc: '2.0', result: { client_activity: true, client_activity_connection: true } })
+    )
+    await Promise.resolve()
+    expect(channel.clientActivityConnection).toBe(true)
+
+    channel.detach(new Error('closed'))
+    expect(channel.clientActivityConnection).toBe(false)
+  })
+
+  it('forgets client_activity the moment its connection detaches', async () => {
+    const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
+    const first = spyTransport()
+    channel.attach(first.transport)
+    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+    channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true } }))
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+
+    // Between a close and the next attach nothing is known about whatever backend comes next.
+    channel.detach(new Error('closed'))
+    expect(channel.clientActivity).toBe(false)
+  })
+
   it('sends a not-shown decline only to a backend that advertised counting it', async () => {
     // An older backend settles a request on the first error frame, so a bystander window's decline
     // would beat the owner's answer (#113348): there `decline` must stay silent.
@@ -302,6 +471,16 @@ describe('JsonRpcRequestChannel', () => {
     expect(frames[1].id).toBe('srq-2')
     expect(frames[1].error?.code).toBe(-32601)
     expect(unhandled).toEqual(['tour'])
+  })
+
+  it('reports an error frame with no request id (the parse-error reply) instead of dropping it', () => {
+    const uncorrelated: Array<{ code?: number; message: string }> = []
+    const channel = new JsonRpcRequestChannel({ onUncorrelatedError: error => void uncorrelated.push({ code: error.code, message: error.message }) })
+
+    channel.attach(spyTransport().transport)
+    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'parse error' }, id: null }))
+
+    expect(uncorrelated).toEqual([{ code: -32700, message: 'parse error' }])
   })
 
   it('re-delivers open_requests from a response before the caller sees the result, tagged replayed', async () => {

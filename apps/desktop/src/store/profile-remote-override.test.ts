@@ -8,8 +8,17 @@ import {
   $remoteOverrideDialogProfile,
   notifyRemoteOverrideAuthFailure,
   refreshProfileRemoteOverrides,
-  remoteHostLabel
+  remoteHostLabel,
+  watchProfileRouteMoves
 } from './profile-remote-override'
+import {
+  forgetInstructionDrafts,
+  forgetRouteInstructionDrafts,
+  instructionDraftSlot,
+  keepInstructionDraft,
+  readInstructionDraft
+} from './project-instruction-drafts'
+import { projectInstructionsOwner } from './project-instructions'
 
 const getConnectionConfig = vi.fn()
 
@@ -73,7 +82,62 @@ describe('refreshProfileRemoteOverrides', () => {
     await refreshProfileRemoteOverrides(['work', 'notes', 'home'])
 
     // A remote entry is an override, not a local entry; no entry at all is neither.
-    expect($profileRouteFacts.get()).toEqual({ globalRemote: false, localEntries: { notes: true } })
+    expect($profileRouteFacts.get()).toEqual({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
+  })
+
+  it("an SSH override owns its profile's instruction drafts, so moving it from host A to B ends them", async () => {
+    let host = 'a.example'
+    getConnectionConfig.mockImplementation(async () => ({ mode: 'ssh', remoteUrl: '', sshHost: host }))
+    const reopen = () => readInstructionDraft(instructionDraftSlot(projectInstructionsOwner(null, 'box'), 'p', '/x'))
+
+    try {
+      await refreshProfileRemoteOverrides(['box'])
+      // Electron routes it to its own pool (profileHasRemoteConnection); the badge map stays URL-only.
+      expect($profileRemoteOverrides.get()).toEqual({})
+      keepInstructionDraft(instructionDraftSlot(projectInstructionsOwner('local', 'box'), 'p', '/x'), {
+        base: { content: '', revision: 'r1' },
+        content: 'written on A'
+      })
+      expect(reopen()?.content).toBe('written on A')
+
+      host = 'b.example'
+      forgetRouteInstructionDrafts({ profile: 'box' })
+      await refreshProfileRemoteOverrides(['box'])
+
+      expect(reopen()).toBeUndefined()
+    } finally {
+      forgetInstructionDrafts('local')
+      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+    }
+  })
+
+  it('every window re-reads the overrides when a route moves, not only the one that applied it', async () => {
+    const pushes: Record<string, () => void> = {}
+    const listen = (name: string) => (callback: () => void) => {
+      pushes[name] = callback
+
+      return () => delete pushes[name]
+    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        getConnectionConfig,
+        onConnectionApplied: listen('applied'),
+        onConnectionRouteChanged: listen('routeChanged')
+      }
+    })
+    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+    await refreshProfileRemoteOverrides(['other'])
+    const stop = watchProfileRouteMoves(['other'])
+
+    // Settings in another window saved a URL override for `other`; only route-changed reaches here.
+    getConnectionConfig.mockResolvedValue({ mode: 'remote', remoteUrl: 'https://a.example' })
+    pushes.routeChanged?.()
+    await vi.waitFor(() => expect(Object.keys($profileRemoteOverrides.get())).toEqual(['other']))
+    expect(projectInstructionsOwner(null, 'other').connectionId).toBe('@override:other')
+
+    stop()
+    expect(pushes).toEqual({})
   })
 
   it('drops a stale override entry when the profile went back to local', async () => {

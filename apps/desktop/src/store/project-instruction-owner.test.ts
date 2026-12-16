@@ -39,7 +39,7 @@ function setup({
   $apiRequestLocalMode.set(primary === 'local')
   $primaryGatewayRoute.set({ connectionId: null, mode: primary })
   $profileRemoteOverrides.set(overrides as never)
-  $profileRouteFacts.set({ globalRemote, localEntries })
+  $profileRouteFacts.set({ globalRemote, localEntries, sshOverrides: {} })
   gatewayState().primaryProfile = 'default'
 }
 
@@ -84,9 +84,11 @@ describe('project instructions owner identity', () => {
 
     // Electron pools every other profile on this computer (resolveProfileBackendRoute).
     expect(storage(null, 'notes')).toBe(storage('local', 'notes'))
-    // A profile with no entry of its own under a plain remote primary override still rides it.
+    // A profile with no entry of its own under a plain remote primary override still rides it, and
+    // so does its explicit 'local': Electron delegates that to the same legacy route.
     setup({ overrides: { default: override }, primary: 'remote' })
-    expect(storage(null, 'notes')).not.toBe(storage('local', 'notes'))
+    expect(storage('local', 'notes')).toBe(storage(null, 'notes'))
+    expect(storage(null, 'notes')).not.toBe(storage(null, 'default'))
     setup({ overrides: { default: launched }, primary: 'remote' })
 
     const slot = instructionDraftSlot(projectInstructionsOwner(null, 'notes'), 'p', '/x')
@@ -102,8 +104,9 @@ describe('project instructions owner identity', () => {
     setup({ localEntries: { notes: true }, overrides: { default: override }, primary: 'remote' })
 
     expect(storage(null, 'notes')).toBe(storage('local', 'notes'))
-    // No entry of its own: it rides the primary's remote (#88296).
-    expect(storage(null, 'work')).not.toBe(storage('local', 'work'))
+    // No entry of its own: it rides the primary's remote (#88296), reached by either token.
+    expect(storage(null, 'work')).toBe(storage('local', 'work'))
+    expect(storage('local', 'work')).not.toBe(storage('local', 'notes'))
 
     // One remote host serves every profile: the entry does not keep it here.
     setup({ globalRemote: true, localEntries: { notes: true }, overrides: { default: override }, primary: 'remote' })

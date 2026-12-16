@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 
 import { $primaryGatewayRoute } from './gateway-primary-route'
-import { $profileRemoteOverrides } from './profile-remote-override'
+import { $profileRemoteOverrides, $profileRouteFacts } from './profile-remote-override'
 import {
   forgetRouteInstructionDrafts,
   instructionDraftSlot,
@@ -21,6 +21,7 @@ function setup(primary: 'local' | 'remote', overrides: string[] = []) {
   $apiRequestLocalMode.set(primary === 'local')
   $primaryGatewayRoute.set({ connectionId: null, mode: primary })
   $profileRemoteOverrides.set(Object.fromEntries(overrides.map(profile => [profile, override])) as never)
+  $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
 }
 
 // An editor as the dialog opens one: the owner (pinned now, under the current routing) and its slot.
@@ -83,10 +84,12 @@ describe('untagged route changes', () => {
 
   it("the primary profile's override moving ends the remote primary's drafts, keeping subprofile overrides and this machine", () => {
     setup('remote', ['default', 'ops'])
+    // `notes` keeps a stored local entry, so Electron pools it here (resolveProfileBackendRoute).
+    $profileRouteFacts.set({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
     const primary = open(null, 'default', 'primary agent on A')
     const sub = open(null, 'work', 'work through the primary on A')
     const ops = open(null, 'ops', 'ops on its own override')
-    const local = open('local', 'work', 'work on this machine')
+    const local = open('local', 'notes', 'notes on this machine')
     const registry = open('box', 'work', 'registry work')
     expect(new Set([primary, sub, ops, local].map(({ owner }) => owner.connectionId)).size).toBe(4)
 
@@ -94,12 +97,33 @@ describe('untagged route changes', () => {
 
     expect([reopen(null, 'default'), reopen(null, 'work')]).toEqual([undefined, undefined])
     expect(liveInstructionSlot(primary.slot) || liveInstructionSlot(sub.slot)).toBe(false)
-    expect([reopen(null, 'ops'), reopen('local', 'work'), reopen('box', 'work')]).toEqual([
+    expect([reopen(null, 'ops'), reopen('local', 'notes'), reopen('box', 'work')]).toEqual([
       'ops on its own override',
-      'work on this machine',
+      'notes on this machine',
       'registry work'
     ])
     expect([ops, local, registry].every(({ slot }) => liveInstructionSlot(slot))).toBe(true)
+  })
+
+  it("the primary profile's override arriving stops an explicit 'local' editor Electron delegates to it", () => {
+    setup('local')
+    // `notes` keeps a stored local entry, so Electron pools it here whatever the primary does.
+    $profileRouteFacts.set({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
+    const rail = open('local', 'work', 'work on this machine')
+    const pinned = open('local', 'notes', 'notes on this machine')
+
+    forgetRouteInstructionDrafts({ primary: true, profile: 'default' })
+    setup('remote', ['default'])
+    $profileRouteFacts.set({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
+
+    // resolveRegistryLocalRoute delegates 'local' to the legacy route, now the remote primary: the
+    // old editor stops and the new one never reopens this machine's text there.
+    expect([liveInstructionSlot(rail.slot), liveInstructionSlot(pinned.slot)]).toEqual([false, true])
+    expect(reopen('local', 'work')).toBeUndefined()
+    expect(reopen('local', 'notes')).toBe('notes on this machine')
+    // Its draft stays for when the primary is local again: those files did not move.
+    setup('local')
+    expect(reopen('local', 'work')).toBe('work on this machine')
   })
 
   it('an app-wide mode move stops untagged editors on this machine but keeps its drafts and explicit editors', () => {

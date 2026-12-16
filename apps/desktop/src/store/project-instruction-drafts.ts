@@ -19,9 +19,12 @@ export interface InstructionDraft {
 
 /** Where one editor keeps its draft: the key, plus the tick it opened at (see `forgotten`).
  *  `untagged`: the editor's requests travel the legacy (untagged) profile route, which a Settings
- *  apply can move under the same storage identity; an explicit-token editor's route stays put. */
+ *  apply can move under the same storage identity; an explicit-token editor's route stays put.
+ *  `followsPrimary`: an untagged editor, or an explicit `'local'` one Electron delegates to that
+ *  route, which a move of the primary profile's own override carries along. */
 export interface InstructionDraftSlot {
   connection: string
+  followsPrimary: boolean
   key: string
   opened: number
   profile: string
@@ -41,8 +44,9 @@ const drafts = new Map<string, InstructionDraft>()
 // Bumped by every forget. `forgottenAgents` maps one agent on a connection, for every route or only
 // untagged ones (`[connection, profile, routes]`), to the tick it was last forgotten at;
 // `forgottenConnections` maps `[connection, routes]` to the tick every agent there was last
-// forgotten at. A slot opened before that is dead.
-type Routes = 'all' | 'untagged'
+// forgotten at. A slot opened before that is dead. `primary`: editors that follow the primary's
+// route (every untagged one, plus delegated explicit 'local' ones).
+type Routes = 'all' | 'primary' | 'untagged'
 let tick = 0
 const forgottenAgents = new Map<string, number>()
 const forgottenConnections = new Map<string, number>()
@@ -68,13 +72,15 @@ export function instructionDraftSlot(
   const connection = connectionOf(owner.connectionId)
   const profile = profileOf(owner.profile)
   const route = owner.route === undefined ? owner.connectionId : owner.route
+  const untagged = !route?.trim()
 
   return {
     connection,
+    followsPrimary: untagged || owner.followsPrimary === true,
     key: JSON.stringify([connection, profile, projectId, folder]),
     opened: tick,
     profile,
-    untagged: !route?.trim()
+    untagged
   }
 }
 
@@ -83,7 +89,16 @@ export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is 
     return false
   }
 
-  const routes: Routes[] = slot.untagged ? ['all', 'untagged'] : ['all']
+  const routes: Routes[] = ['all']
+
+  if (slot.untagged) {
+    routes.push('untagged')
+  }
+
+  if (slot.followsPrimary) {
+    routes.push('primary')
+  }
+
   const since = Math.max(
     -1,
     ...routes.flatMap(r => [
@@ -134,14 +149,14 @@ export function onInstructionOwnerLost(owner: ProjectInstructionsOwner | undefin
 }
 
 // `editorsOnly`: end the editors and requests opened before now, but keep the stored drafts.
-// `untagged`: only editors on the legacy route (implies editorsOnly: drafts do not know the route).
-type ForgetTarget = { agent?: string; connection: string; editorsOnly?: true; untagged?: true }
+// `routes`: only editors on that route (implies editorsOnly: drafts do not know the route).
+type ForgetTarget = { agent?: string; connection: string; editorsOnly?: true; routes?: Exclude<Routes, 'all'> }
 
 function forget(targets: ForgetTarget[]): void {
   tick += 1
 
-  for (const { agent, connection, untagged } of targets) {
-    const routes: Routes = untagged ? 'untagged' : 'all'
+  for (const { agent, connection, routes: only } of targets) {
+    const routes: Routes = only ?? 'all'
 
     if (agent === undefined) {
       forgottenConnections.set(JSON.stringify([connection, routes]), tick)
@@ -161,9 +176,9 @@ function forget(targets: ForgetTarget[]): void {
 
     if (
       targets.some(
-        ({ agent, connection, editorsOnly, untagged }) =>
+        ({ agent, connection, editorsOnly, routes }) =>
           !editorsOnly &&
-          !untagged &&
+          !routes &&
           draftConnection === connection &&
           (agent === undefined || draftProfile === agent)
       )
@@ -185,7 +200,7 @@ export function forgetInstructionDrafts(connectionId: null | string | undefined,
 const PRIMARY_ROUTE_TARGETS: ForgetTarget[] = [
   { connection: REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION },
   { connection: '' },
-  { connection: 'local', untagged: true }
+  { connection: 'local', routes: 'untagged' }
 ]
 
 /** The legacy (untagged) profile route moved to another endpoint, announced before any redial:
@@ -215,6 +230,12 @@ export function forgetRouteInstructionDrafts({ primary, profile }: { primary?: b
 
   if (primary || !profile?.trim()) {
     targets.push(...PRIMARY_ROUTE_TARGETS)
+  }
+
+  // The primary profile's own override moved: an explicit 'local' editor Electron delegates to the
+  // legacy route followed it (resolveRegistryLocalRoute), so it stops too; its drafts stay.
+  if (primary && profile?.trim()) {
+    targets.push({ connection: 'local', routes: 'primary' })
   }
 
   forget(targets)

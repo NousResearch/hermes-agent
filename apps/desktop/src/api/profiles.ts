@@ -91,7 +91,9 @@ export async function renameProfile(
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
   const owner = deviceAgent(name, scope)
-  const drafts = draftOwner(owner, scope)
+  // Electron sends an untagged rename to the primary (profile-rename-routing: no route profile),
+  // so it renames the primary's agent ('local' or the remote primary's), never the override's.
+  const drafts = owner.connectionId ? draftOwner(owner, scope) : primaryInstructionsConnection()
   const transfer = transferOwner(owner)
   const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),

@@ -27,14 +27,26 @@ export interface ProfileRemoteOverride {
 export const $profileRemoteOverrides = atom<Record<string, ProfileRemoteOverride>>({})
 
 /** The rest of what Electron routes a profile by (resolveProfileBackendRoute), read on the same
- *  refresh: whether one remote host serves every profile, and which profiles keep a stored local
- *  entry of their own (pinned to this computer while the primary's own override is remote). */
+ *  refresh: whether one remote host serves every profile, which profiles keep a stored local entry
+ *  of their own (pinned to this computer while the primary's own override is remote), and which
+ *  carry an SSH override (Electron's profileHasRemoteConnection counts it like a URL one; the
+ *  badge map above lists URL overrides only). */
 export interface ProfileRouteFacts {
   globalRemote: boolean
   localEntries: Record<string, true>
+  sshOverrides: Record<string, true>
 }
 
-export const $profileRouteFacts = atom<ProfileRouteFacts>({ globalRemote: false, localEntries: {} })
+export const $profileRouteFacts = atom<ProfileRouteFacts>({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+
+/** True when *profile* has a per-profile override of its own (URL, cloud, launcher or SSH), the
+ *  route Electron gives it before any primary or global one. */
+export function profileHasOwnOverride(profile: string): boolean {
+  return Boolean($profileRemoteOverrides.get()[profile] || $profileRouteFacts.get().sshOverrides[profile])
+}
+
+// Refreshes overlap (a route-change push, then the apply's own): only the newest one publishes.
+let refreshGeneration = 0
 
 // The profile whose "Connect to a remote host" dialog is open, or null. An
 // atom (not component state) so the rail's context menu AND the re-enter-token
@@ -78,8 +90,10 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
     return
   }
 
+  const generation = ++refreshGeneration
   const next: Record<string, ProfileRemoteOverride> = {}
   const localEntries: Record<string, true> = {}
+  const sshOverrides: Record<string, true> = {}
   let globalRemote: boolean | undefined
 
   await Promise.all(
@@ -99,6 +113,10 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
           localEntries[key] = true
         }
 
+        if (config.mode === 'ssh' && config.sshHost) {
+          sshOverrides[key] = true
+        }
+
         if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
           next[key] = {
             host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
@@ -112,8 +130,28 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
     })
   )
 
+  if (generation !== refreshGeneration) {
+    return
+  }
+
   $profileRemoteOverrides.set(next)
-  $profileRouteFacts.set({ globalRemote: globalRemote ?? $profileRouteFacts.get().globalRemote, localEntries })
+  $profileRouteFacts.set({
+    globalRemote: globalRemote ?? $profileRouteFacts.get().globalRemote,
+    localEntries,
+    sshOverrides
+  })
+}
+
+/** Keeps this window's copy current: every push that can move a profile's route re-reads it. A
+ *  per-profile Settings apply reaches other windows only as route-changed (sent after the write);
+ *  a plugin's switch sends route-changed before its write and applied after, and the newest
+ *  refresh wins. Returns the unsubscribe. */
+export function watchProfileRouteMoves(names: string[]): () => void {
+  const refresh = () => void refreshProfileRemoteOverrides(names)
+  const desktop = window.hermesDesktop
+  const offs = [desktop?.onConnectionApplied?.(refresh), desktop?.onConnectionRouteChanged?.(refresh)]
+
+  return () => offs.forEach(off => off?.())
 }
 
 // The token-rotation failure shape: the remote host answered but refused the

@@ -7,7 +7,7 @@ import { atom } from 'nanostores'
 import { activeGatewayConnectionId, requestGatewayForAgent } from './gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { onInstructionOwnerLost } from './project-instruction-drafts'
-import { concreteInstructionsConnection } from './project-instruction-owner'
+import { concreteInstructionsConnection, localTokenFollowsPrimary } from './project-instruction-owner'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
@@ -21,6 +21,9 @@ export const INSTRUCTIONS_STALE = 5067
  *  this owner. */
 export interface ProjectInstructionsOwner {
   connectionId: null | string
+  /** An explicit `'local'` that Electron hands to the legacy route, so a move of the primary can
+   *  carry its requests elsewhere (localTokenFollowsPrimary), unlike a force-localed one. */
+  followsPrimary?: true
   profile: string
   route?: null | string
   window?: true
@@ -32,7 +35,12 @@ export function projectInstructionsOwner(route: null | string | undefined, profi
   const key = normalizeProfileKey(profile)
   const token = route?.trim() || null
 
-  return { connectionId: concreteInstructionsConnection(token, key), profile: key, route: token }
+  return {
+    connectionId: concreteInstructionsConnection(token, key),
+    ...(token === 'local' && localTokenFollowsPrimary(key) ? { followsPrimary: true as const } : {}),
+    profile: key,
+    route: token
+  }
 }
 
 /** The window's active gateway and profile: the owner of a classic sidebar project. Pin it when the

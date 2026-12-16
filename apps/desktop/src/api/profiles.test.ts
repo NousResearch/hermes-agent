@@ -12,7 +12,7 @@ import {
   keepInstructionDraft,
   readInstructionDraft
 } from '@/store/project-instruction-drafts'
-import { activeProjectInstructionsOwner } from '@/store/project-instructions'
+import { activeProjectInstructionsOwner, projectInstructionsOwner } from '@/store/project-instructions'
 
 import { $apiRequestScope, setApiRequestConnection, setApiRequestLocalMode } from './client'
 import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile } from './profiles'
@@ -241,6 +241,30 @@ describe('profile lifecycle and unsaved project instructions', () => {
       setApiRequestConnection(null)
       $apiRequestScope.setKey('profile', null)
       $activeGatewayProfile.set('default')
+      $profileRemoteOverrides.set({})
+    }
+  })
+
+  it("an untagged rename renames the primary's agent, so it ends those drafts and keeps the override's", async () => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    setApiRequestLocalMode(true)
+    // The window is on `work`, whose untagged route is its override: the rename still is not.
+    $apiRequestScope.setKey('profile', 'work')
+    $profileRemoteOverrides.set({ work: { host: 'box', url: 'https://box.example' } })
+    try {
+      const overrideSlot = instructionDraftSlot(projectInstructionsOwner(null, 'work'), 'p', '/f')
+      keepInstructionDraft(overrideSlot, { ...draft, content: 'override' })
+      keepInstructionDraft(slot('local', 'work'), { ...draft, content: 'this machine' })
+
+      // Electron sends it to the primary (profile-rename-routing), which renames this machine's `work`.
+      await renameProfile('work', 'renamed')
+
+      expect(readInstructionDraft(slot('local', 'work'))).toBeUndefined()
+      expect(readInstructionDraft(overrideSlot)?.content).toBe('override')
+    } finally {
+      setApiRequestLocalMode(false)
+      $apiRequestScope.setKey('profile', null)
+      forgetInstructionDrafts('@override:work')
       $profileRemoteOverrides.set({})
     }
   })

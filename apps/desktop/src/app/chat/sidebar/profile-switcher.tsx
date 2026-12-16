@@ -95,7 +95,8 @@ import { $profileDotStateByScope, type ProfileDotSummary, profileDotSummaryFor }
 import {
   $profileRemoteOverrides,
   openRemoteOverrideDialog,
-  refreshProfileRemoteOverrides
+  refreshProfileRemoteOverrides,
+  watchProfileRouteMoves
 } from '@/store/profile-remote-override'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $profileSwitchFailure, $profileSwitchPending } from '@/store/profile-switch-state'
@@ -481,8 +482,8 @@ export function ProfileRail() {
 
     void refreshProfileRemoteOverrides(names)
 
-    // A plugin (or Settings) can move a profile's backend without changing the list.
-    return window.hermesDesktop?.onConnectionApplied?.(() => void refreshProfileRemoteOverrides(names))
+    // A plugin (or Settings, in any window) can move a profile's backend without changing the list.
+    return watchProfileRouteMoves(names)
   }, [profileNamesKey])
 
   // Open the create dialog when the `profile.create` hotkey fires (the dialog

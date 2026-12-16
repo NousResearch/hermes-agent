@@ -177,7 +177,8 @@ fn normalize_api_base(raw: impl Into<String>, allow_private: bool) -> HermesResu
             "Microsoft Graph API base URL must not be empty".to_owned(),
         ));
     }
-    let url = SsrfPolicy::validate_url(trimmed, allow_private)?;
+    let url = SsrfPolicy::validate_url(trimmed, allow_private)
+        .map_err(|error| crate::sanitize_url_error(error, trimmed))?;
     if url.query().is_some() || url.fragment().is_some() {
         return Err(HermesError::Validation(
             "Microsoft Graph API base URL must not contain a query or fragment".to_owned(),
@@ -955,5 +956,19 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, HermesError::Provider(_)), "{error}");
         assert!(error.to_string().contains("401"), "{error}");
+    }
+
+    #[test]
+    fn normalize_api_base_sanitizes_credentials_and_query_on_ssrf_errors() {
+        for bad_url in [
+            "https://user:supersecret@graph.example:badport?token=tok123",
+            "https://user:supersecret@/?token=tok123",
+            "https://user:supersecret@127.0.0.1:8443/v1?token=tok123",
+            "https://:supersecret@127.0.0.1/v1?token=tok123",
+        ] {
+            let error = normalize_api_base(bad_url, false).unwrap_err().to_string();
+            assert!(!error.contains("supersecret"), "{bad_url} -> {error}");
+            assert!(!error.contains("tok123"), "{bad_url} -> {error}");
+        }
     }
 }

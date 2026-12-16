@@ -263,7 +263,7 @@ fn sanitize_url_message(message: &str, raw_url: &str) -> String {
                 sanitized = sanitized.replace(&format!("#{fragment}"), "");
                 sanitized = sanitized.replace(fragment, "[REDACTED]");
             }
-            if !url.username().is_empty() {
+            if !url.username().is_empty() || url.password().is_some() {
                 let authority = match url.password() {
                     Some(password) => format!("{}:{password}@", url.username()),
                     None => format!("{}@", url.username()),
@@ -278,7 +278,7 @@ fn sanitize_url_message(message: &str, raw_url: &str) -> String {
     Redactor::redact_text(&sanitized, None)
 }
 
-fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+pub(crate) fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
     match error {
         HermesError::Security(message) => {
             HermesError::Security(sanitize_url_message(&message, raw_url))

@@ -492,3 +492,28 @@ def test_incomplete_pagination_is_internal_not_an_auth_suggestion(tmp_path, monk
     assert "ValueError" in receipt["detail"]
     assert "authentication" not in receipt["detail"]
     assert "credentials" not in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_rate_limit_403_is_retried_infra_not_auth(tmp_path, monkeypatch):
+    """GitHub answers 403 for rate limits too; that must not send the worker off to fix credentials."""
+    from hermes_cli import kanban_pr_acceptance as acc
+    monkeypatch.setattr(acc, "_GH_RETRY_DELAY", 0)
+    calls = tmp_path / "calls"
+    _gh_shim(tmp_path, monkeypatch,
+             "import sys\n"
+             f"open({str(calls)!r}, 'a').write('x')\n"
+             "sys.stderr.write('gh: API rate limit exceeded for user ID 1. (HTTP 403)\\n'); sys.exit(1)\n")
+    receipt = acc.collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["classification"] == "infra" and "graphql exited 1" in receipt["detail"]
+    assert calls.read_text() == "xx"
+
+
+@pytest.mark.platforms("posix")
+def test_unrunnable_gh_is_not_reported_as_a_gate_bug(tmp_path, monkeypatch):
+    """No gh on PATH is a host problem the operator can fix, not an internal parsing failure."""
+    from hermes_cli import kanban_pr_acceptance as acc
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    receipt = acc.collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["classification"] == "infra"
+    assert "could not run gh" in receipt["detail"] and "internally" not in receipt["detail"]

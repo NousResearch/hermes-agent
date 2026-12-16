@@ -72,7 +72,8 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
             # or missing grant), not a transient API failure. Persist only the status
             # code + endpoint, never gh's stderr (credentials/host details).
             denied = re.search(r"HTTP (40[134])", exc.stderr or "")
-            if denied:
+            # GitHub also answers 403 for primary/secondary rate limits: transient, not identity.
+            if denied and "rate limit" not in exc.stderr.lower():
                 raise _GateAuthError(f"HTTP {denied[1]} on {phase}") from None
             if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
                 raise _GateAuthError(f"gh has no login for {phase}") from None
@@ -258,7 +259,13 @@ def collect_acceptance(contract: str, published_pr: str | None,
             + ("timed out" if exc.exit_code is None else f"exited {exc.exit_code}")
             + f" ({exc.attempts} attempts); GitHub or gh may be transiently unavailable, retry completion."))
         return receipt
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError) as exc:
+    except OSError as exc:
+        # gh missing or not executable, or its profile config unreadable: a host problem.
+        receipt.update(classification="infra", detail=(
+            f"could not run gh: {type(exc).__name__}; check that gh is installed, on PATH "
+            "and its profile config is readable, then retry completion."))
+        return receipt
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError) as exc:
         # Never a credential suggestion: an error here means the response shape
         # broke our parsing/pagination — a gate bug, phrased as one.
         receipt.update(classification="infra", detail=(

@@ -130,3 +130,21 @@ def test_legacy_projection_runs_on_external_content_single_column_table():
         assert hits == {2}
     finally:
         conn.close()
+
+
+def test_backfill_does_not_double_index_rows_the_legacy_triggers_already_indexed(legacy_trigram_db):
+    """Rows written after the layout swap are indexed by the legacy triggers already; a deferred
+    backfill that re-inserts them corrupts the trigram index (review on #170748, 16 Dec)."""
+    db, ids = legacy_trigram_db
+    after = append_message(db, "cli", role="user", content="late-gamma-prompt")
+    total = db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+
+    with db._lock:
+        _FtsStorageOptimizer(db)._seed_fts_rebuild_markers(db._conn, force=True)
+        db._conn.commit()
+    while _FtsStorageOptimizer(db).fts_rebuild_step():
+        pass
+
+    rows = db._conn.execute("SELECT COUNT(*) FROM messages_fts_trigram").fetchone()[0]
+    assert rows == total  # one index entry per message, not two
+    assert _trigram_hits(db, "late-gamma") == {after}

@@ -302,7 +302,8 @@ _LEGACY_TRIGRAM_CHUNK_INSERT_SQL = (
     "INSERT INTO messages_fts_trigram(rowid, content) "
     f"SELECT m.id, COALESCE({_LEGACY_TRIGRAM_PROJECTION}, '') "
     "|| ' ' || COALESCE(m.tool_name, '') || ' ' || COALESCE(m.tool_calls, '') "
-    "FROM messages m WHERE m.id > ? AND m.id <= ?"
+    "FROM messages m WHERE m.id > ? AND m.id <= ? "
+    "AND NOT EXISTS (SELECT 1 FROM messages_fts_trigram_docsize d WHERE d.id = m.id)"
 )
 _LEGACY_TRIGRAM_BOUNDARY_SWEEP_SQL = (
     "INSERT INTO messages_fts_trigram(rowid, content) "

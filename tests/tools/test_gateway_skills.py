@@ -73,11 +73,11 @@ class _Gateway:
         return [etag for path, etag in self.requests if path == "/v1/skills"]
 
 
-def _sign_in(home, sub: str) -> str:
+def _sign_in(home, sub: str, **extra_claims) -> str:
     def b64(data: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
 
-    token = f"{b64({'alg': 'none'})}.{b64({'sub': sub, 'org_id': 'org', 'managed_tools': True, 'exp': 4102444800})}.s"
+    token = f"{b64({'alg': 'none'})}.{b64({'sub': sub, 'org_id': 'org', 'managed_tools': True, 'exp': 4102444800, **extra_claims})}.s"
     home.mkdir(parents=True, exist_ok=True)
     (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {"access_token": token}}}))
     return token
@@ -141,6 +141,21 @@ def test_running_session_is_told_when_the_gateway_grants_changes_and_revokes_a_g
     assert "accurate again" in revoked and "gateway:" not in _skills_prompt(agent)
     assert _turn(agent, prompt, history, gateway, at=1453.0 + 29) == ""
     assert len(server.catalog_requests()) == 4
+
+
+def test_an_account_the_portal_has_not_enabled_never_asks_the_gateway(gateway):
+    """Same admission as the connectors surface: no ``managed_tools`` claim, no turn-start request (and no
+    OAuth refresh to make one), however reachable the bridge is. Granting the claim lets the next turn ask."""
+    gateway.server.catalog = [GUIDE]
+    for claim in (False, None):
+        _sign_in(gateway.home, "maker", managed_tools=claim, exp=1)
+        gs.refresh_gateway_skills_for_turn()
+        assert gs.list_gateway_skills() == [] and "gateway:" not in _skills_prompt(_session())
+    assert gateway.server.catalog_requests() == []
+
+    _sign_in(gateway.home, "maker")
+    gs.refresh_gateway_skills_for_turn()
+    assert len(gateway.server.catalog_requests()) == 1 and "gateway:hosted-artifacts" in _skills_prompt(_session())
 
 
 def test_outage_keeps_guides_listed_for_five_minutes_after_the_last_answer(gateway):

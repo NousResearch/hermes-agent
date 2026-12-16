@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta, timezone, UTC
 
+import pytest
+
 from hermes_cli.gateway import _runtime_health_lines
+from hermes_cli.plugins_discovery import (collect_directory_manifests, gate_manifest, is_platform_plugin_disabled,
+                                          resolve_manifest_winners)
 
 
 def _iso_age(seconds_ago: float) -> str:
@@ -135,6 +139,11 @@ def test_runtime_health_lines_skip_adapter_unavailable_for_disabled_plugin(monke
                     "error_code": "adapter_unavailable",
                     "error_message": "No adapter available for enabled zulip; check the plugin, dependencies, and credentials.",
                 },
+                "work:zulip": {
+                    "state": "fatal",
+                    "error_code": "adapter_unavailable",
+                    "error_message": "secondary profile failure",
+                },
                 "telegram": {
                     "state": "fatal",
                     "error_code": "token_in_use_elsewhere",
@@ -150,5 +159,15 @@ def test_runtime_health_lines_skip_adapter_unavailable_for_disabled_plugin(monke
 
     lines = _runtime_health_lines()
 
-    assert not any("zulip" in ln for ln in lines), lines
+    assert not any(ln.startswith("⚠ zulip:") for ln in lines), lines
+    assert "⚠ work:zulip: secondary profile failure" in lines  # the launch profile's list is not work's
     assert "⚠ telegram: another poller is active" in lines
+
+
+@pytest.mark.parametrize("entry", ["platforms/irc", "irc-platform", "irc"])
+def test_disabled_bundled_platform_matches_what_the_loader_skips(monkeypatch, entry):
+    winners = resolve_manifest_winners(collect_directory_manifests())
+    gate = gate_manifest(winners["platforms/irc"], {entry}, set(), frozenset(winners))
+    monkeypatch.setattr("hermes_cli.plugins_discovery._get_disabled_plugins", lambda: {entry})
+
+    assert is_platform_plugin_disabled("irc") is (gate.error == "disabled via config")

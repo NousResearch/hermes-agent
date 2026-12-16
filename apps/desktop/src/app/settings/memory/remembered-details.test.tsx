@@ -69,6 +69,16 @@ describe('remembered details search', () => {
 })
 
 describe('Memory Layers remembered-details shortcut', () => {
+  it('shows legacy entries without reading or editing a row by position', async () => {
+    vi.mocked(getStarmapGraph).mockResolvedValue(graph([card('memory', 'Legacy note', 'Legacy body', '')]))
+    render(<MemoryLayersPanel profile="alpha" provider="" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    fireEvent.click(await screen.findByText('Legacy note'))
+    expect(await screen.findByText('Legacy body')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(getLearningNode).not.toHaveBeenCalled()
+  })
+
   it('searches full text, opens the entry, edits via the Journey path and clears on a profile switch', async () => {
     let resolveAlphaReload: (value: StarmapGraph) => void = () => {}
 
@@ -157,7 +167,7 @@ describe('Memory Layers remembered-details shortcut', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'moved' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    // Back while the save is in flight: its success still refreshes the list (the old id is spent).
+    expect(screen.getByRole('button', { name: 'Back to results' }).hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
     const readsBefore = vi.mocked(getStarmapGraph).mock.calls.length
     await act(async () => finishSave({ message: '', ok: true }))

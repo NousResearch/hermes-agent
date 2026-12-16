@@ -28,6 +28,7 @@ export interface RememberedDetail {
   dateVerified: boolean
   /** The Journey node id, so open and edit name this entry through the existing mutation path. */
   id: string
+  editable: boolean
   source: 'memory' | 'profile'
   timestamp: null | number
   title: string
@@ -46,6 +47,7 @@ export function rememberedDetails(graph: Pick<StarmapGraph, 'memory'>): Remember
   return graph.memory.map((card, i) => ({
     body: card.body,
     dateVerified: card.dateSource === 'entry' && card.timestamp != null,
+    editable: Boolean(card.fingerprint?.trim()),
     id: card.fingerprint ? `memory:${card.source}:${i}:${card.fingerprint}` : `memory:${card.source}:${i}`,
     source: card.source,
     timestamp: card.timestamp ?? null,
@@ -196,6 +198,11 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
 
   const openEntry = (detail: RememberedDetail) => {
     const current = guard(entrySeq)
+    if (!detail.editable) {
+      // Older graphs only identify rows by position; a reorder could open or edit another row.
+      setEntry({ content: detail.body, draft: null, error: null, id: detail.id, kind: 'ready', saving: false })
+      return
+    }
     setEntry({ id: detail.id, kind: 'loading' })
 
     getLearningNode(detail.id, profile)
@@ -244,6 +251,9 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   }
 
   const closeDialog = () => {
+    if (entry?.kind === 'ready' && entry.saving) {
+      return
+    }
     // A late response for a closed dialog must not reopen an entry in it.
     listSeq.current += 1
     entrySeq.current += 1
@@ -421,10 +431,16 @@ function EntryView({ d, detail, entry, onBack, onDraft, onSave }: EntryViewProps
   return (
     <div className="grid min-h-0 gap-3" data-testid="remembered-detail-entry">
       <div className="flex items-center justify-between gap-2">
-        <Button onClick={onBack} size="xs" type="button" variant="ghost">
+        <Button
+          disabled={entry.kind === 'ready' && entry.saving}
+          onClick={onBack}
+          size="xs"
+          type="button"
+          variant="ghost"
+        >
           {d.back}
         </Button>
-        {entry.kind === 'ready' && !editing ? (
+        {detail.editable && entry.kind === 'ready' && !editing ? (
           <Button onClick={() => onDraft(entry.content)} size="xs" type="button" variant="secondary">
             {d.edit}
           </Button>

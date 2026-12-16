@@ -170,15 +170,22 @@ def _memory_cards(full_body: bool = False) -> list[dict[str, Any]]:
         path = base / fname
         try:
             file_ts = _to_int_ts(path.stat().st_mtime)
+        except FileNotFoundError:
+            continue
         except OSError:
+            if full_body:
+                raise
             continue
         # The store's own parser (utf-8-sig, same delimiter): a hand-rolled split kept a Notepad
         # BOM glued to the first entry, so its fingerprint never matched the store's and the card
         # was "stale" forever.
-        for chunk_idx, chunk in enumerate(MemoryStore._read_file(path)):
+        raw, readable = MemoryStore._read_raw_checked(path)
+        if full_body and not readable:
+            raise OSError("Cannot search an unreadable memory file")
+        for chunk in MemoryStore._parse_entries(raw):
             first = chunk.splitlines()[0].strip().lstrip("# ").strip()
             cards.append({
-                "source": source, "timestamp": file_ts + chunk_idx if file_ts is not None else None,
+                "source": source, "timestamp": file_ts,
                 # The date is the FILE's save time (one write re-dates every entry), never when this
                 # entry was learned; Settings' remembered-details list files it as unverified.
                 "dateSource": "file" if file_ts is not None else None,

@@ -8,6 +8,8 @@ change-detector.
 
 from __future__ import annotations
 
+import pytest
+
 from agent import learning_graph
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -66,6 +68,13 @@ def test_full_memory_sends_whole_entries_and_journey_keeps_its_cap(tmp_path):
     try:
         journey = learning_graph.build_learning_graph()
         settings = learning_graph.build_learning_graph(full_memory=True)
+        other = home / "memories" / "USER.md"
+        other.write_text("first\n§\nsecond", encoding="utf-8")
+        cards = learning_graph._memory_cards(full_body=True)
+        assert len(cards) == 3 and cards[1]["timestamp"] == cards[2]["timestamp"]
+        other.write_bytes(b"\xff")
+        with pytest.raises(OSError):
+            learning_graph.build_learning_graph(full_memory=True)
     finally:
         reset_hermes_home_override(token)
 

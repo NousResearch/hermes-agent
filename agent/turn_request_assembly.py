@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
+from agent.delegation_context import is_delegated_child_context
 from agent.message_sanitization import _sanitize_messages_surrogates
 from agent.usage_anchor import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
@@ -110,6 +111,12 @@ def assemble_api_request(
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
+        # Responses replay must distinguish the real brief from user-role examples.
+        if agent.api_mode == "codex_responses" and is_delegated_child_context():
+            for row in api_messages:
+                if row.get("role") == "user":
+                    row["_delegated_brief"] = True
+                    break
         sys_offset = 1 if (api_messages and api_messages[0].get("role") == "system") else 0
         for idx, pfm in enumerate(agent.prefill_messages):
             # Structural clone: the in-place sanitizers below must not write

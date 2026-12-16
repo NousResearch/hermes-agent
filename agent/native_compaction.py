@@ -283,6 +283,21 @@ def _is_compaction_item(item: Any) -> bool:
     return isinstance(item, dict) and item.get("type") == "compaction"
 
 
+def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional[dict[str, Any]]:
+    """The contract and goal end the brief. Prefill examples can precede it."""
+    if not is_delegated_child_context():
+        return None
+    first = None
+    for row, source in zip(rows, sources):
+        if not isinstance(row, dict) or row.get("role") != "user":
+            continue
+        if isinstance(source, dict) and source.get("_delegated_brief"):
+            return row
+        if first is None:
+            first = row
+    return first  # Unprefilled history starts with the brief.
+
+
 def prune_pre_checkpoint_items(
     items: list[dict[str, Any]],
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
@@ -333,13 +348,9 @@ def prune_pre_checkpoint_items(
         first_cp -= 1
 
     pre = items[:first_cp]
-    # Only a delegate's first user turn is its brief. The parent appends the output contract
-    # to context, then the goal, so spend the remaining allowance from the end of that turn.
-    brief = None
-    if is_delegated_child_context():
-        brief = next((row for row in pre if isinstance(row, dict) and row.get("role") == "user"), None)
     has_sources = isinstance(item_sources, list) and len(item_sources) == len(items)
     pre_sources: list[Any] = item_sources[:first_cp] if has_sources else [None] * len(pre)
+    brief = _delegated_brief(pre, pre_sources)
 
     retained_reversed: list[dict[str, Any]] = []
     user_remaining = max(0, int(retained_user_token_budget))

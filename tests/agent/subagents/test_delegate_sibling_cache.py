@@ -175,12 +175,21 @@ def test_codex_siblings_share_the_session_header_the_backend_caches_under():
 
 
 @pytest.mark.parametrize("issuer", ["codex_backend", "other:https://api.openai.com/v1"])
-def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issuer):
+@pytest.mark.parametrize("prefill", [[], [{"role": "user", "content": "Count vowels"},
+                                 {"role": "assistant", "content": "Two"}],
+                             [{"role": "user", "content": "Count vowels"},
+                              {"role": "assistant", "content": "Two"},
+                              {"role": "user", "content": "Example"}]], ids=["none", "pair", "merged"])
+def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issuer, prefill):
+    import logging
+
     from agent.codex_responses_adapter import _chat_messages_to_responses_input
     from agent.delegation_context import delegated_child_context
     from agent.native_compaction import RETAINED_USER_MESSAGE_TOKEN_BUDGET, _approx_tokens
     from agent.subagents.output_schema import append_output_contract
     from agent.subagents.progress import child_task_message
+    from agent.turn_request_assembly import assemble_api_request
+    from run_agent import AIAgent
 
     goal = "Return the file count as JSON"
     schema = {"type": "integer"}
@@ -190,12 +199,30 @@ def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issue
     steer = "Include hidden files"
 
     def replay():
-        items = _chat_messages_to_responses_input([
+        messages = [
             {"role": "user", "content": brief},
             {"role": "assistant", "content": "Working"},
             {"role": "user", "content": steer},
             {"role": "assistant", "content": "Checking", "codex_reasoning_items": [cp]},
-        ], current_issuer_kind=issuer, native_compaction_eligible=True)
+        ]
+        codex = issuer == "codex_backend"
+        agent = AIAgent(provider="openai-codex" if codex else "openai", model="gpt-5.4",
+                        base_url="https://chatgpt.com/backend-api/codex" if codex else "https://api.openai.com/v1",
+                        api_key="fake", api_mode="codex_responses", quiet_mode=True, skip_memory=True,
+                        prefill_messages=prefill)
+        try:
+            agent._current_turn_timestamp = 1.0
+            request = assemble_api_request(
+                agent, messages=messages, current_turn_user_idx=2, _ext_prefetch_cache=None,
+                _plugin_user_context=None, active_system_prompt="sys", pending_moa_prepared_request=None,
+                request_logger=logging.getLogger(__name__),
+            )
+            items = _chat_messages_to_responses_input(
+                request.api_messages, current_issuer_kind=issuer, native_compaction_eligible=True,
+            )
+        finally:
+            agent.close()
+        assert "_delegated_brief" not in str(items) and "_delegated_brief" not in str(messages)
 
         def user_text(item):
             content = item["content"]
@@ -209,4 +236,6 @@ def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issue
     with delegated_child_context("child"):
         retained = replay()
     assert retained.endswith(goal) and append_output_contract(None, schema) in retained
-    assert brief.startswith(replay())  # identical text in an ordinary session still keeps its head
+    ordinary = replay()
+    prefix = "Example\n\n" if prefill and prefill[-1]["role"] == "user" else ""
+    assert ordinary and (prefix + brief).startswith(ordinary) and not ordinary.endswith(goal)

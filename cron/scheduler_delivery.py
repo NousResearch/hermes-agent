@@ -1839,9 +1839,10 @@ def _deliver_result(
     if (external_execution and adapters is None
             and external_execution == str(job.get("execution_id") or "")
             and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM) for target in targets)):
-        from cron.delivery_queue import enqueue_and_wait, get_status
+        from cron.delivery_queue import enqueue_worker_delivery, get_status
         _record_delivery_verification(job, [])
-        error = enqueue_and_wait(external_execution, job, content, for_failure=for_failure)
+        error = enqueue_worker_delivery(
+            external_execution, job, content, for_failure=for_failure, target_count=len(targets))
         delivery_status = get_status(external_execution)
         if delivery_status and delivery_status["status"] == "suppressed":
             job["_notification_all_targets_suppressed"] = True

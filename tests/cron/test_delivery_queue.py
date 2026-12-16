@@ -8,6 +8,32 @@ from unittest.mock import Mock
 import pytest
 
 
+def test_worker_wait_covers_the_gateway_upload_budget(tmp_path, monkeypatch):
+    import cron.delivery_queue as queue
+    from cron.scheduler_delivery import _deliver_result
+    from cron.scheduler_script import _media_send_timeout_for
+
+    monkeypatch.setattr(queue, "DELIVERY_DB", tmp_path / "deliveries.db")
+    monkeypatch.setattr(queue, "_ACTIVE_DELIVERIES", set())
+    attachment = tmp_path / "report.pdf"
+    with attachment.open("wb") as stream:
+        stream.truncate(40 * 1024 * 1024)
+
+    monkeypatch.setenv("_HERMES_CRON_EXTERNAL_WORKER", "exec")
+    job = {"id": "job", "execution_id": "exec", "deliver": "telegram:123,telegram:456"}
+    upload_budget = queue.DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS + 2 * _media_send_timeout_for(str(attachment))
+
+    def poll(check, timeout, interval):
+        assert queue.claim_next() is not None
+        if timeout >= upload_budget:
+            queue._finish("exec", error=None)
+        return check()
+
+    monkeypatch.setattr(queue, "poll_until", poll)
+    assert _deliver_result(job, f"MEDIA:{attachment}") is None
+    assert queue.get_status("exec")["status"] == "delivered"
+
+
 def test_pending_delivery_is_claimed_and_sent_once(tmp_path, monkeypatch):
     import cron.delivery_queue as queue
 

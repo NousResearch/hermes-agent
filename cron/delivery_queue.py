@@ -408,6 +408,20 @@ def _terminalize_wait_timeout(execution_id: str) -> str:
     return str(row["error"] or f"delivery {row['status']}")
 
 
+def enqueue_worker_delivery(execution_id: str, job: dict, content: str, *, for_failure: bool,
+                            target_count: int) -> Optional[str]:
+    # Keep the queue pickup budget separate from sequential per-target attachment sends.
+    from cron.scheduler_script import _media_send_timeout_for
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media, _ = BasePlatformAdapter.extract_media(content)
+    if not media:
+        return enqueue_and_wait(execution_id, job, content, for_failure=for_failure)
+    uploads = sum(_media_send_timeout_for(path) for path, _ in BasePlatformAdapter.filter_media_delivery_paths(media))
+    return enqueue_and_wait(execution_id, job, content, for_failure=for_failure,
+                            timeout=DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS + target_count * uploads)
+
+
 def enqueue_and_wait(
     execution_id: str,
     job: dict,

@@ -12,7 +12,8 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { displayName, isMachineDisplayName } from './labels'
+import { defaultBotMachineName, displayName } from './labels'
+import { findQualifiedMentionBot } from './mention-match'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -1539,12 +1540,8 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       alias.name
     : null
 
-  // An untitled default on a real Cloud machine answers to that machine's name too (`@spark`),
-  // after every explicit name so a user title/display still wins.
-  const machineName =
-    String(bot?.name || '').trim().toLowerCase() === 'default' && isMachineDisplayName(bot?.connectionLabel)
-      ? bot?.connectionLabel
-      : null
+  // An untitled default answers to its Cloud machine's name too (`@spark`), after every explicit name.
+  const machineName = defaultBotMachineName(bot)
 
   const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
 
@@ -1655,33 +1652,6 @@ export function newBotChat(bot: RosterRow) {
 /** Resolve @handles in prose against the Bot Mode roster (local + Connections).
  *  Skips the bot already speaking in this chat. Unique bare names match;
  *  duplicate names require the @name-device handle. */
-function findQualifiedMentionBot(
-  formsByBot: Map<RosterRow, Set<string>>,
-  connection: string,
-  token: string
-): RosterRow | undefined {
-  let fallback: RosterRow | undefined
-
-  for (const [row, forms] of formsByBot) {
-    if (String(row.connectionId || '').toLowerCase() !== connection) {
-      continue
-    }
-
-    if (
-      String(botHandle(row.name, row) || '').toLowerCase() === token ||
-      String(row.name || '').toLowerCase() === token
-    ) {
-      return row
-    }
-
-    if (!fallback && forms.has(token)) {
-      fallback = row
-    }
-  }
-
-  return fallback
-}
-
 export function resolveRosterMentions(
   text: null | string | undefined,
   roster: RosterRow[] | null | undefined,
@@ -1774,7 +1744,9 @@ export function resolveRosterMentions(
       token = byForm.has('hermes') ? 'hermes' : token
     }
 
-    const bot = connection ? findQualifiedMentionBot(formsByBot, connection, token) : byForm.get(token)
+    const bot = connection
+      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
+      : byForm.get(token)
 
     if (!bot) {
       continue

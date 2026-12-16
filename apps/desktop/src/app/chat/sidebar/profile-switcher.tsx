@@ -291,8 +291,7 @@ export function ProfileRail() {
   // keeps the rail on its single-gateway path.
   const fleet = restGroups.length > 0
 
-  // Registry order for the whole strip, active group included — the active
-  // gateway keeps its slot instead of jumping to the front on a switch.
+  // Registry order for the whole strip: the active gateway keeps its slot on a switch.
   const activeConnection = connections?.find(connection => connection.id === activeConnectionId) ?? null
   const activeConnectionLabel = connectionLabelOf(activeConnection)
   // Named picks on This device retain the legacy profile door, which resolves

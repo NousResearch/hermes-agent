@@ -292,6 +292,7 @@ def _(rid, params: dict) -> dict:
             row["display_name"] = machine_name
             row["display_name_from_machine"] = True
         out.append(row)
+    # bot_mode_protocol: this backend injects the Bot Mode teammate-messaging protocol into every
     # session, so clients must not append it to SOUL.md. install_id (same value as /api/status)
     # lets a multi-connection client prove WHICH machine answered a routed list.
     from hermes_cli.install_identity import get_install_id

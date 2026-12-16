@@ -51,6 +51,15 @@ export function isMachineDisplayName(label: null | string | undefined): boolean 
   return !(IPV6.test(name) && name.includes(':'))
 }
 
+/** The machine a default row lives on, offered as a friendly @-name after every explicit name:
+ *  an untitled `default` on the machine "Spark" answers to `@spark` too. Never "This device" or a
+ *  raw address. */
+export function defaultBotMachineName(bot: Partial<RosterRow> | null | undefined): null | string {
+  return String(bot?.name || '').trim().toLowerCase() === 'default' && isMachineDisplayName(bot?.connectionLabel)
+    ? (bot?.connectionLabel ?? null)
+    : null
+}
+
 function explicitBotDisplayName(bot: Partial<RosterRow>, hasAlias: boolean): string {
   if (hasAlias || (bot?.display_name_from_machine && bot?.remoteSource)) {
     return ''

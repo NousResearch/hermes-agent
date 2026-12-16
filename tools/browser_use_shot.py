@@ -176,6 +176,9 @@ spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
 import browser_harness.helpers
 shot.install(browser_harness.helpers, activate={activate!r})
+spec = importlib.util.spec_from_file_location('hermes_browser_use_tree', {tree_path!r})
+tree = importlib.util.module_from_spec(spec); spec.loader.exec_module(tree)
+tree.install(browser_harness.helpers)
 runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
 """
 
@@ -186,4 +189,6 @@ def harness_command(cmd: list[str], activate: str) -> list[str]:
     by path: the harness interpreter has no Hermes checkout on sys.path."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    here = os.path.abspath(__file__)
+    tree_path = os.path.join(os.path.dirname(here), "browser_use_tree.py")
+    return [cmd[0], "-c", _LAUNCHER.format(path=here, tree_path=tree_path, activate=activate)]

@@ -2742,7 +2742,7 @@ def _parse_session_key(session_key: str) -> dict | None:
         chat_type = parts[3]
         idx = 4
         scope_id = None
-        if platform == "slack" and len(parts) >= 6 and parts[4].startswith("T"):
+        if platform == "slack" and len(parts) >= 6 and parts[4].startswith(("T", "E")):
             scope_id = parts[4]
             idx = 5
         result = {"platform": platform, "chat_type": chat_type, "chat_id": parts[idx]}

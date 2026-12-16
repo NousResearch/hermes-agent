@@ -1523,6 +1523,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         evt["platform"] = parsed.get("platform", "")
         evt["chat_type"] = parsed.get("chat_type", "")
         evt["chat_id"] = parsed.get("chat_id", "")
+        if parsed.get("scope_id"):
+            evt["scope_id"] = parsed["scope_id"]
         if parsed.get("thread_id"):
             evt["thread_id"] = parsed["thread_id"]
 

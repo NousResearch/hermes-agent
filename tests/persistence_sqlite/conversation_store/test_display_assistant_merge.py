@@ -2,9 +2,11 @@
 
 import pytest
 
+from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
     append_messages_batch,
     archive_and_compact,
+    display_message_count,
     get_messages_as_conversation,
 )
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -76,3 +78,68 @@ def test_unproven_assistant_join_stays_visible(backend, scope_a, change):
     archive_and_compact(db, sid, merged)
     visible = get_messages_as_conversation(db, sid, include_compacted=True)
     assert merged[0]["content"] in [row["content"] for row in visible]
+
+
+_SEED = ["first", "interrupted", "notice A", "notice B", "next", "final"]
+
+
+def _compact_notices(db):
+    create_session(db, "s", source="test")
+    append_messages_batch(db, "s", [
+        dict(role="user" if i in (0, 4) else "assistant", content=text, timestamp=100 + i)
+        for i, text in enumerate(_SEED)
+    ])
+    merged, repairs = _merge_consecutive_assistants(get_messages_as_conversation(db, "s", include_row_ids=True))
+    assert repairs == 2
+    archive_and_compact(db, "s", merged)
+
+
+@pytest.mark.parametrize("read_only, indexed", [(True, True), (False, True), (True, False)])
+def test_reopened_unmarked_join_is_filtered_before_paging(tmp_path, read_only, indexed):
+    path = tmp_path / "state.db"
+    writer = StoreHolder(path)
+    try:
+        _compact_notices(writer)
+        # Older writers stored a separate slot for the join, with no visibility metadata.
+        writer._execute_write(lambda conn: conn.execute("UPDATE messages SET display_metadata = NULL"))
+        if indexed:
+            assert not writer._read_one("SELECT 1 FROM messages WHERE display_order IS NULL OR display_identity IS NULL")
+        else:
+            writer._execute_write(lambda conn: conn.execute("UPDATE messages SET display_order = NULL"))
+    finally:
+        writer.close()
+
+    db = StoreHolder(path, read_only=read_only)
+    try:
+        def page(size, cursor=None):
+            return get_messages_page(db, "s", include_compacted=True, latest=True, limit=size, before_cursor=cursor)
+
+        rows, more, cursor = page(1)
+        assert [row["content"] for row in rows] == ["final"]
+        assert [row["content"] for row in page(2)[0]] == _SEED[-2:]
+        for _ in _SEED[:-1]:
+            assert more and cursor is not None
+            previous, more, cursor = page(1, cursor)
+            rows = previous + rows
+        assert not more
+        if indexed:
+            assert display_message_count(db, "s") == len(_SEED)
+        assert [row["content"] for row in rows] == _SEED
+        assert [row["content"] for row in get_messages_as_conversation(db, "s", include_compacted=True)] == _SEED
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_second_compaction_only_hides_explicit_model_only(backend, scope_a, explicit):
+    db = backend.open(scope_a).holder()
+    _compact_notices(db)
+    active = get_messages_as_conversation(db, "s", include_row_ids=True)
+    active[1]["content"] += " UNIQUE"
+    if explicit:
+        active[1]["display_metadata"] = {"model_only": True}
+    archive_and_compact(db, "s", active)
+    expected = _SEED if explicit else [*_SEED, active[1]["content"]]
+    assert [row["content"] for row in get_messages_as_conversation(db, "s", include_compacted=True)] == expected
+    page, _, _ = get_messages_page(db, "s", include_compacted=True, latest=True, limit=2)
+    assert [row["content"] for row in page] == expected[-2:]

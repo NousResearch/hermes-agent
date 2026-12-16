@@ -22,7 +22,7 @@ def legacy_display_page_with_cursor(
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
     """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
     from persistence.sqlite.conversation._store.messages import (
-        _display_dedupe_key, _display_identity, _is_model_only_row,
+        _display_dedupe_key, _display_identity, _is_model_only_row, _message_column_names, _session_join_ids,
     )
 
     if limit == 0:
@@ -38,13 +38,16 @@ def legacy_display_page_with_cursor(
                 ("idx_messages_session_id",),
             ).fetchone() is not None
             index_hint = "INDEXED BY idx_messages_session_id" if has_session_index else "NOT INDEXED"
+            columns = set(_message_column_names(holder, conn))
+            has_witness = {"message_uid", "absorbed_message_uids", "_compressed_summary"} <= columns
+            hidden = _session_join_ids(conn, session_id) if has_witness else set()
             rows = conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
                 f"display_kind, display_metadata FROM messages {index_hint} "
                 f"WHERE session_id = ?{active_clause} ORDER BY id ASC",
                 (session_id,))
             for row in rows:
-                if _is_model_only_row(holder, row):
+                if row["id"] in hidden or _is_model_only_row(holder, row):
                     continue
                 identity = _display_identity(_display_dedupe_key(holder, row))
                 first_seen.setdefault(identity, int(row["id"]))

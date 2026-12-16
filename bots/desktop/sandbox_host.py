@@ -26,7 +26,20 @@ from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from terminal_backends import streams
+
+
+class _LazyStreams:
+    """``terminal_backends.streams`` on first use: importing it pulls the terminal
+    environment graph (config, provider registry), which env builders that only
+    read the published desktop env must not reach (the PM cua-driver probe)."""
+
+    def __getattr__(self, name: str) -> Any:
+        from terminal_backends import streams
+
+        return getattr(streams, name)
+
+
+streams = _LazyStreams()
 
 logger = logging.getLogger(__name__)
 

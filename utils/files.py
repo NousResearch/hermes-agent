@@ -18,8 +18,6 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-import hermes_yaml as yaml
-
 if os.name != "nt":
     import fcntl
 
@@ -560,6 +558,8 @@ def warn_if_credential_file_broadly_readable(path: str | Path, *, label: str = "
 def atomic_yaml_write(path: str | Path, data: Any, *, default_flow_style: bool = False, sort_keys: bool = False,
                       extra_content: str | None = None, create_mode: int | None = None) -> None:
     """Write YAML to *path* atomically (temp file + fsync + replace)."""
+    import hermes_yaml as yaml
+
     path = Path(path)
 
     def _write(f) -> None:
@@ -573,6 +573,7 @@ def atomic_yaml_write(path: str | Path, data: Any, *, default_flow_style: bool =
 def _roundtrip_load(path: Path):
     """``(yaml_rt, CommentedMap)``: a ruamel round-trip loader keeping quotes/Unicode with 2-space
     indents, plus *path* loaded through it (empty map when missing/blank)."""
+    import hermes_yaml as yaml
     from ruamel.yaml.comments import CommentedMap
 
     yaml_rt = yaml.roundtrip_yaml()
@@ -690,6 +691,8 @@ def _reads_back_as(text: str, config: Any) -> bool:
     """Whether *text* loads as *config*. Hermes' own reader (C parser, ~3 ms on the 2.4k-line
     example config) settles nearly every write; only a disagreement pays for the exact oracle,
     the round-trip loader that produced *config* (~80 ms), which alone keeps tags like ``!!str``."""
+    import hermes_yaml as yaml
+
     with suppress(yaml.YAMLError):  # e.g. an application tag only the round-trip loader knows
         if _same_yaml_data(yaml.safe_load(text) or {}, config):
             return True
@@ -698,6 +701,8 @@ def _reads_back_as(text: str, config: Any) -> bool:
 
 def _serialize_roundtrip_yaml(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> str:
     """Serialize *config* via *yaml_rt* and verify it reloads with identical values."""
+    import hermes_yaml as yaml
+
     out = StringIO()
     yaml_rt.dump(config, out)
     text = out.getvalue() + (extra_content or "")
@@ -932,6 +937,8 @@ def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) ->
     dest = Path(_publish_path(str(path)))
     if not is_link:
         mkdir_under_hermes_home(dest.parent)
+    import hermes_yaml as yaml
+
     yaml_rt = yaml.roundtrip_yaml()
     doc = _rt_value(new_state)
     text = _serialize_roundtrip_yaml(dest, yaml_rt, doc)
@@ -958,6 +965,8 @@ def safe_json_loads(text: str, default: Any = None) -> Any:
 
 def fast_safe_load(stream: Any) -> Any:
     """Use the shared safe reader (which selects ruamel's C parser when available)."""
+    import hermes_yaml as yaml
+
     return yaml.safe_load(stream)
 
 

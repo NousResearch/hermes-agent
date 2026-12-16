@@ -313,6 +313,15 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     return " ".join(g for g in tool_guidance if g) or None
 
 
+def session_tool_names(agent: Any) -> frozenset[str]:
+    """Tools this session can call: its ``tools[]`` and, behind the ``tool_call`` bridge, the deferred ones."""
+    names = frozenset(agent.valid_tool_names or ())
+    if "tool_call" not in names:
+        return names
+    from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- its tools.schemas import adds about 1.2 s to importing this module
+    return names | _tool_search_scoped_names(agent)
+
+
 def _skills_prompt(agent: Any) -> str:
     """Skills index (empty without skills tools).  Focus mode demotes non-coding
     categories to names-only — never hidden, every name stays visible."""
@@ -326,7 +335,8 @@ def _skills_prompt(agent: Any) -> str:
     except Exception:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
-                                         compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent))
+                                         compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
+                                         include_gateway_guides="manage_connections" in session_tool_names(agent))
 
 
 def _auto_load_parts(agent: Any) -> list[str]:

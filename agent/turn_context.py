@@ -1390,6 +1390,11 @@ def build_turn_context(
             f"{'...' if len(_preview_text) > 60 else ''}'"
         )
 
+    # Before the prompt is built or restored: a first turn lists the gateway's current guides, and a
+    # continuing turn's skills delta (below) announces a guide granted or revoked since the prompt was built.
+    from agent.system_prompt import session_tool_names
+    from tools.gateway_skills import refresh_gateway_skills_for_turn
+    refresh_gateway_skills_for_turn(session_tool_names(agent))
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)

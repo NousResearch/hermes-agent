@@ -117,8 +117,10 @@ class TestAuxiliaryLedger:
             aux("vision", "v", estimate=0.04, status="estimated")    # catalog estimate only
             aux("session_search", "s", status="unknown")              # unpriced
             aux("skills_hub", "k", actual=0.0)                        # a reported $0
+            aux("image_gen", "i", actual=0.12)
             before = _auxiliary_usage(handle, "root", persistence=handle)
             # This run.
+            aux("image_gen", "i", estimate=0.01)  # same row, no provider charge this time
             aux("compression", "c", actual=0.10)                     # still all reported
             aux("vision", "v2", actual=0.30)                         # reported beside the earlier estimate
             aux("session_search", "s", estimate=0.02, status="estimated")  # was unknown before: unknowable now
@@ -142,11 +144,12 @@ class TestAuxiliaryLedger:
             "skills_hub": (0.0, 0.0, "actual"),
             "title_generation": (0.0, 0.0, "actual"),
             "web_extract": (0.0, None, "unknown"),
+            "image_gen": (pytest.approx(0.01), None, None),
         }
-        assert report["auxiliary"]["estimated_cost_usd"] == pytest.approx(0.42)
+        assert report["auxiliary"]["estimated_cost_usd"] == pytest.approx(0.43)
         assert report["auxiliary"]["actual_cost_usd"] == pytest.approx(0.40)  # never 0.65: earlier runs excluded
         assert report["auxiliary"]["cost_status"] == "unknown"
-        assert report["total_including_auxiliary"]["estimated_cost_usd"] == pytest.approx(0.1234 + 0.42)
+        assert report["total_including_auxiliary"]["estimated_cost_usd"] == pytest.approx(0.1234 + 0.43)
 
     def test_waits_for_in_flight_title_thread(self, tmp_path):
         import threading

@@ -66,9 +66,9 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
                    actual_cost_usd = actual_cost_usd + excluded.actual_cost_usd,
                    cost_status = CASE
-                       WHEN excluded.cost_status IS NULL THEN cost_status
-                       WHEN (cost_status IS 'actual') = (excluded.cost_status = 'actual') THEN excluded.cost_status
                        WHEN 'unknown' IN (cost_status, excluded.cost_status) THEN 'unknown'
+                       WHEN excluded.cost_status IS NULL AND cost_status IS NOT 'actual' THEN cost_status
+                       WHEN (cost_status IS 'actual') = (excluded.cost_status = 'actual') THEN excluded.cost_status
                        ELSE 'estimated' END,
                    cost_source = COALESCE(excluded.cost_source, cost_source),
                    last_seen = excluded.last_seen"""

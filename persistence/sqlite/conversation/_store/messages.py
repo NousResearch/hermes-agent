@@ -1657,7 +1657,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
         # The durable identity is part of the message, like ``timestamp``: restored on EVERY projection
         # (ACP, gateway, CLI, TUI, compression adoption), never opt-in like ``_row_id``.
         _restore_identity_columns(row, msg)
-        _restore_optional_columns(row, msg, include_summary_markers)
+        _restore_optional_columns(row, msg, include_summary_markers or include_row_ids)
         if role == "assistant":
             if msg.get("tool_calls"):
                 unindexed_tool_owners.append(msg)

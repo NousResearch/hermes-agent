@@ -95,13 +95,19 @@ def _clean_revisions(raw: dict) -> dict:
 
 
 def _latest_message_preview(persistence, session_id):
-    """≤80-char excerpt of the NEWEST active user/assistant message, or "" (roster semantics)."""
+    """Newest eligible user-visible excerpt from the canonical conversation."""
+    from agent.message_display import conversation_preview_text, project_message_for_display
+
+    from persistence import PersistenceError
+
     try:
-        content = persistence.messages.latest_dialogue_message(session_id)
-    except Exception:
+        for row in persistence.messages.dialogue_candidates(session_id):
+            text = conversation_preview_text(project_message_for_display(row.as_wire_row()))
+            if text:
+                return text[:80] + "..." if len(text) > 80 else text
+    except PersistenceError:
         return ""
-    text = " ".join(str(content or "").split()).strip()
-    return text[:80] + "..." if len(text) > 80 else text
+    return ""
 
 
 def _resurrect_recoverable_canonical(persistence, profile_path, session_id):

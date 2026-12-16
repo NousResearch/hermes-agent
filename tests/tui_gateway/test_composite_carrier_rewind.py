@@ -372,7 +372,7 @@ def test_session_undo_preserves_the_composite_carriers_scaffold(carrier_session)
 
 
 def test_history_projection_unwraps_composite_and_hides_sole_handoff():
-    composite = {**_composite_carrier(), "_row_id": 7}
+    composite = {**_composite_carrier(), "_row_id": 7, "_compressed_summary": True}
     sole_handoff = {
         **composite,
         "content": composite["content"].split("\n\nREAL ASK", 1)[0],

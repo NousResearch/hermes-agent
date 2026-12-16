@@ -66,6 +66,7 @@ class Target:
     skill: Optional[str] = None
     _raw: Optional[bytes] = field(default=None, repr=False)
     _tmp: Optional[Path] = field(default=None, repr=False)
+    _backup: Optional[Path] = field(default=None, repr=False)
     _made_dirs: list = field(default_factory=list, repr=False)
     _done: bool = field(default=False, repr=False)
 
@@ -135,6 +136,14 @@ def _prepare(target: Target) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.chmod(name, mode)
+    if raw is not None:
+        fd, backup = tempfile.mkstemp(prefix=".learn_original_", dir=target.path.parent)
+        target._backup = Path(backup)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(backup, mode)
 
 
 def _commit(target: Target) -> None:
@@ -144,10 +153,21 @@ def _commit(target: Target) -> None:
     assert tmp is not None, "commit before prepare"
     if target.creates:
         os.link(tmp, target.path)  # fails if the file appeared meanwhile: never clobber
+        target._done = True
         tmp.unlink()
     else:
         os.replace(tmp, target.path)
     target._tmp, target._done = None, True
+
+
+class IncompleteRestore(ProposalError):
+    """A failed save left one or more targets requiring manual inspection."""
+
+
+def _discard_backup(target: Target) -> None:
+    if target._backup is not None:
+        with suppress(OSError):
+            target._backup.unlink(missing_ok=True)
 
 
 def _undo(target: Target) -> None:
@@ -155,11 +175,16 @@ def _undo(target: Target) -> None:
         with suppress(OSError):
             target._tmp.unlink()
     if target._done:
-        if target._raw is None:
-            target.path.unlink(missing_ok=True)
-        else:
-            from utils import atomic_write_bytes
-            atomic_write_bytes(target.path, target._raw)
+        bom = _BOM if (target._raw or b"").startswith(_BOM) else b""
+        current = _read_bytes(target.path)
+        if current != target._raw:
+            if current != bom + target.after.encode("utf-8"):
+                raise ProposalError(f"changed during rollback: {target.path}")
+            if target._backup is None:
+                target.path.unlink()
+            else:
+                os.replace(target._backup, target.path)
+    _discard_backup(target)
     for directory in reversed(target._made_dirs):
         with suppress(OSError):  # rmdir only: anything else put there meanwhile stays
             directory.rmdir()
@@ -191,12 +216,20 @@ def apply_all(targets: list[Target], session_id: Optional[str] = None) -> None:
             _scan(targets)
             _record_history(targets, history, session_id)
         except BaseException as exc:
+            failures = []
             for target in reversed(targets):
-                with suppress(Exception):
+                try:
                     _undo(target)
+                except (OSError, ProposalError) as error:
+                    backup = f"; original: {target._backup}" if target._backup else " (new file)"
+                    failures.append(f"{target.path}: {error}{backup}")
+            if failures:
+                raise IncompleteRestore(f"{exc}. Check these files:\n" + "\n".join(failures)) from exc
             if isinstance(exc, ProposalError):
                 raise
             if isinstance(exc, OSError):
                 raise ProposalError(f"could not write {getattr(exc, 'filename', None) or 'a target'}: "
                                     f"{exc.strerror or exc}") from exc
             raise
+        for target in targets:
+            _discard_backup(target)

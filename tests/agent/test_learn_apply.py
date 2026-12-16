@@ -42,7 +42,24 @@ def _snapshot(*roots: Path) -> dict:
             if p.is_file() and ".locks" not in p.parts}
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX permissions as non-root")
+def test_rollback_keeps_the_original_when_an_editor_changes_the_file(tmp_path):
+    from agent import learn_apply as save
+
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"original\r\n")
+    target = save.Target(path, "original\r\n", "approved", False)
+    save._prepare(target)
+    save._commit(target)
+    path.write_bytes(b"another editor")
+    with pytest.raises(save.ProposalError, match="AGENTS.md"):
+        save._undo(target)
+    assert path.read_bytes() == b"another editor"
+    assert target._backup is not None
+    assert target._backup.read_bytes() == b"original\r\n"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="needs non-root permissions")
 def test_a_write_failure_on_a_later_file_leaves_every_file_untouched(env):
     """Rule first, then a skill whose directory refuses writes: nothing may be saved, not even the rule."""
     home, repo, _, approve = env

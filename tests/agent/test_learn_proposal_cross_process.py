@@ -11,14 +11,16 @@ import os
 import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
+
+from tests.waiting import wait_until
 
 REPO = Path(__file__).resolve().parents[2]
 
 CHILD = textwrap.dedent(
     """
-    import json, os, sys, time
+    import json, os, sys
+    from tests.waiting import wait_until
     from pathlib import Path
     from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
 
@@ -27,14 +29,12 @@ CHILD = textwrap.dedent(
     store = ProposalStore(state)
 
     def wait_for(name):
-        deadline = time.monotonic() + 20
-        while not (work / name).exists():
-            if time.monotonic() > deadline:
-                raise SystemExit("timeout waiting for " + name)
-            time.sleep(0.01)
+        wait_until((work / name).exists, timeout=20, what=name)
 
     def slow_reader(kind, destination):
-        time.sleep(0.4)  # widen the read-verify-write window
+        if op in ("approve", "stage"):
+            wait_until(lambda: len(list(work.glob("entered-" + op + "-*"))) == 2,
+                       timeout=20, what="both contenders started")
         return "old\\n" if destination == "AGENTS.md" else None
 
     def payload(after):
@@ -49,6 +49,7 @@ CHILD = textwrap.dedent(
     if op == "approve":
         view = json.loads((work / "view.json").read_text())
         wait_for("go")
+        (work / ("entered-approve-" + str(os.getpid()))).touch()
         def apply(changes):
             with open(work / "applied.log", "a") as fh:
                 fh.write(sys.argv[4] + "\\n")
@@ -59,6 +60,7 @@ CHILD = textwrap.dedent(
             result(ok=False, error=str(exc))
     elif op == "stage":
         wait_for("go")
+        (work / ("entered-stage-" + str(os.getpid()))).touch()
         view = store.stage(scope, payload(sys.argv[4]), slow_reader)
         result(version=view.version, digest=view.digest)
     elif op == "turn":  # a model turn: begin, think (no lock held), then stage with its token
@@ -91,10 +93,7 @@ def _result(proc):
 
 
 def _wait_file(path: Path) -> None:
-    deadline = time.monotonic() + 20
-    while not path.exists():
-        assert time.monotonic() < deadline, f"child never wrote {path.name}"
-        time.sleep(0.01)
+    wait_until(path.exists, timeout=20, what=path.name)
 
 
 def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
@@ -139,14 +138,13 @@ def test_newer_turn_or_approval_window_never_resurrects_a_stale_revision(tmp_pat
     old_turn = _spawn("turn", state, work, "old")  # gateway: /learn --revise starts a model turn
     _wait_file(work / "began-old")
     # While that turn is thinking, no lock is held and the reviewed v1 is already withdrawn.
-    started = time.monotonic()
     assert store.pending(scope) is None
     try:
         store.approve(scope, v1.version, v1.digest, lambda k, d: "old\n", lambda c: None)
         raise AssertionError("v1 approved while a revision was in flight")
     except Exception as exc:
         assert "no pending" in str(exc)
-    assert time.monotonic() - started < 2
+    assert old_turn.poll() is None  # still waiting for finish-old, not the child timeout
 
     new_turn = _spawn("turn", state, work, "new")  # a newer revision (CLI) starts and finishes first
     _wait_file(work / "began-new")

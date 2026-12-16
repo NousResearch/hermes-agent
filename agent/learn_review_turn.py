@@ -232,6 +232,8 @@ def approve_command(session_id: str, arg: str) -> str:
     digest = view.digest if view.digest.startswith(prefix) else prefix
     try:
         changes = store.approve(scope, version, digest, _reader(scope), _applier(scope))
+    except learn_apply.IncompleteRestore as exc:
+        return f"Save failed and some changes could not be undone: {exc}"
     except ProposalError as exc:
         return f"Not saved: {exc}. Nothing was written."
     saved = ", ".join(str(_target(scope, c.kind, c.destination)) for c in changes) or "nothing (every lesson was skip)"

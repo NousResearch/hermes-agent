@@ -1149,10 +1149,12 @@ def test_skill_view_in_a_learn_proposal_turn_reads_raw_and_runs_nothing(tmp_path
     (skill / "SKILL.md").write_text(body, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     normal = json.loads(skill_view("shelly"))["content"]
-    token = learn_review_turn._active.set(learn_review_turn.PROPOSE)
+    from types import SimpleNamespace
+    agent = SimpleNamespace(session_id="read-only-skill")
+    token = learn_review_turn.begin_turn(agent, "[/learn:propose] review this skill")
     try:
         proposal = json.loads(skill_view("shelly"))["content"]
     finally:
-        learn_review_turn._active.reset(token)
+        learn_review_turn.end_turn(agent, token)
     assert "ran-42" in normal  # control: the shell runs outside a proposal turn
     assert proposal == body

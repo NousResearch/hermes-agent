@@ -37,6 +37,7 @@ nothing writes to a skill.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -116,14 +117,17 @@ def _normalize_entry(item: Any) -> Optional[dict[str, Any]]:
         return None
     kind = present[0]
     value = _as_text(item.get(kind))
-    if kind == "url":
-        parsed = urlparse(value)
-        if parsed.scheme.lower() not in _HTTP_SCHEMES or not parsed.netloc:
+    try:
+        if kind == "url":
+            parsed = urlparse(value)
+            if parsed.scheme.lower() not in _HTTP_SCHEMES or not parsed.netloc:
+                return None
+        elif kind == "repo":
+            if not _repo_url_like(value):
+                return None
+        elif "\x00" in value:
             return None
-    elif kind == "repo":
-        if not _repo_url_like(value):
-            return None
-    elif "\x00" in value:
+    except ValueError:  # urlparse refuses e.g. an unclosed IPv6 bracket (https://[bad)
         return None
     revision = item.get("revision")
     if revision is not None:
@@ -198,27 +202,61 @@ def state_path() -> Path:
 
 
 def load_state() -> dict[str, Any]:
-    """The recorded baselines; an unreadable or foreign file reads as empty, never an error."""
+    """The recorded baselines as ``{skill: {source key: record}}``; never raises.
+
+    An unreadable or foreign file reads as empty. Inside a valid file each skill and each
+    record is shape-checked on its own: a skill that is not a mapping, a record that is
+    not a mapping, or a record field that is not a scalar is dropped without hiding the
+    rows around it. Records therefore hold scalars only, so a shallow copy is a full
+    snapshot.
+    """
+    empty = {"version": STATE_VERSION, "sources": {}}
     try:
         data = json.loads(state_path().read_text(encoding="utf-8-sig", errors="replace"))
-    except (OSError, ValueError):
-        return {"version": STATE_VERSION, "sources": {}}
-    sources = data.get("sources") if isinstance(data, dict) else None
-    if data.get("version") != STATE_VERSION or not isinstance(sources, dict):
-        return {"version": STATE_VERSION, "sources": {}}
+    except (OSError, ValueError, RecursionError):  # RecursionError: absurdly nested JSON
+        return empty
+    if not isinstance(data, dict) or data.get("version") != STATE_VERSION \
+            or not isinstance(data.get("sources"), dict):
+        return empty
+    sources: dict[str, Any] = {}
+    for skill, records in data["sources"].items():
+        if isinstance(records, dict):
+            sources[skill] = {
+                key: {field: value for field, value in record.items()
+                      if value is None or isinstance(value, (str, int, float, bool))}
+                for key, record in records.items() if isinstance(record, dict)}
     return {"version": STATE_VERSION, "sources": sources}
 
 
-def save_state(state: dict[str, Any]) -> bool:
-    """Write the baselines atomically under the same cross-process lock the usage sidecar uses."""
+def save_state(state: dict[str, Any], *, base: Optional[dict[str, Any]] = None) -> bool:
+    """Write the baselines atomically under the same cross-process lock the usage sidecar uses.
+
+    Without *base*, *state* replaces the file. With *base* (the snapshot *state* was
+    derived from) the write is a merge done under the lock: the file is re-read and only
+    records that differ from *base* are applied, so a concurrent check's records survive.
+    A record another writer changed after *base* was read is left as theirs: a stale
+    result for the same source never overwrites a newer one. Nothing slow runs under the
+    lock — callers finish every fetch before calling this.
+    """
     path = state_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with skill_usage.skill_file_lock(path.with_suffix(".json.lock")):
+            if base is not None:
+                current = load_state()
+                base_sources = base.get("sources") or {}
+                for skill, records in (state.get("sources") or {}).items():
+                    before = base_sources.get(skill) if isinstance(base_sources.get(skill), dict) else {}
+                    for key, record in records.items():
+                        on_disk = current["sources"].get(skill, {})
+                        if record == before.get(key) or on_disk.get(key) != before.get(key):
+                            continue  # not changed by us, or changed by someone else since base
+                        current["sources"].setdefault(skill, {})[key] = record
+                state = current
             atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False),
                               tmp_prefix=".source_state_")
         return True
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
         logger.debug("Could not write skill source state: %s", exc)
         return False
 
@@ -475,12 +513,18 @@ def check_sources(name: Optional[str] = None, *, state: Optional[dict[str, Any]]
     Each stored record also keeps the verdict (``last_status``), which ``source_note``
     reads when the skill is loaded again without re-fetching anything.
     """
+    # Two snapshots, never sharing a nested dict: ``base`` is what was read, ``working``
+    # collects this run's records. The save merges the difference under the lock, so a
+    # check that ran alongside this one keeps its records (and no fetch holds the lock).
     loaded = load_state() if state is None else state
-    working = {"version": STATE_VERSION, "sources": dict(loaded.get("sources") or {})}
+    base = {"version": STATE_VERSION, "sources": copy.deepcopy(loaded.get("sources") or {})}
+    working = {"version": STATE_VERSION, "sources": copy.deepcopy(base["sources"])}
     dirty = False
     rows: list[dict[str, Any]] = []
     for skill_name, _skill_dir, entries in iter_skill_sources(name=name):
-        cache = working["sources"].setdefault(skill_name, {})
+        cache = working["sources"].get(skill_name)
+        if not isinstance(cache, dict):
+            cache = working["sources"][skill_name] = {}
         for entry in entries:
             if local_only and entry["kind"] != "path":
                 continue
@@ -495,7 +539,7 @@ def check_sources(name: Optional[str] = None, *, state: Optional[dict[str, Any]]
             rows.append({"skill": skill_name, "kind": entry["kind"],
                          "source": entry["value"], "status": status, "detail": detail})
     if persist and state is None and dirty:
-        save_state(working)
+        save_state(working, base=base)
     return rows
 
 

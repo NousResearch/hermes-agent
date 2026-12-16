@@ -123,14 +123,15 @@ describe('inline citation links', () => {
     const authored = links.filter(link => link.getAttribute('href')?.startsWith('https://example.net/'))
     const citations = links.filter(link => link.dataset.slot === 'citation-link')
 
+    // Reference links resolve against definitions in a later block, and the
+    // bracketed number they name never paints as a citation.
     expect(authored.map(link => [link.textContent?.replace(/\s+/g, ' '), link.getAttribute('href')])).toEqual([
+      ['manual', 'https://example.net/manual'],
       ['first release[2] notes', 'https://example.net/notes'],
-      ['run step[1]', 'https://example.net/run']
+      ['run step[1]', 'https://example.net/run'],
+      ['docs', 'https://example.net/docs']
     ])
-    // The renderer reads each top-level block alone, so a reference whose
-    // definition sits in another block paints as its authored text, never
-    // as a citation the Sources list cannot back.
-    expect(screen.getByText(/Read the/).textContent).toContain('Read the [manual][3], the')
+    expect(screen.getByText(/Read the/).textContent).toContain('Read the manual, the')
     expect(citations.map(link => link.dataset.citationId)).toEqual(['2', '1', '2'])
   })
 })

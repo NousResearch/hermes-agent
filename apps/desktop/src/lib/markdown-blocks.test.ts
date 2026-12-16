@@ -1,7 +1,7 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
 import { describe, expect, it, vi } from 'vitest'
 
-import { parseMarkdownIntoBlocksCached } from './markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceBlocks } from './markdown-blocks'
 
 // The contract: streaming through the cached splitter (one call per growing
 // prefix, exactly how Streamdown calls it per flush) must produce, at every
@@ -220,5 +220,40 @@ describe('parseMarkdownIntoBlocksCached', () => {
     } finally {
       splitSpy.mockRestore()
     }
+  })
+})
+
+describe('referenceBlocks', () => {
+  it('appends only the definitions a block uses, keeping the raw split and identities intact', () => {
+    const text = [
+      'Read the [manual][3] and [Guide].',
+      '',
+      'Untouched `[3]` and [unknown].',
+      '',
+      '[3]: https://example.net/manual "The manual"',
+      '[guide]: <https://example.net/a b>',
+      '[spare]: https://example.net/spare',
+      ''
+    ].join('\n')
+
+    const raw = parseMarkdownIntoBlocksCached(text, false)
+    const rawCopy = [...raw]
+    const blocks = referenceBlocks(raw)
+
+    // The raw split is not mutated and still reconstructs the text.
+    expect(raw).toEqual(rawCopy)
+    expect(raw.join('')).toBe(text)
+    expect(blocks).toHaveLength(raw.length)
+    expect(blocks[0]).toBe(
+      `${raw[0].trimEnd()}\n\n[3]: <https://example.net/manual> "The manual"\n[guide]: <https://example.net/a b>\n`
+    )
+    expect(blocks.slice(1)).toEqual(raw.slice(1))
+    // Same raw array → same decorated array (Streamdown's block memos).
+    expect(referenceBlocks(parseMarkdownIntoBlocksCached(text, false))).toBe(blocks)
+
+    // No borrowing at all hands back the raw array itself.
+    const plain = parseMarkdownIntoBlocksCached('One [x].\n\n```\n[x]: https://example.net/code\n```\n', false)
+
+    expect(referenceBlocks(plain)).toBe(plain)
   })
 })

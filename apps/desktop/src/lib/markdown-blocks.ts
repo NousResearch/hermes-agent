@@ -1,4 +1,10 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
+
+import { LruCache } from '@/lib/lru-cache'
 
 /**
  * Block splitting for the streaming markdown pipeline, without re-lexing the
@@ -26,9 +32,10 @@ import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
  *    block, because appended text can retroactively change how that last
  *    block parses (open fence, list/table continuation, setext underline, a
  *    lazy blockquote line). Blocks before it are separated by settled blank
- *    lines and cannot be affected. Cross-block reference links can't regress:
- *    Streamdown renders each block as an independent markdown document
- *    already. Verified property: `blocks.join('') === text`, and incremental
+ *    lines and cannot be affected. Cross-block reference links are not this
+ *    layer's concern: these raw blocks stay exact slices of the text, and
+ *    `referenceBlocks` below decorates a copy for rendering.
+ *    Verified property: `blocks.join('') === text`, and incremental
  *    output is asserted byte-identical to a full lex in tests across fences,
  *    lists, tables, setext headings, blockquotes, and HTML blocks.
  *
@@ -160,6 +167,232 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
   if (exactCache.size > EXACT_CACHE_MAX) {
     exactCache.delete(exactCache.keys().next().value as string)
   }
+
+  return blocks
+}
+
+/**
+ * Cross-block reference links. Streamdown renders every block as its own
+ * Markdown document, so `[manual][3]` in one paragraph and `[3]: url` in a
+ * later block would paint as literal brackets. `referenceBlocks` returns the
+ * blocks to RENDER: each block that uses a definition living in another block
+ * gets just those definitions appended (a definition paints nothing). The raw
+ * split above is untouched, so its cache and `join('') === text` hold.
+ *
+ * Definitions are read with the renderer's own parser (GFM + math), so a
+ * `[x]: url` line inside fenced code, an HTML block or display math is not a
+ * definition and never travels. Footnotes are GFM footnote nodes, not
+ * definitions, and the splitter already keeps a reply with footnotes whole.
+ * An appended definition is kept only when the decorated block parses it as a
+ * top-level definition (never swallowed by an open fence, HTML or math block)
+ * AND the block's parse actually resolves a reference with it; anything else
+ * leaves the block byte-identical. Hrefs still come out of the normal link
+ * pipeline (`linkSafety`, `MarkdownLink`), so no destination bypasses it.
+ */
+
+const referenceParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkMath, { singleDollarTextMath: true })
+  .freeze()
+type ReferenceRoot = ReturnType<typeof referenceParser.parse>
+type ReferenceNode = ReferenceRoot | ReferenceRoot['children'][number]
+
+// A definition needs `]:`; a block without one costs no parse.
+const DEFINITION_HINT_RE = /\]:/
+// Bracketed spans a reference could name; CommonMark caps labels at 999.
+const BRACKET_LABEL_RE = /\[((?:[^[\]\\]|\\.){1,999})\]/g
+
+// CommonMark label matching: collapse whitespace, trim, case-fold.
+function normalizeLabel(label: string): string {
+  return label
+    .replace(/[\t\n\r ]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .toUpperCase()
+}
+
+function walk(node: ReferenceNode, onNode: (node: ReferenceNode) => void): void {
+  onNode(node)
+
+  if ('children' in node) {
+    for (const child of node.children) {
+      walk(child, onNode)
+    }
+  }
+}
+
+// Re-serialized from the parsed node (not sliced), so a definition nested in
+// a list or quote travels without its container markers. Escaping keeps the
+// parsed destination and title byte-for-byte on the re-parse.
+function definitionSource(label: string, url: string, title: null | string | undefined): string {
+  const destination = `<${url.replace(/[\\<>&]/g, '\\$&')}>`
+  const suffix = title == null ? '' : ` "${title.replace(/[\\"&]/g, '\\$&')}"`
+
+  return `[${label.replace(/\s+/g, ' ')}]: ${destination}${suffix}`
+}
+
+interface BlockReferenceInfo {
+  /** Normalized label → definition source, first definition wins. */
+  definitions: Map<string, string>
+  /** Normalized bracketed labels the block could reference. */
+  labels: Set<string>
+}
+
+const blockInfoCache = new LruCache<string, BlockReferenceInfo>(512)
+const decoratedCache = new LruCache<string, string>(256)
+const referenceBlocksCache = new WeakMap<readonly string[], string[]>()
+
+function blockReferenceInfo(block: string): BlockReferenceInfo {
+  const cached = blockInfoCache.get(block)
+
+  if (cached) {
+    return cached
+  }
+
+  const definitions = new Map<string, string>()
+
+  if (DEFINITION_HINT_RE.test(block)) {
+    walk(referenceParser.parse(block), node => {
+      if (node.type !== 'definition') {
+        return
+      }
+
+      const key = normalizeLabel(node.label ?? node.identifier)
+
+      if (key && !definitions.has(key)) {
+        definitions.set(key, definitionSource(node.label ?? node.identifier, node.url, node.title))
+      }
+    })
+  }
+
+  const labels = new Set<string>()
+
+  for (const match of block.matchAll(BRACKET_LABEL_RE)) {
+    const key = normalizeLabel(match[1])
+
+    if (key) {
+      labels.add(key)
+    }
+  }
+
+  const info = { definitions, labels }
+  blockInfoCache.set(block, info)
+
+  return info
+}
+
+// The block plus only the candidate definitions its parse really uses, or the
+// block itself when none survive the structural check.
+function decorateBlock(block: string, candidates: string[]): string {
+  const separator = block.endsWith('\n\n') ? '' : block.endsWith('\n') ? '\n' : '\n\n'
+  const trial = `${block}${separator}${candidates.join('\n')}\n`
+  const cached = decoratedCache.get(trial)
+
+  if (cached !== undefined) {
+    return cached
+  }
+
+  const root = referenceParser.parse(trial)
+  const tail = root.children.slice(-candidates.length)
+  let result = block
+
+  // Every appended line must read as a top-level definition; otherwise the
+  // block's end swallowed them (open fence, HTML, math) and they stay out.
+  if (tail.length === candidates.length && tail.every(node => node.type === 'definition')) {
+    const used = new Set<string>()
+
+    for (const node of root.children.slice(0, -candidates.length)) {
+      walk(node, child => {
+        if (child.type === 'linkReference' || child.type === 'imageReference') {
+          used.add(child.identifier)
+        }
+      })
+    }
+
+    const needed = candidates.filter((_, index) => used.has((tail[index] as { identifier: string }).identifier))
+
+    if (needed.length > 0) {
+      result = `${block}${separator}${needed.join('\n')}\n`
+    }
+  }
+
+  decoratedCache.set(trial, result)
+
+  return result
+}
+
+function referenceBlocksUnsafe(raw: readonly string[]): string[] {
+  const infos = raw.map(blockReferenceInfo)
+  const owners = new Map<string, { index: number; source: string }>()
+
+  infos.forEach((info, index) => {
+    for (const [key, source] of info.definitions) {
+      if (!owners.has(key)) {
+        owners.set(key, { index, source })
+      }
+    }
+  })
+
+  if (owners.size === 0) {
+    return raw as string[]
+  }
+
+  let decorated: null | string[] = null
+
+  infos.forEach((info, index) => {
+    const candidates: string[] = []
+
+    for (const key of info.labels) {
+      const owner = owners.get(key)
+
+      // A block's own definition already resolves inside it.
+      if (owner && owner.index !== index && !info.definitions.has(key)) {
+        candidates.push(owner.source)
+      }
+    }
+
+    if (candidates.length === 0) {
+      return
+    }
+
+    const block = decorateBlock(raw[index], candidates)
+
+    if (block !== raw[index]) {
+      decorated ??= [...raw]
+      decorated[index] = block
+    }
+  })
+
+  return decorated ?? (raw as string[])
+}
+
+/**
+ * Blocks to render for a raw split: the same array when no block borrows a
+ * definition, else a copy where borrowing blocks carry the definitions they
+ * use. Memoized on the raw array's identity, which the split caches keep
+ * stable, so an unchanged message keeps an unchanged block array.
+ */
+export function referenceBlocks(raw: string[]): string[] {
+  if (raw.length < 2) {
+    return raw
+  }
+
+  const hit = referenceBlocksCache.get(raw)
+
+  if (hit) {
+    return hit
+  }
+
+  let blocks: string[]
+
+  try {
+    blocks = referenceBlocksUnsafe(raw)
+  } catch {
+    blocks = raw
+  }
+
+  referenceBlocksCache.set(raw, blocks)
 
   return blocks
 }

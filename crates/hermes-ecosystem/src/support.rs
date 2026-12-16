@@ -9,6 +9,7 @@ use hermes_core::{HermesError, HermesResult, ensure_private_dir};
 use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response};
+use sha2::{Digest, Sha256};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -35,7 +36,9 @@ pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> HermesResult<()
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("state");
-    let tmp_name = format!(".{file_name}.tmp.{}", Uuid::new_v4());
+    let digest = Sha256::digest(file_name.as_bytes());
+    let prefix = hex::encode(&digest[..8]);
+    let tmp_name = format!(".{prefix}.tmp.{}", Uuid::new_v4());
     let tmp_path = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
         _ => Path::new(&tmp_name).to_path_buf(),
@@ -585,6 +588,22 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{open_regular_file_readonly, read_file_bounded};
+
+    #[test]
+    fn atomic_write_private_accepts_long_file_names_without_temp_leftovers() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("a".repeat(240));
+
+        super::atomic_write_private(&path, b"payload").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "payload");
+        let leftovers = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().contains(".tmp."))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "stray temporary files: {leftovers:?}");
+    }
 
     #[test]
     fn read_file_bounded_refuses_symlinks_and_fifos_without_blocking() {

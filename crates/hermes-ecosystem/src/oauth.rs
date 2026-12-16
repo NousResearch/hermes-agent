@@ -953,7 +953,15 @@ fn provider_env_prefix(provider: &str) -> HermesResult<String> {
             }
         })
         .collect();
-    Ok(format!("HERMES_OAUTH_{normalized}"))
+    if provider
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return Ok(format!("HERMES_OAUTH_{normalized}"));
+    }
+    let digest = Sha256::digest(provider.as_bytes());
+    let suffix = hex::encode_upper(&digest[..4]);
+    Ok(format!("HERMES_OAUTH_{normalized}_{suffix}"))
 }
 
 #[cfg(test)]
@@ -966,6 +974,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn provider_env_prefix_preserves_simple_names_and_disambiguates_variants() {
+        assert_eq!(
+            provider_env_prefix("openai").unwrap(),
+            "HERMES_OAUTH_OPENAI"
+        );
+
+        for (left, right) in [
+            ("foo-bar", "foo_bar"),
+            ("foo-bar-baz", "foo_bar_baz"),
+            ("Foo", "foo"),
+        ] {
+            let left_prefix = provider_env_prefix(left).unwrap();
+            let right_prefix = provider_env_prefix(right).unwrap();
+            assert_ne!(
+                left_prefix, right_prefix,
+                "{left:?} and {right:?} must not share an environment prefix"
+            );
+            for prefix in [left_prefix, right_prefix] {
+                assert!(
+                    prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                    "invalid environment-variable character in {prefix}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn token_response_rejects_invalid_and_extreme_expirations() {

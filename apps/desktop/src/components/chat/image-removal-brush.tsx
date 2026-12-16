@@ -10,6 +10,7 @@ import {
 } from '@/components/removal-brush/removal-brush-editor'
 import { useI18n } from '@/i18n'
 import type { ImagePinEditAdapter, ImagePinEditCapability } from '@/lib/image-pins/adapter'
+import { imagePinResultSrc } from '@/lib/image-pins/api-adapter'
 import { type ImageBytesReader, readImageBytes, sha256Hex } from '@/lib/image-pins/source-hash'
 import { exportRemovalMask } from '@/lib/removal-mask/capability'
 import { readExifOrientation } from '@/lib/removal-mask/exif'
@@ -48,6 +49,13 @@ function storedSize(img: HTMLImageElement | null, orientation: ExifOrientation):
   return orientation >= 5 ? { height: width, width: height } : { height, width }
 }
 
+/** Re-read the confirmed source file on the gateway/profile the edit is confirmed against. */
+function readOwnerImageSource(confirmed: Supported): Promise<string> {
+  return confirmed.sourcePath && confirmed.route
+    ? imagePinResultSrc(confirmed.sourcePath, confirmed.route)
+    : Promise.reject(new Error('no confirmed owner file'))
+}
+
 /**
  * Removal-brush state for the lightbox. The brush exists only while marking AND the
  * backend that owns the image declared `removal_mask` AND the adapter can submit a
@@ -60,6 +68,7 @@ export function useImageRemovalBrush({
   editing,
   imgRef,
   readBytes = readImageBytes,
+  readOwnerSource = readOwnerImageSource,
   src
 }: {
   adapter: ImagePinEditAdapter | null
@@ -69,6 +78,8 @@ export function useImageRemovalBrush({
   editing: boolean
   imgRef: RefObject<HTMLImageElement | null>
   readBytes?: ImageBytesReader
+  /** Fresh display source for the confirmed file, read on the confirmed owner's gateway. */
+  readOwnerSource?: (confirmed: Supported) => Promise<string>
   src: string
 }) {
   const supported: null | Supported = capability?.kind === 'supported' ? capability : null
@@ -79,11 +90,15 @@ export function useImageRemovalBrush({
   const [tool, setTool] = useState<'brush' | 'pins'>('pins')
   const [source, setSource] = useState<BrushSource>({ kind: 'idle' })
   const [mode, setMode] = useState<StrokeMode>('add')
-  const [readTick, setReadTick] = useState(0)
   const active = available && tool === 'brush'
   const maxPixels = removalMask?.maxPixels ?? null
+  const refused = removal.refused ?? null
+  const shown = (editing && draftKey && removal.shown) || null
+  // What the lightbox displays and the brush hashes: the owner re-read once one exists.
+  const displaySrc = shown?.src ?? src
   // Strokes are shown only for the exact bytes they were painted on.
-  const doc = active && source.kind === 'ready' && removal.sha256 === source.sha256 ? removal.doc : null
+  const doc =
+    active && !refused && source.kind === 'ready' && removal.sha256 === source.sha256 ? removal.doc : null
 
   useEffect(() => {
     if (!available) {
@@ -93,26 +108,69 @@ export function useImageRemovalBrush({
 
   useEffect(() => {
     setSource({ kind: 'idle' })
-  }, [draftKey, src])
+  }, [draftKey, displaySrc])
 
+  // After `source_changed` the displayed bytes are stale (a cached data URL survives a
+  // remount): re-read the owner's file before any repaint. Store-driven, so a lightbox
+  // closed and reopened while the refusal was in flight refreshes too.
   useEffect(() => {
-    if (!active || !draftKey) {
+    if (!active || !draftKey || !refused || !supported) {
       return
     }
 
     let live = true
     setSource({ kind: 'reading' })
-    readBytes(src).then(
+    readOwnerSource(supported)
+      .then(async fresh => ({ fresh, sha256: await sha256Hex(await readBytes(fresh)) }))
+      .then(
+        ({ fresh, sha256 }) => {
+          if (!live) {
+            return
+          }
+
+          if (sha256 === refused) {
+            // The owner's file still reads as the refused bytes: nothing to repaint on.
+            setSource({ kind: 'error' })
+
+            return
+          }
+
+          updateImageRemovalDraft(draftKey, current =>
+            current.refused === refused
+              ? { ...current, doc: null, refused: null, sha256: null, shown: { sha256, src: fresh } }
+              : current
+          )
+        },
+        () => live && setSource({ kind: 'error' })
+      )
+
+    return () => {
+      live = false
+    }
+  }, [active, draftKey, readBytes, readOwnerSource, refused, supported])
+
+  useEffect(() => {
+    if (!active || !draftKey || refused) {
+      return
+    }
+
+    let live = true
+    setSource({ kind: 'reading' })
+    readBytes(displaySrc).then(
       async bytes => {
         const orientation = readExifOrientation(new Uint8Array(bytes))
-        const original = storedSize(imgRef.current, orientation)
+        const img = imgRef.current
+        const original = storedSize(img, orientation)
         const sha256 = await sha256Hex(bytes)
 
         if (!live) {
           return
         }
 
-        if (!original || bytes.byteLength === 0) {
+        // Strokes go only on the bytes the lightbox shows and the owner re-read verified.
+        const mismatch = (shown && shown.sha256 !== sha256) || (img && img.getAttribute('src') !== displaySrc)
+
+        if (!original || bytes.byteLength === 0 || mismatch) {
           setSource({ kind: 'error' })
         } else if (maxPixels !== null && original.width * original.height > maxPixels) {
           setSource({ kind: 'too-large', maxPixels })
@@ -132,7 +190,7 @@ export function useImageRemovalBrush({
     return () => {
       live = false
     }
-  }, [active, draftKey, imgRef, maxPixels, readBytes, readTick, src])
+  }, [active, displaySrc, draftKey, imgRef, maxPixels, readBytes, refused, shown])
 
   const dispatch = useCallback(
     (action: MaskAction) =>
@@ -148,9 +206,8 @@ export function useImageRemovalBrush({
     available,
     dispatch,
     doc,
+    displaySrc,
     draftKey,
-    /** Read the bytes again (after `source_changed`); strokes for another digest are dropped then. */
-    reload: () => setReadTick(tick => tick + 1),
     mode,
     send: removal.send,
     setMode,
@@ -274,9 +331,11 @@ export function ImageRemovalPanel({
       if (result.ok) {
         settleImageRemoval(key, submitted, { image: result.image, kind: 'sent', route: result.route })
       } else if (result.code === 'source_changed') {
-        // The file on disk is not the image the mask was painted on: never re-apply it.
-        updateImageRemovalDraft(key, r => (r.sha256 === submitted.sha256 ? { ...r, doc: null, sha256: null } : r))
-        brush.draftKey === key && brush.reload()
+        // The file on disk is not the image the mask was painted on: never re-apply it, and
+        // re-read the owner's file (whichever lightbox is mounted now) before any repaint.
+        updateImageRemovalDraft(key, r =>
+          r.sha256 === submitted.sha256 ? { ...r, doc: null, refused: submitted.sha256, sha256: null } : r
+        )
         settle({ kind: 'failed', message: copy.brushSourceChanged })
       } else if (result.code === 'stale_target') {
         onRecheck()

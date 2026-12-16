@@ -16,6 +16,14 @@ import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ZoomableImage } from './zoomable-image'
 
+// The owner-pinned file read (`imagePinResultSrc` → `resolveMediaDisplaySrc`), stubbed at the media seam.
+const ownerRead = vi.hoisted(() => ({ src: vi.fn<(path: string, owner?: unknown) => Promise<string>>() }))
+
+vi.mock('@/lib/media', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveMediaDisplaySrc: ownerRead.src
+}))
+
 const SRC = 'https://example.com/photo.jpg'
 const ALT = 'rotated photo'
 const SOURCE_PATH = '/home/u/.hermes/cache/images/photo.jpg'
@@ -99,6 +107,7 @@ async function brushSurface(dialog: HTMLElement) {
 
 describe('lightbox removal brush', () => {
   beforeEach(() => {
+    ownerRead.src.mockReset().mockImplementation(async path => path)
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(BYTES.slice()))
@@ -280,6 +289,86 @@ describe('lightbox removal brush', () => {
     dialog = await openLightbox(adapter)
     const svg = await brushSurface(dialog)
     expect(svg.querySelectorAll('mask path')).toHaveLength(0)
+  })
+
+  it('after source_changed lands on a reopened lightbox, shows the owner re-read and repaints only on its fresh bytes', async () => {
+    // The transcript keeps serving the stale cached bytes; only the owner's file read is fresh.
+    const FRESH = 'data:image/jpeg;base64,ZnJlc2g='
+    const freshBytes = Uint8Array.from([...BYTES, 0])
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => new Response((url === FRESH ? freshBytes : BYTES).slice()))
+    )
+    ownerRead.src.mockResolvedValue(FRESH)
+    const finishers: Array<(value: { code: string; error: string; ok: false } | { image: string; ok: true }) => void> = []
+    const submitRemoval = vi.fn(
+      (_batch: ImagePinRemovalBatch) => new Promise<{ image: string; ok: true }>(resolve => finishers.push(resolve as never))
+    )
+    const adapter: ImagePinEditAdapter = {
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      submit: vi.fn(),
+      submitRemoval
+    }
+    const removeConfirmed = async (dialog: HTMLElement) => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+      })
+    }
+
+    let dialog = await openLightbox(adapter)
+    paint(await brushSurface(dialog), [
+      [4, 4],
+      [20, 4]
+    ])
+    await removeConfirmed(dialog)
+
+    // Closed and reopened while pending; the refusal settles on the NEW lightbox.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openLightbox(adapter)
+    await brushSurface(dialog)
+    await act(async () => finishers[0]({ code: 'source_changed', error: 'changed', ok: false }))
+
+    await waitFor(() => expect(within(dialog).getByAltText(ALT).getAttribute('src')).toBe(FRESH))
+    expect(ownerRead.src).toHaveBeenCalledWith(SOURCE_PATH, { connectionId: 'box-2', profile: 'art' })
+    const svg = await brushSurface(dialog)
+    expect(svg.querySelectorAll('mask path')).toHaveLength(0)
+    paint(svg, [
+      [4, 4],
+      [20, 4]
+    ])
+    await removeConfirmed(dialog)
+
+    expect(submitRemoval).toHaveBeenCalledTimes(2)
+    const [stale, fresh] = submitRemoval.mock.calls.map(([batch]) => batch)
+    expect(stale.sourceSha256).toBe(await sha256Hex(BYTES.slice().buffer))
+    expect(fresh.sourceSha256).toBe(await sha256Hex(freshBytes.slice().buffer))
+    expect([fresh.mask.width, fresh.mask.height]).toEqual([stale.mask.width, stale.mask.height])
+  })
+
+  it('offers no repaint when the owner file still reads as the refused bytes', async () => {
+    ownerRead.src.mockResolvedValue('data:image/jpeg;base64,c3RhbGU=')
+    let finish: (value: { code: string; error: string; ok: false }) => void = () => {}
+    const submitRemoval = vi.fn(() => new Promise<never>(resolve => (finish = resolve as never)))
+    const dialog = await openLightbox({
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      submit: vi.fn(),
+      submitRemoval
+    })
+    paint(await brushSurface(dialog), [
+      [4, 4],
+      [20, 4]
+    ])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    })
+    await act(async () => finish({ code: 'source_changed', error: 'changed', ok: false }))
+
+    await waitFor(() => expect(within(dialog).getByText(/Could not read this image/)).toBeTruthy())
+    expect(within(dialog).queryByTestId('removal-brush-surface')).toBeNull()
+    expect(within(dialog).getByAltText(ALT).getAttribute('src')).toBe(SRC)
   })
 
   it('refuses a photo over the declared max_pixels instead of offering a degraded edit', async () => {

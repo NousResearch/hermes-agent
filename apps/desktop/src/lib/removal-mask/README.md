@@ -26,7 +26,11 @@ The source file is never modified; the backend writes the result as a new image.
 - **Bound to the bytes.** When the brush opens it reads the source bytes once:
   SHA-256 (sent as `source.sha256`), EXIF orientation, and the stored size (the
   browser's natural box, swapped back for orientations 5–8). New bytes behind the
-  viewer drop the strokes; a `source_changed` refusal clears them and re-reads.
+  viewer drop the strokes. A `source_changed` refusal clears them and records the
+  refused digest on the owner's draft; whichever lightbox is mounted (a reopened
+  one too) then re-reads the file on the confirmed owner's gateway, shows that
+  read instead of the cached source, and offers a repaint only when its digest
+  differs from the refused one.
 - **Original space.** Strokes are stored in ORIGINAL space; pointer input arrives
   in display space (the surface rides the image's zoom/pan transform) and is
   converted once, on capture. The mask is the stored image's size, binary, RGBA

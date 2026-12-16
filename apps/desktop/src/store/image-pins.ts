@@ -33,8 +33,16 @@ export type ImagePinSendState =
  */
 export interface ImageRemovalDraft {
   doc: MaskDocument | null
+  /**
+   * The digest a `source_changed` refusal named stale. While set, the brush shows no
+   * surface: the displayed source (often a cached data URL) is re-read from the owner's
+   * file first, so a repaint never lands on, or resends, the refused bytes.
+   */
+  refused?: null | string
   send: ImagePinSendState
   sha256: null | string
+  /** The owner-pinned re-read the lightbox shows instead of the transcript's cached source. */
+  shown?: null | { sha256: string; src: string }
 }
 
 export interface ImagePinDraft {

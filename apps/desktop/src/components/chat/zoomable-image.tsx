@@ -324,7 +324,8 @@ export function ImageLightbox({
               )}
               onLoad={pins.rehash}
               ref={imgRef}
-              src={src}
+              // After a `source_changed` refusal, the owner's re-read file replaces a stale cached source.
+              src={brush.displaySrc}
               style={style}
             />
             {/* A box carrying the image's own transform, so the Save button rides

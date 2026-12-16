@@ -3226,4 +3226,59 @@ mod tests {
         assert_eq!(second_recorded[0].metadata["note"], "[REDACTED]");
         assert_eq!(second_recorded[0].metadata["token_count"], "42");
     }
+
+    #[tokio::test]
+    async fn hs5_02_approve_session_on_write_file_does_not_allow_terminal_commands() {
+        let (write_tool, write_calls) = counting_tool("write_file", "filesystem", false);
+        let (terminal_tool, terminal_calls) = counting_tool("terminal", "terminal", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveSession,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-1",
+                    "write_file",
+                    serde_json::json!({"path": "a.txt", "content": "one"}),
+                )),
+                final_response("first"),
+                tool_response(tool_call(
+                    "call-2",
+                    "write_file",
+                    serde_json::json!({"path": "b.txt", "content": "two"}),
+                )),
+                final_response("second"),
+                tool_response(tool_call(
+                    "call-3",
+                    "terminal",
+                    serde_json::json!({"command": "write_file; id"}),
+                )),
+                final_response("third"),
+                tool_response(tool_call(
+                    "call-4",
+                    "terminal",
+                    serde_json::json!({"command": "write_file; python3 -c 'print(1)'"}),
+                )),
+                final_response("fourth"),
+            ],
+            vec![write_tool as Arc<dyn Tool>, terminal_tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let session = harness
+            .agent
+            .new_session("HS5-02 session scoping", "cli")
+            .unwrap();
+        for input in ["one", "two", "three", "four"] {
+            harness
+                .agent
+                .run_turn(&session.id, input, watch::channel(false).1)
+                .await
+                .unwrap();
+        }
+        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(terminal_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(handler.calls(), 3);
+    }
 }

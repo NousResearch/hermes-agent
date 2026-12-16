@@ -1733,18 +1733,18 @@ impl AIAgent {
                                 tool = %call.name,
                                 "downgraded session approval to one-shot; per-call approval is enforced"
                             );
-                        } else if let Some(pattern) = approval_pattern_for_call(call) {
-                            if let Err(error) =
-                                self.approve_pattern_for_session(session_id, pattern)
+                        } else if call.name == "terminal" {
+                            if let Some(pattern) = approval_pattern_for_call(call)
+                                && let Err(error) =
+                                    self.approve_pattern_for_session(session_id, pattern)
                             {
                                 tracing::warn!(
                                     %error,
                                     "failed to persist per-session approval pattern"
                                 );
                             }
-                            if !tool_name_requires_per_call_approval(&call.name) {
-                                self.approve_tool_for_session(session_id, &call.name);
-                            }
+                        } else if !tool_name_requires_per_call_approval(&call.name) {
+                            self.approve_tool_for_session(session_id, &call.name);
                         }
                         self.run_registered_tool(
                             session_id,
@@ -1953,17 +1953,15 @@ fn is_commandless_terminal_call(call: &ToolCall) -> bool {
             .is_none_or(|command| command.trim().is_empty())
 }
 
-/// Build a session approval regex for a call, returning `None` for calls that
-/// must remain strictly one-shot (such as `browser` `evaluate` or commandless `terminal`).
+/// Build a session approval regex for a `terminal` command call, returning `None`
+/// for non-terminal tools and commandless/whitespace-only `terminal` calls so
+/// `ApprovalEngine.session_allow` only ever matches exact `terminal` commands.
 fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
-    if is_browser_evaluate_call(call) || is_commandless_terminal_call(call) {
+    if call.name != "terminal" || is_commandless_terminal_call(call) {
         return None;
     }
-    if call.name == "terminal" {
-        let command = call.arguments.get("command").and_then(|v| v.as_str())?;
-        return Some(format!("^{}$", escape_regex_literal(command)));
-    }
-    Some(format!("^{}\\b", escape_regex_literal(&call.name)))
+    let command = call.arguments.get("command").and_then(|v| v.as_str())?;
+    Some(format!("^{}$", escape_regex_literal(command)))
 }
 
 fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
@@ -2053,4 +2051,52 @@ fn recorded_class_matches_terminal_error(
                 recorded,
                 ProviderFailureClass::Transport | ProviderFailureClass::Protocol
             ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToolCall, approval_pattern_for_call};
+
+    #[test]
+    fn approval_pattern_for_call_only_matches_exact_terminal_commands() {
+        let make = |name: &str, arguments: serde_json::Value| ToolCall {
+            id: "call-1".to_owned(),
+            name: name.to_owned(),
+            arguments,
+        };
+        assert_eq!(
+            approval_pattern_for_call(&make(
+                "terminal",
+                serde_json::json!({"command": "mkdir build (1)"}),
+            )),
+            Some(r"^mkdir build \(1\)$".to_owned())
+        );
+        for call in [
+            make(
+                "write_file",
+                serde_json::json!({"path": "a", "content": "b"}),
+            ),
+            make("patch_file", serde_json::json!({"path": "a"})),
+            make(
+                "web_fetch",
+                serde_json::json!({"url": "https://example.invalid"}),
+            ),
+            make(
+                "browser",
+                serde_json::json!({"action": "navigate", "url": "https://example.invalid"}),
+            ),
+            make(
+                "browser",
+                serde_json::json!({"action": "evaluate", "expression": "1"}),
+            ),
+            make("terminal", serde_json::json!({"action": "status"})),
+            make("terminal", serde_json::json!({"command": "   "})),
+        ] {
+            assert!(
+                approval_pattern_for_call(&call).is_none(),
+                "unexpected pattern for tool '{}'",
+                call.name
+            );
+        }
+    }
 }

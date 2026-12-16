@@ -448,12 +448,23 @@ def test_identical_background_consolidations_stage_one_record(hermes_home):
         memory_tool(action="add", target="memory", content=fact, store=store)
     ops = [{"action": "remove", "old_text": "Fixture A"}, {"action": "remove", "old_text": "Fixture B"},
            {"action": "add", "content": "Fixture AB: cache in /srv/a, pruned weekly."}]
-    token = sp.set_current_write_origin(sp.BACKGROUND_REVIEW)
-    try:
-        ids = {json.loads(memory_tool(target="memory", operations=[dict(o) for o in ops], store=store))["pending_id"]
-               for _ in range(10)}
-    finally:
-        sp.reset_current_write_origin(token)
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(10)
+
+    def stage(_):
+        local = MemoryStore()
+        local.load_from_disk()
+        token = sp.set_current_write_origin(sp.BACKGROUND_REVIEW)
+        try:
+            ready.wait(timeout=15)
+            return json.loads(memory_tool(target="memory", operations=[dict(o) for o in ops], store=local))["pending_id"]
+        finally:
+            sp.reset_current_write_origin(token)
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        ids = set(pool.map(stage, range(10)))
     assert len(ids) == 1 and wa.pending_count(wa.MEMORY) == 1
 
 

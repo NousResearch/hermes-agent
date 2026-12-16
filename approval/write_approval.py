@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
+from tools.skill_usage import skill_file_lock
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -80,12 +81,6 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
-    # Repeated background reviews reaching one conclusion coalesce into the queued record. The
-    # payload carries its pinned base, so a proposal against changed content stays distinct.
-    if origin == "background_review":
-        for existing in list_pending(subsystem):
-            if existing.get("payload") == payload and existing.get("origin") == origin:
-                return existing
     pid = uuid.uuid4().hex[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -93,7 +88,17 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         "created_at": time.time(), "payload": payload,
     }
     try:
-        atomic_json_write(_pending_path(subsystem, pid), record)
+        path = _pending_path(subsystem, pid)
+        if origin == "background_review":
+            # One profile/subsystem lock covers both lookup and publication. The
+            # pinned input versions participate in equality, unlike display text.
+            with skill_file_lock(path.parent / ".intake.lock"):
+                for existing in list_pending(subsystem):
+                    if existing.get("origin") == origin and existing.get("payload") == payload:
+                        return existing
+                atomic_json_write(path, record)
+        else:
+            atomic_json_write(path, record)
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
     return record

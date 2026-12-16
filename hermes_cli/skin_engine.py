@@ -27,6 +27,8 @@ class SkinConfig:
     tool_emojis: dict[str, str] = field(default_factory=dict)  # per-tool emoji overrides
     banner_logo: str = ""    # Rich-markup ASCII art logo (replaces HERMES_AGENT_LOGO)
     banner_hero: str = ""    # Rich-markup hero art (replaces HERMES_CADUCEUS)
+    banner_hero_small: str = ""  # Smaller chafa version for narrow panes
+    banner_image: str = ""   # Path to image; chafa-rendered ANSI becomes banner_hero
     custom_css: str = ""     # Raw CSS injected as a <style> tag on the desktop GUI (32 KiB cap)
 
     def get_color(self, key: str, fallback: str = "") -> str:
@@ -379,6 +381,33 @@ def _load_skin_from_yaml(path: Path) -> Optional[dict[str, Any]]:
     return None
 
 
+def _chafa_render(image_path: str, size: str = "60x11") -> str:
+    """Run chafa on an image, returning ANSI output with trailing whitespace stripped."""
+    import os
+    import shutil
+    import subprocess
+
+    chafa = shutil.which("chafa")
+    expanded = os.path.expanduser(image_path)
+    if not chafa or not os.path.isfile(expanded):
+        return ""
+    try:
+        # Detached from the controlling terminal: chafa probes the terminal
+        # (OSC 10/11, CSI 18t/14t/16t, DA1) even with its stdout piped, which
+        # leaks into the TUI composer and steals the replies so the render is
+        # empty. A new session plus closed stdin leaves nothing to probe.
+        result = subprocess.run(
+            [chafa, "--size", size, "--colors", "full", "--symbols", "block+border+space", expanded],
+            capture_output=True, text=True, timeout=10, check=False,
+            stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+        lines = [line.rstrip() for line in result.stdout.split("\n")]
+        lines = [line for line in lines if line.strip() and "\x1b[?25" not in line]
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
 def _build_skin_config(data: dict[str, Any]) -> SkinConfig:
     """Build a SkinConfig from a raw dict (built-in or loaded from YAML)."""
     default = _BUILTIN_SKINS["default"]
@@ -404,7 +433,10 @@ def _build_skin_config(data: dict[str, Any]) -> SkinConfig:
         spinner=merged("spinner"), branding=merged("branding"),
         tool_prefix=data.get("tool_prefix", default.get("tool_prefix", "┊")),
         tool_emojis=section("tool_emojis"), banner_logo=data.get("banner_logo", ""),
-        banner_hero=data.get("banner_hero", ""),
+        banner_hero=data.get("banner_hero", "") or (
+            _chafa_render(data["banner_image"]) if data.get("banner_image") else ""),
+        banner_hero_small=_chafa_render(data["banner_image"], "35x7") if data.get("banner_image") else "",
+        banner_image=data.get("banner_image", ""),
         custom_css=str(data.get("customCSS", "")).strip()[:32768])
 
 

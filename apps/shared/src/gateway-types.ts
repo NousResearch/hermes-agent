@@ -45,7 +45,9 @@ export interface SlashCategory {
 
 /** The cross-surface skin contract (canonical shape in `@hermes/shared`).
  *  Includes the paired light_colors/dark_colors overlays from #20379. */
-export type GatewaySkin = HermesSkin
+export type GatewaySkin = HermesSkin & {
+  banner_hero_small?: string
+}
 
 /** Generation-bound shared control published by a canonical gateway
  *  (`gateway/session_pending_controls.py::register` / `register_clarify`). Answered through

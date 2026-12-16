@@ -238,6 +238,30 @@ describe('fromSkin', () => {
     expect(brand.prompt).toBe('$')
   })
 
+  it('maps skin logo/hero/small/tool/help-header fields to the right brand slots', async () => {
+    const { fromSkin } = await importThemeWithCleanEnv()
+    // Positional-order regression: bannerHeroSmall sits between bannerHero and
+    // toolPrefix in fromSkin's signature. Calls that pass tool_prefix where
+    // banner_hero_small belongs shift help_header into brand.tool, making the
+    // assistant gutter glyph render the /help header wrapped at 3 columns —
+    // the "Ava/ila/ble" spam on every response.
+    const { brand, bannerHero, bannerHeroSmall, bannerLogo } = fromSkin(
+      {},
+      {},
+      'LOGO',
+      'HERO',
+      'SMALL',
+      '┊',
+      '(^_^)? Available Commands'
+    )
+
+    expect(bannerLogo).toBe('LOGO')
+    expect(bannerHero).toBe('HERO')
+    expect(bannerHeroSmall).toBe('SMALL')
+    expect(brand.tool).toBe('┊')
+    expect(brand.helpHeader).toBe('(^_^)? Available Commands')
+  })
+
   it('normalizes skin prompt symbols to trimmed single-line text', async () => {
     const { DEFAULT_THEME, fromSkin } = await importThemeWithCleanEnv()
 

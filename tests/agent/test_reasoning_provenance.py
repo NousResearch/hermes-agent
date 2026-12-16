@@ -260,6 +260,7 @@ def test_gateway_refresh_during_cooldown_then_second_fallback(tmp_path, followin
     agent = _make_agent(fallback_model={'provider': 'openrouter', 'model': 'model-a'})
     authority = MagicMock(profile_id='test')
     with patch('gateway.session_policy.profile_config', return_value=config), \
+         patch('gateway.session_policy._read_profile_config', return_value=config), \
          patch('gateway.session_authorities.active_authority', return_value=authority), \
          policy_scope(policy, authority=authority), \
          patch('agent.auxiliary_client.resolve_provider_client', return_value=(_mock_resolve(), None)), \
@@ -497,8 +498,8 @@ def test_delegated_child_ignores_copied_parent_policy(tmp_path):
 def test_delegation_worker_copies_parent_but_accepts_child_binding(tmp_path):
     from gateway.session_policy import policy_scope, turn_policy_config
     from tests.tools.test_delegate import _make_mock_parent
-    from tests.tools.test_delegate_child_transcript_release import _fake_child
-    from tools.delegate_tool import _run_single_child
+    from tests.agent.subagents.test_delegate_child_transcript_release import _fake_child
+    from agent.subagents.spawn import _run_single_child
     cfg = {'agent': {'reasoning_effort': 'high'}}
     policy = build_policy({'source': 'cli', 'cwd': str(tmp_path)}, cfg, profile_terminal=False)
     child = _fake_child([])

@@ -776,24 +776,21 @@ function routeFileLinksToPreview(text: string): string {
 // A marker survives only when this response's `Sources` section lists every id
 // it names (#110370), and then each id with a safe address becomes a citation
 // link carrying its listed title, host and quote (see lib/citation-sources).
-function rewriteProseSegment(segment: string, sources: CitationSources): string {
+function rewriteProseSegment(segment: string, sources: CitationSources, linksParked: boolean): string {
+  const cited = replaceProseCitationMarkers(
+    segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
+    marker => {
+      const ids = citationMarkerIds(marker)
+
+      return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
+    }
+  )
+
+  // Unparked only when parking ran: otherwise a U+E005 is the author's own.
   return linkifySessionRefs(
     escapeLoneTildes(
       autoLinkRawUrls(
-        routeFileLinksToPreview(
-          escapeUnknownHtmlLikeTags(
-            unparkLinkMarkers(
-              replaceProseCitationMarkers(
-                segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
-                marker => {
-                  const ids = citationMarkerIds(marker)
-
-                  return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
-                }
-              )
-            )
-          )
-        )
+        routeFileLinksToPreview(escapeUnknownHtmlLikeTags(linksParked ? unparkLinkMarkers(cited) : cited))
       )
     )
   )
@@ -867,10 +864,106 @@ function authoredLinkSpans(text: string): Array<[number, number]> {
   return spans
 }
 
+const BRACKETED_NUMBER_TEST_RE = /\[[\d\s,]+\]/
+// Inside a label, what the marker pass reads apart from the parser: a line
+// break, a code / math / HTML / autolink delimiter, an escape, a directive.
+// A code span or tag hiding the label's opening bracket closes in here too.
+const LABEL_SPLIT_RE = /[\n`$\\<>]|::/
+// A destination the shield's single-paren-level pattern may misread: a title
+// (which may hold `)`), an angle-bracket destination, a line break or a code,
+// math or escape delimiter.
+const DESTINATION_SPLIT_RE = /[\n`$\\<"']/
+// Inline content never crosses a blank (or bare `>`) line or a bullet item.
+const INLINE_BLOCK_BREAK_RE = /\n(?=[ \t>]*\n|[ \t>]*[-*+][ \t]+\S)/
+const SCHEME_AUTOLINK_RE = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g
+const PLAIN_HTTP_AUTOLINK_RE = /^<https?:\/\/[^\s<>`$\\]*>$/
+
+/** True when an inline link or image whose label closes at `close` (the `]` of
+ *  `](`) may hold a bracketed number the marker pass's own shield cannot see:
+ *  its label spans lines, nests past one level, crosses code, math, HTML, an
+ *  escape or a directive, or opens on an escaped bracket; or its destination
+ *  spans lines or holds a title. Conservative: a window that may hold such a
+ *  link and holds any bracketed number counts. */
+function inlineLinkNeedsParser(paragraph: string, close: number): boolean {
+  let depth = 1
+  let maxDepth = 1
+  let open = close - 1
+
+  for (; open >= 0 && depth > 0; open -= 1) {
+    const char = paragraph[open]
+
+    if (char === ']') {
+      maxDepth = Math.max(maxDepth, (depth += 1))
+    } else if (char === '[') {
+      depth -= 1
+    }
+  }
+
+  open += 1
+
+  let end = close + 2
+  let parens = 1
+
+  for (; end < paragraph.length && parens > 0; end += 1) {
+    parens += paragraph[end] === '(' ? 1 : paragraph[end] === ')' ? -1 : 0
+  }
+
+  const destination = paragraph.slice(close + 1, end)
+
+  // Unclosed with no title or angle-bracket destination to hold a `)`: no link
+  // yet (the usual mid-stream cut), and the shield already covers to line end.
+  if (parens > 0 && !/["'<]/.test(destination)) {
+    return false
+  }
+
+  const labelSplit =
+    depth > 0 || maxDepth > 2 || paragraph[open - 1] === '\\' || LABEL_SPLIT_RE.test(paragraph.slice(open, close))
+
+  const destinationSplit = parens > 0 || DESTINATION_SPLIT_RE.test(destination) || /\(.*\(/s.test(destination.slice(1))
+
+  if (!labelSplit && !destinationSplit) {
+    return false
+  }
+
+  return BRACKETED_NUMBER_TEST_RE.test(
+    paragraph.slice(labelSplit ? 0 : open, destinationSplit ? paragraph.length : end)
+  )
+}
+
+function paragraphNeedsParser(paragraph: string): boolean {
+  if (!BRACKETED_NUMBER_TEST_RE.test(paragraph)) {
+    return false
+  }
+
+  for (let close = paragraph.indexOf(']('); close !== -1; close = paragraph.indexOf('](', close + 1)) {
+    if (inlineLinkNeedsParser(paragraph, close)) {
+      return true
+    }
+  }
+
+  return Array.from(paragraph.matchAll(SCHEME_AUTOLINK_RE), match => match[0]).some(
+    link => BRACKETED_NUMBER_TEST_RE.test(link) && !PLAIN_HTTP_AUTOLINK_RE.test(link)
+  )
+}
+
+/** Whether the renderer's parser could read a bracketed number as part of an
+ *  authored link where `replaceProseCitationMarkers`' own shield would not.
+ *  Ordinary citations and single-line links (the usual Sources list) answer
+ *  no without a parse. Any definition (`[3]: url`, arriving late or not) makes
+ *  reference links possible anywhere in the reply, so it always parses. */
+function authoredLinksNeedParser(text: string): boolean {
+  return (
+    text.includes(']:') ||
+    splitFencedCode(text).some(
+      ({ code, text: part }) => !code && part.split(INLINE_BLOCK_BREAK_RE).some(paragraphNeedsParser)
+    )
+  )
+}
+
 /** Park every bracketed number inside an authored link so the citation pass
  *  cannot read it as a marker; `unparkLinkMarkers` restores it as written. */
 function parkAuthoredLinkMarkers(text: string): string {
-  if (text.includes(LINK_MARKER_PARK) || !/\[[\d\s,]+\]/.test(text)) {
+  if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text) || !authoredLinksNeedParser(text)) {
     return text
   }
 
@@ -916,21 +1009,24 @@ function parkIndentedCodeMarkers(text: string): string {
  * `startsWith('$')` test, so a prose segment that merely opens with a stray
  * dollar can't be mistaken for math.
  */
-function normalizeVisibleProseParts(text: string, sources: CitationSources): string {
+function normalizeVisibleProseParts(text: string, sources: CitationSources, linksParked: boolean): string {
   return splitInlineCode(text)
     .map((part, codeIndex) =>
       codeIndex % 2 === 1
         ? part
         : part
             .split(MATH_SPAN_SPLIT_RE)
-            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sources)))
+            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sources, linksParked)))
             .join('')
     )
     .join('')
 }
 
-function normalizeVisibleProse(text: string, sources: CitationSources): string {
-  return normalizeVisibleProseParts(parkIndentedCodeMarkers(text), sources).replace(PARKED_MARKER_RE, '[$1]')
+function normalizeVisibleProse(text: string, sources: CitationSources, linksParked: boolean): string {
+  return normalizeVisibleProseParts(parkIndentedCodeMarkers(text), sources, linksParked).replace(
+    PARKED_MARKER_RE,
+    '[$1]'
+  )
 }
 
 function isEscapedAt(text: string, index: number): boolean {
@@ -1435,6 +1531,7 @@ export function preprocessMarkdown(text: string): string {
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
   const parked = parkAuthoredLinkMarkers(strippedEmptyFences)
+  const linksParked = parked !== strippedEmptyFences
 
   const rewritten = splitFencedCode(parked)
     .map(({ code, text: part }) => {
@@ -1451,13 +1548,15 @@ export function preprocessMarkdown(text: string): string {
       const { text: prose, restore } = liftDirectives(part)
 
       return restore(
-        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources))
+        clampHtmlNestingDepth(
+          normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
+        )
       )
     })
     .join('')
 
   // A mark can also ride inline code or a lifted directive the prose pass skips.
-  return parked === strippedEmptyFences ? rewritten : unparkLinkMarkers(rewritten)
+  return linksParked ? unparkLinkMarkers(rewritten) : rewritten
 }
 
 /**

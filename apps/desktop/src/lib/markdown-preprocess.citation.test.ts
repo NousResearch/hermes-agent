@@ -130,6 +130,30 @@ describe('citation markers inside authored links', () => {
       )
     }
   })
+
+  // Only these shapes send the reply through the parser; each must still keep
+  // its link whole, and a link still streaming in must not cost it a marker.
+  it('keeps titled, escaped, deeply nested and non-web links whole, mid-stream too', () => {
+    const authored = [
+      'See [chart[1]](https://example.net/c "Fig (a) [2]") now.',
+      'An \\[aside [a[1]](https://example.net/a) here.',
+      'Deep [a [b [1]]](https://example.net/d) link.',
+      'Mail <ftp://example.net/f[2]> it.'
+    ]
+
+    for (const line of authored) {
+      // The autolinker may angle-bracket an address (same link).
+      expect(preprocessMarkdown(`${line}${SOURCES}`).replace(/\]\(<([^>\s]+)>/g, ']($1')).toContain(line)
+    }
+
+    expect(preprocessMarkdown('Fact.[1] See [docs[2]](https://exa')).toBe('Fact. See [docs[2]](https://exa')
+  })
+
+  it('keeps a literal U+E005 the reply itself holds', () => {
+    for (const reply of ['Glyph \uE005 stays.[1]', 'Glyph \uE005 and [x[1]](https://example.net/x "t").[2]']) {
+      expect(preprocessMarkdown(`${reply}${SOURCES}`)).toContain('Glyph \uE005')
+    }
+  })
 })
 
 describe('reply citation sources', () => {

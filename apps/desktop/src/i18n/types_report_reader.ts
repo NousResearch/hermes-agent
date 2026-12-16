@@ -12,8 +12,10 @@ export interface ReportReaderCopy {
   goToParagraph: string
   /** Leads the chips naming this chat's page reads of a source. */
   fetched: string
-  /** Shown when this chat has no page read of a source's address. */
+  /** Shown when the chat's fully loaded messages have no `web_extract` read of a source's address. */
   notFetched: string
+  /** Shown instead when only part of the chat is loaded (older rows unpaged, or none yet), so absence isn't claimed. */
+  partialNotFetched: string
   /** Shown instead when the chat that owns the report isn't loaded, so its reads are unknown. */
   chatNotLoaded: string
   /** Chip for a page read with the page-reading tool. */

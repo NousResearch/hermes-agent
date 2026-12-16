@@ -4364,6 +4364,7 @@
     "reportReader.noEvidence",
     "reportReader.notFetched",
     "reportReader.outline",
+    "reportReader.partialNotFetched",
     "reportReader.pending",
     "reportReader.quoteFound",
     "reportReader.read",

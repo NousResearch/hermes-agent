@@ -739,6 +739,11 @@ class PluginLoaderMixin:
                 register_fn = module
                 module = sys.modules.get(getattr(register_fn, "__module__", ""))
             loaded.module = module
+            if manifest.source == "bundled" and plugin_key.startswith("dashboard_auth/") and module is not None:
+                # The registry reserves the bundled sign-in providers' names for exactly the classes
+                # this import defines; it learns them here, from bundled discovery itself.
+                from hermes_cli.dashboard_auth.registry import record_bundled_module
+                record_bundled_module(module)
             if register_fn is None:
                 register_fn = getattr(module, "register", None)
             if register_fn is None:

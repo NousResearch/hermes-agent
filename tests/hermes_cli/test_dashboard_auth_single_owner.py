@@ -21,6 +21,8 @@ import plugins.dashboard_auth.session_token as session_token_plugin
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import DashboardAuthProvider, clear_providers, register_provider
 from hermes_cli.dashboard_auth.single_owner import DOCS_URL
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
+from hermes_cli.dashboard_auth.registry import BUNDLED_PROVIDER_NAMES
 
 
 class _ThirdPartyProvider(DashboardAuthProvider):
@@ -51,7 +53,9 @@ def _self_hosted():
 @pytest.fixture
 def providers():
     clear_providers()
-    yield lambda *items: [register_provider(p) for p in items]
+    # The shipped classes go in the way their bundled plugins register them; the third party as itself.
+    yield lambda *items: [register_as_bundled(p) if p.name in BUNDLED_PROVIDER_NAMES else register_provider(p)
+                          for p in items]
     clear_providers()
 
 

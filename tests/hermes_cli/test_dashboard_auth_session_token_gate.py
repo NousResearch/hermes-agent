@@ -25,6 +25,7 @@ import hermes_cli.web_server_chat as _web_server_chat
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
 import plugins.dashboard_auth.session_token as session_token_plugin
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def gated_token_app(token):
     """web_server.app in gated mode with ONLY the session-token provider registered."""
     _reset_for_tests()
     clear_providers()
-    register_provider(session_token_plugin.SessionTokenProvider(token=token))
+    register_as_bundled(session_token_plugin.SessionTokenProvider(token=token))
     prev = {k: getattr(web_server.app.state, k, None)
             for k in ("bound_host", "bound_port", "auth_required")}
     web_server.app.state.bound_host = "bellona.ts.net"
@@ -76,7 +77,7 @@ class TestGateEngagement:
     def test_token_provider_satisfies_the_fail_closed_gate(self, token):
         """A non-loopback bind with only the session-token provider starts."""
         clear_providers()
-        register_provider(session_token_plugin.SessionTokenProvider(token=token))
+        register_as_bundled(session_token_plugin.SessionTokenProvider(token=token))
         web_server._configure_auth_gate(
             "0.0.0.0", allow_public=False, ssh_session_token=None, ssh_owner_nonce=None)
         assert web_server.app.state.auth_required is True
@@ -141,7 +142,7 @@ def _password_provider():
     """A real interactive password provider (protocol-compliant subclass) to sit beside the
     session-token provider; only its routing flags matter to these tests."""
     cls = type("StubPasswordProvider", (session_token_plugin.SessionTokenProvider,), {
-        "name": "basic", "display_name": "Username & Password",
+        "name": "stub-password", "display_name": "Username & Password",
         "supports_password": True, "interactive_login": True})
     return cls(token=secrets.token_urlsafe(32))
 

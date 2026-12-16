@@ -10,10 +10,26 @@ registration order.
 Every write path admits a provider the same way: ``provider.name`` is read exactly once, must be a
 non-empty string, and that string is the registry key from then on. Consumers that advertise,
 dispatch on, or record a provider's name use that key (:func:`list_provider_entries` and its filtered
-siblings), never a later read of ``provider.name``, which a provider may change after admission."""
+siblings), never a later read of ``provider.name``, which a provider may change after admission.
+
+A name in :data:`BUNDLED_PROVIDER_NAMES` is reserved for the provider class Hermes ships under it, in
+the global map and in every per-profile overlay alike. Which class that is, the registry learns from
+bundled discovery itself: when discovery imports a bundled ``dashboard_auth`` plugin it records each
+provider class that module defines under the reserved name the class declares
+(:func:`record_bundled_module`). Every admission of a reserved name (the plugin hook, the published
+``register_provider``, ``register_global_provider``, ``restore_registration``, a per-profile overlay)
+must be an instance of exactly a recorded class: compared by identity, so a subclass, a mixin, a
+class with another metaclass, a copy loaded from another file, or the same source imported under
+another module name does not qualify, and neither does a different shipped class. A plugin that is
+not bundled cannot use a reserved name at all, even with an instance of a shipped class. How an
+admitted instance was configured the registry does not know, and code running in-process can still
+rewrite interpreter state (patch the registry, swap an instance's class); only
+``plugins.isolation: host`` keeps plugins out of the process."""
 from __future__ import annotations
 
 import logging
+import types
+import weakref
 from typing import List, NamedTuple, Optional
 
 from agent.provider_registry import ProviderRegistry, exact_key
@@ -21,6 +37,13 @@ from hermes_constants import hermes_home_key, normalize_scope
 from hermes_cli.dashboard_auth.base import DashboardAuthProvider, assert_protocol_compliance
 
 _log = logging.getLogger(__name__)
+
+# Names the providers shipped in ``plugins/dashboard_auth/`` register under. They are reserved for
+# those providers even when the bundled provider is not configured.
+BUNDLED_PROVIDER_NAMES = frozenset({"basic", "drain-secret", "nous", "self-hosted", "session-token"})
+# Reserved name -> the classes bundled discovery imported for it (one per load of the bundled plugin:
+# a forced re-discovery imports it afresh). Weak, so a superseded load's class can go away.
+_shipped_classes: dict[str, weakref.WeakSet[type]] = {}
 _registry: ProviderRegistry[DashboardAuthProvider] = ProviderRegistry(
     label="Dashboard-auth", provider_cls=DashboardAuthProvider, logger=_log, normalize=exact_key,
 )
@@ -31,7 +54,6 @@ _scoped_providers = _registry._scoped_providers
 _lock = _registry._lock
 _target = _registry._target
 snapshot_registration = _registry.snapshot_registration
-restore_registration = _registry.restore_registration
 
 
 def _merged(scope: Optional[str] = None) -> dict[str, DashboardAuthProvider]:
@@ -41,17 +63,49 @@ def _merged(scope: Optional[str] = None) -> dict[str, DashboardAuthProvider]:
     return providers
 
 
-def _admit(provider: DashboardAuthProvider) -> str:
+def _is_shipped_class(name: str, cls: type) -> bool:
+    """Whether bundled discovery loaded exactly ``cls`` as the class shipped under the reserved ``name``."""
+    with _lock:
+        return cls in _shipped_classes.get(name, ())
+
+
+def _record_shipped_class(cls: type) -> None:
+    """Record ``cls`` as a provider class Hermes ships, under the reserved name its own body declares
+    (``name = "nous"``); a class that declares no reserved name is ignored."""
+    name = vars(cls).get("name")
+    if isinstance(name, str) and name in BUNDLED_PROVIDER_NAMES and issubclass(cls, DashboardAuthProvider):
+        with _lock:
+            _shipped_classes.setdefault(name, weakref.WeakSet()).add(cls)
+
+
+def record_bundled_module(module: types.ModuleType) -> None:
+    """Called by plugin discovery for each bundled ``dashboard_auth`` plugin module it imports: every
+    provider class that module defines becomes a shipped class for the reserved name it declares.
+    Recorded on import, not on registration, so a bundled provider that registers later (the Nous
+    provider swapping in the Webapp's own client) is still recognised."""
+    for value in list(vars(module).values()):
+        if isinstance(value, type) and value.__module__ == module.__name__:
+            _record_shipped_class(value)
+
+
+def _admit(provider: DashboardAuthProvider, *, allow_reserved: bool = True) -> str:
     """The one stable key ``provider`` registers under. ``provider.name`` is read once here and the
     returned string is used for every later step, so a name that changes between reads cannot pass
-    the duplicate check as one name and land as another. Raises ``TypeError`` on protocol violation
-    and ``ValueError`` on a name that is not a non-empty string."""
+    a check as one name and land as another.
+
+    A reserved name is admitted only for an instance of exactly a shipped class, and never with
+    ``allow_reserved=False`` (the plugin hook passes that for a plugin that is not bundled). Raises
+    ``TypeError`` on protocol violation and ``ValueError`` on a non-string or reserved name."""
     assert_protocol_compliance(type(provider))
     raw = provider.name
     # A plain str, checked as one: a subclass cannot redefine equality, hashing or emptiness.
     key = str.__str__(raw) if isinstance(raw, str) else ""
     if not key:
         raise ValueError(f"dashboard-auth provider .name must be a non-empty string, got {type(raw).__name__}")
+    if key in BUNDLED_PROVIDER_NAMES and not (allow_reserved and _is_shipped_class(key, type(provider))):
+        raise ValueError(
+            f"dashboard-auth provider name {key!r} is reserved for the provider bundled with Hermes; "
+            "register this provider under another name")
     return key
 
 
@@ -134,7 +188,7 @@ def list_interactive_providers() -> list[DashboardAuthProvider]:
     return [e.provider for e in list_interactive_entries()]
 
 
-def register_global_provider(provider: DashboardAuthProvider) -> str:
+def register_global_provider(provider: DashboardAuthProvider, *, allow_reserved: bool = True) -> str:
     """Register a host-owned provider in the process-global slot (upsert). The registry is shared
     across every profile one dashboard process serves, so these outlive any per-home plugin
     manager: always targets ``_providers`` (never a per-home overlay) and *replaces* a same-name
@@ -143,9 +197,11 @@ def register_global_provider(provider: DashboardAuthProvider) -> str:
 
     Pairs with ``unregister_global_provider`` for teardown of the exact object still current (#91701).
     Returns the registry key (``provider.name`` as read once at admission); raises like
-    :func:`register_provider`, except that a same-name entry is replaced.
+    :func:`register_provider`, except that a same-name entry is replaced. The plugin hook passes
+    ``allow_reserved=False`` for a plugin that is not bundled: a reserved name is then refused even
+    for a shipped class.
     """
-    name = _admit(provider)
+    name = _admit(provider, allow_reserved=allow_reserved)
     with _lock:
         _providers[name] = provider
     _log_registered("global provider ", name, provider)
@@ -162,4 +218,17 @@ def unregister_global_provider(name: str, provider: DashboardAuthProvider) -> bo
     return False
 
 
-clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations.
+def restore_registration(
+    name: str, current: DashboardAuthProvider, previous: Optional[DashboardAuthProvider], *,
+    scope: Optional[str] = None,
+) -> bool:
+    """Put ``previous`` back under ``name`` if ``current`` is still installed there (``None``
+    removes the entry). A reserved ``name`` is only ever restored to an instance of a shipped class."""
+    if previous is not None and name in BUNDLED_PROVIDER_NAMES and not _is_shipped_class(name, type(previous)):
+        _log.warning("dashboard-auth: refusing to restore a provider that is not the bundled one under the "
+                     "reserved name %r", name)
+        return False
+    return _registry.restore_registration(name, current, previous, scope=scope)
+
+
+clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations (recorded shipped classes stay).

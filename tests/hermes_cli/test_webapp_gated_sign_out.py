@@ -18,6 +18,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 from tests.hermes_cli.test_web_host_terminal_persistence import metadata
 from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
 from tests.hermes_cli.test_webapp_socket_tickets import _TOKEN, serve_webapp
@@ -46,7 +47,7 @@ def gated(tmp_path, monkeypatch):
     webapp_sign_in._reset_for_tests()
     _reset_password_rate_limit()
     clear_providers()
-    register_provider(BasicAuthProvider(username=USER, password_hash=hash_password(PASSWORD), secret=b"k" * 32))
+    register_as_bundled(BasicAuthProvider(username=USER, password_hash=hash_password(PASSWORD), secret=b"k" * 32))
     register_provider(StubAuthProvider())
     webapp.browser = lambda: TestClient(webapp.server.app, base_url=WEBAPP)
     try:
@@ -236,7 +237,7 @@ def test_two_gateways_with_their_own_sign_in_on_one_hostname_keep_their_logins_a
         monkeypatch.setattr(state, "bound_port", port)
         monkeypatch.setattr(gated.server, "_SESSION_TOKEN", token)
         clear_providers()
-        register_provider(providers[port])
+        register_as_bundled(providers[port])
         return f"http://hermes.lan:{port}{path}"
 
     for port in (9120, 9121):

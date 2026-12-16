@@ -12,6 +12,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 
 @pytest.fixture()
@@ -238,7 +239,7 @@ def lan_browser(monkeypatch):
                        ("listener_public_url", "")):
         monkeypatch.setattr(web_server.app.state, key, value, raising=False)
     clear_providers()
-    register_provider(basic_plugin.BasicAuthProvider(
+    register_as_bundled(basic_plugin.BasicAuthProvider(
         username="admin", password_hash=basic_plugin.hash_password("hunter2"), secret=b"s" * 32))
     _reset_password_rate_limit()
     browser = TestClient(web_server.app, base_url="http://192.168.1.50:9120")
@@ -585,12 +586,14 @@ def _load_nous_plugin_as_discovery_does():
     from pathlib import Path
 
     import plugins.dashboard_auth.nous as source
+    from hermes_cli.dashboard_auth.registry import record_bundled_module
 
     folder = Path(source.__file__).parent
     spec = importlib.util.spec_from_file_location(
         "hermes_plugins_test_f5.dashboard_auth__nous", folder / "__init__.py", submodule_search_locations=[str(folder)])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    record_bundled_module(module)  # as discovery does for a bundled sign-in plugin it imports
     return module
 
 

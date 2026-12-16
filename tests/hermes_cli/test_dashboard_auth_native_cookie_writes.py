@@ -19,6 +19,7 @@ from hermes_cli.config import read_raw_config
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE
 from hermes_cli.dashboard_auth.routes import _reset_password_rate_limit
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 HTTPS_REMOTE = "https://agent.example.com"
 PLAIN_HTTP_REMOTE = "http://192.168.50.220:9119"
@@ -51,7 +52,7 @@ def password_gate(request, password_hash, monkeypatch):
         monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
         monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
     clear_providers()
-    register_provider(basic_plugin.BasicAuthProvider(
+    register_as_bundled(basic_plugin.BasicAuthProvider(
         username="admin", password_hash=password_hash, secret=b"s" * 32))
     # The login limiter counts successful sign-ins too, and every test signs in once.
     _reset_password_rate_limit()

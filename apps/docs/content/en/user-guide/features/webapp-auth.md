@@ -510,6 +510,14 @@ Hermes reads your provider's `name` once, when it registers the provider. It mus
 - The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it. Hermes does this by copying the object with `dataclasses.replace`, so return a `Session` or `TokenPrincipal` itself; a subclass works only if its constructor accepts every dataclass field as a keyword.
 - If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
 
+Pick a name of your own. The names of the providers bundled with Hermes (`basic`, `drain-secret`, `nous`, `self-hosted`, `session-token`) are reserved, even when the bundled provider is not configured:
+
+- `ctx.register_dashboard_auth_provider` ignores a reserved name from a plugin that is not bundled with Hermes and logs a warning, even if the provider is an instance of a class Hermes ships.
+- Anywhere else (`hermes_cli.dashboard_auth.register_provider`, a per-profile overlay, a plugin reload restoring an earlier provider), a reserved name is accepted only for an instance of exactly the class Hermes's own plugin discovery loaded for that name. The comparison is by class identity, not by file: a subclass (even one that changes nothing), a mixin, a class with another metaclass, the same bundled file imported under another module name, or a different bundled provider's class does not count. That raises `ValueError`.
+- Registering the same name again from your own plugin (for example on a plugin reload) replaces your earlier provider.
+
+These rules cover plugins that register through these calls. A reserved name tells you that the provider behind it is an instance of the class Hermes ships for that name, not how that instance was configured. Plugin code imported into the Hermes process could still rewrite the registry's internals or swap an instance's class. Only `plugins.isolation: host` keeps plugins out of the process.
+
 Important provider hooks and flags:
 
 - **Logout & refresh replay:** Override `revoke_access_session(access_token=...)` when access tokens can outlive refresh tokens (logout passes the access-token cookie too). Set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation revoked by logout.

@@ -29,6 +29,7 @@ import pytest
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 from tests.hermes_cli.test_web_host_terminal_persistence import metadata
 from tests.hermes_cli.test_webapp_socket_tickets import _TOKEN, serve_webapp
 
@@ -69,7 +70,7 @@ def loopback_webapp(tmp_path, monkeypatch):
     clear_providers()
     basic = BasicAuthProvider(username=USER, password_hash=hash_password(PASSWORD), secret=b"k" * 32)
     stub = StubAuthProvider()
-    register_provider(basic)
+    register_as_bundled(basic)
     register_provider(stub)
     webapp.basic = basic
     webapp.stub = stub
@@ -355,7 +356,7 @@ def test_gateway_dashboard_mount_loopback_webapp_stays_launch_link_only(tmp_path
     clear_providers()
     webapp_sign_in._reset_for_tests()
     _reset_password_rate_limit()
-    register_provider(BasicAuthProvider(username=USER, password_hash=hash_password(PASSWORD), secret=b"k" * 32))
+    register_as_bundled(BasicAuthProvider(username=USER, password_hash=hash_password(PASSWORD), secret=b"k" * 32))
 
     async def scenario():
         web = await mount.ensure()

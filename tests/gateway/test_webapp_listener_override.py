@@ -16,6 +16,7 @@ from websockets.exceptions import InvalidStatus
 
 from gateway import run_api, webapp_listener as webapp
 from tests.loopback_ports import listen_port as _free_port
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 
 def _home(tmp_path: Path, config: str | None = None) -> Path:
@@ -234,7 +235,7 @@ def test_live_listen_override_falls_back_to_dashboard_public_url(tmp_path, monke
     monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", token)
     monkeypatch.setattr(session_token_plugin, "_load_session_token_auth_section", dict)
     clear_providers()
-    session_token_plugin.register(SimpleNamespace(register_dashboard_auth_provider=register_provider))
+    session_token_plugin.register(SimpleNamespace(register_dashboard_auth_provider=register_as_bundled))
 
     port = _free_port()
     host, bound_port, mount, reason = webapp.listener_plan(home, listen=f"127.0.0.1:{port}")

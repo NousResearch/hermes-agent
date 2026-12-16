@@ -18,6 +18,7 @@ from hermes_cli.dashboard_auth import ProviderError, clear_providers, register_p
 from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
 import plugins.dashboard_auth.nous as nous_plugin
 import plugins.dashboard_auth.session_token as session_token_plugin
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 _HEADER = "X-Hermes-Session-Token"
 
@@ -52,7 +53,7 @@ def gated(token, other_token):
     def _client(*, session_token_provider: bool = True):
         register_provider(_OtherLoginProvider(token=other_token))
         if session_token_provider:
-            register_provider(session_token_plugin.SessionTokenProvider(token=token))
+            register_as_bundled(session_token_plugin.SessionTokenProvider(token=token))
         return TestClient(web_server.app, base_url="https://dashboard.example")
 
     yield _client
@@ -166,9 +167,8 @@ def test_session_header_with_foreign_token_never_calls_unreachable_provider(gate
     """``X-Hermes-Session-Token`` belongs only to the session-token provider: presenting another
     provider's token shape during an IdP outage does not 500 gated routes or public ``/api/status``."""
 
-    class _UnreachableNous(nous_plugin.NousDashboardAuthProvider):
-        def verify_session(self, *, access_token):
-            raise ProviderError("JWKS fetch failed: connection refused")
+    def _unreachable(*, access_token):
+        raise ProviderError("JWKS fetch failed: connection refused")
 
     forged_pass = jwt.encode(
         {"iss": "https://portal.example.com", "aud": "agent:inst123", "sid": "hdk_desktopsession1", "sub": "u1"},
@@ -176,7 +176,10 @@ def test_session_header_with_foreign_token_never_calls_unreachable_provider(gate
         algorithm="HS256",
     )
     client = gated()
-    register_provider(_UnreachableNous(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    unreachable_nous = nous_plugin.NousDashboardAuthProvider(
+        client_id="agent:inst123", portal_url="https://portal.example.com")
+    monkeypatch.setattr(unreachable_nous, "verify_session", _unreachable)
+    register_as_bundled(unreachable_nous)
     monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
     monkeypatch.setattr(web_server.app.state, "webapp_home", str(tmp_path), raising=False)
 

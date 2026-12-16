@@ -133,7 +133,7 @@ def test_electron_token_mode_plugin_ws_still_opens_on_webapp(plugin_webapp, monk
     import time
     from hermes_cli.dashboard_auth import clear_providers, register_provider
     from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
-    from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign
+    from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign, register_as_bundled
     from tests.hermes_cli.test_dashboard_auth_ws_auth import _logged_in
 
     client = plugin_webapp.client
@@ -161,7 +161,7 @@ def test_electron_token_mode_plugin_ws_still_opens_on_webapp(plugin_webapp, monk
     _reset_for_tests()
     clear_providers()
     register_provider(StubAuthProvider())
-    register_provider(_DeploymentTokenProvider())
+    register_as_bundled(_DeploymentTokenProvider())  # stands in for the bundled session-token provider
     monkeypatch.setattr(server.app.state, "bound_host", "fly-app.fly.dev")
     monkeypatch.setattr(server.app.state, "bound_port", 443, raising=False)
     monkeypatch.setattr(server.app.state, "auth_required", True)

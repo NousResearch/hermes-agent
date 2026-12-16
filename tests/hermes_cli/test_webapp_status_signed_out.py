@@ -15,6 +15,7 @@ import plugins.dashboard_auth.basic as basic_plugin
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.routes import _reset_password_rate_limit
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 LAN = "http://192.168.50.220:9130"
 IDENTITY = ("profiles", "parked_profiles", "gateway_shared_with", "install_id", "memory", "disk",
@@ -44,7 +45,7 @@ def wildcard_gate(request, password_hash, monkeypatch):
         "profiles": ["default", "coder"], "parked_profiles": [], "gateway_mode": "multiplex",
         "gateways": []})
     clear_providers()
-    register_provider(basic_plugin.BasicAuthProvider(
+    register_as_bundled(basic_plugin.BasicAuthProvider(
         username="admin", password_hash=password_hash, secret=b"s" * 32))
     _reset_password_rate_limit()
     yield request.param

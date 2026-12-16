@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE
-from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, register_as_bundled
 
 
 @pytest.fixture
@@ -352,9 +352,7 @@ def test_login_non_interactive_provider_returns_404_not_500(gated_app):
 
     import plugins.dashboard_auth.drain as drain_plugin
 
-    register_provider(
-        drain_plugin.DrainSecretProvider(secret=secrets.token_urlsafe(48))
-    )
+    register_as_bundled(drain_plugin.DrainSecretProvider(secret=secrets.token_urlsafe(48)))
 
     r = gated_app.get(
         "/auth/login?provider=drain-secret&next=%2F", follow_redirects=False

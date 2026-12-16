@@ -12,6 +12,7 @@ import pytest
 
 from hermes_cli.dashboard_auth import RefreshExpiredError
 from plugins.dashboard_auth import basic
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 SECRET = secrets.token_bytes(32)
 
@@ -154,7 +155,7 @@ def gated_basic():
 
     provider = _provider()
     clear_providers()
-    register_provider(provider)
+    register_as_bundled(provider)
     state = web_server.app.state
     prev = {k: getattr(state, k, None) for k in ("bound_host", "bound_port", "auth_required")}
     state.bound_host, state.bound_port, state.auth_required = "fly-app.fly.dev", 443, True

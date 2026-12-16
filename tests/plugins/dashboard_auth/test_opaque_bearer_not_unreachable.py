@@ -42,6 +42,7 @@ from hermes_cli.dashboard_auth import (
 )
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE, SESSION_RT_COOKIE
 import plugins.dashboard_auth.nous as nous_plugin
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 OPAQUE_PEER_KEY = "hk_live_opaque_peer_key_0123456789abcdef"
 # Well-formed RS256 JWT header with an unknown kid, bogus payload/signature.
@@ -185,7 +186,7 @@ def _gated_app(portal_url: str):
     web_server.app.state.bound_host = "agent.example.test"
     web_server.app.state.bound_port = 443
     web_server.app.state.auth_required = True
-    register_provider(_nous(portal_url))
+    register_as_bundled(_nous(portal_url))
     try:
         yield TestClient(web_server.app, base_url="https://agent.example.test")
     finally:

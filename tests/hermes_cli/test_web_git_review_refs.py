@@ -18,6 +18,7 @@ import plugins.dashboard_auth.basic as basic_plugin
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.routes import _reset_password_rate_limit
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 MARKER = "MARKER-CONTENT\n"
 
@@ -143,7 +144,7 @@ def password_gate(request, monkeypatch):
         monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
         monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
     clear_providers()
-    register_provider(basic_plugin.BasicAuthProvider(
+    register_as_bundled(basic_plugin.BasicAuthProvider(
         username="admin", password_hash=basic_plugin.hash_password("hunter2"), secret=b"s" * 32))
     _reset_password_rate_limit()
     yield

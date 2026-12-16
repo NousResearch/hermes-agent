@@ -634,8 +634,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_dashboard_auth_provider(self, provider) -> Optional[PluginRegistration]:
         """Register a :class:`hermes_cli.dashboard_auth.DashboardAuthProvider` for the dashboard
         auth gate (non-loopback bind without ``--insecure``). A same-name registration replaces the
-        current one (forced re-discovery rotates a provider in place). A wrong type or a name that is
-        not a non-empty string warns and is ignored, never raised."""
+        current one (forced re-discovery rotates a provider in place), except that the names of
+        Hermes's bundled providers are reserved for bundled plugins. A wrong type, a name that is not
+        a non-empty string, or a reserved name from any other plugin warns and is ignored, never raised."""
         from hermes_cli.dashboard_auth import DashboardAuthProvider
         from hermes_cli.dashboard_auth.registry import register_global_provider, unregister_global_provider
         if self._wrong_type(provider, DashboardAuthProvider, "dashboard-auth provider"):
@@ -660,7 +661,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         # The registry reads ``provider.name`` once and returns that key: the handle and the log use it,
         # never a second read.
         try:
-            registry_name = register_global_provider(provider)
+            registry_name = register_global_provider(provider, allow_reserved=self.manifest.source == "bundled")
         except (TypeError, ValueError) as e:
             _facade().logger.warning("Plugin '%s' failed to register dashboard-auth provider %s: %s",
                                      self.manifest.name, type(provider).__name__, e)

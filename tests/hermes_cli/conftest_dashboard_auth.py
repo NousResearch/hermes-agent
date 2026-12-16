@@ -182,3 +182,21 @@ class StubAuthProvider(DashboardAuthProvider):
     def revoke_session(self, *, refresh_token: str) -> None:
         # Stub is in-memory; nothing to revoke server-side.
         return None
+
+
+def register_as_bundled(provider: DashboardAuthProvider) -> str:
+    """Register *provider* as a bundled ``dashboard_auth`` plugin would, for the process launch home:
+    its class is recorded as the shipped class for the reserved name it declares (what bundled
+    discovery does when it imports the plugin), then it registers through a plugin context whose
+    manifest is bundled. For a test that registers a bundled class it imported itself, or a stub that
+    stands in for a bundled provider. Returns the registry key."""
+    from hermes_cli.dashboard_auth.registry import _record_shipped_class
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from hermes_constants import get_process_hermes_home, hermes_home_key
+
+    _record_shipped_class(type(provider))
+    manager = PluginManager(scope_key=hermes_home_key(get_process_hermes_home()))
+    manifest = PluginManifest(name="dashboard_auth-under-test", version="0.0.0", source="bundled")
+    handle = PluginContext(manifest=manifest, manager=manager).register_dashboard_auth_provider(provider)
+    assert handle is not None, f"{type(provider).__name__} was not admitted"
+    return handle.key

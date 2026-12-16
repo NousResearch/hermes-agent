@@ -29,7 +29,7 @@ from hermes_cli.dashboard_auth import ProviderError, TokenPrincipal, clear_provi
 from hermes_cli.profiles import get_profile_dir
 from hermes_cli.web_routers import peer as peer_routes
 from hermes_constants import get_hermes_home
-from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign
+from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign, register_as_bundled
 
 AGENT_KEY = "local-api-server-key-0123456789abcdef"
 MESSAGE, CONTROL = "agents:message", "agents:control"
@@ -372,7 +372,7 @@ def test_dashboard_credentials_never_open_peer_paths(peer):
     """A browser session cookie and the deployment session token both open the dashboard, and
     neither opens /api/peer: only a pass minted for this agent does."""
     deployment_token = "deployment-session-token-0123456789"
-    register_provider(session_token_plugin.SessionTokenProvider(token=deployment_token))
+    register_as_bundled(session_token_plugin.SessionTokenProvider(token=deployment_token))
     session = _sign({"sub": "stub-user-1", "email": "stub@example.test", "name": "Stub User",
                      "org_id": "stub-org-1", "exp": 4102444800})
     for credentials in ({"Cookie": f"__Host-hermes_session_at={session}"},

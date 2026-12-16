@@ -22,6 +22,7 @@ import pytest
 import plugins.dashboard_auth.session_token as session_token_plugin
 from hermes_cli.dashboard_auth import RefreshExpiredError, assert_protocol_compliance
 from hermes_cli.dashboard_auth import registry
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 
 
 @pytest.fixture(scope="module")
@@ -216,7 +217,7 @@ class TestInteractiveSurfaces:
     def test_login_page_shows_token_mode_notice_not_a_button(self, plugin):
         from hermes_cli.dashboard_auth.login_page import render_login_html
 
-        registry.register_global_provider(plugin.SessionTokenProvider(token=_token()))
+        register_as_bundled(plugin.SessionTokenProvider(token=_token()))
         html = render_login_html(next_path="", prefix="")
         assert "Token-gated dashboard" in html
         assert "Deployment Session Token" in html
@@ -226,23 +227,23 @@ class TestInteractiveSurfaces:
     def test_login_page_keeps_interactive_providers_clickable(self, plugin):
         from hermes_cli.dashboard_auth.login_page import render_login_html
 
-        registry.register_global_provider(plugin.SessionTokenProvider(token=_token()))
+        register_as_bundled(plugin.SessionTokenProvider(token=_token()))
         registry.register_global_provider(
-            self._stub("basic", "Username & Password", password=True))
+            self._stub("stub-password", "Username & Password", password=True))
         html = render_login_html(next_path="", prefix="")
         assert "Token-gated dashboard" not in html
         # The password provider renders its form (a link is only for OAuth-style providers).
-        assert 'data-provider="basic"' in html
+        assert 'data-provider="stub-password"' in html
 
     def test_api_auth_providers_filters_non_interactive(self, plugin):
         import asyncio
 
         from hermes_cli.dashboard_auth.routes import api_auth_providers
 
-        registry.register_global_provider(plugin.SessionTokenProvider(token=_token()))
+        register_as_bundled(plugin.SessionTokenProvider(token=_token()))
         providers = asyncio.run(api_auth_providers())
         assert providers == {"providers": []}
 
-        registry.register_global_provider(self._stub("nous", "Nous Research"))
+        registry.register_global_provider(self._stub("stub-oauth", "Nous Research"))
         providers = asyncio.run(api_auth_providers())
-        assert [p["name"] for p in providers["providers"]] == ["nous"]
+        assert [p["name"] for p in providers["providers"]] == ["stub-oauth"]

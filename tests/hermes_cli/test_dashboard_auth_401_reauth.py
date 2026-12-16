@@ -213,7 +213,7 @@ class TestTransparentRefreshOnAccessTokenEviction:
         was registered first. The non-secret provider hint routes directly to
         the provider that minted the session."""
         class WrongProvider(StubAuthProvider):
-            name = "basic"
+            name = "wrong-first"
 
             def __init__(self):
                 super().__init__()

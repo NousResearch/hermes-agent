@@ -17,6 +17,7 @@ from tests.hermes_cli import test_webapp_gated_sign_out as webapp_gate
 from tests.hermes_cli.test_webapp_gated_sign_out import _bearer, _gateway_socket_with, _refused
 from tests.plugins.dashboard_auth.test_nous_provider import _mint_token, _patched_jwks
 from tests.plugins.dashboard_auth.test_nous_provider import rsa_keypair as rsa_keypair  # noqa: PLC0414 -- the self-alias
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 # is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 gated = webapp_gate.gated  # the Webapp behind the sign-in gate
@@ -34,7 +35,7 @@ def portal(gated, rsa_keypair):
 
     provider = nous_plugin.NousDashboardAuthProvider(client_id="agent:inst123", portal_url="https://portal.example.com")
     _patched_jwks(provider, rsa_keypair)
-    register_provider(provider)
+    register_as_bundled(provider)
     return provider
 
 
@@ -122,7 +123,7 @@ def test_an_unreachable_provider_hides_no_later_provider_and_names_only_itself(g
 
     healthy = nous_plugin.NousDashboardAuthProvider(client_id="agent:inst123", portal_url="https://portal.example.com")
     _patched_jwks(healthy, rsa_keypair)
-    register_provider(healthy)
+    register_as_bundled(healthy)
     recovered = gated.browser().get("/api/auth/me", headers=_bearer(machine_pass))
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["provider"] == "nous"

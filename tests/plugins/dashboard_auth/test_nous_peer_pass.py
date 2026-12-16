@@ -20,6 +20,7 @@ from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.web_routers import peer as peer_routes
 from tests.plugins.dashboard_auth.test_nous_provider import _mint_token, _patched_jwks
 from tests.plugins.dashboard_auth.test_nous_provider import rsa_keypair as rsa_keypair  # noqa: PLC0414 -- the self-alias
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 # is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 PORTAL = "https://portal.example.com"
@@ -76,7 +77,7 @@ def test_on_the_dashboard_a_peer_pass_opens_the_peer_route_and_nothing_else(prov
     monkeypatch.setattr(peer_routes, "_gateway_client", lambda _state: httpx.AsyncClient(transport=transport))
     monkeypatch.setattr(peer_routes, "_upstream", lambda profile: ("http://gateway.test", "agent-key-0123456789"))
     clear_providers()
-    register_provider(provider)
+    register_as_bundled(provider)
     state = web_server.app.state
     prev = {k: getattr(state, k, None) for k in ("bound_host", "bound_port", "auth_required")}
     state.bound_host, state.bound_port, state.auth_required = "agent.example.com", 443, True

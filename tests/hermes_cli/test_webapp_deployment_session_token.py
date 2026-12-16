@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import plugins.dashboard_auth.session_token as session_token_plugin
+from tests.hermes_cli.conftest_dashboard_auth import register_as_bundled
 from tests.hermes_cli import test_webapp_gated_sign_out as webapp_gate
 from tests.hermes_cli.test_webapp_gated_sign_out import (
     _bearer, _gateway_socket_with, _native_app_sign_in, _renew, _refused)
@@ -33,7 +34,7 @@ def _provision(monkeypatch, tmp_path, *, form="literal", enabled=True):
         monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", DEPLOYMENT_TOKEN)
     monkeypatch.setattr(session_token_plugin, "_load_session_token_auth_section",
                         lambda: {} if enabled else {"enabled": False})
-    session_token_plugin.register(SimpleNamespace(register_dashboard_auth_provider=register_provider))
+    session_token_plugin.register(SimpleNamespace(register_dashboard_auth_provider=register_as_bundled))
 
 
 @pytest.mark.parametrize("form", ["literal", "file"])

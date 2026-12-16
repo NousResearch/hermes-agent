@@ -19,7 +19,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
-from agent.spend_ceiling import refuse_unenforceable_turn, stop_after_request, stop_before_call
+from agent.spend_ceiling import refuse_unenforceable_turn, stop_after_request, stop_before_call, tally as spend_tally
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1615,6 +1615,11 @@ def _request_iteration(agent: Any, s: _LoopState):
         s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
         return "break", None
     if early_result is not None:
+        if early_result.get("failure_reason") == "content_policy_blocked" and "spend_ceiling" not in early_result:
+            # A refusal under the ceiling returns without finalize_turn: carry the running total
+            # like every other ceilinged result, so the client's next turn starts from it.
+            if (report := spend_tally(agent, s.api_call_count)) is not None:
+                early_result["spend_ceiling"] = report
         return "return", early_result
 
     return _run_phase(apply_retry_restarts, agent, s).action, None

@@ -193,7 +193,10 @@ def _format_view(view: ProposalView) -> str:
         where = f"{lesson.kind.value} -> {lesson.destination}" if lesson.kind is not LessonKind.SKIP else "skip"
         rows.append(f"{n}. {where}: {lesson.reason} (evidence: {lesson.evidence})")
     for change, diff in zip(view.changes, view.diffs, strict=True):
-        rows += ["", f"Saves to {change.location}", "```diff", diff.rstrip("\n"), "```"]
+        # Unchanged context can itself contain a closing Markdown fence.
+        width = max((len(run) for run in re.findall(r"`{3,}", diff)), default=2) + 1
+        fence = "`" * width
+        rows += ["", f"Saves to {change.location}", f"{fence}diff", diff.rstrip("\n"), fence]
     rows += ["", f"Save exactly this: /learn --approve v{view.version} {view.digest[:12]}",
              "Ask for changes: /learn --revise <what to change>"]
     return "\n".join(rows)

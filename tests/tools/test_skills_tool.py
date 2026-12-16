@@ -1146,7 +1146,8 @@ def test_skill_view_in_a_learn_proposal_turn_reads_raw_and_runs_nothing(tmp_path
     skill.mkdir(parents=True)
     (home / "config.yaml").write_text("skills:\n  inline_shell: true\n", encoding="utf-8")
     body = "---\nname: shelly\ndescription: Use when testing. Shell.\n---\n\nrun: !`echo ran-$((6*7))`\n"
-    (skill / "SKILL.md").write_text(body, encoding="utf-8")
+    body = body.replace("\n", "\r\n")
+    (skill / "SKILL.md").write_bytes(body.encode())
     monkeypatch.setenv("HERMES_HOME", str(home))
     normal = json.loads(skill_view("shelly"))["content"]
     from types import SimpleNamespace

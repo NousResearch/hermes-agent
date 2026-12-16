@@ -850,8 +850,8 @@ def skill_view(
         error, skill_dir, skill_md = locate_skill(name, local_category_name, roots)
         if error is not None:
             return error
-        try:  # read once — reused for platform check and main content
-            content = _read_skill_text(skill_md)
+        try:  # Proposal comparisons use exact line endings, not universal-newline conversion.
+            content = skill_md.read_bytes().decode("utf-8-sig") if read_only else _read_skill_text(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
         _log_security_warnings(name, skill_md, content, all_dirs, active_skills_dir)

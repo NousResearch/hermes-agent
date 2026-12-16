@@ -145,6 +145,10 @@ def _prepare(target: Target) -> None:
     for directory in reversed(missing):
         directory.mkdir()
         target._made_dirs.append(directory)
+    if target.skill and target.creates:
+        from tools.skill_manager_tool import _empty_skill_directory
+        if not _empty_skill_directory(target.path.parent):
+            raise ProposalError(f"skill directory must be empty and not redirected: {target.path.parent}")
     bom = _BOM if raw is not None and raw.startswith(_BOM) else b""
     mode = (target.path.stat().st_mode & 0o7777) if raw is not None else 0o644
     fd, name = tempfile.mkstemp(prefix=".learn_", dir=target.path.parent)

@@ -42,6 +42,41 @@ def _snapshot(*roots: Path) -> dict:
             if p.is_file() and ".locks" not in p.parts}
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("redirect", [False, True])
+def test_new_skill_never_adopts_a_directory_or_redirect(env, redirect):
+    home, repo, _, approve = env
+    folder = home / "skills" / "deploy-notes"
+    if redirect:
+        folder.symlink_to(repo, target_is_directory=True)
+    else:
+        folder.mkdir()
+        (folder / "README.md").write_bytes(b"not part of this lesson")
+    before = _snapshot(repo, home / "skills")
+    result = approve(_lesson("skill", "deploy-notes", "", SKILL))
+    assert result.startswith("Not saved"), result
+    assert _snapshot(repo, home / "skills") == before
+
+
+def test_review_preserves_markdown_after_a_nested_closing_fence(env):
+    from hermes_cli.cli_render import _strip_markdown_syntax, strip_markdown_line
+
+    _, repo, scope, _ = env
+    before = "````python\npass\n````\nOld.\n"
+    (repo / "AGENTS.md").write_bytes(before.encode())
+    added = "Use **bold** and `literal`."
+    lesson = _lesson("rule", "AGENTS.md", before, before.replace("Old.", added))
+    view = review_turn._store().stage(scope, {"lessons": [lesson]}, review_turn._reader(scope))
+    text = review_turn._format_view(view)
+    assert "+" + added in _strip_markdown_syntax(text)
+    fence = None
+    streamed = []
+    for line in text.splitlines():
+        rendered, fence = strip_markdown_line(line, fence)
+        streamed.append(rendered)
+    assert "+" + added in streamed
+
+
 def test_rollback_keeps_the_original_when_an_editor_changes_the_file(tmp_path):
     from agent.learn import save
 

@@ -497,6 +497,14 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 
 # --- Core actions -------------------------------------------------------------
 
+def _empty_skill_directory(skill_dir: Path) -> bool:
+    """Only an empty real directory can be adopted by a new skill and its undo history."""
+    try:
+        return not _is_path_redirect(skill_dir) and skill_dir.is_dir() and not any(skill_dir.iterdir())
+    except OSError:
+        return False
+
+
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
@@ -512,12 +520,7 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
         # mkdir raised EEXIST for a file, symlink (live or dangling) or dir alike; only an EMPTY
         # real directory (leftover of an earlier create whose SKILL.md write failed) may be used.
         # Anything else — or anything unstat-able/unlistable — is someone else's: never adopt.
-        try:
-            usable = (not _is_path_redirect(skill_dir) and skill_dir.is_dir()
-                      and not any(skill_dir.iterdir()))
-        except OSError:  # permissions / ACL
-            usable = False
-        if not usable:
+        if not _empty_skill_directory(skill_dir):
             return _err(f"Cannot create skill '{name}': {skill_dir} already exists (not an empty "
                         "directory, or unreadable). Choose another name, or move/remove that path and retry.")
     skill_md = skill_dir / "SKILL.md"

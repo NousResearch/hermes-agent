@@ -168,6 +168,8 @@ _picker_prewarm_done = _threading.Event()
 class OAuthExpiry:
     email: str | None
     reason: str | None
+    # The dead grants' bearers: a route resolved with another credential (Foundry ``model.api_key``) works.
+    dead_keys: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
 
     def message(self) -> str:
         if self.email:
@@ -176,48 +178,75 @@ class OAuthExpiry:
                 return detail
         return "Your session expired. Reconnect to resume."
 
+    def blocks(self, api_key: str | None) -> bool:
+        return not api_key or api_key in self.dead_keys
+
 
 def _oauth_expiry(entries) -> OAuthExpiry | None:
-    """Every row must be a terminal OAuth failure. Never surface arbitrary error text or labels."""
+    """Every row must be a terminal OAuth failure. Never surface arbitrary error text or labels.
+
+    ``exhausted`` is a pause, even with a grant-dead reason: the refresh cap benches the row with
+    the provider's ``token_invalidated`` without killing the grant, and a TTL ends it."""
     import re
-    from agent.credential_pool.entries import STATUS_DEAD, _TERMINAL_AUTH_REASONS
-    expiry = None
+    from agent.credential_pool.entries import STATUS_DEAD, STATUS_EXHAUSTED, _TERMINAL_AUTH_REASONS
+    expiry, dead_keys = None, set()
     for entry in entries:
         code = str(entry.last_error_reason or "").strip().lower()
         oauth = entry.auth_type.startswith("oauth") or bool(entry.refresh_token)
-        if not oauth or (entry.last_status != STATUS_DEAD and code not in _TERMINAL_AUTH_REASONS):
+        terminal = entry.last_status == STATUS_DEAD or (
+            entry.last_status != STATUS_EXHAUSTED and code in _TERMINAL_AUTH_REASONS)
+        if not (oauth and terminal):
             return None
+        dead_keys.update(key for key in (entry.access_token, entry.runtime_api_key) if key)
         # Keep the account and reason from the same grant, favoring an identifiable account.
         label = str(entry.label or "").strip()
         email = label if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", label) else None
         if expiry is None or (email and not expiry.email):
             expiry = OAuthExpiry(email, code if code in _TERMINAL_AUTH_REASONS else None)
-    return expiry
+    return expiry and OAuthExpiry(expiry.email, expiry.reason, frozenset(dead_keys))
+
+
+def _cleared_login(state) -> OAuthExpiry | None:
+    """The ``relogin_required`` marker an OAuth cleanup saves after deleting the dead tokens and
+    their device-code rows (Codex/xAI nest the tokens, Nous keeps them flat). A later login wins."""
+    from agent.credential_pool.entries import _TERMINAL_AUTH_REASONS
+    marker = state.get("last_auth_error") if isinstance(state, dict) else None
+    if not (isinstance(marker, dict) and marker.get("relogin_required")):
+        return None
+    tokens = state.get("tokens") if isinstance(state.get("tokens"), dict) else {}
+    if any(src.get(key) for src in (state, tokens) for key in ("access_token", "refresh_token")):
+        return None
+    code = str(marker.get("code") or "").strip().lower()
+    return OAuthExpiry(None, code if code in _TERMINAL_AUTH_REASONS else None)
 
 
 def expired_oauth_pools(provider: str | None = None) -> dict[str, OAuthExpiry]:
-    """One profile-scoped snapshot, including pools masked by a stale auth-store singleton.
+    """One profile-scoped snapshot, including pools masked by a stale auth-store singleton and
+    logins whose cleanup left only a ``relogin_required`` marker.
 
     Reconcile only terminal candidates with fresh singleton/env credentials, without persisting
     anything. A new sign-in or a separate API key must not be hidden by a stale disk row.
     """
     from agent.credential_pool.entries import PooledCredential
     from agent.credential_pool.seeding import hydrate_pool_rows
-    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth import _load_auth_store, _load_global_auth_store, _load_provider_state, read_credential_pool
     expired = {}
     try:
         pools = {provider: read_credential_pool(provider)} if provider else read_credential_pool()
+        store = _load_auth_store()
+        slugs = [provider] if provider else list(dict.fromkeys([*pools, *(store.get("providers") or {}),
+                                                                 *(_load_global_auth_store().get("providers") or {})]))
     except Exception:
         logger.debug("Cannot read credential pools for sign-in status", exc_info=True)
         return expired
-    for slug, raw in pools.items():
-        if not isinstance(raw, list) or not raw:
-            continue
+    for slug in slugs:
+        raw = pools.get(slug)
         try:
-            entries = [PooledCredential.from_dict(slug, row) for row in raw]
-            if _oauth_expiry(entries):
+            entries = [PooledCredential.from_dict(slug, row) for row in raw] if isinstance(raw, list) else []
+            cleared = None if entries else _cleared_login(_load_provider_state(store, slug))
+            if cleared or _oauth_expiry(entries):
                 hydrate_pool_rows(slug, entries, {entry.id for entry in entries})
-                if expiry := _oauth_expiry(entries):
+                if expiry := (_oauth_expiry(entries) if entries else cleared):
                     expired[slug] = expiry
         except Exception:
             logger.debug("Cannot read sign-in status for %s", slug, exc_info=True)

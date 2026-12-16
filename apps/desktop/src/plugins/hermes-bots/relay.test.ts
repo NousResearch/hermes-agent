@@ -977,6 +977,24 @@ describe('the drain loop wires drain → deliver → reply', () => {
     stopBotRelay()
   })
 
+  it('does not replay a previous claim on a legacy target when new mail triggers startup', async () => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
+        return { envelopes: [{ ...envelope, canonical_delivery_v1: true }] }
+      }
+      if (call.method === 'bot_delivery.list') {throw new Error('method not found')}
+
+      return { reply: 'legacy' }
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(0)
+    stopBotRelay()
+  })
+
   it('does not replay an identity-less legacy turn on the timer or a later push', async () => {
     const calls = respondWith(call => {
       if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {return { envelopes: [envelope] }}
@@ -1461,7 +1479,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
   // `queued` until `finished` holds that turn's reply. The outbox signal fires
   // for a new envelope only, so nothing below fires it after the send.
   const MINUTE = 60_000
-  const first = { id: 'env-1', message: 'status?', target_connection: 'b', target_profile: 'default' }
+  const first = { canonical_delivery_v1: true, id: 'env-1', message: 'status?', target_connection: 'b', target_profile: 'default' }
   const second = { ...first, id: 'env-2' }
 
   function gateways() {

@@ -122,7 +122,17 @@ def test_a_steered_child_keeps_its_brief_through_a_second_compaction():
         first = child.compress(messages)
         out = child.compress(first + [steer_user_row("also check the tests")] + rounds[26:])
 
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER
+
     assert child.compression_count == 2
+    summary = next(i for i, row in enumerate(first) if _SUMMARY_END_MARKER in str(row.get("content")))
+    reminder = first[-1]
+    assert summary < len(first) - 1
+    _, header, instruction = reminder["content"].partition(_INFLIGHT_TASK_REPLAY_HEADER)
+    assert header and instruction.strip()
+    assert reminder.get("display_kind") == "hidden"
+    assert "last user message before the compaction summary" in instruction
+    assert sum(str(row.get("content")).count(brief) for row in first) == 1
     for window in (first, out):
         assert window[1]["content"] == brief
         assert [i for i, row in enumerate(window) if row.get("message_uid") == "brief-1"] == [1]

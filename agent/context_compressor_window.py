@@ -81,8 +81,12 @@ class CompactionWindowMixin:
         if self.pin_task_turn and inflight is not None and inflight is messages[self._protect_head_size(messages) - 1]:
             # Keep the brief and its uid pinned. The handoff still needs an instruction after it (#100818),
             # but replaying the brief itself would move its durable row out of the protected head.
-            return {"role": "user", "content": "Continue the delegated task in the first user message, "
-                                               "including its output requirements."}
+            return {
+                "role": "user",
+                "content": "Continue the delegated task in the last user message before the compaction summary, "
+                           "including its output requirements.",
+                "display_kind": "hidden",
+            }
         return inflight
 
     def _protect_head_size(self, messages: list[dict[str, Any]]) -> int:

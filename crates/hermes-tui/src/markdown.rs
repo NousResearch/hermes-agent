@@ -539,17 +539,17 @@ fn wrap_code_line(text: &str, width: usize) -> Vec<String> {
         return vec![String::new()];
     }
     let expanded = text.replace('\t', "    ");
-    let mut remaining = expanded.as_str();
+    let mut remaining = expanded;
     let mut output = Vec::new();
-    while UnicodeWidthStr::width(remaining) > width {
-        let (head, tail) = split_at_width(remaining, width);
+    while UnicodeWidthStr::width(remaining.as_str()) > width {
+        let (head, tail) = split_at_width(&remaining, width);
         if head.is_empty() {
             break;
         }
         output.push(head);
-        remaining = tail.leak();
+        remaining = tail;
     }
-    output.push(remaining.to_owned());
+    output.push(remaining);
     output
 }
 
@@ -590,4 +590,17 @@ fn truncate_to_width(text: &str, width: usize) -> String {
 
 fn line_is_blank(line: &Line<'_>) -> bool {
     line.spans.iter().all(|span| span.content.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_code_line;
+
+    #[test]
+    fn wrap_code_line_handles_ascii_utf8_and_degenerate_inputs() {
+        assert_eq!(wrap_code_line("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap_code_line("é界🙂z", 2), ["é", "界", "🙂", "z"]);
+        assert_eq!(wrap_code_line("a界", 0), ["a", "界", ""]);
+        assert_eq!(wrap_code_line("", 0), [""]);
+    }
 }

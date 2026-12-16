@@ -282,7 +282,7 @@ The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat 
 
 ### Where a memory came from
 
-When the agent saves a memory, Hermes notes where it was saved from: the chat, and any files the agent read with `read_file` in that same turn. In the desktop memory graph, right-click a memory and choose **Where this came from…** to see them, open the chat, or show the file in its folder.
+When the agent saves a memory, Hermes notes where it was saved from: the chat, and any files the agent read with `read_file` in that same turn. In the desktop memory graph, right-click a memory and choose **Where this came from…** to see file names and availability. Choose **View chat** to read the original chat without leaving the graph. This read-only view shows up to the latest 200 messages from that chat, not its continuations.
 
 - **Links, not copies.** The note sits beside the memory file (`MEMORY.md.sources.json`, `USER.md.sources.json` in `memories/`) and holds only the chat id and file paths, never their contents.
 - **Checked when you open it.** A chat you deleted, or a file that was removed or can no longer be read, shows as unavailable.

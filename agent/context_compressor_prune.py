@@ -189,7 +189,9 @@ def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     limit = cc._PRUNE_MIN_CHARS - 1
     # A second prune can receive an unread excerpt, or fallback can receive a lean stub.
     if content.startswith("[execute_code] ") and "\n--- begin excerpt ---\n" in content:
-        content = content.split(" — the full output was demoted unread;", 1)[0]
+        # Both the code preview and the excerpt can quote the demotion marker.
+        header = content.partition("\n--- begin excerpt ---\n")[0]
+        content = header.rsplit(" — the full output was demoted unread;", 1)[0]
     if "\n" not in content and content.startswith(("[execute_code output demoted ", "[tool output demoted ")) and cc.is_demoted_stub(content):
         return content
     if content.startswith("[execute_code] ") and "\n" not in content:

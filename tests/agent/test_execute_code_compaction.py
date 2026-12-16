@@ -161,6 +161,15 @@ def test_unread_cell_keeps_failure_on_second_prune():
     stub = _summarize_tool_result("execute_code", "{}", excerpt)
     assert "inner tool failed: patch: not found" in stub and len(stub) < 200
 
+    marker = " — the full output was demoted unread;"
+    args = json.dumps({"code": "# ` BLOCKED, not run" + marker})
+    failed = json.dumps({"status": "error", "kernel": {"state_lost": True},
+                         "output": marker + "payload" * 5000})
+    excerpt = unread_excerpt_stub("execute_code", args, failed)
+    expected = _summarize_tool_result("execute_code", args, failed)
+    assert "kernel state lost" in expected
+    assert _summarize_tool_result("execute_code", args, excerpt) == expected
+
 
 @pytest.mark.parametrize("path", ["prune", "compress", "reopen"])
 def test_execute_code_failure_reaches_summary_input_and_durable_history(tmp_path, monkeypatch, path):

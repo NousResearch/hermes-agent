@@ -122,6 +122,18 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
     return _strip_stale_todo_snapshot(content)
 
 
+def without_merged_todo_snapshot(message: dict) -> dict:
+    """Read the human text around a closed snapshot joined to a later turn, without changing replay."""
+    content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
+    if not (isinstance(prefix, str) and isinstance(content, str) and content.startswith(prefix + "\n\n")
+            and (prefix.startswith(TODO_INJECTION_HEADER + "\n") or "\n\n" + TODO_INJECTION_HEADER + "\n" in prefix)
+            and _TODO_FOOTER_LINE.search(prefix)):
+        return message
+    view = {**message, "content": _strip_snapshot_text(content)}
+    view.pop("_todo_snapshot_synthetic", None)
+    return view
+
+
 def strip_stale_todo_snapshot_from_merge_prefix(message: dict) -> None:
     """Strip the stale block from the row's recorded pre-merge content too, so the durable
     current-turn override keeps the earlier unanswered user turn."""

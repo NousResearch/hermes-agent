@@ -1601,6 +1601,25 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     return None
 
 
+def _request_iteration(agent: Any, s: _LoopState):
+    """Resolve one request, including retries and the stop decision before consuming its reply."""
+    _run_phase(announce_api_call, agent, s)
+
+    s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
+    s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+    s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
+
+    early_result = _run_api_retry_loop(agent, s)
+    # The last response may cross the threshold even when no further call is planned.
+    if (stop := stop_before_call(agent, s.api_call_count)) is not None:
+        s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
+        return "break", None
+    if early_result is not None:
+        return "return", early_result
+
+    return _run_phase(apply_retry_restarts, agent, s).action, None
+
+
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
     return finalize_turn(agent, **{
@@ -1768,24 +1787,12 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
-        _run_phase(announce_api_call, agent, s)
-
-        s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
-        s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
-
-        early_result = _run_api_retry_loop(agent, s)
-        # The last response may cross the threshold even when no further call is planned.
-        if (stop := stop_before_call(agent, s.api_call_count)) is not None:
-            s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
-            break
-        if early_result is not None:
+        request_action, early_result = _request_iteration(agent, s)
+        if request_action == "return":
             return early_result
-
-        _rs = _run_phase(apply_retry_restarts, agent, s)
-        if _rs.action == "break":
+        if request_action == "break":
             break
-        if _rs.action == "continue":
+        if request_action == "continue":
             continue
 
         try:

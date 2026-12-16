@@ -34,6 +34,7 @@ If you don't want to configure tunnels, TLS reverse proxies, OAuth registration,
 hermes auth add nous            # sign in to Nous Portal (recommended auth)
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keep loopback when the tunnel/proxy runs on this machine
+hermes gateway restart          # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status          # confirm: Serving at ...
 ```
 
@@ -156,6 +157,7 @@ Examples:
 hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when proxy/tunnel runs on this host
+hermes gateway restart                                 # reload public_url & OAuth registration if 9120 was already running
 
 # Register for direct LAN access (plain HTTP)
 hermes webapp register --lan
@@ -451,6 +453,7 @@ tailscale serve --bg 9120               # prints https://<machine>.<tailnet>.ts.
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<machine>.<tailnet>.ts.net
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 
@@ -479,6 +482,7 @@ Cloudflare Tunnel exposes your Webapp at `https://<your-hostname>` over an outbo
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<your-hostname>
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 

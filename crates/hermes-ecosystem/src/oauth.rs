@@ -136,7 +136,8 @@ fn compute_s256_challenge(verifier: &str) -> String {
 /// Configuration for an OAuth 2.0 provider.
 ///
 /// Every endpoint URL (`authorize_url`, `token_url`, `device_authorization_url`, and
-/// `redirect_uri`) is validated against [`SsrfPolicy`].
+/// `redirect_uri`) is validated against [`SsrfPolicy`]. Non-loopback endpoints require
+/// HTTPS; loopback redirect URIs may use HTTP independently as permitted by RFC 8252.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthConfig {
     /// Logical provider name (used to derive `SecretScope` keys, e.g. `"github"`, `"openai"`).
@@ -167,16 +168,45 @@ impl OAuthConfig {
                 "OAuth client_id must not be empty".to_owned(),
             ));
         }
-        let _ = SsrfPolicy::validate_url(&self.authorize_url, allow_private)?;
-        let _ = SsrfPolicy::validate_url(&self.token_url, allow_private)?;
+        validate_oauth_endpoint(&self.authorize_url, "authorize_url", allow_private, false)?;
+        validate_oauth_endpoint(&self.token_url, "token_url", allow_private, false)?;
         if let Some(device_url) = self.device_authorization_url.as_deref() {
-            let _ = SsrfPolicy::validate_url(device_url, allow_private)?;
+            validate_oauth_endpoint(device_url, "device_authorization_url", allow_private, false)?;
         }
         if let Some(redirect) = self.redirect_uri.as_deref() {
-            let _ = SsrfPolicy::validate_url(redirect, allow_private)?;
+            validate_oauth_endpoint(redirect, "redirect_uri", allow_private, true)?;
         }
         Ok(())
     }
+}
+
+fn validate_oauth_endpoint(
+    raw: &str,
+    field: &str,
+    allow_private: bool,
+    rfc8252_loopback: bool,
+) -> HermesResult<()> {
+    let parsed = Url::parse(raw)
+        .map_err(|_| HermesError::Security(format!("OAuth {field} is not a valid absolute URL")))?;
+    let loopback = is_loopback_url(&parsed);
+    let allow_private_target = allow_private || (rfc8252_loopback && loopback);
+    let url = SsrfPolicy::validate_url(raw, allow_private_target)
+        .map_err(|_| HermesError::Security(format!("OAuth {field} failed SSRF validation")))?;
+    let loopback_http = loopback && (allow_private || rfc8252_loopback);
+    if url.scheme() != "https" && !(loopback_http && url.scheme() == "http") {
+        return Err(HermesError::Validation(format!(
+            "OAuth {field} must use HTTPS (or loopback HTTP when permitted)"
+        )));
+    }
+    Ok(())
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    })
 }
 
 /// Response from an RFC 8628 Device Authorization endpoint.
@@ -903,11 +933,7 @@ fn validate_verification_uri(raw: &str, field: &str, allow_private: bool) -> Her
             "OAuth {field} must not embed credentials"
         )));
     }
-    let loopback = url.host().is_some_and(|host| match host {
-        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(address) => address.is_loopback(),
-        url::Host::Ipv6(address) => address.is_loopback(),
-    });
+    let loopback = is_loopback_url(&url);
     let valid_scheme =
         url.scheme() == "https" || (allow_private && loopback && url.scheme() == "http");
     if !valid_scheme || url.host().is_none() {
@@ -974,6 +1000,62 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn public_oauth_config() -> OAuthConfig {
+        OAuthConfig {
+            provider: "test".to_owned(),
+            authorize_url: "https://issuer.example/authorize".to_owned(),
+            token_url: "https://issuer.example/token".to_owned(),
+            device_authorization_url: None,
+            client_id: "client".to_owned(),
+            scopes: Vec::new(),
+            redirect_uri: None,
+        }
+    }
+
+    #[test]
+    fn config_requires_https_for_non_loopback_endpoints() {
+        let mut config = public_oauth_config();
+        for allow_private in [false, true] {
+            config.token_url = "http://issuer.example/token".to_owned();
+            assert!(config.validate(allow_private).is_err());
+
+            config.token_url = "https://issuer.example/token".to_owned();
+            config.authorize_url = "http://issuer.example/authorize".to_owned();
+            assert!(config.validate(allow_private).is_err());
+
+            config.authorize_url = "https://issuer.example/authorize".to_owned();
+            config.device_authorization_url = Some("http://issuer.example/device".to_owned());
+            assert!(config.validate(allow_private).is_err());
+            config.device_authorization_url = None;
+        }
+
+        config.token_url = "http://127.0.0.1:8080/token".to_owned();
+        assert!(config.validate(false).is_err());
+
+        config.token_url = "https://issuer.example:invalid/token?secret=raw-url-secret".to_owned();
+        let message = config.validate(false).unwrap_err().to_string();
+        assert!(message.contains("token_url"), "{message}");
+        assert!(!message.contains("raw-url-secret"), "{message}");
+    }
+
+    #[test]
+    fn config_allows_rfc8252_loopback_redirects_without_private_access() {
+        let mut config = public_oauth_config();
+        for redirect in [
+            "http://127.0.0.1:8080/cb",
+            "http://[::1]:8080/cb",
+            "http://localhost:8080/cb",
+        ] {
+            config.redirect_uri = Some(redirect.to_owned());
+            assert!(config.validate(false).is_ok(), "{redirect} was rejected");
+        }
+
+        for redirect in ["http://10.0.0.1/cb", "http://169.254.169.254/cb"] {
+            config.redirect_uri = Some(redirect.to_owned());
+            assert!(config.validate(false).is_err(), "{redirect} passed");
+        }
+    }
 
     #[test]
     fn provider_env_prefix_preserves_simple_names_and_disambiguates_variants() {

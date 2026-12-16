@@ -177,7 +177,25 @@ fn normalize_api_base(raw: impl Into<String>, allow_private: bool) -> HermesResu
             "Microsoft Graph API base URL must not be empty".to_owned(),
         ));
     }
-    SsrfPolicy::validate_url(trimmed, allow_private)?;
+    let url = SsrfPolicy::validate_url(trimmed, allow_private)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(HermesError::Validation(
+            "Microsoft Graph API base URL must not contain a query or fragment".to_owned(),
+        ));
+    }
+    let loopback = url.host().is_some_and(|host| match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    });
+    let valid_scheme =
+        url.scheme() == "https" || (allow_private && loopback && url.scheme() == "http");
+    if !valid_scheme {
+        return Err(HermesError::Validation(
+            "Microsoft Graph API base URL must use HTTPS (or loopback HTTP when private access is allowed)"
+                .to_owned(),
+        ));
+    }
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
@@ -566,6 +584,24 @@ mod tests {
         assert_eq!(config.api_base(), "https://graph.microsoft.com/v1.0");
         assert_eq!(config.tenant_id(), "tenant");
         assert!(!config.allows_private_targets());
+    }
+
+    #[test]
+    fn api_base_rejects_non_loopback_http_query_and_fragment() {
+        for raw in ["http://graph.microsoft.com/v1.0", "http://192.168.1.5/v1.0"] {
+            for allow_private in [false, true] {
+                assert!(
+                    normalize_api_base(raw, allow_private).is_err(),
+                    "{raw} passed with allow_private={allow_private}"
+                );
+            }
+        }
+        for raw in [
+            "https://graph.microsoft.com/v1.0?tenant=example",
+            "https://graph.microsoft.com/v1.0#fragment",
+        ] {
+            assert!(normalize_api_base(raw, false).is_err(), "{raw} passed");
+        }
     }
 
     #[test]

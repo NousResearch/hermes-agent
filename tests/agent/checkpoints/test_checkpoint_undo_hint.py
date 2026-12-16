@@ -1,5 +1,19 @@
 """A whole-tree /rollback undoes the turn that made (or followed) the checkpoint, never a turn kept before it."""
-from agent.checkpoints.undo_hint import rollback_rewinds_newest_turn
+from unittest.mock import Mock
+
+from agent.checkpoints import manager
+from agent.checkpoints.undo_hint import checkpoint_taken_at, rollback_rewinds_newest_turn
+
+
+def test_checkpoint_time_only_queries_valid_commit_hashes(tmp_path, monkeypatch):
+    (tmp_path / "HEAD").touch()
+    monkeypatch.setattr(manager, "_store_path", lambda: tmp_path)
+    git = Mock(return_value=(True, "1700000000", ""))
+    monkeypatch.setattr(manager, "_run_git", git)
+
+    assert checkpoint_taken_at(str(tmp_path), "not-a-hash") is None
+    git.assert_not_called()
+    assert checkpoint_taken_at(str(tmp_path), "abcdef1") == (1700000000.0, False)
 
 
 def test_the_exact_take_time_separates_the_turn_that_made_the_checkpoint_from_one_kept_before_it():

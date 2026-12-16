@@ -137,7 +137,7 @@ def checkpoint_taken_at(cwd: str, commit: str) -> Optional[tuple[float, bool]]:
     from agent.checkpoints import manager as cm
 
     store = cm._store_path()
-    if not commit or not (store / "HEAD").exists():
+    if cm._validate_commit_hash(commit) or not (store / "HEAD").exists():
         return None
     ok, out, _ = cm._run_git(["log", "-1", "--format=%at%x00%B", commit], store, str(cm._normalize_path(cwd)),
                              allowed_returncodes={128})

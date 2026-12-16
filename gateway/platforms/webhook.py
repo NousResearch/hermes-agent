@@ -830,7 +830,7 @@ class WebhookAdapter(BasePlatformAdapter):
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
-        accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,
+        accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,  # ty: ignore[missing-union-attribute]
                                       "event": event_type, "delivery_id": delivery_id}, status=202)
         if receipt.claim_row is not None:  # the answer is filed before the run may overwrite it
             receipt.filed = asyncio.Event()
@@ -853,7 +853,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     async def _own_cron_delivery(self, job_ref: str, route_name: str, profile, receipt: receipts.DeliveryReceipt,
                                  delivery_id: str, event_context: str, admission: asyncio.Future,
-                                 requester_gone: asyncio.Event, accepted: web.Response) -> None:
+                                 requester_gone: asyncio.Event, accepted: web.Response) -> None:  # ty: ignore[missing-union-attribute]
         """Mark the run started, admit the job, then run it once its answer is filed. Owned by the
         adapter, so the request ending early changes only who files the answer: before admission
         nothing fires (the run mark is cleared and the claim given back); after it, the job runs."""
@@ -883,7 +883,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                               event_context)
 
     async def _cron_answer_filed(self, receipt: receipts.DeliveryReceipt, requester_gone: asyncio.Event,
-                                 answer: web.Response) -> None:
+                                 answer: web.Response) -> None:  # ty: ignore[missing-union-attribute]
         """Wait until the request files its answer, or file it here when the request ended first."""
         filed = asyncio.ensure_future(receipt.filed.wait())  # ty: ignore[missing-union-attribute]
         gone = asyncio.ensure_future(requester_gone.wait())

@@ -36,6 +36,9 @@ use crate::{
 /// Default remote release manifest URL used by `hermes update check`.
 const DEFAULT_UPDATE_MANIFEST_URL: &str = "https://releases.hermes.madronis.dev/manifest.json";
 
+/// Maximum permitted size for a local release manifest JSON file (1 MiB).
+const MAX_UPDATE_MANIFEST_BYTES: u64 = 1024 * 1024;
+
 /// Well-known OAuth provider names checked when `hermes auth status` is invoked without a provider.
 const DEFAULT_OAUTH_PROVIDERS: [&str; 5] = ["openai", "anthropic", "github", "google", "microsoft"];
 
@@ -579,15 +582,28 @@ pub(crate) async fn run_update(
                 .with_require_https_downloads(require_https);
 
             let decision = if let Some(path) = manifest_file {
-                let meta = std::fs::symlink_metadata(path)?;
-                if meta.file_type().is_symlink() {
-                    return Err(HermesError::Security(format!(
-                        "refusing symlink update manifest '{}'",
-                        path.display()
+                let (file, meta) =
+                    hermes_core::open_regular_nofollow(path, "update manifest", false)?
+                        .ok_or_else(|| {
+                            HermesError::Io(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                format!("update manifest not found: {}", path.display()),
+                            ))
+                        })?;
+                if meta.len() > MAX_UPDATE_MANIFEST_BYTES {
+                    return Err(HermesError::Validation(format!(
+                        "update manifest exceeds maximum size of {MAX_UPDATE_MANIFEST_BYTES} bytes"
                     )));
                 }
-                let raw = std::fs::read_to_string(path)?;
-                let manifest: ReleaseManifest = serde_json::from_str(&raw)?;
+                let mut bytes = Vec::new();
+                file.take(MAX_UPDATE_MANIFEST_BYTES.saturating_add(1))
+                    .read_to_end(&mut bytes)?;
+                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_UPDATE_MANIFEST_BYTES {
+                    return Err(HermesError::Validation(format!(
+                        "update manifest exceeds maximum size of {MAX_UPDATE_MANIFEST_BYTES} bytes"
+                    )));
+                }
+                let manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
                 if manifest.sha256.len() != 64
                     || !manifest.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
                 {
@@ -595,7 +611,13 @@ pub(crate) async fn run_update(
                         "release manifest sha256 must be a 64-character hex digest".to_owned(),
                     ));
                 }
-                let _ = SsrfPolicy::validate_url(&manifest.download_url, false)?;
+                let parsed_download = SsrfPolicy::validate_url(&manifest.download_url, false)?;
+                if require_https && parsed_download.scheme() != "https" {
+                    return Err(HermesError::Security(
+                        "refusing non-HTTPS update download_url while require_https_downloads is enabled"
+                            .to_owned(),
+                    ));
+                }
                 checker.evaluate_manifest(&manifest)
             } else {
                 checker.check().await?

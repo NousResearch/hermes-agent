@@ -22,7 +22,9 @@ pub use context::{
 };
 pub use error::{HermesError, HermesResult};
 pub use i18n::{I18nCatalog, normalize_language};
-pub use paths::{DEFAULT_PROFILE, HermesHome, ensure_private_dir, validate_profile_name};
+pub use paths::{
+    DEFAULT_PROFILE, HermesHome, ensure_private_dir, open_regular_nofollow, validate_profile_name,
+};
 pub use secrets::{
     FILE_BACKED_ENV_KEYS, LocalSecretStore, LocalSecretStoreProvider, ScopeBoundSecretStore,
     SecretLevel, SecretScope, SecretStore, SecretStoreProvider, read_file_backed_secret,

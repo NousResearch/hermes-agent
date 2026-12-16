@@ -596,7 +596,7 @@ pub(crate) fn open_readonly_nofollow(path: &Path) -> std::io::Result<std::fs::Fi
 /// Returns `Ok(None)` when `path` does not exist, and `Err(HermesError::Security)` if
 /// `path` is a symlink, non-regular file (unless `skip_dir` is true and it is a directory),
 /// or swapped between `symlink_metadata` and `open`.
-pub(crate) fn open_regular_nofollow(
+pub fn open_regular_nofollow(
     path: &Path,
     label: &str,
     skip_dir: bool,

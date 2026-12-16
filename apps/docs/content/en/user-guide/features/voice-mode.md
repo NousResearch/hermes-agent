@@ -341,7 +341,7 @@ The gateway gives Desktop a [single-use token](https://docs.fish.audio/developer
 
 **Choosing a voice.** Calls use Reese by default. To change the voice, enter a Fish voice ID (32 lowercase hexadecimal characters) in `voice.fish_live.voice`. Clear the field to use Reese again. Fish has evaluated Realtime1-Mini on English calls only.
 
-**Cost and duration.** [Fish charges $1.20 per connected hour](https://docs.fish.audio/api-reference/endpoint/websocket/realtime#pricing), including silence and time on mute. Hermes model and tool costs are separate. Hang up to stop the Fish charge. Desktop limits each call to 30 minutes. **Call again** starts a fresh Fish session. The Hermes chat keeps any work already in progress.
+**Cost and duration.** [Fish charges $1.20/hr](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits#fish-realtime) while connected, including silence and time on mute. Desktop limits each call to 30 minutes, so Fish charges at most $0.60 per call. Hermes model and tool costs are separate. Hang up to stop the Fish charge. **Call again** starts a fresh Fish session. The Hermes chat keeps any work already in progress.
 
 #### Subscription or API key
 

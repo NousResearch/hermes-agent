@@ -3253,6 +3253,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessFishKey: string
     voiceAccessFishSaved: string
     voiceAccessFishCall: string
+    voiceFishPricing: string
     voiceFishCheck: string
     voiceFishCheckSave: string
     voiceFishChecking: string

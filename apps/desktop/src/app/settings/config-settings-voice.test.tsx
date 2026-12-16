@@ -100,6 +100,7 @@ describe('ConfigSettings voice providers', () => {
     fireEvent.click(await fieldCombobox(picker))
     expect(await screen.findByRole('option', { name: 'GPT-Live' })).toBeTruthy()
     expect(screen.queryByRole('option', { name: 'Fish Audio Realtime' })).toBeNull()
+    expect(screen.queryByText(/\$1\.20\/hr/)).toBeNull()
   })
 
   it('clears the Fish Audio Realtime voice to Reese independently of the speech provider', async () => {
@@ -117,6 +118,7 @@ describe('ConfigSettings voice providers', () => {
     })
     renderVoiceSettings()
     fireEvent.click(await fieldCombobox(picker))
+    expect(screen.getByText(/\$1\.20\/hr.*30 minutes.*\$0\.60/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('option', { name: 'Fish Audio Realtime' }))
     const field = await screen.findByDisplayValue(override)
     expect(screen.getByText(/Leave blank to use Reese/)).toBeTruthy()

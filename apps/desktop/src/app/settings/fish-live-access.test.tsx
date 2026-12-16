@@ -88,6 +88,24 @@ afterEach(() => {
 })
 
 describe('Fish Audio Realtime setup', () => {
+  it('shows the missing setup and next call status until a key is saved', async () => {
+    const { check } = setup()
+    expect(await screen.findByText('Not set up')).toBeTruthy()
+    expect(screen.getByText('Next call: not available yet.')).toBeTruthy()
+    expect(screen.getByText(/\$1\.20\/hr.*30 minutes.*\$0\.60/)).toBeTruthy()
+    check.mockResolvedValueOnce({ ok: true, status: 'invalid' })
+    await pasteKey()
+    await click(copy.voiceFishCheckSave)
+    await screen.findByRole('alert')
+    expect(screen.getByText('Not set up')).toBeTruthy()
+    expect(screen.getByText(copy.voiceAccessNextNone)).toBeTruthy()
+
+    await click(copy.voiceFishCheckSave)
+    await screen.findByText(copy.voiceFishReady)
+    expect(screen.queryByText('Not set up')).toBeNull()
+    expect(screen.queryByText(copy.voiceAccessNextNone)).toBeNull()
+  })
+
   it('checks one masked key and saves only the agent’s Realtime key without inspecting plugins or calling', async () => {
     const { api, check, write } = setup()
     const input = await pasteKey()

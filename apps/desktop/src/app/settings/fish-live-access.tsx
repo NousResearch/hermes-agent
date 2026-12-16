@@ -14,6 +14,7 @@ import { liveCredentialsChanged } from '@/store/voice-live'
 
 import { CredentialDocsLink } from './credential-key-ui'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
+import { useVoiceKindsCopy } from './voice-kinds-copy'
 
 const ACCESS_ID = 'setting-field-voice.fish_live.access'
 const FISH_KEYS = 'https://fish.audio/app/api-keys/'
@@ -169,10 +170,12 @@ function FishKeyForm({ busy, check, draft, edit }: ReturnType<typeof useFishAcce
 export function FishLiveAccess(props: FishAccessProps) {
   const { t } = useI18n()
   const c = t.composer
+  const kinds = useVoiceKindsCopy()
   const { held } = props
   const state = useFishAccess(props)
   const { busy, check, draft, edit, result } = state
   const problem = problemText(c, result)
+  const needsKey = !held.apiKey && result?.status !== 'ready'
   const fixKey = result?.status === 'classic' || result?.status === 'permissions' || result?.status === 'invalid'
 
   // Start the highlight when the status response has actually mounted this row.
@@ -187,7 +190,9 @@ export function FishLiveAccess(props: FishAccessProps) {
             <StatusLabel>{c.voiceFishChecking}</StatusLabel>
           ) : result?.status === 'ready' ? (
             <StatusLabel tone="ok">{c.voiceFishReady}</StatusLabel>
-          ) : held.apiKey && !result && draft === null ? (
+          ) : needsKey ? (
+            <StatusLabel>{kinds.notReady}</StatusLabel>
+          ) : !result && draft === null ? (
             <StatusLabel>{c.voiceAccessFishSaved}</StatusLabel>
           ) : null}
         </span>
@@ -210,7 +215,9 @@ export function FishLiveAccess(props: FishAccessProps) {
           </div>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">{c.voiceAccessFishCall}</p>
+      <p className="text-xs text-muted-foreground">
+        {c.voiceAccessFishCall} {c.voiceFishPricing}
+      </p>
       {draft !== null && <FishKeyForm {...state} />}
       {problem && (
         <div className="flex flex-wrap items-center gap-2 text-xs" role="alert">
@@ -218,6 +225,7 @@ export function FishLiveAccess(props: FishAccessProps) {
           {draft === null && fixKey && <CredentialDocsLink href={FISH_KEYS} />}
         </div>
       )}
+      {needsKey && <span className="text-xs">{c.voiceAccessNextNone}</span>}
     </div>
   )
 }

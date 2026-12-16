@@ -1293,6 +1293,7 @@
     "composer.voiceFishHelp",
     "composer.voiceFishInvalid",
     "composer.voiceFishMissing",
+    "composer.voiceFishPricing",
     "composer.voiceFishReady",
     "composer.voiceFishUnavailable",
     "composer.voiceFishWriteFailed",

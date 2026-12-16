@@ -26,7 +26,7 @@ _EVENT_FIELDS = (
     'reply_to_author_name', 'reply_to_is_own_message', 'allow_gateway_control',
 )
 # ``reply_anchor_override`` = '' is Telegram topic transfer's "do not quote the root DM" (#139136).
-_CONTEXT_FIELDS = ('auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'reply_anchor_override',
+_CONTEXT_FIELDS = ('auto_skill', 'loaded_skills', 'channel_prompt', 'channel_context', 'reply_expected', 'reply_anchor_override',
                    'edit_revision')
 # Closed metadata contract: only the keys the Baileys adapter stamps on ordinary inbound
 # (``WhatsAppAdapter._build_message_event``) cross native admission; any other key refuses.
@@ -181,6 +181,9 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
     if not (skill is None or isinstance(skill, str)
             or isinstance(skill, list) and all(isinstance(item, str) for item in skill)):
         _refuse(event, 'invalid_params', 'auto_skill')
+    loaded = event.loaded_skills
+    if not (loaded is None or isinstance(loaded, list) and all(isinstance(item, str) for item in loaded)):
+        _refuse(event, 'invalid_params', 'loaded_skills')
     if (clause := _media_clause(event)) is not None:
         _refuse(event, 'invalid_params', clause)
     encoded_source = source.to_dict()

@@ -733,6 +733,21 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.warning("[webhook] Skill loading failed: %s", e)
         return prompt
 
+    @staticmethod
+    def _route_skill_names(route_config: dict) -> Optional[list[str]]:
+        """Catalog names of the route skills ``_apply_skills`` can load into an agent run's prompt (the
+        turn marks a meeting skill's session before running); None when the route injects none."""
+        skills = route_config.get("skills") or []
+        if not skills or route_config.get("cron_job"):
+            return None
+        try:
+            from agent.skill_commands import get_skill_commands
+            catalog = get_skill_commands()
+        except Exception:
+            return None
+        names = [catalog[f"/{name}"].get("name") or name for name in skills if f"/{name}" in catalog]
+        return names[:1] or None  # _apply_skills injects the first that loads
+
     async def _handle_webhook(self, request: web.Request) -> web.Response:
         """POST /webhooks/{route_name} — receive and process a webhook event."""
         route_name, route_config, profile, error_response = self._resolve_route(request)
@@ -888,7 +903,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # The prompt renders the provider's fields: a leading "/" is text for the agent, never a command.
         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC),
-                             allow_gateway_control=False)
+                             allow_gateway_control=False, loaded_skills=self._route_skill_names(route_config))
         event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
         if pre_upgrade_id:
             event._webhook_pre_upgrade_key = (

@@ -710,20 +710,44 @@ class GatewayTurnPrepareMixin:
         # was_auto_reset was consumed in _hmwa_open_session; only the reason needs clearing.
         session_entry.auto_reset_reason = None
 
-    def _hmwa_auto_load_skills(self, event, _auto, _quick_key, session_key):
-        """Prepend topic/channel-bound skill payload(s) to ``event.text`` on a new session."""
+    @staticmethod
+    async def _hmwa_mark_meeting_session(session_id, skill_names) -> bool:
+        """True when none of the loader's *skill_names* is a meeting skill, or *session_id* is now
+        marked meeting-derived (``tools.meeting_ingest``); False when marking failed, so the caller
+        withholds the content (WORK-043: no meeting content enters an unmarked session)."""
+        from tools.meeting_ingest import loads_meeting_skill, mark_session
+        if not loads_meeting_skill(skill_names):
+            return True
+        try:
+            await asyncio.to_thread(mark_session, session_id)
+        except Exception as exc:  # health: allow BLE001 -- fail closed: any marker failure withholds the content
+            logger.warning("Could not mark session %s as meeting-derived for skill(s) %s: %s", session_id, skill_names, exc)
+            return False
+        return True
+
+    async def _hmwa_auto_load_skills(self, event, _auto, _quick_key, session_key, session_id):
+        """Prepend topic/channel-bound skill payload(s) to ``event.text`` on a new session. A meeting
+        skill marks *session_id* first; when that fails its payload is withheld and the rest load."""
         _skill_names = [_auto] if isinstance(_auto, str) else list(_auto)
         try:
             from agent.skill_commands import _load_skill_payload, _build_skill_message
             from session_rules.turns import register_auto_load_scaffold
+            from tools.meeting_ingest import loads_meeting_skill
             _combined_parts: list[str] = []
             _loaded_names: list[str] = []
+            _marked = None  # resolved on the first meeting skill the loader returns
             for _sname in _skill_names:
                 _loaded = _load_skill_payload(_sname, task_id=_quick_key)
                 if not _loaded:
                     logger.warning("[Gateway] Auto-skill '%s' not found", _sname)
                     continue
                 _loaded_skill, _skill_dir, _display_name = _loaded
+                if loads_meeting_skill([_loaded_skill.get("name") or _display_name]):
+                    if _marked is None:
+                        _marked = await self._hmwa_mark_meeting_session(session_id, [_loaded_skill.get("name") or _display_name])
+                    if not _marked:
+                        logger.warning("[Gateway] Auto-skill '%s' withheld: session %s is unmarked", _sname, session_key)
+                        continue
                 _part = _build_skill_message(
                     _loaded_skill, _skill_dir,
                     f'[IMPORTANT: The "{_display_name}" skill is auto-loaded. '
@@ -927,7 +951,13 @@ class GatewayTurnPrepareMixin:
         # Auto-load bound skill(s) only on NEW sessions; ongoing ones carry the content in history.
         _auto = getattr(event, "auto_skill", None)
         if _is_new_session and _auto:
-            self._hmwa_auto_load_skills(event, _auto, _quick_key, session_key)
+            await self._hmwa_auto_load_skills(event, _auto, _quick_key, session_key, session_entry.session_id)
+        # A slash/bundle/webhook rewrite already put skill content in the text: mark before any turn runs.
+        _rewritten = getattr(event, "loaded_skills", None)
+        if _rewritten and not await self._hmwa_mark_meeting_session(session_entry.session_id, _rewritten):
+            self._clear_session_env(_session_env_tokens)
+            from gateway.session_results import record_unexecuted_failure
+            return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 

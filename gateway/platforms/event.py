@@ -116,6 +116,10 @@ class MessageEvent:
     prompt_response: Optional[dict[str, Any]] = None
     # Auto-loaded skill(s) for topic/channel bindings; a single name or ordered list.
     auto_skill: Optional[str | list[str]] = None
+    # Canonical names of the skills a gateway rewrite (``/skill``, ``/bundle``, a webhook route) loaded
+    # into ``text``: the loader's result, never parsed back out of the text. The turn marks its session
+    # meeting-derived before running when one is a meeting skill (``tools.meeting_ingest``).
+    loaded_skills: Optional[list[str]] = None
     # Per-channel ephemeral system prompt; applied at API call time, never persisted to transcript.
     channel_prompt: Optional[str] = None
     # History-backfilled channel context (missed under require_mention); kept out of ``text`` so

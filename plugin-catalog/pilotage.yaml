@@ -1,0 +1,28 @@
+# Community catalog entry — pilotage
+#
+# Owner-submitted: the PR author (`Zacaria`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex) at Pilotage 3.7.1. No self-updating code: the desktop half is the
+# static `desktop/plugin.js` and never fetches, downloads or replaces plugin code; its
+# network calls are same-origin requests to its own backend under /api/plugins/pilotage/.
+name: pilotage
+repo: https://github.com/Zacaria/hermes-pilotage
+sha: 6193b2d4d115cfcd4343b942a41dcb8f06f03ef3   # Pilotage 3.7.1
+title: Pilotage
+description: "Project control page for the Hermes Kanban: what waits on you, what moves and what shipped, on one screen. Blocked cards to answer one at a time (Reply, Park, Abandon), the worker queue with its waiting reasons, delivery pace over 14 days, one row per native project with a project page (objective from its README, recent threads, New card), what changed since your last visit, and a quick search of projects and cards (⌥⌘K). Optional modules, off by default: a request form, a product board (Cloudflare Web Analytics and D1, Gatus, security headers) and a Buffer post planner. Disclosure — reads every board, the project list, assignee profiles' config.yaml and each project's README and git remote; writes Kanban actions only on click; network only for the modules you turn on (Cloudflare API with the token named in its settings, read through Hermes secrets; your Gatus; product sites; Buffer through its Hermes MCP server); with Buffer on, a sync starts buffer_sync.py in the background. No telemetry."
+maintainer: Zacaria
+tier: community
+category: desktop
+docs_url: https://github.com/Zacaria/hermes-pilotage#readme
+version: "3.7.1"
+requires_hermes: ">=1.0.4"
+screenshots:
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/6193b2d4d115cfcd4343b942a41dcb8f06f03ef3/docs/screenshots/overview-dark.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/6193b2d4d115cfcd4343b942a41dcb8f06f03ef3/docs/screenshots/overview-light.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/6193b2d4d115cfcd4343b942a41dcb8f06f03ef3/docs/screenshots/project.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/6193b2d4d115cfcd4343b942a41dcb8f06f03ef3/docs/screenshots/mobile.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

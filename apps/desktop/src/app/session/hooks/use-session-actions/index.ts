@@ -136,6 +136,7 @@ import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResul
 
 import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
+import { captureFreshDraftSendOwner, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
 import {
   pinStoredSessionForOwner,
   releaseStoredSessionPins,
@@ -551,6 +552,7 @@ export function useSessionActions({
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
       const createIntent = (createIntentRef.current ??= randomUuid())
+      const startingOwner = captureFreshDraftSendOwner()
 
       creatingSessionRef.current = true
 
@@ -575,11 +577,25 @@ export function useSessionActions({
           isLegacyNewChatProfile(capturedProfile),
           createIntent
         )
+
+        // A switch re-pinned the owner (or its fresh draft is not served yet):
+        // these words belong to the previous draft. Mint nothing; the caller
+        // gives the draft back.
+        if (freshDraftSendOwnerMoved(startingOwner)) {
+          return null
+        }
+
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
             })
           : () => undefined
+
+        if (freshDraftSendOwnerMoved(startingOwner)) {
+          releaseCreateLease()
+
+          return null
+        }
 
         let created: SessionCreateResponse
         let stored: null | string

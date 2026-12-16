@@ -53,6 +53,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
 import type { ClientSessionState } from '../../../types'
+import { captureFreshDraftSendOwner, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
 import { routeTargetFromToken, sessionContextDrift } from '../session-context-drift'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
@@ -534,6 +535,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
     async (rawText: string, options?: SubmitTextOptions) => {
       // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
       const enteredAt = Date.now()
+      // The draft (and its owner pins) these words were typed on, for a new-chat create below.
+      const startingDraftOwner = captureFreshDraftSendOwner()
       const usingComposerAttachments = !options?.attachments
 
       // Drop undefined/null holes a session switch or draft restore can leave in
@@ -1196,6 +1199,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const createSessionForSubmit = async (): Promise<false | string> => {
         let createdId: null | string
 
+        // A profile switch re-pinned the new-chat owner before its fresh draft
+        // was served (or during this send's awaits): these words belong to the
+        // previous draft. No create, no toast; the composer gets them back.
+        if (freshDraftSendOwnerMoved(startingDraftOwner)) {
+          console.warn('[submit-drift-abort]', 'fresh-draft-owner', { phase: 'pre-create' })
+
+          return abortForSessionSwitch(null)
+        }
+
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
@@ -1221,7 +1233,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // createBackendSessionForSend returns null when the user switched
           // sessions mid-create (it closes the orphaned session itself) —
           // abort silently. Anything else is a real failure worth a toast.
-          const createNullDrift = sessionDriftReason()
+          const createNullDrift =
+            sessionDriftReason() ?? (freshDraftSendOwnerMoved(startingDraftOwner) ? 'fresh-draft-owner' : null)
 
           if (createNullDrift) {
             console.warn('[submit-drift-abort]', createNullDrift, { phase: 'post-create-null' })

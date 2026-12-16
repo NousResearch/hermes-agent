@@ -1967,13 +1967,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         Keys: "final_response", "messages", "api_calls", "completed"."""
         if self._get_proxy_url():
-            result = await self._run_agent_via_proxy(
+            from gateway.session_cli_turn import proxy_spend_refusal  # a budgeted turn never reaches the remote
+            result = proxy_spend_refusal(inbound_message_id) or await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
                 event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat,
             )
-            # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
-            # the local one): without it a finite run would settle as a no-execution refusal.
+            # The remote turn (or refusal) is this admission's executed turn, else a finite run settles unexecuted.
             from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None and 'result' not in captured:

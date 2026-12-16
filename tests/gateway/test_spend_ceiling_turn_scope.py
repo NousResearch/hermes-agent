@@ -61,3 +61,36 @@ def test_codex_app_server_turn_is_refused_before_anything_is_sent():
     loop = SimpleNamespace(model="m", api_mode="chat_completions", session_estimated_cost_usd=0.0)
     with cli_turn_scope("c3", committed):
         assert bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="c3")), loop) is None
+
+
+def test_proxied_budgeted_turn_is_refused_before_the_remote_is_called():
+    """A proxy-mode gateway forwards turns to a remote Hermes that never receives the ceiling: a
+    budgeted admission is refused (exit 5, receipt kept) without a request; a plain one is forwarded."""
+    import asyncio
+    from gateway.run_turn import GatewayTurnMixin
+    from gateway.session_results import execution_result
+    from hermes_cli.turn_exit import turn_exit_code
+    forwarded = []
+
+    async def via_proxy(**kwargs):
+        forwarded.append(kwargs["message"])
+        return {"final_response": "remote", "messages": [], "api_calls": 1}
+
+    runner = SimpleNamespace(_get_proxy_url=lambda: "http://127.0.0.1:9", _run_agent_via_proxy=via_proxy)
+
+    def run(admission_id, payload):
+        captured = {}
+        token = execution_result.set(captured)
+        try:
+            with cli_turn_scope(admission_id, admit_cli_turn(payload).get("cli_turn_v1")):
+                result = asyncio.run(GatewayTurnMixin._run_agent_inner(
+                    runner, admission_id, "", [], None, "s1", inbound_message_id=admission_id))
+        finally:
+            execution_result.reset(token)
+        assert captured["result"] is result
+        return result
+
+    refused = run("p1", {"text": "x", "spend_ceiling": {"usd": 0.25, "require_pricing": True}})
+    assert forwarded == [] and refused["spend_ceiling"]["stop"] == "unenforceable"
+    assert turn_exit_code(refused, kanban_worker=False) == spend_ceiling.UNPRICED_EXIT_CODE
+    assert run("p2", {"text": "x"})["final_response"] == "remote" and forwarded == ["p2"]

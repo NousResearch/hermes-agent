@@ -258,6 +258,24 @@ def bind_turn_spend_ceiling(turn, agent):
     return unenforceable_refusal(agent)
 
 
+def proxy_spend_refusal(message_id):
+    """The turn's refusal when the executing admission carries a spend ceiling but the gateway forwards
+    turns to a remote Hermes (``GATEWAY_PROXY_URL``), else None. The remote runs its own agent and never
+    receives the ceiling, so the turn is refused before anything is sent (exit 5, the receipt shape of
+    ``unenforceable_refusal``), never run without the requested ceiling."""
+    ceiling = cli_turn(message_id).get('spend_ceiling')
+    if not ceiling:
+        return None
+    from agent.spend_ceiling import UNENFORCEABLE_EXIT_REASON
+    report = {'ceiling_usd': ceiling['usd'], 'estimated_usd': 0.0, 'model_calls': 0, 'stop': 'unenforceable',
+              'api_mode': 'gateway_proxy', 'model': None}
+    message = (f"Spend ceiling ${ceiling['usd']:.2f} cannot be enforced while this gateway forwards turns to a "
+               "remote Hermes (GATEWAY_PROXY_URL); nothing was sent. Run without --max-budget-usd, or run "
+               "this turn on a gateway that is not in proxy mode.")
+    return {'final_response': message, 'messages': [], 'api_calls': 0, 'completed': False, 'failed': False,
+            'turn_exit_reason': UNENFORCEABLE_EXIT_REASON, 'spend_ceiling': report}
+
+
 def attached_spend_row(authority, ref, row):
     """The ``cli_turn_v1`` fields to bind for executing *row*. A completion the gateway admitted itself
     (``local_automation_v1`` that resumes or wakes the parent: a background process's exit, an async

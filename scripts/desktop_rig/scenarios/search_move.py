@@ -9,7 +9,13 @@ own state.db:
     just desktop-rig up --leg base=origin/main --leg head=$PWD
     just desktop-rig shoot scripts/desktop_rig/scenarios/search_move.py \\
         --expect "head.moved=4" --expect "head.busy_project=-" --expect "head.unchecked_project=-" \\
-        --expect "head.after_undo=-,-,-,-,-,-"
+        --expect "head.after_undo=-,-,-,-,A,-" --expect "head.retained_rows=4" \\
+        --expect "head.dialog_held=True" --expect "head.five_after_undo=A"
+
+Review cases ride along: chat five starts in project `Alpha` and its row is dropped from the
+sidebar stores right before the move (an older chat found only through search), so Undo must put it
+back in Alpha; the query is narrowed after checking (checked chats that leave the results stay listed
+and removable); Escape and Cancel are pressed while the writes run (the dialog must stay).
 
 Set ``RIG_FRAMES=1`` to also save a frame every ~0.3 s for a video of the whole flow.
 """
@@ -119,6 +125,17 @@ def run(leg):
         busy = name == "three"
         text = f"Plan {tok} {name}" + (" [slow:240]" if busy else "")
         ids.append(new_chat(leg, text, answered=not busy))
+    for project in rpc(leg, "projects.list", {})["projects"]:
+        if project["name"] == "Alpha":
+            rpc(leg, "projects.delete", {"id": project["id"]})
+    alpha = rpc(leg, "projects.create", {"name": "Alpha"})["project"]
+    leg.eval(f"""(async () => (await import('/src/api/sessions.ts')).setSessionProjectMembershipRemote(
+        {json.dumps(ids[4])}, {{ project_id: {json.dumps(alpha["id"])}, state: 'assigned' }}, 'default'))()""")
+    leg.record("five_before", "A" if stored_projects(leg, [ids[4]])[0] == alpha["id"] else "-")
+
+    def label(p):
+        return "L" if p == launch["id"] else "A" if p == alpha["id"] else p
+
     leg.goto("/")
     frames.take(1.0)
 
@@ -148,6 +165,22 @@ def run(leg):
         .find(e => e.innerText.includes('{tok} three')).innerText.includes('Working'))()"""))
     leg.shot("checked")
 
+    # Narrow the query: four checked chats leave the results.
+    def type_query(text):
+        leg.eval(f"(() => {{ const e = {SEARCH_INPUT}; e.focus(); e.select(); return true }})()")
+        leg.cdp("Input.insertText", text=text)
+
+    type_query(f"{tok} one")
+    leg.wait_for("""document.querySelectorAll('[data-slot="search-select-agent"] [data-slot="search-select-row"]').length === 1""", 20, "the narrowed results")
+    frames.take(1.5)
+    leg.record("tray_narrowed", leg.eval("""document.querySelector('[data-slot="search-select-tray"] [role="status"]').innerText"""))
+    leg.record("retained_rows", leg.eval("""document.querySelectorAll('[data-slot="search-select-retained"] [data-slot="search-select-row"]').length"""))
+    leg.shot("narrowed")
+    type_query(tok)
+    leg.wait_for("""document.querySelectorAll('[data-slot="search-select-agent"] [data-slot="search-select-row"]').length >= 6""", 20, "the full results")
+    leg.record("checked_after_query", [state for _, state in leg.eval(SELECT_ROWS)])
+    frames.take(1.0)
+
     leg.eval("""[...document.querySelectorAll('[data-slot="search-select-tray"] button')].at(-1).click()""")
     leg.wait_for("!!document.querySelector('[data-slot=\"search-move-dialog\"]')", 20, "the move dialog")
     leg.eval("""[...document.querySelectorAll('[data-slot="search-move-targets"] label')]
@@ -158,8 +191,36 @@ def run(leg):
     leg.record("before", stored_projects(leg, ids))
     leg.shot("preview")
 
-    leg.eval("""[...document.querySelectorAll('[data-slot="search-move-dialog"] button')]
-        .find(e => /Move \\d/.test(e.innerText)).click()""")
+    # Chat five's row leaves every sidebar store (an older chat found only through search), then Move;
+    # Escape and Cancel are pressed while the writes run.
+    held = leg.eval(f"""(async () => {{
+        const id = {json.dumps(ids[4])}
+        const s = await import('/src/store/session.ts')
+        const p = await import('/src/store/portal-projects.ts')
+        const drop = r => r.id !== id
+        s.$sessions.set(s.$sessions.get().filter(drop))
+        p.$portalProjectSessions.set(Object.fromEntries(Object.entries(p.$portalProjectSessions.get()).map(([k, v]) =>
+          [k, {{ ...v, sessions: v.sessions?.filter(drop), shelfSessions: v.shelfSessions?.filter(drop) }}])))
+        const dialog = () => document.querySelector('[data-slot="search-move-dialog"]')
+        const buttons = () => [...dialog().querySelectorAll('button')]
+        buttons().find(e => /Move \\d/.test(e.innerText)).click()
+        await new Promise(r => setTimeout(r, 0))
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, key: 'Escape', code: 'Escape' }}))
+        await new Promise(r => setTimeout(r, 0))
+        dialog()?.querySelectorAll('button') && buttons().find(e => e.innerText === 'Cancel')?.click()
+        await new Promise(r => setTimeout(r, 50))
+        return !!dialog()
+    }})()""")
+    leg.record("dialog_held", held)
+    frames.take(0.5)
+    if not held:
+        time.sleep(4)
+        after = stored_projects(leg, ids)
+        leg.record("after_move", ",".join(label(p) for p in after))
+        leg.record("moved", sum(1 for p in after if p == launch["id"]))
+        leg.shot("dismissed-mid-move")
+        frames.take(1.0)
+        return
     leg.wait_for("""[...document.querySelectorAll('[data-slot="search-move-item"]')]
         .some(e => e.getAttribute('data-status') === 'moved')""", 30, "the results")
     frames.take(1.5)
@@ -167,7 +228,7 @@ def run(leg):
     leg.record("results", results)
     leg.record("moved", sum(1 for _, status in results if status == "moved"))
     after = stored_projects(leg, ids)
-    leg.record("after_move", ",".join("L" if p == launch["id"] else p for p in after))
+    leg.record("after_move", ",".join(label(p) for p in after))
     leg.record("busy_project", after[2])
     leg.record("unchecked_project", after[5])
     leg.shot("moved")
@@ -179,7 +240,9 @@ def run(leg):
     frames.take(1.5)
     leg.record("undo_texts", leg.eval("""[...document.querySelectorAll('[data-slot="search-move-item"]')]
         .map(e => e.innerText.replace(/\\n/g, ' | '))"""))
-    leg.record("after_undo", ",".join(stored_projects(leg, ids)))
+    after_undo = stored_projects(leg, ids)
+    leg.record("after_undo", ",".join(label(p) for p in after_undo))
+    leg.record("five_after_undo", label(after_undo[4]))
     leg.shot("undone")
     leg.eval("""[...document.querySelectorAll('[data-slot="search-move-dialog"] button')]
         .find(e => e.innerText === 'Done').click()""")

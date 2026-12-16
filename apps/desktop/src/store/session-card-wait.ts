@@ -14,10 +14,9 @@ export function setSessionsWaitingOnCard(runtimeIds: readonly string[]): void {
   }
 }
 
-/** Whether a session waits on the user: its turn is blocked on a prompt, or a folder or site card
- *  is parked for it. What tells a person that a chat is waiting asks this. */
+/** Attention can come from the turn, a listed child approval, or a card parked on this client. */
 export const sessionNeedsInput = (state: ClientSessionState | undefined, runtimeId: string): boolean =>
-  Boolean(state?.needsInput) || $sessionsWaitingOnCard.get().has(runtimeId)
+  Boolean(state?.needsInput || state?.pendingDispatchApproval) || $sessionsWaitingOnCard.get().has(runtimeId)
 
 /** Something new asks the user, named by the session's runtime id or by the pane that shows its card.
  *  `sessionNeedsInput` cannot tell a second request from the first one still open. */

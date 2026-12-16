@@ -890,6 +890,7 @@ export const TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS = 5_000
 interface LiveSessionStatusItem {
   id?: string
   last_active?: number
+  pending_dispatch_approval?: boolean
   session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
@@ -942,13 +943,19 @@ function snapshotDiffers(
   existing: ClientSessionState | undefined,
   storedSessionId: string,
   busy: boolean,
-  needsInput: boolean
+  needsInput: boolean,
+  pendingDispatchApproval: boolean | undefined
 ): boolean {
   if (!existing) {
-    return busy || needsInput
+    return busy || needsInput || Boolean(pendingDispatchApproval)
   }
 
-  return existing.storedSessionId !== storedSessionId || existing.busy !== busy || existing.needsInput !== needsInput
+  return (
+    existing.storedSessionId !== storedSessionId ||
+    existing.busy !== busy ||
+    existing.needsInput !== needsInput ||
+    existing.pendingDispatchApproval !== pendingDispatchApproval
+  )
 }
 
 // Stream writes start from the held cache, not the sidebar mirror. A mirror-only
@@ -958,6 +965,7 @@ function applyLiveStatus(
   storedSessionId: string,
   working: boolean,
   needsInput: boolean,
+  pendingDispatchApproval: boolean | undefined,
   scope: string
 ): boolean {
   const existing = $sessionStates.get()[runtimeId]
@@ -972,8 +980,12 @@ function applyLiveStatus(
   // Between submit and first payload even a fresh idle snapshot can trail the local turn.
   const busy = working || Boolean(sameChat && existing?.awaitingResponse && !existing.sawAssistantPayload)
 
-  if (snapshotDiffers(existing, storedSessionId, busy, needsInput)) {
-    if (!writeSessionState(runtimeId, state => ({ ...state, storedSessionId, busy, needsInput }), storedSessionId)) {
+  if (snapshotDiffers(existing, storedSessionId, busy, needsInput, pendingDispatchApproval)) {
+    if (!writeSessionState(
+      runtimeId,
+      state => ({ ...state, storedSessionId, busy, needsInput, pendingDispatchApproval }),
+      storedSessionId
+    )) {
       return false
     }
   }
@@ -1027,7 +1039,7 @@ function reapVanishedRuntimes(
       continue
     }
 
-    if (existing.busy || existing.needsInput || existing.awaitingResponse) {
+    if (existing.busy || existing.needsInput || existing.awaitingResponse || existing.pendingDispatchApproval) {
       writeSessionState(
         runtimeSessionId,
         state => ({
@@ -1035,6 +1047,7 @@ function reapVanishedRuntimes(
           awaitingResponse: false,
           busy: false,
           needsInput: false,
+          pendingDispatchApproval: false,
           streamId: null,
           turnStartedAt: null,
           turnLive: false,
@@ -1118,7 +1131,7 @@ export function rehydrateLiveSessionStatuses(
       continue
     }
 
-    if (!applyLiveStatus(runtimeSessionId, storedSessionId, working, needsInput, scope)) {
+    if (!applyLiveStatus(runtimeSessionId, storedSessionId, working, needsInput, session.pending_dispatch_approval, scope)) {
       if (prevStoredId) {
         seen.set(runtimeSessionId, prevStoredId)
       }

@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $selectedStoredSessionId, $unreadFinishedSessionIds } from '@/store/session'
 import {
+  $attentionSessionIds,
   $sessionStates,
   $workingSessionIds,
   clearAllSessionStates,
+  isLiveTurnAwaitingEvents,
   publishSessionState,
   reconcileBusyStatesOnReconnect
 } from '@/store/session-states'
@@ -34,6 +36,26 @@ describe('rehydrateLiveSessionStatuses — seeding a turn the renderer never saw
     clearAllSessionStates()
     resetLiveRuntimeTracking()
     $unreadFinishedSessionIds.set([])
+  })
+
+  it('shows attention without a spinner for an idle chat until the child approval is gone', () => {
+    const row = { id: 'runtime-child', session_key: 'stored-child', status: 'idle' } as const
+    const pending = { ...row, pending_dispatch_approval: true }
+
+    rehydrateLiveSessionStatuses({ sessions: [pending] })
+    expect($attentionSessionIds.get()).toContain(row.session_key)
+    expect($workingSessionIds.get()).not.toContain(row.session_key)
+
+    rehydrateLiveSessionStatuses({ sessions: [row] })
+    expect($attentionSessionIds.get()).not.toContain(row.session_key)
+
+    rehydrateLiveSessionStatuses({ sessions: [{ ...pending, status: 'working' }] })
+    expect($attentionSessionIds.get()).toContain(row.session_key)
+    expect(isLiveTurnAwaitingEvents($sessionStates.get()[row.id])).toBe(true)
+
+    rehydrateLiveSessionStatuses({ sessions: [pending] })
+    rehydrateLiveSessionStatuses({ sessions: [] })
+    expect($attentionSessionIds.get()).not.toContain(row.session_key)
   })
 
   it('keeps the spinner across polls while the turn is still running', () => {

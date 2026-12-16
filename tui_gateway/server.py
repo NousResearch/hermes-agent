@@ -619,7 +619,7 @@ def unregister_live_transport(transport: Transport | None) -> None:
     with _live_transports_lock:
         _live_transports.discard(transport)
     _server_requests.forget(transport)
-    _forget_reminder_subscriptions(transport)
+    _forget_reminder_subscriptions(transport)  # ty: ignore[unresolved-reference]  # bound by methods_meeting_reminders.register
 
 
 def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset()) -> None:
@@ -628,9 +628,9 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
     stdio TUI's JSON-RPC channel, else dropped (nobody is listening; stdout is a log sink)."""
     with _live_transports_lock:
         targets = [transport for transport in _live_transports if transport not in skip]
-    if _is_call_state_event(event):
+    if _is_call_state_event(event):  # ty: ignore[unresolved-reference]  # bound by methods_meeting_reminders.register
         # Calendar data: only connections that opted in for the payload's profile (methods_meeting_reminders).
-        targets, payload = _call_state_targets(event, payload, targets)
+        targets, payload = _call_state_targets(event, payload, targets)  # ty: ignore[unresolved-reference]  # bound by methods_meeting_reminders.register
         if not targets:
             return
     if not targets and not skip:

@@ -17,7 +17,7 @@ Draft a read-only connector from a service's API docs.
 | Source | Optional — install with `hermes skills install official/mcp/api-connector-draft` |
 | Path | `optional-skills/mcp/api-connector-draft` |
 | Version | `1.0.0` |
-| Author | Hermes Agent |
+| Author | Teknium and Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `MCP`, `API`, `Connectors`, `Drafts`, `Read-only` |
@@ -58,8 +58,10 @@ record browser traffic.
 python3 "${HERMES_SKILL_DIR}/scripts/draft_connector.py" --spec <spec.json> --out <new empty folder>
 ```
 
-Put the spec and the draft folder in the profile's scratch or a folder the user chose. It prints the draft
-path, the tool names and the install arguments; a refused spec exits 2 with the reason.
+Keep only the temporary spec in scratch. Use a new durable folder under the active profile's
+`mcp-drafts/` for `--out`, never `cache/scratch`: the install references `server.py` there.
+Run with a durable Python interpreter. Keep the printed `review_digest` separate from the draft.
+A refused spec exits 2 with the reason.
 
 ## Quick Reference
 
@@ -104,9 +106,12 @@ Spec (JSON):
 4. **Write the spec** with `write_file`, then run the script with `terminal`.
 5. **Show the review.** `read_file` the draft's `REVIEW.md` and summarize: which host it reaches, which
    key it needs (by variable name), and each tool. Ask whether to install it.
-6. **Install only on a clear yes.** Call `manage_connections` with the arguments from `install.json`. Hermes
-   shows its approval card (and the masked key field). If the user declines there, or says no in chat, stop:
-   nothing was installed. Offer to delete the draft folder.
+6. **Install only on a clear yes.** Check for a name collision again: the same name updates an existing
+   server, so explain the replacement and require explicit agreement. Run the same script with
+   `--out <draft folder> --verify <original review_digest>` immediately before installation. On a mismatch,
+   stop and review a new draft. Use only the verified output as `manage_connections` arguments.
+   Keyless installs can use interactive approval. Keys require a masked card; without it, stop.
+   On decline, offer to discard the uninstalled draft. Keep installed drafts until uninstalled.
 7. **After an approved install**, run one of the new read tools to confirm it answers.
 
 ## Pitfalls

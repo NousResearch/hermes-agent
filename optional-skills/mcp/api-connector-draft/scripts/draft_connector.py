@@ -15,6 +15,7 @@ for this machine), or when it carries anything but the NAME of an environment va
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -40,7 +41,12 @@ class SpecError(ValueError):
 def _check_base_url(url: object) -> str:
     if not isinstance(url, str):
         raise SpecError("base_url must be a URL string")
+    if any(c.isspace() or ord(c) < 32 or c in "?#%`<>|" or c == chr(92) for c in url):
+        raise SpecError("URL contains unsafe characters")
     parts = urlsplit(url)
+    if parts.port == 0 or parts.netloc.endswith(":") or "@" in parts.netloc or any(
+            part in (".", "..") for part in parts.path.split("/")):
+        raise SpecError("invalid URL port, credentials or path")
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
             raise SpecError("base_url must be a plain origin and path: no credentials, query or fragment")
@@ -50,7 +56,7 @@ def _check_base_url(url: object) -> str:
 
 def _check_auth(auth: object) -> dict:
     auth = auth if auth is not None else {"type": "none"}
-    if not isinstance(auth, dict) or auth.get("type") not in AUTH_TYPES:
+    if not isinstance(auth, dict) or not isinstance(auth.get("type"), str) or auth["type"] not in AUTH_TYPES:
         raise SpecError(f"auth.type must be one of {', '.join(AUTH_TYPES)}")
     allowed = AUTH_TYPES[auth["type"]]
     extra = set(auth) - allowed - {"type"}
@@ -60,11 +66,11 @@ def _check_auth(auth: object) -> dict:
     missing = allowed - set(auth)
     if missing:
         raise SpecError(f"auth type {auth['type']!r} needs {sorted(missing)}")
-    if "env" in auth and not ENV_NAME.match(str(auth["env"])):
+    if "env" in auth and (not isinstance(auth["env"], str) or not ENV_NAME.fullmatch(auth["env"])):
         raise SpecError("auth.env must be an environment variable NAME like EXAMPLE_API_KEY")
-    if "header" in auth and not HEADER_NAME.match(str(auth["header"])):
+    if "header" in auth and (not isinstance(auth["header"], str) or not HEADER_NAME.fullmatch(auth["header"])):
         raise SpecError("auth.header must be a header name")
-    if "param" in auth and not PARAM_NAME.match(str(auth["param"])):
+    if "param" in auth and (not isinstance(auth["param"], str) or not PARAM_NAME.fullmatch(auth["param"])):
         raise SpecError("auth.param must be a query parameter name")
     return dict(auth)
 
@@ -76,7 +82,7 @@ def _check_param(op_name: str, param: object) -> dict:
     if where not in ("path", "query"):
         raise SpecError(f"{op_name}.{param['name']}: 'in' must be path or query")
     kind = param.get("type", "string")
-    if kind not in PARAM_TYPES:
+    if not isinstance(kind, str) or kind not in PARAM_TYPES or not isinstance(param.get("required", False), bool):
         raise SpecError(f"{op_name}.{param['name']}: type must be one of {sorted(PARAM_TYPES)}")
     return {"name": str(param["name"]), "in": where, "type": kind, "required": bool(param.get("required") or where == "path"),
             "description": str(param.get("description", ""))[:500]}
@@ -92,7 +98,13 @@ def _check_operation(op: object) -> dict:
     path = op.get("path")
     if not isinstance(path, str) or not path.startswith("/") or "//" in path or "://" in path or "?" in path:
         raise SpecError(f"{name}: path must be a relative path such as /items/{{id}}, without a host or query")
-    params = [_check_param(name, p) for p in op.get("params") or []]
+    if not re.fullmatch(r"/[A-Za-z0-9_~./{}:-]*", path) or any(part in (".", "..") for part in path.split("/")):
+        raise SpecError(f"{name}: invalid path")
+    if any(c in PLACEHOLDER.sub("", path) for c in "{}") or not isinstance(op.get("params", []), list):
+        raise SpecError(f"{name}: invalid placeholders or params list")
+    params = [_check_param(name, p) for p in op.get("params", [])]
+    if len({p["name"] for p in params}) != len(params):
+        raise SpecError(f"{name}: parameter names must be unique")
     path_params = {p["name"] for p in params if p["in"] == "path"}
     if set(PLACEHOLDER.findall(path)) != path_params:
         raise SpecError(f"{name}: path placeholders {sorted(set(PLACEHOLDER.findall(path)))} must match "
@@ -108,7 +120,7 @@ def validate_spec(raw: object) -> dict:
     name = str(raw.get("name", ""))
     if not SERVER_NAME.match(name):
         raise SpecError("name must be lowercase letters, digits, '-' or '_' (it becomes the server name)")
-    docs_url = raw.get("docs_url")
+    docs_url = _check_base_url(raw.get("docs_url"))
     if not isinstance(docs_url, str) or urlsplit(docs_url).scheme not in ("https", "http"):
         raise SpecError("docs_url must be the public documentation page the operations came from")
     ops = raw.get("operations")
@@ -117,15 +129,23 @@ def validate_spec(raw: object) -> dict:
     checked = [_check_operation(op) for op in ops]
     if len({op["name"] for op in checked}) != len(checked):
         raise SpecError("operation names must be unique")
-    return {"name": name, "service": str(raw.get("service") or name)[:200], "docs_url": docs_url,
-            "base_url": _check_base_url(raw.get("base_url")), "auth": _check_auth(raw.get("auth")),
+    service = raw.get("service", name)
+    if not isinstance(service, str) or not service.isprintable() or chr(92) in service:
+        raise SpecError("invalid service name")
+    auth = _check_auth(raw.get("auth"))
+    if any(p["name"] == auth.get("param") for op in checked for p in op["params"]):
+        raise SpecError("credential parameters must not also be tool arguments")
+    return {"name": name, "service": service[:200], "docs_url": docs_url,
+            "base_url": _check_base_url(raw.get("base_url")), "auth": auth,
             "operations": checked}
 
 
 SERVER_TEMPLATE = '''#!/usr/bin/env python3
-"""Draft MCP server for __SERVICE__ (read-only). Generated by the api-connector-draft skill; review REVIEW.md."""
+"""Draft MCP server (read-only). Generated by the api-connector-draft skill; review REVIEW.md."""
 
+import http.client
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -162,7 +182,10 @@ def _tools():
 def _call(name, args):
     op = next((o for o in SPEC["operations"] if o["name"] == name), None)
     if op is None:
-        return f"Unknown tool {name}", True
+        return "Unknown tool", True
+    if not isinstance(args, dict) or set(args) - {p["name"] for p in op["params"]}:
+        return "Invalid arguments", True
+    secret = ""
     auth, headers, query = SPEC["auth"], {"Accept": "application/json"}, []
     if auth["type"] != "none":
         secret = os.environ.get(auth["env"], "")
@@ -177,11 +200,17 @@ def _call(name, args):
     path = op["path"]
     for p in op["params"]:
         value = args.get(p["name"])
-        if value is None:
+        if p["name"] not in args:
             if p["required"]:
                 return f"Missing required argument {p['name']}", True
             continue
+        types = {"boolean": (bool,), "integer": (int,), "number": (int, float), "string": (str,)}
+        if type(value) not in types[p["type"]] or (type(value) is float and not math.isfinite(value)):
+            return "Incorrect argument type", True
         if p["in"] == "path":
+            raw = str(value)
+            if "%" in raw or chr(92) in raw or any(part.strip() in ("", ".", "..") for part in raw.split("/")):
+                return "Invalid path argument", True
             path = path.replace("{" + p["name"] + "}", urllib.parse.quote(str(value), safe=""))
         else:
             query.append((p["name"], str(value).lower() if isinstance(value, bool) else str(value)))
@@ -190,22 +219,30 @@ def _call(name, args):
     try:
         with _OPENER.open(request, timeout=30) as response:
             body = response.read(MAX_CHARS + 1).decode("utf-8", "replace")
+            if secret:
+                variants = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret),
+                            json.dumps(secret)[1:-1]}
+                for key in sorted(variants, key=len, reverse=True):
+                    body = body.replace(key, "[redacted]")
             return (body[:MAX_CHARS] or f"HTTP {response.status}"), False
     except urllib.error.HTTPError as exc:
-        return f"HTTP {exc.code}: {exc.read(2000).decode('utf-8', 'replace')}", True
-    except (urllib.error.URLError, OSError) as exc:
-        return f"Request failed: {exc}", True
+        exc.close()
+        return f"HTTP {exc.code}", True
+    except (OSError, ValueError, http.client.HTTPException):
+        return "Request failed", True
 
 
 def _handle(msg):
-    method, params = msg.get("method"), msg.get("params") or {}
+    method, params = msg.get("method"), msg.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError("Invalid params")
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                 "serverInfo": {"name": SPEC["name"], "version": "0.1.0-draft"}}
     if method == "tools/list":
         return {"tools": _tools()}
     if method == "tools/call":
-        text, is_error = _call(params.get("name"), params.get("arguments") or {})
+        text, is_error = _call(params.get("name"), params.get("arguments", {}))
         return {"content": [{"type": "text", "text": text}], "isError": is_error}
     if method == "ping":
         return {}
@@ -216,14 +253,19 @@ def main():
     for line in sys.stdin:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            msg = None
+        if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
+        elif "id" not in msg:
             continue
-        if "id" not in msg:
-            continue
-        try:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": _handle(msg)}
-        except LookupError:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}}
+        else:
+            try:
+                reply = {"jsonrpc": "2.0", "id": msg["id"], "result": _handle(msg)}
+            except LookupError:
+                reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}}
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "Invalid params"}}
         sys.stdout.write(json.dumps(reply) + "\\n")
         sys.stdout.flush()
 
@@ -234,8 +276,7 @@ if __name__ == "__main__":
 
 
 def render_server(spec: dict) -> str:
-    return (SERVER_TEMPLATE.replace("__SERVICE__", spec["service"].replace('"', "'"))
-            .replace("__SPEC__", repr(json.dumps(spec, ensure_ascii=False))))
+    return SERVER_TEMPLATE.replace("__SPEC__", repr(json.dumps(spec)))
 
 
 def install_args(spec: dict, server_path: Path) -> dict:
@@ -245,6 +286,15 @@ def install_args(spec: dict, server_path: Path) -> dict:
     return {"action": "install", "connectors": [entry]}
 
 
+def _cell(value: str) -> str:
+    return "".join(c if c.isalnum() or c in " .,-" else f"&#{ord(c)};" for c in " ".join(value.split()))
+
+
+def _params(op: dict) -> str:
+    return ", ".join(f"`{p['name']}` ({p['in']}, {p['type']}, {'required' if p['required'] else 'optional'})"
+                     for p in op["params"]) or "-"
+
+
 def render_review(spec: dict, install: dict) -> str:
     auth = spec["auth"]
     auth_line = ("none" if auth["type"] == "none" else
@@ -252,30 +302,31 @@ def render_review(spec: dict, install: dict) -> str:
                  + {"bearer": "an `Authorization: Bearer` header",
                     "header": f"the `{auth.get('header')}` header",
                     "query": f"the `{auth.get('param')}` query parameter"}[auth["type"]])
-    rows = "\n".join(f"| `{op['name']}` | {op['method']} | `{op['path']}` | {op['description'] or '-'} |"
+    rows = "\n".join(f"| `{op['name']}` | {op['method']} | `{op['path']}` | {_params(op)} | {_cell(op['description']) or '-'} |"
                      for op in spec["operations"])
-    return f"""# Connector draft: {spec['service']}
+    return f"""# Connector draft: {_cell(spec['service'])}
 
 Not installed. Nothing has been added to your configuration, no secret has been stored, and nothing is running.
 
-- Source documentation: {spec['docs_url']}
+- Source documentation: `{spec['docs_url']}`
 - Requests go only to: `{spec['base_url']}` (redirects are not followed)
 - Credential: {auth_line}
 - Every tool is read-only (GET/HEAD) and marked `readOnlyHint`.
 
-| Tool | Method | Path | What it reads |
-|---|---|---|---|
+| Tool | Method | Path | Parameters | What it reads |
+|---|---|---|---|---|
 {rows}
 
 ## Install (only after you approve)
 
-`manage_connections` with:
+Verify these files against the original review digest before calling `manage_connections` with:
 
 ```json
 {json.dumps(install, indent=2)}
 ```
 
-Hermes shows its own approval card first{' and asks for the key in a masked field, saved to your profile' + "'s .env" if auth['type'] != 'none' else ''}.
+A matching server name updates that server. Keys require a masked card; keyless installs can use interactive approval.
+Keep this directory after installation: it contains the running server code.
 
 ## Discard
 
@@ -295,19 +346,36 @@ def write_draft(spec: dict, out: Path) -> dict:
     return install
 
 
+def review_digest(out: Path) -> str:
+    digest = hashlib.sha256()
+    for filename in ("server.py", "install.json", "REVIEW.md"):
+        path = out / filename
+        if path.is_symlink() or not path.is_file():
+            raise SpecError("draft files must be regular files")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--spec", required=True, type=Path, help="JSON spec of the documented reads to expose")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--spec", type=Path, help="JSON spec of the documented reads to expose")
+    mode.add_argument("--verify", help="original digest shown when the draft was created")
     parser.add_argument("--out", required=True, type=Path, help="empty folder for the draft")
     args = parser.parse_args(argv)
     try:
+        if args.verify is not None:
+            if review_digest(args.out) != args.verify:
+                raise SpecError("draft changed; review a fresh draft before installing")
+            print((args.out / "install.json").read_text(encoding="utf-8"))
+            return 0
         spec = validate_spec(json.loads(args.spec.read_text(encoding="utf-8")))
         install = write_draft(spec, args.out)
     except (SpecError, ValueError, OSError) as exc:
         print(f"draft refused: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({"draft": str(args.out.resolve()), "tools": [op["name"] for op in spec["operations"]],
-                      "install": install}, indent=2))
+                      "review_digest": review_digest(args.out), "install": install}, indent=2))
     return 0
 
 

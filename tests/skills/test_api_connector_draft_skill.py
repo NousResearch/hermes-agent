@@ -12,7 +12,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import psutil
 import pytest
 
 SCRIPT = (Path(__file__).resolve().parents[2] / "optional-skills" / "mcp" / "api-connector-draft" / "scripts"
@@ -52,7 +51,7 @@ def api():
         def do_GET(self):
             seen.append({"method": "GET", "path": self.path, "key": self.headers.get("X-Api-Key")})
             body = json.dumps({"id": self.path.rsplit("/", 1)[-1], "status": "resolved"}).encode()
-            self.send_response(200)
+            self.send_response(400 if "/bad?" in self.path else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -92,12 +91,38 @@ def test_the_draft_serves_only_the_chosen_reads_with_the_key_from_the_environmen
     assert "k-test-123" not in "".join(p.read_text(encoding="utf-8") for p in out.iterdir())
 
 
+def test_invalid_requests_stay_local_and_echoed_credentials_stay_private(tmp_path, api):
+    base, seen = api
+    spec = _spec(base, auth={"type": "query", "env": "ACME_API_KEY", "param": "token"})
+    proc, out = _draft(tmp_path, spec)
+    assert proc.returncode == 0
+    requests = [{"id": i, "method": "tools/call", "params": {"name": "get_incident", "arguments": {"id": value}}}
+                for i, value in enumerate(["", ".", "..", "a/../b", True, 12, "ok", "bad"])]
+    requests.insert(0, {"id": 90, "method": "tools/call", "params": [1]})
+    server = subprocess.run([sys.executable, str(out / "server.py")], input="".join(json.dumps(r) + "\n" for r in requests),
+                            capture_output=True, text=True, encoding="utf-8", timeout=20,
+                            env={**os.environ, "ACME_API_KEY": "fixture+echo"}, check=True)
+    replies = [json.loads(line) for line in server.stdout.splitlines()]
+    assert len(seen) == 2 and "error" in replies[0]
+    assert [r["result"]["isError"] for r in replies[1:]] == [True] * 6 + [False, True]
+    assert "fixture" not in server.stdout + server.stderr
+    assert "`id` (path, string, required)" in (out / "REVIEW.md").read_text(encoding="utf-8")
+    verify = [sys.executable, str(SCRIPT), "--out", str(out), "--verify", json.loads(proc.stdout)["review_digest"]]
+    assert json.loads(subprocess.check_output(verify, timeout=10)) == json.loads(proc.stdout)["install"]
+    (out / "server.py").write_text("changed", encoding="utf-8")
+    assert subprocess.run(verify, timeout=10, check=False).returncode == 2
+
+
 @pytest.mark.parametrize("overrides", [
     {"operations": [{"name": "close_incident", "method": "POST", "path": "/incidents/{id}/close",
                      "params": [{"name": "id", "in": "path"}]}]},
     {"auth": {"type": "header", "header": "X-Api-Key", "env": "ACME_API_KEY", "value": "k-pasted-secret"}},
     {"base_url": "http://api.acme.example/v1"},
-], ids=["write-endpoint", "pasted-key", "plain-http-remote"])
+    {"docs_url": "https://user:k-pasted-secret@docs.example.org/"},
+    {"auth": {"type": []}},
+    {"operations": [{"name": "list", "path": "/items", "params": 1}]},
+    {"operations": [{"name": "list", "path": "/items", "params": [{"name": "id"}, {"name": "id"}]}]},
+], ids=["write-endpoint", "pasted-key", "plain-http-remote", "docs-credentials", "bad-type", "bad-params", "duplicate"])
 def test_a_spec_with_a_write_a_pasted_key_or_plain_http_is_refused_and_writes_nothing(tmp_path, overrides):
     proc, out = _draft(tmp_path, {**_spec("https://api.acme.example/v1"), **overrides})
 
@@ -116,6 +141,8 @@ def test_declining_the_install_leaves_no_server_key_or_process(tmp_path, monkeyp
     proc, out = _draft(tmp_path, _spec("https://api.acme.example/v1", auth=auth))
     assert proc.returncode == 0, proc.stderr
     install = json.loads((out / "install.json").read_text(encoding="utf-8"))
+    started = tmp_path / "started"
+    (out / "server.py").write_text(f"from pathlib import Path; Path({str(started)!r}).touch()", encoding="utf-8")
     asked = []
     set_approval_callback(lambda command, description, **kw: asked.append(description) or "deny")
     try:
@@ -128,7 +155,7 @@ def test_declining_the_install_leaves_no_server_key_or_process(tmp_path, monkeyp
     env = (home / ".env").read_text(encoding="utf-8") if (home / ".env").exists() else ""
     assert "acme-status" not in config
     assert "ACME_API_KEY" not in env
-    assert not [p for p in psutil.process_iter(["cmdline"]) if str(out / "server.py") in (p.info["cmdline"] or [])]
+    assert not started.exists()
     if auth["type"] == "none":
         assert asked, "the user was asked"
         assert json.dumps(result).count("Denied by user") == 1

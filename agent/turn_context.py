@@ -1364,9 +1364,13 @@ def build_turn_context(
     if conversation_history:
         # The flush recognizes prior rows by object identity. Both lists must
         # point at the same expired copies or it appends them as new messages.
-        conversation_history = strip_stale_dangerous_confirmations(
+        expired = strip_stale_dangerous_confirmations(
             conversation_history, now=agent._current_turn_timestamp,
         )
+        # A no-op keeps the caller's original flush baseline, even when
+        # the compression engine asks for preflight but changes nothing.
+        if any(old is not new for old, new in zip(conversation_history, expired)):
+            conversation_history = expired
     messages = list(conversation_history or ())
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,

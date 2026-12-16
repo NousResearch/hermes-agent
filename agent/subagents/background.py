@@ -337,11 +337,11 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
                   **({"results": recovered_results} if recovered_results else {})}
         # A concurrent session stop needs the original outcomes, not the notice's waiting labels.
         if recovered_results:
-            event["results"] = [{**r, "status": "waiting_to_resume"} if waiting_on_resume(r) else r
-                                for r in recovered_results
-                                if not waiting_on_resume(r) or not r.get("subagent_id") or r["subagent_id"] in promised]
+            visible = [r for r in recovered_results
+                       if not waiting_on_resume(r) or not r.get("subagent_id") or r["subagent_id"] in promised]
             # Removing a dismissed or already reported child must not wake the parent just to announce waits.
-            silent = silent or all(waiting_on_resume(r) for r in event["results"])
+            silent = silent or all(waiting_on_resume(r) for r in visible)
+            event["results"] = [{**r, "status": "waiting_to_resume"} if waiting_on_resume(r) else r for r in visible]
         event, result = redact_completion_event(event), redact_child_result(result)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,

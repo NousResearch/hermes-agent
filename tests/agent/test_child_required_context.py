@@ -1,0 +1,88 @@
+"""A delegated child's explicit mandatory manifest survives compaction, and nothing else is inferred.
+
+Required skills come only from the task contract (``output_schema["x-hermes-required-skills"]``), never from
+``[SKILL_PRUNED]`` markers or other transcript text. Each is resolved once, restored verbatim into every handoff
+that lost it, and a missing or over-budget one stops the child before its next model call.
+"""
+
+import os
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from agent.context_compressor import ContextCompressor
+from agent.subagents.required_context import RESTORED_HEADING, RequiredContext, split_manifest, stop_message
+
+
+def _texts(messages):
+    return "\n".join(str(m.get("content") or "") for m in messages)
+
+
+def _transcript(skills):
+    messages = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "BRIEF: fix the schema\n\nOUTPUT CONTRACT (machine-validated): {\"type\": \"object\"}"}]
+    for i, name in enumerate(skills):
+        messages += [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"s{i}", "type": "function", "function": {"name": "skill_view", "arguments": f'{{"name":"{name}"}}'}}]},
+            {"role": "tool", "tool_call_id": f"s{i}", "content": f"# {name}\n" + "rule " * 2000},
+        ]
+    for i in range(20):
+        messages += [{"role": "assistant", "content": f"a{i} " + "detail " * 1500},
+                     {"role": "user", "content": f"q{i} " + "facts " * 300}]
+    messages += [{"role": "assistant", "content": "working"}, {"role": "user", "content": "continue the schema fix"}]
+    return messages
+
+
+def _compressor(required=None):
+    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+        comp = ContextCompressor(model="test/model", quiet_mode=True, threshold_percent=0.5,
+                                 protect_first_n=2, protect_last_n=4)
+    comp.pin_task_turn = True
+    if required:
+        comp.required_context = RequiredContext(required)
+    return comp
+
+
+def _compress(comp, messages):
+    response = MagicMock()
+    response.choices = [MagicMock()]
+    response.choices[0].message.content = "## Goal\nFix the schema.\n\n## Completed Actions\n1. read files."
+    with patch("agent.context_compressor.call_llm", return_value=response):
+        return comp.compress(messages, force=True)
+
+
+def _make_skill(name, body):
+    d = Path(os.environ["HERMES_HOME"]) / "skills" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: test skill\n---\n{body}\n")
+
+
+def test_manifest_skill_restored_once_per_compaction_and_optional_skills_stay_markers():
+    _make_skill("required-skill", "REQUIRED-RULE-7: field ids are integers")
+    _make_skill("optional-skill", "OPTIONAL-RULE")
+    schema, names, err = split_manifest({"type": "object", "x-hermes-required-skills": ["required-skill"]})
+    assert err is None and names == ["required-skill"] and "x-hermes-required-skills" not in schema
+    comp = _compressor(names)
+    first = _compress(comp, _transcript(["required-skill", "optional-skill"]))
+    second = _compress(comp, first + [{"role": "assistant", "content": "x " * 4000},
+                                      {"role": "user", "content": "correct the schema field"}])
+    for out in (first, second):
+        text = _texts(out)
+        assert "BRIEF: fix the schema" in text and "OUTPUT CONTRACT" in text
+        assert text.count("REQUIRED-RULE-7: field ids are integers") == 1
+        assert "OPTIONAL-RULE" not in text  # never reloaded: it was not in the manifest
+    assert comp.required_context.resolve_count == 1
+    assert stop_message(MagicMock(context_compressor=comp)) is None
+
+
+def test_missing_or_oversize_manifest_stops_and_marker_text_declares_nothing():
+    _make_skill("huge-skill", "big " * 200_000)
+    missing = _compressor(["gone-skill"])
+    out = _compress(missing, _transcript(["gone-skill"]))
+    assert RESTORED_HEADING not in _texts(out)
+    assert "gone-skill" in stop_message(MagicMock(context_compressor=missing))
+    assert "budget" in stop_message(MagicMock(context_compressor=_compressor(["huge-skill"])))
+    # No manifest: pruned markers for a missing skill never become a requirement or a stop.
+    plain = _compressor()
+    _compress(plain, _transcript(["gone-skill"]))
+    assert stop_message(MagicMock(context_compressor=plain)) is None

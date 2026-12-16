@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from agent.subagents.required_context import propagate_failure
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
@@ -627,6 +628,8 @@ def _validate_child_output_schema(
     """Validate the final answer against the attached output_schema with ONE bounded retry. Schema-less children (no
     dict on ``child._delegate_output_schema``) take no branch here so their result entry stays byte-identical."""
     _output_schema = getattr(child, "_delegate_output_schema", None)
+    if propagate_failure(result):  # stopped on a missing/oversize mandatory reference: no correction turn
+        return _SchemaOutcome(_output_schema, False if isinstance(_output_schema, dict) else None, [], 0)
     if not isinstance(_output_schema, dict):
         return _SchemaOutcome(_output_schema, None, [], 0)
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
@@ -668,6 +671,8 @@ def _validate_child_output_schema(
             if not isinstance(_start, int):
                 _start = max((i for i, m in enumerate(_retry_messages) if m.get("role") == "user"), default=0)
             result["messages"] = _history + _retry_messages[_start:]
+        if propagate_failure(result, _retry_result):  # the correction turn hit the stop: fail, never "unvalidated"
+            return _SchemaOutcome(_output_schema, False, [], 1)
         _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 

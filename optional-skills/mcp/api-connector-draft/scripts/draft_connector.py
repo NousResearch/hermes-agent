@@ -76,7 +76,7 @@ def _check_auth(auth: object) -> dict:
 
 
 def _check_param(op_name: str, param: object) -> dict:
-    if not isinstance(param, dict) or not PARAM_NAME.match(str(param.get("name", ""))):
+    if not isinstance(param, dict) or not isinstance(param.get("name"), str) or not PARAM_NAME.fullmatch(param["name"]):
         raise SpecError(f"{op_name}: every param needs a name")
     where = param.get("in", "query")
     if where not in ("path", "query"):
@@ -89,7 +89,7 @@ def _check_param(op_name: str, param: object) -> dict:
 
 
 def _check_operation(op: object) -> dict:
-    if not isinstance(op, dict) or not OPERATION_NAME.match(str(op.get("name", ""))):
+    if not isinstance(op, dict) or not isinstance(op.get("name"), str) or not OPERATION_NAME.fullmatch(op["name"]):
         raise SpecError("every operation needs a snake_case name")
     name = op["name"]
     method = str(op.get("method", "GET")).upper()
@@ -117,8 +117,8 @@ def validate_spec(raw: object) -> dict:
     """The spec as the draft will use it, or SpecError naming what to fix."""
     if not isinstance(raw, dict):
         raise SpecError("the spec must be a JSON object")
-    name = str(raw.get("name", ""))
-    if not SERVER_NAME.match(name):
+    name = raw.get("name")
+    if not isinstance(name, str) or not SERVER_NAME.fullmatch(name):
         raise SpecError("name must be lowercase letters, digits, '-' or '_' (it becomes the server name)")
     docs_url = _check_base_url(raw.get("docs_url"))
     if not isinstance(docs_url, str) or urlsplit(docs_url).scheme not in ("https", "http"):
@@ -218,7 +218,11 @@ def _call(name, args):
     request = urllib.request.Request(url, method=op["method"], headers=headers)
     try:
         with _OPENER.open(request, timeout=30) as response:
-            body = response.read(MAX_CHARS + 1).decode("utf-8", "replace")
+            raw = response.read(MAX_CHARS + 1)
+            # An incomplete response could end midway through an echoed key.
+            if secret and len(raw) > MAX_CHARS:
+                return "Response too large; narrow the request", True
+            body = raw.decode("utf-8", "replace")
             if secret:
                 variants = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret),
                             json.dumps(secret)[1:-1]}

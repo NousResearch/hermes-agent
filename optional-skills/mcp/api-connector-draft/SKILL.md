@@ -107,5 +107,6 @@ Spec (JSON):
 
 - `python3 "${HERMES_SKILL_DIR}/scripts/draft_connector.py" --spec <spec> --out <dir>` exits 0 and `REVIEW.md` lists only
   the chosen reads.
-- After a declined install, `manage_connections` status with `kind: "mcp"` does not list the server, and the
-  profile's `.env` has no new key.
+- After a decline, check `manage_connections` status with `kind: "mcp"`. A new server should be absent;
+  a declined replacement should leave the original server in place. No new key should be saved.
+- Authenticated responses over 100,000 bytes are withheld. Narrow the request and try again.

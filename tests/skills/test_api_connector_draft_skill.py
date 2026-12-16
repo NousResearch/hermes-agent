@@ -51,6 +51,8 @@ def api():
         def do_GET(self):
             seen.append({"method": "GET", "path": self.path, "key": self.headers.get("X-Api-Key")})
             body = json.dumps({"id": self.path.rsplit("/", 1)[-1], "status": "resolved"}).encode()
+            if "/large?" in self.path:
+                body = b"." * 99_993 + self.path.split("token=")[-1].encode()
             self.send_response(400 if "/bad?" in self.path else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -97,14 +99,14 @@ def test_invalid_requests_stay_local_and_echoed_credentials_stay_private(tmp_pat
     proc, out = _draft(tmp_path, spec)
     assert proc.returncode == 0
     requests = [{"id": i, "method": "tools/call", "params": {"name": "get_incident", "arguments": {"id": value}}}
-                for i, value in enumerate(["", ".", "..", "a/../b", True, 12, "ok", "bad"])]
+                for i, value in enumerate(["", ".", "..", "a/../b", True, 12, "ok", "bad", "large"])]
     requests.insert(0, {"id": 90, "method": "tools/call", "params": [1]})
     server = subprocess.run([sys.executable, str(out / "server.py")], input="".join(json.dumps(r) + "\n" for r in requests),
                             capture_output=True, text=True, encoding="utf-8", timeout=20,
                             env={**os.environ, "ACME_API_KEY": "fixture+echo"}, check=True)
     replies = [json.loads(line) for line in server.stdout.splitlines()]
-    assert len(seen) == 2 and "error" in replies[0]
-    assert [r["result"]["isError"] for r in replies[1:]] == [True] * 6 + [False, True]
+    assert len(seen) == 3 and "error" in replies[0]
+    assert [r["result"]["isError"] for r in replies[1:]] == [True] * 6 + [False, True, True]
     assert "fixture" not in server.stdout + server.stderr
     assert "`id` (path, string, required)" in (out / "REVIEW.md").read_text(encoding="utf-8")
     verify = [sys.executable, str(SCRIPT), "--out", str(out), "--verify", json.loads(proc.stdout)["review_digest"]]
@@ -114,6 +116,10 @@ def test_invalid_requests_stay_local_and_echoed_credentials_stay_private(tmp_pat
 
 
 @pytest.mark.parametrize("overrides", [
+    {"name": "bad\n"},
+    {"name": 123},
+    {"operations": [{"name": "read", "method": "GET", "path": "/items",
+                     "params": [{"name": None, "in": "query"}]}]},
     {"operations": [{"name": "close_incident", "method": "POST", "path": "/incidents/{id}/close",
                      "params": [{"name": "id", "in": "path"}]}]},
     {"auth": {"type": "header", "header": "X-Api-Key", "env": "ACME_API_KEY", "value": "k-pasted-secret"}},
@@ -122,7 +128,7 @@ def test_invalid_requests_stay_local_and_echoed_credentials_stay_private(tmp_pat
     {"auth": {"type": []}},
     {"operations": [{"name": "list", "path": "/items", "params": 1}]},
     {"operations": [{"name": "list", "path": "/items", "params": [{"name": "id"}, {"name": "id"}]}]},
-], ids=["write-endpoint", "pasted-key", "plain-http-remote", "docs-credentials", "bad-type", "bad-params", "duplicate"])
+], ids=["newline-name", "numeric-name", "null-param", "write-endpoint", "pasted-key", "plain-http-remote", "docs-credentials", "bad-type", "bad-params", "duplicate"])
 def test_a_spec_with_a_write_a_pasted_key_or_plain_http_is_refused_and_writes_nothing(tmp_path, overrides):
     proc, out = _draft(tmp_path, {**_spec("https://api.acme.example/v1"), **overrides})
 

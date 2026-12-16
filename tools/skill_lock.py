@@ -33,9 +33,12 @@ except ImportError:  # agent.skill_utils was loaded before an update: guard with
 _WRITES_EVERY_OPERAND = frozenset({
     "rm", "rmdir", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
-    "nvim", "nano", "emacs"})
+    "nvim", "nano", "emacs", "remove-item", "ri", "del", "erase", "rd", "set-content", "sc",
+    "add-content", "ac", "clear-content", "clc", "out-file", "new-item", "ni", "move-item", "mi",
+    "move", "rename-item", "rni", "ren", "tee-object", "set-itemproperty", "icacls", "attrib"})
 # Verbs that write only to their LAST operand (the destination).
-_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp"})
+_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp", "copy-item", "cpi", "copy",
+                                  "xcopy", "robocopy"})
 # Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
 _RECURSIVE = frozenset({"rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
@@ -113,6 +116,7 @@ def _record_path() -> str:
 
 
 def _inside(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
@@ -143,7 +147,7 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     counts a directory ABOVE a locked skill (recursive deletes/moves); ``ancestor="skills"`` counts it
     only inside a skills root (a recursive copy or extraction there can merge into the skill)."""
     real = os.path.realpath(path)
-    if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
+    if os.path.normcase(real) == os.path.normcase(record) or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
     # A link INSIDE a locked skill resolves elsewhere, yet writing through it changes the skill:
     # judge the path as written and the entry's own place (parent resolved, last component kept) too.
@@ -222,6 +226,8 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     its literal directory prefix)."""
     env = env if env is not None else _shell_env()
     word = _VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), word)
+    if os.name == "nt" and (msys := re.match(r"^/([A-Za-z])(/|$)", word)):
+        word = f"{msys.group(1)}:/{word[3:]}"
     home = env["HOME"]
     if word == "~" or word.startswith("~/"):
         word = home + word[1:]
@@ -248,6 +254,8 @@ def _unquoted_newlines_to_semicolons(command: str) -> str:
 
 
 def _tokens(command: str) -> list[str]:
+    if os.name == "nt":
+        command = command.replace("\\", "\\\\")
     lexer = shlex.shlex(_unquoted_newlines_to_semicolons(command), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -448,7 +456,9 @@ _ARGV_CHECKS = (_check_unlock, _check_file_verbs, _check_inplace, _check_find, _
 def _argv_refusal(argv: list[str], cwd: str, locked, record, depth: int,
                   env: dict[str, str] | None = None) -> str | None:
     scope = _Scope(cwd, locked, record, depth, env)
-    verb = os.path.basename(argv[0])
+    verb = os.path.basename(argv[0]).lower()
+    if os.name == "nt" and verb.endswith(".exe"):
+        verb = verb[:-4]
     return next((r for check in _ARGV_CHECKS if (r := check(verb, argv[1:], scope))), None)
 
 

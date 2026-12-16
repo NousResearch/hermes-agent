@@ -306,3 +306,12 @@ def test_a_rewrite_of_a_muted_memory_stays_muted(home):
     assert lm.delete_node(_journey_id(home, "beta"))["ok"]
     _write_memory_file(home, "alpha note", "beta note, reworded twice")
     assert "beta note, reworded twice" in _snapshot("memory")
+
+
+@pytest.mark.parametrize(("configured", "shown"), [("builtin", ""), ("none", ""), ("Default", ""), ("honcho", "honcho")])
+def test_journey_names_only_a_real_external_memory_provider(monkeypatch, configured, shown):
+    # The built-in sentinels are not an external copy that muting cannot reach.
+    from agent.learning_graph import external_memory_provider
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"memory": {"provider": configured}})
+    assert external_memory_provider() == shown

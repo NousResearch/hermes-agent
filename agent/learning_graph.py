@@ -219,9 +219,11 @@ def _has_learning_signal(node: SkillNode) -> bool:
 
 def external_memory_provider() -> str:
     """The configured external memory provider (``memory.provider``), or "" for built-in only."""
+    from agent.memory_provider import is_core_memory_provider
     from hermes_cli.config import load_config
 
-    return str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
+    provider = str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
+    return "" if is_core_memory_provider(provider) else provider
 
 
 def build_learning_graph() -> dict[str, Any]:

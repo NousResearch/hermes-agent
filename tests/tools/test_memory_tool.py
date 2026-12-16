@@ -1050,3 +1050,51 @@ class TestBackgroundReviewDeleteGate:
             reset_current_write_origin(token)
         assert result["success"] is True
         assert "rewritten by refine" in store._entries_for("memory")
+
+
+# =========================================================================
+# Muted entries: on record for the user, never in a model-facing result
+# =========================================================================
+
+_MUTED = "zebra muted subject the user silenced"
+
+
+@pytest.fixture()
+def muted_store(store):
+    from agent.learning_graph import memory_fingerprint
+    store.add("memory", _MUTED)
+    store.add("memory", "zebra visible note about tea")
+    store.set_muted("memory", memory_fingerprint(_MUTED), True)
+    return store
+
+
+class TestMutedEntriesStayOutOfModelResults:
+    @pytest.mark.parametrize("call", [
+        {"action": "add", "content": "x" * 450},  # over budget -> current_entries
+        {"action": "remove"},  # missing old_text -> current_entries
+        {"action": "patch", "old_text": "zebra subject silenced", "content": "y"},  # miss -> closest + inventory
+        {"action": "remove", "old_text": "zebra"},  # ambiguous -> matches
+        {"operations": [{"action": "add", "content": "x" * 450}]},  # one-item batch add over budget
+        {"operations": [{"action": "add", "content": "ok"},  # batch miss -> closest_entries
+                        {"action": "patch", "old_text": "zebra subject silenced", "content": "y"}]},
+    ])
+    def test_error_payloads_omit_muted_entries(self, muted_store, call):
+        raw = memory_tool(target="memory", store=muted_store, **call)
+        assert json.loads(raw)["success"] is False
+        assert "zebra muted subject" not in raw  # old_text the model sent may echo; the entry may not
+        assert "zebra visible note about tea" in raw  # the visible inventory still comes back
+        # Human management is untouched: the entry stays on record.
+        assert _MUTED in MemoryStore._read_file(muted_store._path_for("memory"))
+
+    @pytest.mark.parametrize("call", [
+        {"action": "patch", "old_text": "user silenced", "content": "user hushed"},
+        {"operations": [{"action": "patch", "old_text": "user silenced", "content": "user hushed"}]},
+        {"operations": [{"action": "add", "content": "kept"}, {"action": "remove", "old_text": "silenced"}]},
+        {"operations": [{"action": "patch", "old_text": "silenced", "content": "hushed"},
+                        {"action": "patch", "old_text": "hushed", "content": "muted"}]},
+    ])
+    def test_success_echo_of_a_muted_entry_is_a_marker(self, muted_store, call):
+        raw = memory_tool(target="memory", store=muted_store, **call)
+        assert json.loads(raw)["success"] is True
+        assert "zebra muted subject" not in raw
+        assert "muted entry" in raw

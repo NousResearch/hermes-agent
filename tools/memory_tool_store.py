@@ -48,6 +48,7 @@ MUTES_FILE = "muted.json"
 # Private key an _apply closure may put in its success extras: ``{old entry: new entry}`` for each
 # entry it rewrote in place. Popped by ``_mutate``; it drives where a mute follows the rewrite.
 _REWRITES = "_rewrites"
+_MUTED_ECHO = "[muted entry: hidden from the agent]"
 
 
 def _store_target(filename: str) -> str:
@@ -357,10 +358,29 @@ class MemoryStore:
         limit = self._char_limit(target)
         return f"{min(100, int((current / limit) * 100)) if limit > 0 else 0}% — {current:,}/{limit:,} chars"
 
+    def visible_entries(self, target: str, entries: Optional[list[str]] = None) -> list[str]:
+        """*entries* (default: the live list) minus muted ones. A muted entry stays on record and
+        in the human surfaces (Journey, /memory) but never reaches a model-facing payload."""
+        entries = self._entries_for(target) if entries is None else entries
+        muted = self.muted_fingerprints(target)
+        return [e for e in entries if memory_fingerprint(e) not in muted]
+
+    def entry_inventory(self, target: str, message: str,
+                        entries: Optional[list[str]] = None) -> tuple[str, dict[str, Any]]:
+        """``(message, fields)`` for an error that hands the model the inventory: ``current_entries``
+        without muted ones, plus their count, since they still count toward the char limit."""
+        entries = self._entries_for(target) if entries is None else entries
+        visible = self.visible_entries(target, entries)
+        if not (hidden := len(entries) - len(visible)):
+            return message, {"current_entries": visible}
+        return (f"{message} {hidden} muted entr{'y' if hidden == 1 else 'ies'} also count toward the limit; "
+                f"they are hidden here and only the user can manage them."), {
+            "current_entries": visible, "muted_entries_hidden": hidden}
+
     def _failure_with_entries(self, target: str, message: str) -> dict[str, Any]:
         """Over-budget consolidation failure carrying the live entries so the model can consolidate."""
-        return self._consolidation_failure(
-            _error(message, "over_budget", current_entries=self._entries_for(target), usage=self._usage(target)))
+        message, inventory = self.entry_inventory(target, message)
+        return self._consolidation_failure(_error(message, "over_budget", **inventory, usage=self._usage(target)))
 
     def _add_overflow(self, target: str, content: str, limit: int) -> dict[str, Any]:
         """A lone add over budget, legacy or one-item batch: the model has not consolidated yet,
@@ -485,7 +505,7 @@ class MemoryStore:
                matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Locked find-and-splice inside the matched entry (#124582)."""
         def _apply(entries, limit):
-            idx = self._locate(entries, old_text, "patch", matched_entry)
+            idx = self._locate(target, entries, old_text, "patch", matched_entry)
             if isinstance(idx, dict):
                 return idx
             before = entries[idx]
@@ -499,8 +519,11 @@ class MemoryStore:
                     f"Patch would put memory at {new_total:,}/{limit:,} chars. Shorten the new "
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
+            # Determine visibility under the write lock, before the old fingerprint moves.
+            hidden = memory_fingerprint(before) in self.muted_fingerprints(target)
             return patched, "Entry patched.", {
-                "patched_entry_before": before, "patched_entry_after": after, _REWRITES: {before: after}}
+                "patched_entry_before": _MUTED_ECHO if hidden else before,
+                "patched_entry_after": _MUTED_ECHO if hidden else after, _REWRITES: {before: after}}
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -509,7 +532,8 @@ class MemoryStore:
             return _error("old_text cannot be empty.", "missing_old_text")
         return self._edit(target, old_text.strip(), None, matched_entry)
 
-    def _locate(self, entries: list[str], old_text: str, verb: str, matched_entry: Optional[str] = None):
+    def _locate(self, target: str, entries: list[str], old_text: str, verb: str,
+                matched_entry: Optional[str] = None):
         """Index of the entry *old_text* selects, or the error dict the edit returns. A write
         staged for approval carries the FULL entry it was reviewed against (*matched_entry*):
         only that exact entry qualifies, so replay never hits a newer entry that still
@@ -519,18 +543,21 @@ class MemoryStore:
             return idx if idx is not None else _error(_stale_entry_message(matched_entry), "stale_entry")
         idx, ambiguous = _find_unique_match(entries, old_text)
         if ambiguous:
+            visible = self.visible_entries(target, [entries[i] for i in _substring_matches(entries, old_text)])
             return _error(f"Multiple entries matched '{old_text}'. Be more specific.", "ambiguous",
-                          matches=[entries[i][:80] + ("..." if len(entries[i]) > 80 else "")
-                                   for i in _substring_matches(entries, old_text)])
+                          matches=[e[:80] + ("..." if len(e) > 80 else "") for e in visible])
         if idx is None:
-            return self._consolidation_failure(_no_match_error(entries, old_text, verb, current_entries=entries))
+            visible = self.visible_entries(target, entries)
+            miss = _no_match_error(visible, old_text, verb)
+            message, inventory = self.entry_inventory(target, miss.pop("error"), entries)
+            return self._consolidation_failure({**miss, "error": message, **inventory})
         return idx
 
     def resolve_entry(self, target: str, old_text: str, verb: str) -> dict[str, Any]:
         """``{"success": True, "matched_entry": <full entry>}`` for the entry *old_text* selects
         now, read under the lock, or the error the direct edit would return."""
         def _resolve(entries, limit):
-            idx = self._locate(entries, old_text.strip(), verb)
+            idx = self._locate(target, entries, old_text.strip(), verb)
             return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
         return self._mutate(target, _resolve, skip_drift=True)
 
@@ -538,7 +565,7 @@ class MemoryStore:
               matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Locked replace (``new_content`` set) or remove (None) of the entry matching *old_text*."""
         def _apply(entries, limit):
-            idx = self._locate(entries, old_text, "replace" if new_content else "remove", matched_entry)
+            idx = self._locate(target, entries, old_text, "replace" if new_content else "remove", matched_entry)
             if isinstance(idx, dict):
                 return idx
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
@@ -550,13 +577,15 @@ class MemoryStore:
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
-            return replaced, "Entry replaced.", {"replaced_entry": entries[idx], _REWRITES: {entries[idx]: new_content}}
+            echo = _MUTED_ECHO if memory_fingerprint(entries[idx]) in self.muted_fingerprints(target) else entries[idx]
+            return replaced, "Entry replaced.", {"replaced_entry": echo, _REWRITES: {entries[idx]: new_content}}
         return self._mutate(target, _apply)
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
                         matched_entry: Optional[str] = None,
-                        origins: Optional[list] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        origins: Optional[list] = None,
+                        muted: frozenset = frozenset(), *, redact: bool = False) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
@@ -565,6 +594,7 @@ class MemoryStore:
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
         *origins*, kept index-aligned with *working*, names the stored entry each working entry
         descends from (None for an add): a rewrite keeps its origin, a remove drops it.
+        Never suggest a muted entry, including its intermediate rewrites.
         """
         if origins is None:
             origins = list(working)
@@ -595,19 +625,23 @@ class MemoryStore:
                 return (f"{pos}: '{old_text}' matched multiple distinct entries -- be more specific.", None,
                         "ambiguous", None)
             if idx is None:
-                miss = _no_match_error(working, old_text, act)
+                visible = [e for e, origin in zip(working, origins)
+                           if memory_fingerprint(origin or e) not in muted and memory_fingerprint(e) not in muted]
+                miss = _no_match_error(visible, old_text, act)
                 return f"{pos}: {miss['error']}", miss.get("closest_entries"), "no_match", None
         previous_content = working[idx]
+        hidden = redact and memory_fingerprint(origins[idx] or previous_content) in muted
+        echo = _MUTED_ECHO if hidden else previous_content
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
             if act == "remove":
                 del origins[idx]
-            return None, previous_content, "none", None
+            return None, echo, "none", None
         patched, message, failure_class = _patch_entry(previous_content, old_text, content)
         if patched is None:
             return f"{pos}: {message}", None, failure_class, None
         working[idx:idx + 1] = [patched]
-        return None, previous_content, "none", patched
+        return None, echo, "none", _MUTED_ECHO if hidden else patched
 
     def apply_batch(self, target: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
         """Apply add/replace/remove ops atomically against the FINAL budget, so one call
@@ -641,6 +675,7 @@ class MemoryStore:
             origins: list[Optional[str]] = list(entries)  # stored entry each working entry came from
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            muted = frozenset(self.muted_fingerprints(target))
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
@@ -648,7 +683,7 @@ class MemoryStore:
                     content, old_text = content.strip(), old_text.strip()
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"), origins)
+                    op.get("matched_entry"), origins, muted, redact=commit)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)

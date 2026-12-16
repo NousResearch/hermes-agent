@@ -81,11 +81,15 @@ async def check_settled(store, session_id):
 
 
 async def request(connection, ref, params):
-    _session(connection, ref, params, {'session_id', 'profile', 'platform'}, 'session:control')
+    _session(connection, ref, params, {'session_id', 'profile', 'platform', 'summarize'}, 'session:control')
     platform_name = params.get('platform')
     if not isinstance(platform_name, str) or not platform_name.strip():
         raise HandoffRefusal('invalid_params', 'platform required', field='platform')
     platform_name = platform_name.strip().lower()
+    raw_summarize = params.get('summarize', False)
+    if not isinstance(raw_summarize, bool):
+        raise HandoffRefusal('invalid_params', 'summarize must be a boolean', field='summarize')
+    summarize = raw_summarize
     live = connection.authority.sessions[ref.session_id]
     if live.task is not None and not live.task.done():
         # The watcher's repoint and synthetic turn would race the running one.
@@ -95,7 +99,8 @@ async def request(connection, ref, params):
     def write():
         home = _destination(platform_name)
         try:
-            queued = coordination.request_handoff(session_id=ref.session_id, platform=platform_name, require_settled=True)
+            queued = coordination.request_handoff(
+                session_id=ref.session_id, platform=platform_name, require_settled=True, summarize=summarize)
         except HandoffUnsettled as exc:
             raise _unsettled(exc) from None
         if not queued:
@@ -103,6 +108,11 @@ async def request(connection, ref, params):
                            field='handoff')
         return home
     home = await asyncio.to_thread(write)
+    runner = getattr(connection.authority, 'runner', None)
+    if runner is not None:
+        wake = getattr(runner, '_wake_handoff_watcher', None)
+        if callable(wake):
+            wake()
     return {'queued': True, 'session_key': ref.session_id, 'platform': platform_name, 'home_name': home.name}
 
 

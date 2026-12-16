@@ -52,6 +52,13 @@ _LOCK_FAILURES = (PersistenceError, RuntimeError)
 _setup_done: weakref.WeakKeyDictionary[Any, tuple[Any, set[Any]]] = weakref.WeakKeyDictionary()
 _setup_lock = threading.Lock()
 
+_HANDOFF_SUMMARIZE_PREFIX = "handoff_summarize:"
+
+
+def _handoff_summarize_key(session_id: SessionId) -> str:
+    return f"{_HANDOFF_SUMMARIZE_PREFIX}{session_id}"
+
+
 _HANDOFF_FAIL_SQL = "UPDATE sessions SET handoff_state = 'failed', handoff_error = ? WHERE "
 
 
@@ -375,15 +382,23 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
 
     # ── handoffs ────────────────────────────────────────────────────────────
 
-    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False) -> bool:
+    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False,
+                        summarize: bool = False) -> bool:
         holder = self._store.holder()
         def _do(conn):
             if require_settled:
                 _require_settled(holder, conn, session_id)
-            return conn.execute(
+            updated = conn.execute(
                 "UPDATE sessions SET handoff_state = 'pending', handoff_platform = ?, handoff_error = NULL "
                 "WHERE id = ? AND (handoff_state IS NULL OR handoff_state IN ('completed', 'failed'))",
                 (platform, session_id)).rowcount
+            if updated > 0:
+                meta_key = _handoff_summarize_key(session_id)
+                if summarize:
+                    conn.execute("INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, '1')", (meta_key,))
+                else:
+                    conn.execute("DELETE FROM state_meta WHERE key = ?", (meta_key,))
+            return updated
         with translated():
             return holder._execute_write(_do) > 0
 
@@ -392,18 +407,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             holder._execute_write(lambda conn: _require_settled(holder, conn, session_id))
 
-    def claim_handoff(self, *, session_id: SessionId) -> bool:
+    def claim_handoff(self, *, session_id: SessionId, expected: Optional[PendingHandoff] = None) -> bool:
+        sql = "UPDATE sessions SET handoff_state = 'running' WHERE id = ? AND handoff_state = 'pending'"
+        params: tuple[Any, ...] = (session_id,)
+        if expected is not None:
+            sql += (f" AND handoff_platform IS ? AND EXISTS (SELECT 1 FROM state_meta "
+                    f"WHERE key = '{_HANDOFF_SUMMARIZE_PREFIX}' || sessions.id AND value = '1') = ?")
+            params += (expected.platform, expected.summarize)
         with translated():
-            return self._store.holder()._write_rowcount(
-                "UPDATE sessions SET handoff_state = 'running' WHERE id = ? AND handoff_state = 'pending'",
-                (session_id,),
-            ) > 0
+            return self._store.holder()._write_rowcount(sql, params) > 0
 
     def complete_handoff(self, *, session_id: SessionId) -> None:
-        with translated():
-            self._store.holder()._write_sql(
+        def _do(conn):
+            conn.execute(
                 "UPDATE sessions SET handoff_state = 'completed', handoff_error = NULL WHERE id = ?",
                 (session_id,))
+            conn.execute("DELETE FROM state_meta WHERE key = ?", (_handoff_summarize_key(session_id),))
+        with translated():
+            self._store.holder()._execute_write(_do)
 
     def fail_handoff(self, *, session_id: SessionId, error: str,
                      only_states: Optional[tuple[HandoffStatus, ...]] = None) -> bool:
@@ -412,8 +433,13 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         states = tuple(only_states) if only_states else ()
         sql = _HANDOFF_FAIL_SQL + "id = ?" + (
             f" AND handoff_state IN ({', '.join('?' for _ in states)})" if states else "")
+        def _do(conn):
+            updated = conn.execute(sql, (error[:500], session_id, *states)).rowcount
+            if updated > 0:
+                conn.execute("DELETE FROM state_meta WHERE key = ?", (_handoff_summarize_key(session_id),))
+            return updated
         with translated():
-            return self._store.holder()._write_rowcount(sql, (error[:500], session_id, *states)) > 0
+            return self._store.holder()._execute_write(_do) > 0
 
     def reclaim_stale_running_handoffs(self, *, error: str) -> tuple[SessionId, ...]:
         """A ``running`` row at watcher startup belongs to a previous gateway that died mid-dispatch; it is failed,
@@ -423,6 +449,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             ids = [r[0] for r in cur.fetchall()]
             if ids:
                 conn.execute(_HANDOFF_FAIL_SQL + "handoff_state = 'running'", (error[:500],))
+                conn.executemany("DELETE FROM state_meta WHERE key = ?", [(_handoff_summarize_key(SessionId(i)),) for i in ids])
             return ids
         try:
             with translated():
@@ -450,12 +477,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def list_pending_handoffs(self) -> tuple[PendingHandoff, ...]:
         try:
             rows = self._store.holder()._read_all(
-                "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved FROM sessions s "
+                "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved, "
+                "sm.value AS _handoff_summarize FROM sessions s "
                 "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
+                f"LEFT JOIN state_meta sm ON sm.key = '{_HANDOFF_SUMMARIZE_PREFIX}' || s.id "
                 "WHERE s.handoff_state = 'pending' "
                 "ORDER BY s.started_at ASC")
             return tuple(PendingHandoff(session_id=SessionId(r["id"]), platform=r["handoff_platform"],
-                                        title=r["title"], started_at=float(r["started_at"])) for r in rows)
+                                        title=r["title"], started_at=float(r["started_at"]),
+                                        summarize=r["_handoff_summarize"] == "1") for r in rows)
         except Exception:  # health: allow BLE001 -- the watcher polls again; a failed read answers none pending
             return ()
 

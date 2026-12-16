@@ -267,12 +267,13 @@ class HandoffState:
 
 @dataclass(frozen=True, slots=True)
 class PendingHandoff:
-    """One session in ``handoff_state='pending'``: what the gateway's dispatcher reads from the row (``id``, ``handoff_platform``, ``title``) and its ``started_at``, the listing order."""
+    """One session in ``handoff_state='pending'``: what the gateway's dispatcher reads from the row (``id``, ``handoff_platform``, ``title``, ``summarize``) and its ``started_at``, the listing order."""
 
     session_id: SessionId
     platform: Optional[str]
     title: Optional[str]
     started_at: float
+    summarize: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,7 +527,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── handoffs ──
 
-    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False) -> bool:
+    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False,
+                        summarize: bool = False) -> bool:
         """Arm ``pending`` for ``platform`` and clear the error while no handoff is in flight (state none, ``completed`` or ``failed``); False for an in-flight handoff or no such session. With ``require_settled`` the same write first runs :meth:`check_handoff_settled`'s condition and raises its :class:`persistence.core.errors.HandoffUnsettled` with nothing written, an in-flight handoff included."""
         ...
 
@@ -534,8 +536,9 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """In a write transaction: raise :class:`persistence.core.errors.HandoffUnsettled` while durable work owns the session's runtime lineage (the session, its physical target, its local owner and their compression relatives): ``unknown_execution`` for an admission or worker execution whose outcome is unknown, ``session_busy`` for a queued or started admission, a registered or running worker, or a live turn lease or compression lock on a member compression has not closed. Ids are checked in sorted order, each admission and worker first, then its leases. Writes nothing; a missing session passes."""
         ...
 
-    def claim_handoff(self, *, session_id: SessionId) -> bool:
-        """``pending`` to ``running``; True when this call moved it."""
+    def claim_handoff(self, *, session_id: SessionId, expected: Optional[PendingHandoff] = None) -> bool:
+        """``pending`` to ``running``; True when this call moved it (when ``expected`` is given, only if
+        the listed platform and recap preference still match)."""
         ...
 
     def complete_handoff(self, *, session_id: SessionId) -> None:

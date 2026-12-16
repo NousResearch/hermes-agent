@@ -393,7 +393,7 @@ async def test_each_scope_resolves_its_own_store_and_profile(monkeypatch):
         async def list_pending_handoffs(self):
             return (PendingHandoff(session_id=f"row-from-{self.tag}", platform=None, title=None, started_at=0.0),)
 
-        async def claim_handoff(self, *, session_id):
+        async def claim_handoff(self, *, session_id, expected=None):
             return True
 
         async def complete_handoff(self, *, session_id):

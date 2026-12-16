@@ -49,7 +49,7 @@ class _RecordingCoordination:
         self._record("list_pending_handoffs")
         return (PendingHandoff(session_id="sess-1", platform=None, title=None, started_at=0.0),)
 
-    def claim_handoff(self, *, session_id):
+    def claim_handoff(self, *, session_id, expected=None):
         self._record("claim_handoff")
         return True
 

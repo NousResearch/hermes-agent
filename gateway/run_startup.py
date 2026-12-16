@@ -1941,32 +1941,50 @@ class GatewayStartupMixin:
         cli_session_id = await self._handoff_source_session_id(row, profile_name)  # before any topic opens
         dest = await self._handoff_resolve_destination(row, profile_name)
         session_key = self._handoff_session_key(dest, profile_name)
-        await self._handoff_repoint_with_topic_binding(dest, session_key, cli_session_id)
+        switched = await self._handoff_repoint_with_topic_binding(dest, session_key, cli_session_id)
+        target_session_id = getattr(switched, "session_id", None) or cli_session_id
         # Evict the cached AIAgent (rebuild against the CLI session_id, like /resume) and clear stale
         # running-agent state so the synthetic turn isn't queued behind it.
         self._evict_cached_agent(session_key)
         self._release_running_agent_state(session_key)
         cli_title = row.get("title") or cli_session_id[:8]
-        synthetic_event = MessageEvent(
-            text=(
-                f"[Session was just handed off from CLI (\"{cli_title}\") to this "
-                f"channel. The full prior conversation history is loaded above. "
-                f"Briefly confirm you're working here and summarize what we were "
-                f"working on, so the user can continue from this device.]"
-            ),
-            source=dest.source,
-            internal=True,
-        )
-        logger.info(
-            "Handoff: dispatching synthetic turn for CLI session %s → %s "
-            "(home=%s, thread=%s, session_key=%s)",
-            cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
-        )
-        # Inline _handle_message keeps success/failure observable (handle_message would detach it).
-        response_text = await self._handle_message(synthetic_event)
-        if not response_text:
-            # Streaming may have delivered inline; the agent ran without raising — success.
-            return
+        if bool(row.get("summarize")):
+            synthetic_event = MessageEvent(
+                text=(
+                    f"[Session was just handed off from CLI (\"{cli_title}\") to this "
+                    f"channel. The full prior conversation history is loaded above. "
+                    f"Briefly confirm you're working here and summarize what we were "
+                    f"working on, so the user can continue from this device.]"
+                ),
+                source=dest.source,
+                internal=True,
+            )
+            logger.info(
+                "Handoff: dispatching synthetic recap turn for session %s → %s "
+                "(home=%s, thread=%s, session_key=%s)",
+                target_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
+            )
+            # Inline _handle_message keeps success/failure observable (handle_message would detach it).
+            response_text = await self._handle_message(synthetic_event)
+            if not response_text:
+                # Streaming may have delivered inline; the agent ran without raising — success.
+                return
+        else:
+            count = 0
+            try:
+                store = getattr(self, "persistence", None)
+                if store is not None:
+                    from persistence.core.identity import SessionId
+                    sess = await store.aio.sessions.get(SessionId(target_session_id))
+                    if sess is not None:
+                        count = int(getattr(sess, "message_count", 0) or 0)
+            except Exception:
+                logger.debug("Handoff: could not read message count for %s", target_session_id, exc_info=True)
+            response_text = t("gateway.startup.handoff_attached", title=cli_title, count=count)
+            logger.info(
+                "Handoff: fast-bound session %s → %s (home=%s, thread=%s, session_key=%s, messages=%d)",
+                target_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key, count,
+            )
         # Reply into the new thread (else the home channel) via the resolved transport, so a relay-fronted
         # logical platform is stamped on the outbound frame.
         send_metadata = {"thread_id": dest.effective_thread_id} if dest.effective_thread_id else None

@@ -875,6 +875,7 @@ async def test_handoff_to_telegram_dm_topic_uses_dm_lane_not_generic_thread(tmp_
         "id": "cli-session",
         "title": "CLI work",
         "handoff_platform": "telegram",
+        "summarize": True,
     })
 
     expected_source = _make_source(thread_id="17585")

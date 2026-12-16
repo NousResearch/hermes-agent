@@ -131,7 +131,7 @@ async def test_secondary_profile_handoff_uses_its_own_adapter(monkeypatch):
     monkeypatch.setattr("gateway.run.load_gateway_config", lambda: _config("2222"))
 
     await runner._process_handoff(
-        {"id": "cli-session", "title": "work", "handoff_platform": "telegram"},
+        {"id": "cli-session", "title": "work", "handoff_platform": "telegram", "summarize": True},
         profile_name="medicina",
     )
 

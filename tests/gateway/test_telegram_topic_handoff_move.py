@@ -62,7 +62,7 @@ async def test_repeat_handoff_moves_the_topic_and_a_refusal_opens_no_topic(tmp_p
     result = await _handoff(runner)
 
     if bound_in == "same_profile":
-        assert result is None and runner._handle_message.await_count == 2
+        assert result is None and runner.adapters[Platform.TELEGRAM].send.await_count == 2
         assert _topic(store, db, "702") == ("cli-a", "cli-a")
         assert _topic(store, db, "701") == (None, None)
         # 701 starts a new conversation: its /model, /reasoning etc. overrides go with the old one.
@@ -119,6 +119,6 @@ async def test_binding_race_after_the_check_keeps_route_and_binding_together(tmp
 
     runner._handoff_repoint = repoint_then_race
     assert await _handoff(runner) is None
-    runner._handle_message.assert_awaited_once()
+    runner.adapters[Platform.TELEGRAM].send.assert_awaited_once()
     assert _topic(store, db, "800") == ("cli-a", "cli-a")
     assert db.routing.get_topic_binding(chat_id=CHAT, thread_id="999") is None

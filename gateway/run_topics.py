@@ -284,7 +284,7 @@ class GatewayTopicThreadsMixin:
                 released.append(left_key)
             return True
 
-    async def _handoff_repoint_with_topic_binding(self, dest, session_key: str, cli_session_id: str) -> None:
+    async def _handoff_repoint_with_topic_binding(self, dest, session_key: str, cli_session_id: str):
         """Handoff's route switch plus its topic-binding move. A Telegram DM topic lane follows its
         persisted binding, which would switch the route straight back to the topic's previous session
         on the next turn; the binding moves with the route, and only while the route still names the
@@ -299,6 +299,7 @@ class GatewayTopicThreadsMixin:
                                                              departed=prior, move=True)
         if not holds:
             raise RuntimeError("the destination topic switched to another session during the handoff")
+        return entry
 
     async def _handoff_source_session_id(self, row: dict, profile_name: Optional[str]) -> str:
         """``row``'s session id once a Telegram handoff may take it: a session bound to another

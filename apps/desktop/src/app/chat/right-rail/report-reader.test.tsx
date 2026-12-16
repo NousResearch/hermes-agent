@@ -169,6 +169,8 @@ describe('ReportReader', () => {
       '',
       'See foo`x`[1] here.',
       '',
+      'See [Version[1]](https://example.org/version).',
+      '',
       '## Sources',
       '',
       '[1] https://example.com/ice — Why ice floats',
@@ -187,7 +189,7 @@ describe('ReportReader', () => {
       .getAllByRole('button', { name: /^Go to paragraph/ })
       .map(button => button.getAttribute('aria-label') ?? button.textContent)
 
-    // Parent ¶1 cites [1]; Child ¶2 and Leaf ¶4 cite [2]; ¶5 has only code before its marker.
+    // Parent ¶1 cites [1]; Child ¶2 and Leaf ¶4 cite [2]; ¶5 follows code; ¶6 is an authored link.
     expect(jumps).toEqual(['Go to paragraph 1', 'Go to paragraph 2', 'Go to paragraph 4'])
   })
 

@@ -53,11 +53,12 @@ interface ReportSection {
 // just as it does in the reply's Markdown.
 const NOT_PROSE_GAP = '\uFFFC'
 
-/** A block's own prose: its text minus every code and math span inside it
+/** A block's own prose: its text minus authored links, code and math spans
  *  and minus nested blocks (a sub-list item is read on its own). */
-function proseText(el: HTMLElement): string {
+function proseText(el: HTMLElement): { snippet: string; text: string } {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
   let text = ''
+  let snippet = ''
 
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement
@@ -66,10 +67,21 @@ function proseText(el: HTMLElement): string {
       continue
     }
 
-    text += parent.closest(NOT_PROSE_SELECTOR) ? NOT_PROSE_GAP : (node.nodeValue ?? '')
+    const value = node.nodeValue ?? ''
+
+    if (parent.closest('a')) {
+      // A number in a link label is part of the title, not evidence for a source.
+      text += NOT_PROSE_GAP
+      snippet += value
+    } else if (parent.closest(NOT_PROSE_SELECTOR)) {
+      text += NOT_PROSE_GAP
+    } else {
+      text += value
+      snippet += value.replace(CITATION_MARKER_RE, '')
+    }
   }
 
-  return text
+  return { snippet: snippet.replace(/\s+/g, ' ').trim(), text }
 }
 
 function citedIds(text: string, sources: Map<string, CitationSource | null>): string[] {
@@ -106,7 +118,7 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
       continue
     }
 
-    const text = proseText(el)
+    const { snippet, text } = proseText(el)
     const ids = citedIds(text, sources)
 
     section.blocks += 1
@@ -116,7 +128,7 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
         el,
         ids,
         position: section.blocks,
-        snippet: text.replace(CITATION_MARKER_RE, '').replaceAll(NOT_PROSE_GAP, '').replace(/\s+/g, ' ').trim()
+        snippet
       })
     }
   }

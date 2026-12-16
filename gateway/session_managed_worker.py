@@ -152,14 +152,11 @@ def worker_turn_scope(frame):
 
 @contextmanager
 def _worker_producer_scope(producer):
-    from agent.spend_ceiling import producer_scope
+    from agent.spend_ceiling import producer_scope, valid_producer
     if producer is None:
         yield
         return
-    if (not isinstance(producer, list) or len(producer) != 2
-            or not (producer[0] is None or isinstance(producer[0], str))
-            or not (producer[1] is None or (type(producer[1]) in (int, float)))
-            or (producer[0] is None) != (producer[1] is None)):
+    if not valid_producer(producer):
         raise ValueError('invalid_managed_worker_bootstrap')
     with producer_scope(tuple(producer)):
         yield

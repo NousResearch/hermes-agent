@@ -250,7 +250,15 @@ def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:
     if found is not None:
         return found
     stored = _durable_read(home)["work"].get(f"{kind}:{key}")
-    return tuple(stored) if isinstance(stored, list) and len(stored) == 2 else None
+    return tuple(stored) if valid_producer(stored) else None
+
+
+def valid_producer(value) -> bool:
+    """*value* is a serialized producer: ``[subscription, usd]`` both set (a budgeted run) or both None."""
+    return (isinstance(value, list) and len(value) == 2
+            and (value[0] is None or isinstance(value[0], str))
+            and (value[1] is None or type(value[1]) in (int, float))
+            and (value[0] is None) == (value[1] is None))
 
 
 # The durable side: ``<profile home>/spend_producers.json``, written only by the gateway and the managed

@@ -250,3 +250,16 @@ async def test_restart_eviction_and_worker_spawns_keep_budgeted_work_bounded(tmp
                 pass
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_a_malformed_durable_producer_reads_as_unknown(tmp_path, monkeypatch):
+    """The durable record is narrowed like ``producer_v1``: a bad entry is an unknown producer (refused
+    in a once-budgeted session), never a tuple that crashes the turn when hashed."""
+    import json
+    from agent.spend_ceiling import producer_of
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    bad = {'p:list': [['x'], 1.0], 'p:half': ['sub', None], 'p:bool': ['sub', True], 'p:long': ['a', 1.0, 2]}
+    (tmp_path / 'spend_producers.json').write_text(json.dumps(
+        {'work': {**bad, 'p:ok': ['sub', 2.0], 'p:plain': [None, None]}, 'sessions': {}}))
+    assert [producer_of('p', k.split(':')[1]) for k in bad] == [None] * len(bad)
+    assert (producer_of('p', 'ok'), producer_of('p', 'plain')) == (('sub', 2.0), (None, None))

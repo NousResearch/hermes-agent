@@ -153,3 +153,23 @@ async def test_refused_combined_mail_still_delivers_text_and_fitting_files(tmp_p
     assert any("big.txt" in body for body in bodies)  # the user is told what did not arrive
     assert [p.get_filename() for msg in accepted
             for p in _parts(msg, "application/octet-stream", "attachment")] == ["small.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["adapter", "ingress"])
+async def test_delivered_text_reply_is_not_reported_dropped(lane, caplog):
+    from gateway.session_ingress import deliver_response
+
+    adapter = _email_adapter()
+    source = SessionSource(platform=Platform.EMAIL, chat_id="user@test.com")
+    event = MessageEvent(text="hi", source=source)
+
+    with patch("smtplib.SMTP") as mock_smtp:
+        if lane == "adapter":
+            adapter._message_handler = AsyncMock(return_value="plain reply")
+            await adapter._process_message_background(event, "session")
+        else:
+            await deliver_response(adapter, event, "session", "plain reply")
+
+    mock_smtp.return_value.send_message.assert_called_once()
+    assert "response_delivery_dropped" not in caplog.text

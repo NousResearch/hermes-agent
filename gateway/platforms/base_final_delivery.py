@@ -85,13 +85,17 @@ async def deliver_final_response(
     delivery_attempted: bool, record_delivery: Callable,
 ) -> None:
     """Deliver a reply's text and attachments: combined when the adapter opts in, else as before."""
-    live = adapter._final_delivery_adapter(event.source)
     attachments = None
     if (text_content and not tts_caption_delivered and not voice_only
-            and not is_ephemeral_response
-            and getattr(live, "supports_combined_text_attachments", False)
-            and callable(getattr(live, "send_text_with_attachments", None))):
+            and not is_ephemeral_response):
         attachments = combined_attachment_paths(extracted)
+    if attachments:
+        # Resolved only when there is something to combine: a text-only final leaves the
+        # transport choice to the ledger bracket, which may see a reconnected adapter.
+        live = adapter._final_delivery_adapter(event.source)
+        if not (getattr(live, "supports_combined_text_attachments", False)
+                and callable(getattr(live, "send_text_with_attachments", None))):
+            attachments = None
     if attachments:
         logger.info("[%s] Sending final response with %d attachment(s) in one message",
                     adapter.name, len(attachments))
@@ -101,9 +105,14 @@ async def deliver_final_response(
             return
         delivery_attempted = True
     elif text_content and not tts_caption_delivered and not voice_only:
+        def _record_text(result: Any) -> None:
+            nonlocal delivery_attempted
+            delivery_attempted = delivery_attempted or result is not None
+            record_delivery(result)
+
         await adapter._send_final_text(
             event, session_key, text_content, metadata,
-            is_ephemeral_response, ephemeral_ttl, record_delivery)
+            is_ephemeral_response, ephemeral_ttl, _record_text)
     await adapter._deliver_attachments(
         event, extracted, metadata,
         anything_sent=delivery_attempted or tts_caption_delivered or voice_only,

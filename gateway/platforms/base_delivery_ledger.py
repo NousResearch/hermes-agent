@@ -7,8 +7,10 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable, Optional
 
+from agent.stream_diag import flush_turn_stages, note_turn_delivery, take_turn_stages
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
 
 logger = logging.getLogger("gateway.platforms.base")
@@ -46,8 +48,25 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 
-    return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
-                                is_ephemeral_response=is_ephemeral_response)
+    # The turn's stage tally (``logging.turn_stages``) leaves the event first: the marker release
+    # inside ``_send`` must not log it before this send's time is folded in.
+    stages, started = take_turn_stages(event), time.monotonic()
+    try:
+        return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
+                                    is_ephemeral_response=is_ephemeral_response)
+    finally:
+        note_turn_delivery(time.monotonic() - started, stages)
+
+
+async def release_turn_marker(adapter: Any, event: Any) -> None:
+    """``BasePlatformAdapter._release_turn_marker``: clear the crash marker handed to this delivery
+    lifecycle, then wake the drain. Idempotent. A stage tally handed to the event that no final
+    send logged (nothing was sent) is logged here, with delivery unknown."""
+    flush_turn_stages(event)
+    if (getattr(event, "_turn_marker_handoff", False) and getattr(event, "_gateway_active_turn_token", None)
+            and adapter.gateway_runner is not None):
+        await adapter.gateway_runner._clear_durable_active_turn(event)
+    getattr(event, "_gateway_marker_released", asyncio.Event()).set()
 
 
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:

@@ -334,8 +334,9 @@ def turn_stages_enabled() -> bool:
     try:
         from hermes_cli.config import read_raw_config
 
-        return bool(((read_raw_config() or {}).get("logging") or {}).get("turn_stages"))
-    except Exception:
+        return ((read_raw_config() or {}).get("logging") or {}).get("turn_stages") is True
+    except Exception:  # an unreadable config leaves the opt-in diagnostic off
+        logger.debug("logging.turn_stages unreadable; stage line off", exc_info=True)
         return False
 
 
@@ -385,12 +386,39 @@ def finish_turn_stages(agent: Any) -> None:
 
 
 @_best_effort()
-def note_turn_delivery(seconds: float) -> None:
-    """Gateway final sent: fold its send time into the turn's tally and log it."""
+def hand_off_turn_stages(event: Any) -> None:
+    """A claimed turn whose reply is sent after its claim scope (a native waiter's adapter task, or
+    ``deliver_settled``): the tally rides the reply's event with the turn marker, so the send's time
+    lands on it and the line logs once that send (or the marker release, when nothing is sent) ends."""
     trace = TURN_TRACE.get()
-    if trace is not None and trace.stages is not None:
-        trace.stages.add("delivery", seconds)
-        trace.stages.log_once()
+    if trace is not None and trace.stages is not None and not trace.stages.logged:
+        event._turn_stages, trace.stages = trace.stages, None
+
+
+def take_turn_stages(event: Any) -> Optional[TurnStages]:
+    """Remove and return the tally handed to ``event`` (None when it carries none)."""
+    stages = getattr(event, "_turn_stages", None)
+    if stages is not None:
+        del event._turn_stages
+    return stages
+
+
+@_best_effort()
+def flush_turn_stages(event: Any) -> None:
+    """The reply's owner is done (marker released): log a tally no send logged (delivery=unknown)."""
+    if (stages := take_turn_stages(event)) is not None:
+        stages.log_once()
+
+
+@_best_effort()
+def note_turn_delivery(seconds: float, stages: Optional[TurnStages] = None) -> None:
+    """Gateway final sent: fold its send time into the turn's tally (the one handed to the reply's
+    event, else the turn's own trace's) and log it."""
+    if stages is None and (trace := TURN_TRACE.get()) is not None:
+        stages = trace.stages
+    if stages is not None:
+        stages.add("delivery", seconds)
+        stages.log_once()
 
 
 def flatten_exception_chain(error: BaseException) -> str:

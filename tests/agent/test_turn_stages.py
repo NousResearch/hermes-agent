@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from types import SimpleNamespace
 
 from agent import stream_diag
 from agent.stream_diag import (
-    TURN_TRACE, TurnTrace, api_timing_start, begin_turn_stages, finish_turn_stages, note_first_output,
-    note_model_loading, note_turn_delivery, note_turn_stage,
+    TURN_TRACE, TurnTrace, api_timing_start, begin_turn_stages, claimed_turn_trace, finish_turn_stages,
+    hand_off_turn_stages, note_first_output, note_model_loading, note_turn_delivery, note_turn_stage,
 )
+from gateway.platforms import base_delivery_ledger
+from gateway.platforms.base_delivery_ledger import release_turn_marker, send_ledgered_final
 
 
 def _stages_line(caplog) -> str:
@@ -65,3 +68,56 @@ def test_cold_load_and_gateway_delivery_land_on_one_line(monkeypatch, caplog):
     line = _stages_line(caplog)
     assert "model_load=4000ms" in line and "first_token=1000ms" in line
     assert "delivery=250ms" in line and line.endswith("longest=model_load")
+
+
+class _SlowChannel:
+    """A ledgered channel whose send takes 0.3 s on the ledger's clock and releases the turn marker
+    mid-send, as the ledger does once the obligation is recorded."""
+
+    name, gateway_runner, clock = "slow", None, [100.0]
+
+    def _final_delivery_adapter(self, _source):
+        return self
+
+    def _final_delivery_metadata(self, _source, metadata):
+        return metadata
+
+    async def _record_delivery_obligation(self, *_a, **_kw):
+        return "obligation-1"
+
+    async def _finalize_delivery_obligation(self, *_a):
+        return None
+
+    async def _release_turn_marker(self, event):
+        await release_turn_marker(self, event)
+
+    async def _send_with_retry(self, **_kw):
+        self.clock[0] += 0.3
+        return SimpleNamespace(success=True, message_id="m1", error=None)
+
+
+def test_claimed_turn_reply_sent_after_its_scope_gets_delivery_on_one_line(monkeypatch, caplog):
+    """A claimed turn's reply goes out after the claim scope closed (a native waiter's adapter task,
+    or the settled delivery): the line waits for that send and carries its time, logged once; a
+    handed-off reply nobody sends still logs once at the marker release, delivery unknown."""
+    monkeypatch.setattr(stream_diag, "turn_stages_enabled", lambda: True)
+    monkeypatch.setattr(base_delivery_ledger, "time", SimpleNamespace(monotonic=lambda: _SlowChannel.clock[0]))
+    caplog.set_level(logging.INFO, logger="agent.stream_diag")
+    source = SimpleNamespace(chat_id="c1")
+    sent, unsent = SimpleNamespace(source=source), SimpleNamespace(source=source)
+    for session, event in (("sent", sent), ("unsent", unsent)):
+        with claimed_turn_trace(f"adm-{session}", session):
+            begin_turn_stages(SimpleNamespace(session_id=session, _api_turn_trace=None))
+            hand_off_turn_stages(event)
+    assert not any(r.getMessage().startswith("Turn stages:") for r in caplog.records)
+
+    asyncio.run(send_ledgered_final(_SlowChannel(), sent, "k", "reply text", {}, reply_to=None,
+                                    is_ephemeral_response=False))
+    asyncio.run(release_turn_marker(_SlowChannel(), sent))  # the adapter's later release: no repeat
+    asyncio.run(release_turn_marker(_SlowChannel(), unsent))
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn stages:")]
+    assert len(lines) == 2, lines
+    delivered = next(line for line in lines if "session=sent" in line)
+    assert "delivery=300ms" in delivered
+    assert delivered.endswith("longest=delivery") and "reply text" not in delivered
+    assert "delivery=unknown" in next(line for line in lines if "session=unsent" in line)

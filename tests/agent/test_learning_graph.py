@@ -78,6 +78,7 @@ def test_full_memory_sends_whole_entries_and_journey_keeps_its_cap(tmp_path):
     finally:
         reset_hermes_home_override(token)
 
+    assert settings["stats"]["full_memory"] is True and "full_memory" not in journey["stats"]
     assert len(entry) > 1200
     assert journey["memory"][0]["body"] == entry[:1200]
     assert settings["memory"][0]["body"] == entry

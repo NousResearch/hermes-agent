@@ -263,6 +263,7 @@ def build_learning_graph(full_memory: bool = False) -> dict[str, Any]:
         "memory": memory_cards,
         "stats": {
             **density_stats(learned_skills, skill_edges),
+            **({"full_memory": True} if full_memory else {}),
             "memory_nodes": len(memory_cards), "memory_skill_edges": len(memory_edges), "learned_skills": len(learned_skills),
         },
     }

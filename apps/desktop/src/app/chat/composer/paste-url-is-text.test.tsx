@@ -549,6 +549,61 @@ describe('large focused paste handoff and cancellation', () => {
     expect(takeSessionDraft('stored-1').text).toBe('')
   })
 
+  it('clears a stale new-session announcement on fresh rotation even across unmount and remount', async () => {
+    const freshKeyA = trackFreshKey()
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const firstRender = render(
+      <LargePasteHarness freshDraftKey={freshKeyA} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    // 1. Fresh chat A announces a handoff to stored-1, unmounts, and user opens fresh chat B before it lands.
+    act(() => {
+      announceNewSessionDraftKey('stored-1')
+    })
+    firstRender.unmount()
+
+    const freshKeyB = trackFreshKey()
+    const secondRender = render(
+      <LargePasteHarness freshDraftKey={freshKeyB} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    // 2. User drafts private text and starts a large paste in the remounted fresh chat B.
+    const editor = secondRender.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, 'private draft in B')
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    // 3. Switching fresh chat B to stored-1 must NOT inherit fresh chat B's draft or pending paste.
+    secondRender.rerender(<LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />)
+
+    expect(capturedIsCurrent?.()).toBe(false)
+    expect(composerPlainText(editor)).toBe('')
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('')
+    expect(takeSessionDraft('stored-1').text).toBe('')
+    expect(takeSessionDraft(freshKeyB).text).toBe('private draft in B')
+  })
+
   it('falls back inline when focused onAttachPastedText rejects', async () => {
     const onAttachPastedText = vi.fn(async () => {
       throw new Error('disk full')

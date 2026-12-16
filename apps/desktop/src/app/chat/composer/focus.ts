@@ -63,11 +63,14 @@ interface AttachImagesDetail {
 /** A plain-text paste past `large-paste.ts`'s threshold: the owning
  *  composer turns it into a `.txt` attachment chip instead of inlining it. */
 export interface AttachPastedTextDetail {
-  /** Set synchronously by the owning subscriber for `target` when it handles
-   *  the paste (`onAttachPastedText`, synchronous `onInlineFallback` on a
-   *  `ChatBar`, or a disabled `ChatBar` drop). Left unset for non-ChatBar
-   *  surfaces (edit composer, group room) or hooks without `onInlineFallback`,
-   *  so the requester settles `false` for bus-routed `insertInline`. */
+  /** Set synchronously by the owning subscriber for `target` when it takes
+   *  ownership (`onAttachPastedText` on an enabled hook, synchronous
+   *  `onInlineFallback` on a `ChatBar`, or a disabled `ChatBar` drop). Left
+   *  unset for non-ChatBar surfaces (edit composer, group room), hooks with
+   *  neither `onAttachPastedText` nor `onInlineFallback`, and disabled hooks
+   *  without `onInlineFallback`, so the requester settles `false` immediately.
+   *  An enabled hook with `onAttachPastedText` and no `onInlineFallback`
+   *  still claims synchronously and settles `false` only if attaching fails. */
   claimed?: boolean
   surfaceId: string | null
   target: ComposerTarget

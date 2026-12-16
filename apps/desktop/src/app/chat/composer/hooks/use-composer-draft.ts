@@ -145,7 +145,7 @@ function adoptScopeHandoff(
     return { sameChatHandoff: false }
   }
 
-  if (!adoptNewSessionDraft(nextScope)) {
+  if (!adoptNewSessionDraft(nextScope, fromFresh ? previousScope : null)) {
     return { sameChatHandoff: false }
   }
 

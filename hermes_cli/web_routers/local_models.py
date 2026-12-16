@@ -8,7 +8,6 @@ start-POST -> {job_id} -> GET poll with byte progress.
 
 from __future__ import annotations
 
-import asyncio
 import collections
 import contextlib
 import json
@@ -1020,17 +1019,21 @@ _SERVER_ACTIONS = {"stop": _stop_server, "start": _start_server}
 
 
 @router.post("/api/local-models/server")
-async def local_models_server(body: ServerActionBody):
+async def local_models_server(body: ServerActionBody, profile: Optional[str] = None):
     """Turn the local engine off (stop the server, free ALL GPU memory, disable auto-start) or back on. Unlike
     per-model eject the off switch IS durable: the user said off, so boots stay off until they say on."""
     action = (body.action or "").strip().lower()
     if action not in _SERVER_ACTIONS:
         raise HTTPException(status_code=400, detail="action must be 'stop' or 'start'")
-    # Refuse before touching the runtime: stopping/starting first left a managed
-    # install's server down (or up) and only then answered 409 for the config write.
-    config_write_allowed_or_409("change the local server state")
+
+    def apply_action() -> None:
+        # Refuse before touching the runtime: stopping/starting first left a managed
+        # install's server down (or up) and only then answered 409 for the config write.
+        config_write_allowed_or_409("change the local server state")
+        _SERVER_ACTIONS[action]()
+
     try:
-        await asyncio.to_thread(_SERVER_ACTIONS[action])
+        await config_scoped_to_thread(profile, apply_action)
     except binaries.BinaryResolutionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except HTTPException:

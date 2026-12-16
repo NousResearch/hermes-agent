@@ -126,6 +126,7 @@ Binding the Webapp beyond loopback (`0.0.0.0`, `::`, or a LAN/Tailscale IP) or s
 hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when the tunnel/proxy runs on this machine
+hermes gateway restart                                 # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status
 
 # Local network only (plain HTTP — prefer HTTPS above; never port-forward 9120 to the web)
@@ -783,8 +784,9 @@ hermes auth add nous
 # 2. Register your HTTPS URL with Nous Portal OAuth (manage registrations at portal.nousresearch.com/local-dashboards)
 hermes webapp register --public-url https://<your-hostname>
 
-# 3. Start the gateway Webapp on loopback 127.0.0.1:9120 and confirm it is serving
+# 3. Start (or reload) the gateway Webapp on loopback 127.0.0.1:9120 and confirm it is serving
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes gateway restart   # required if the Webapp was already running on 127.0.0.1:9120 so it loads the new URL & OAuth client
 hermes webapp --status
 ```
 

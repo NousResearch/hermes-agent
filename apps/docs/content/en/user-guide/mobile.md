@@ -109,10 +109,11 @@ Authenticate with **Nous Portal OAuth** (strongly recommended over basic usernam
   hermes auth add nous
   hermes webapp register --public-url https://<your-hostname>
   hermes webapp --host 127.0.0.1 --port 9120 --no-open
+  hermes gateway restart   # reload public_url & OAuth registration if the Webapp was already running on 9120
   hermes webapp --status
   ```
 
-  Confirm `hermes webapp --status` reports `Serving at http://127.0.0.1:9120`.
+  Confirm `hermes webapp --status` reports `Serving at http://127.0.0.1:9120` (restarting the gateway guarantees the listener picked up your new `webapp.public_url` and OAuth registration).
 
 ## 5. Connect the Hermes Mobile app
 

@@ -1143,19 +1143,7 @@ _MEDIA_EXT_ALTERNATION = "|".join(sorted((e.lstrip(".") for e in MEDIA_DELIVERY_
 # ``MEDIA:`` as a boundary so glued tags (``MEDIA:/a.pngMEDIA:/b.png``) never merge; sentence-final
 # ``.`` is a boundary only before whitespace/EOL (``data.csv.`` -> ``data.csv``, ``archive.tar.gz``
 # extends past ``.tar``); CJK full-width punctuation terminates paths (``早报.pdf（782.6 KB）``).
-# A ``MEDIA:`` tag with an unknown extension is left in the text so it can still be picked up by the
-# bare-path detector (extract_local_files) downstream rather than silently deleted. Path anchors: ``~/``
-# (Unix home-relative), ``/`` (Unix absolute), ``X:\\`` or ``X:/`` (Windows drive-letter absolute — #34632).
-# Allow short Markdown wrappers like **MEDIA:/x.pdf** and _MEDIA:/x.pdf_. An underscore closes
-# emphasis only at a boundary, not in report.pdf_backup. Code-block
-# / inline-code / blockquote contexts are still neutralised earlier by ``_mask_protected_spans`` (#35695),
-# so example tags remain non-deliverable. The trailing lookahead also accepts ``MEDIA:`` as a boundary, so
-# the next tag stops the current match cleanly (#68773). The whitespace guard keeps multi-part extensions
-# intact — for ``archive.tar.gz`` the ``.`` after ``tar`` is followed by ``g``, so the match must extend to
-# ``.gz`` instead of stopping early at ``.tar``. CJK full-width punctuation accepted as MEDIA path
-# terminators, mirroring the ASCII set in the looka below. Chinese-language agent output naturally writes
-# ``MEDIA:D:\path\早报.pdf（782.6 KB）`` or ``MEDIA:...pdf：内容`` — without these, the lookahead fails and the
-# attachment is silently dropped (#88038).
+# An underscore closes Markdown emphasis only at a boundary, not in report.pdf_backup.
 _MEDIA_CJK_TERMINATORS = "（）〈〉《》：，。；！？、\u201c\u201d\u2018\u2019【】"
 
 # Image tags ``extract_images`` turns into attachments (the streamed display hides the same tags).
@@ -1300,10 +1288,25 @@ def _deliverable_tag_spans(text: str) -> list:
     return spans
 
 
+_BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
+
+
+def _media_tag_matches(masked: str):
+    # A spaced match can run into prose ending in a known extension. Keep a real full
+    # filename first; otherwise stop at a real backup, before the first-space fallback.
+    for match in MEDIA_TAG_CLEANUP_RE.finditer(masked):
+        raw = match.group("path")
+        if (end := _BACKUP_END.search(raw)) and not _existing_regular_file(_normalize_media_tag_path(raw)):
+            shorter = MEDIA_TAG_CLEANUP_RE.match(masked, match.start(), match.start("path") + end.end())
+            if shorter and _existing_regular_file(_normalize_media_tag_path(shorter.group("path"))):
+                match = shorter
+        yield match
+
+
 def _extensionless_media_matches(masked: str):
     """Yield ``(match, safe_path, end_offset)`` for every extension-less / unknown-extension MEDIA tag in
     ``masked`` that validates, skipping one inside a REAL known-extension file's tag (spaced path, #78383)."""
-    known = [m.span() for m in MEDIA_TAG_CLEANUP_RE.finditer(masked) if "MEDIA:" not in m.group("path")
+    known = [m.span() for m in _media_tag_matches(masked) if "MEDIA:" not in m.group("path")
              and _existing_regular_file(_normalize_media_tag_path(m.group("path")))]
     for match in MEDIA_EXTENSIONLESS_TAG_RE.finditer(masked):
         path = _normalize_media_tag_path(match.group("path"))
@@ -1316,7 +1319,7 @@ def _extensionless_media_matches(masked: str):
 def _real_media_tag_spans(masked: str) -> list:
     """(start, end) spans of deliverable MEDIA tags on a masked copy: known-extension tags
     unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
-    spans: list = [m.span() for m in MEDIA_TAG_CLEANUP_RE.finditer(masked)]
+    spans: list = [m.span() for m in _media_tag_matches(masked)]
     spans.extend((match.start(), end) for match, _, end in _extensionless_media_matches(masked))
     return spans
 
@@ -3102,7 +3105,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if path not in seen_paths:
                 seen_paths.add(path)
                 media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in MEDIA_TAG_CLEANUP_RE.finditer(scan_content):
+        for match in _media_tag_matches(scan_content):
             path = _normalize_media_tag_path(match.group("path"))
             if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
                 _add(path if "\x00" in path else os.path.expanduser(path))

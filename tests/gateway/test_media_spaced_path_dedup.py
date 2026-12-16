@@ -88,6 +88,10 @@ def test_underscore_continues_the_filename_after_a_known_extension(tmp_path, mon
     longer.write_bytes(b"copy")
     assert BasePlatformAdapter.extract_media(f"Here.\nMEDIA:{longer}") == ([(str(longer), False)], "Here.")
 
+    prose = " — see notes.txt"
+    assert BasePlatformAdapter.extract_media(text + prose) == ([(str(backup), False)], "Here.\n" + prose)
+    assert BasePlatformAdapter.strip_media_directives_for_display(text + prose).strip() == "Here.\n" + prose
+
     other = tmp_path / "other.pdf"
     other.write_bytes(b"other")
     media, cleaned = BasePlatformAdapter.extract_media(f"{text} MEDIA:{other}")

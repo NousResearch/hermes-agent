@@ -126,6 +126,12 @@ def test_terminal_grant_is_quarantined_at_its_source(
     _write_store(profile_path, profile_store)
     _write_store(root_path, root_store)
 
+    # Seed source_path's credential_pool (as happens after login, setup, or any prior turn).
+    monkeypatch.setattr(A, "_auth_file_path", lambda: source_path)
+    assert len(load_pool(provider).entries()) == 1
+    assert len(_read_store(source_path).get("credential_pool", {}).get(provider, [])) == 1
+    monkeypatch.setattr(A, "_auth_file_path", lambda: profile_path)
+
     error = A.AuthError(
         "refresh grant rejected",
         provider=provider,
@@ -147,7 +153,8 @@ def test_terminal_grant_is_quarantined_at_its_source(
     [grant] = pool.entries()
     assert pool.try_refresh_matching(credential_id=grant.id) is None
 
-    source_state = _read_store(source_path)["providers"][provider]
+    source_disk = _read_store(source_path)
+    source_state = source_disk["providers"][provider]
     assert "last_auth_error" in source_state
     if provider == "nous":
         assert "refresh_token" not in source_state
@@ -155,14 +162,21 @@ def test_terminal_grant_is_quarantined_at_its_source(
         assert "agent_key" not in source_state
     else:
         assert source_state["tokens"] == {}
+    assert source_disk.get("credential_pool", {}).get(provider, []) == []
 
     other_path = profile_path if source_store == "root" else root_path
     assert provider not in _read_store(other_path).get("providers", {})
-    assert _read_store(source_path)["active_provider"] == source_active_provider
+    assert source_disk["active_provider"] == source_active_provider
+
+    # Reloading on the borrowing profile, a sibling profile, and the source store itself all select None.
+    assert load_pool(provider).select() is None
 
     sibling_path = profile_path.parent.parent / "sibling" / "auth.json"
     _write_store(sibling_path, {"version": 1})
     monkeypatch.setattr(A, "_auth_file_path", lambda: sibling_path)
+    assert load_pool(provider).select() is None
+
+    monkeypatch.setattr(A, "_auth_file_path", lambda: source_path)
     assert load_pool(provider).select() is None
 
 
@@ -190,6 +204,7 @@ def test_terminal_nous_fallback_persists_active_pool_quarantine(profile_and_root
                     "refresh_token": "dead-refresh",
                 }
             },
+            "credential_pool": {"nous": [entry.to_dict()]},
         },
     )
     error = A.AuthError(
@@ -202,7 +217,30 @@ def test_terminal_nous_fallback_persists_active_pool_quarantine(profile_and_root
     CredentialPool("nous", [entry])._clear_terminal_nous_state(entry, error)
 
     assert _read_store(profile_path)["credential_pool"]["nous"] == []
+    assert _read_store(root_path)["credential_pool"]["nous"] == []
     assert "refresh_token" not in _read_store(root_path)["providers"]["nous"]
+
+
+@pytest.mark.parametrize("provider", ["openai-codex", "xai-oauth"])
+def test_seed_tokens_singleton_drops_stale_device_code_when_tokens_cleared(profile_and_root, provider):
+    """A quarantined singleton (empty tokens) must prune stale device_code rows while keeping manual rows."""
+    profile_path, root_path = profile_and_root
+    device_row = _entry(provider, id="stale-device", access_token="dead-at", refresh_token="dead-rt").to_dict()
+    manual_row = {
+        **_entry(provider, id="keep-manual", access_token="good-at", refresh_token="good-rt").to_dict(),
+        "source": "manual:device_code",
+    }
+    _write_store(profile_path, {"version": 1})
+    _write_store(
+        root_path,
+        {
+            "version": 1,
+            "providers": {provider: {"tokens": {}, "last_auth_error": {"code": "invalid_grant"}}},
+            "credential_pool": {provider: [device_row, manual_row]},
+        },
+    )
+    pool = load_pool(provider)
+    assert [e.id for e in pool.entries()] == ["keep-manual"]
 
 
 def test_global_write_through_preserves_concurrent_root_update(

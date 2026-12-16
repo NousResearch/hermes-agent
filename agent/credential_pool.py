@@ -1802,53 +1802,57 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             )
 
     def _clear_terminal_tokens_state(self, entry: PooledCredential, exc: Exception) -> bool:
-        """Clear a proven-dead Codex/xAI singleton and report whether it matched the failed grant."""
-        display = _TOKENS_SINGLETON_PROVIDERS[self.provider][1]
+        """Clear a proven-dead Codex/xAI singleton (and its source pool row); return whether it matched."""
         try:
             with auth_mod._provider_state_transaction(self.provider) as (auth_store, state, source_path):
                 state = state or {}
                 tokens = (state.get("tokens") or {}) if isinstance(state, dict) else None
-                if isinstance(tokens, dict):
-                    store_refresh = str(tokens.get("refresh_token") or "").strip()
-                    store_access = str(tokens.get("access_token") or "").strip()
-                    # An access-only singleton is cleared only by the exact bearer that supplied it.
-                    if (store_refresh == str(entry.refresh_token or "").strip() if store_refresh
-                            else bool(store_access) and store_access == str(entry.access_token or "").strip()):
-                        tokens.pop("access_token", None)
-                        tokens.pop("refresh_token", None)
-                        state["tokens"] = tokens
-                        state["last_auth_error"] = {
-                            "provider": self.provider,
-                            "code": getattr(exc, "code", "unknown"),
-                            "message": str(exc),
-                            "reason": "credential_pool_refresh_failure",
-                            "relogin_required": True,
-                            "at": datetime.now(UTC).isoformat(),
-                        }
-                        auth_mod._save_provider_state_to_source(auth_store, self.provider, state, source_path)
-                        return True
+                if not isinstance(tokens, dict):
+                    return False
+                store_refresh, store_access = str(tokens.get("refresh_token") or "").strip(), str(tokens.get("access_token") or "").strip()
+                # An access-only singleton is cleared only by the exact bearer that supplied it.
+                if not (store_refresh == str(entry.refresh_token or "").strip() if store_refresh
+                        else bool(store_access) and store_access == str(entry.access_token or "").strip()):
+                    return False
+                tokens.pop("access_token", None)
+                tokens.pop("refresh_token", None)
+                state["tokens"] = tokens
+                state["last_auth_error"] = {
+                    "provider": self.provider, "code": getattr(exc, "code", "unknown"), "message": str(exc),
+                    "reason": "credential_pool_refresh_failure", "relogin_required": True, "at": datetime.now(UTC).isoformat()}
+                remote = source_path is not None and not _same_path(source_path, auth_mod._auth_file_path())
+                target_store = auth_mod._load_auth_store(source_path) if remote else auth_store
+                auth_mod._store_provider_state(target_store, self.provider, state, set_active=False)
+                pool_map = target_store.get("credential_pool")
+                if isinstance(pool_map, dict) and isinstance(pool_map.get(self.provider), list):
+                    pool_map[self.provider] = [
+                        r for r in pool_map[self.provider] if not (isinstance(r, dict) and r.get("source") == "device_code")]
+                auth_mod._save_auth_store(target_store, target_path=source_path if remote else None)
+                return True
         except Exception as clear_exc:
-            logger.debug("Failed to clear terminal %s OAuth state: %s", display, clear_exc)
+            logger.debug("Failed to clear terminal %s OAuth state: %s", _TOKENS_SINGLETON_PROVIDERS[self.provider][1], clear_exc)
         return False
 
     def _clear_terminal_nous_state(self, entry: PooledCredential, exc: Exception) -> None:
         try:
             with auth_mod._provider_state_transaction("nous") as (auth_store, state, source_path):
-                state = state or {
-                    "client_id": entry.client_id,
-                    "portal_base_url": entry.portal_base_url,
-                    "inference_base_url": entry.inference_base_url,
-                    "token_type": entry.token_type,
-                    "scope": entry.scope,
-                    "tls": entry.tls,
-                }
+                state = state or {k: getattr(entry, k) for k in (
+                    "client_id", "portal_base_url", "inference_base_url", "token_type", "scope", "tls")}
                 store_refresh = str(state.get("refresh_token") or "").strip()
                 if not store_refresh or store_refresh == str(entry.refresh_token or "").strip():
-                    auth_mod._quarantine_nous_oauth_state(state, exc, reason="credential_pool_refresh_failure")
-                    pool_changed = auth_mod._quarantine_nous_pool_entries(
-                        auth_store, exc, reason="credential_pool_refresh_failure")
-                    auth_mod._save_provider_state_to_source(auth_store, "nous", state, source_path)
-                    if pool_changed and source_path is not None and not _same_path(source_path, auth_mod._auth_file_path()):
+                    auth_err = exc if isinstance(exc, auth_mod.AuthError) else auth_mod.AuthError(
+                        str(exc), provider="nous", code=str(getattr(exc, "code", "invalid_grant")), relogin_required=True)
+                    auth_mod._quarantine_nous_oauth_state(state, auth_err, reason="credential_pool_refresh_failure")
+                    pool_changed = auth_mod._quarantine_nous_pool_entries(auth_store, auth_err, reason="credential_pool_refresh_failure")
+                    if source_path is not None and not _same_path(source_path, auth_mod._auth_file_path()):
+                        source_store = auth_mod._load_auth_store(source_path)
+                        auth_mod._store_provider_state(source_store, "nous", state, set_active=False)
+                        auth_mod._quarantine_nous_pool_entries(source_store, auth_err, reason="credential_pool_refresh_failure")
+                        auth_mod._save_auth_store(source_store, target_path=source_path)
+                        if pool_changed:
+                            _save_auth_store(auth_store)
+                    else:
+                        auth_mod._store_provider_state(auth_store, "nous", state, set_active=False)
                         _save_auth_store(auth_store)
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal Nous OAuth state: %s", clear_exc)
@@ -2513,18 +2517,15 @@ def _seed_minimax_singleton(seed: _Seeder) -> None:
 
 
 def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
-    """Codex / xAI: surface the auth.json ``providers.<id>.tokens`` singleton as ``device_code``.
-
-    Hermes owns its own Codex auth state and does NOT auto-import
-    ~/.codex/auth.json: refresh tokens are single-use, so sharing them with
-    Codex CLI / VS Code causes refresh_token_reused races. Adoption is an
-    explicit one-time prompt via `hermes auth openai-codex`.
-    """
+    """Codex / xAI: surface auth.json ``providers.<id>.tokens`` as ``device_code`` (no ~/.codex auto-import)."""
     state, source_path = _load_provider_state_with_source(auth_store, seed.provider)
     if owned_profile_reads_root_state(auth_store, seed.provider, source_path):
         return
     tokens = state.get("tokens") if isinstance(state, dict) else None
-    if not (isinstance(tokens, dict) and tokens.get("access_token")):
+    has_access = isinstance(tokens, dict) and bool(str(tokens.get("access_token") or "").strip())
+    if state and not has_access:
+        seed.changed |= _retain_sources_not_in(seed.entries, {"device_code"})
+    if not (isinstance(tokens, dict) and has_access):
         return
     if seed.provider == "openai-codex":
         base_url = auth_mod.DEFAULT_CODEX_BASE_URL

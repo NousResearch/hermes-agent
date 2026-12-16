@@ -4846,13 +4846,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         spare_pending_images: bool, pruned_count: int = 0,
     ) -> list[dict[str, Any]]:
         """Post-assembly cleanup: orphan pairs, media, savings, markers, replay prune, mem trim."""
-        # Single-prompt cron shape: the only live instruction sits in the protected head, BEFORE the
-        # handoff, and SUMMARY_PREFIX reads that as "nothing to do" — restate it past the boundary
-        # (#100818). Sanitize FIRST: the trailing-in-flight exemption (#79278) walks back from the list
-        # end, and a replay user row there would strip a genuinely pending assistant(tool_calls).
+        # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
         compressed = self._sanitize_tool_pairs(compressed)
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
-        compressed = self._reappend_inflight_user_task(compressed, self._find_inflight_user_task(messages))
+        inflight = self._task_for_restatement(messages, self._find_inflight_user_task(messages))
+        compressed = self._reappend_inflight_user_task(compressed, inflight)
         self.compression_count += 1
         # Replace historical image payloads with placeholders; multi-MB base64 blobs otherwise
         # exceed body limits.

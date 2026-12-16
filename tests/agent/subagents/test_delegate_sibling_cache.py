@@ -105,17 +105,26 @@ def test_a_steered_child_keeps_its_brief_through_a_second_compaction():
         rounds += [{"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function",
                     "function": {"name": "terminal", "arguments": "{}"}}]},
                    {"role": "tool", "tool_call_id": cid, "content": "output " * 200}]
-    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": brief}] + rounds[:26]
-    messages += [steer_user_row("also check the tests")] + rounds[26:]
+    from session_rules.turns import _CODEX_INCOMPLETE_NUDGE
+
+    messages = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": brief, "message_uid": "brief-1"}] + rounds[:22]
+    messages += [{"role": "user", "content": _CODEX_INCOMPLETE_NUDGE}] + rounds[22:24]
+    messages += [{"role": "assistant", "content": "Still working"}] + rounds[24:26]
 
     with patch("agent.context_compressor.get_model_context_length", return_value=100000):
-        child = ContextCompressor(model="test", quiet_mode=True, protect_first_n=3, protect_last_n=4)
+        child = ContextCompressor(model="test", quiet_mode=True, protect_first_n=3, protect_last_n=6)
     child.pin_task_turn = True
-    child.compression_count = 1  # the steer lands after an earlier compaction
+    child.tail_token_budget = 1
     with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
-        out = child.compress(messages)
+        first = child.compress(messages)
+        out = child.compress(first + [steer_user_row("also check the tests")] + rounds[26:])
 
-    assert any(m.get("role") == "user" and m.get("content") == brief for m in out)
+    assert child.compression_count == 2
+    for window in (first, out):
+        assert window[1]["content"] == brief
+        assert [i for i, row in enumerate(window) if row.get("message_uid") == "brief-1"] == [1]
+    assert "also check the tests" in str(out)
 
 
 def test_codex_siblings_share_the_session_header_the_backend_caches_under():

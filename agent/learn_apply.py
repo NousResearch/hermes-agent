@@ -1,0 +1,172 @@
+"""All-or-nothing save of an approved ``/learn`` proposal.
+
+``agent.learn_review_turn`` hands :func:`apply_all` the resolved targets of one approved proposal.
+Under normal operation either every file ends up holding exactly the reviewed text or none changes:
+
+1. **Gate.** Skill targets pass the same content checks ``skill_manage`` applies (user lock,
+   frontmatter, size, description budget). When ``skills.write_approval`` is on, the save is refused
+   whole: that gate stages skill writes for ``/skills approve`` and is not ours to skip.
+2. **Prepare.** Each target is re-read as raw bytes and must still be the reviewed text; the new
+   bytes (the reviewed ``after``, plus the file's own BOM if it had one, no newline translation) are
+   written to a fsynced temp file beside it. A failure here (permissions, full disk) touches no target.
+3. **Commit.** Just before each rename the target must still hold the bytes read in step 2; creates
+   never clobber a file that appeared meanwhile. A failure rolls back every rename already done.
+4. **Scan.** Skills then get the agent-created security scan; a block rolls everything back.
+
+:func:`read_text` is the matching reader: strict UTF-8, BOM stripped, line endings kept.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from contextlib import ExitStack, suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from agent.learn_proposal import ProposalError
+
+_BOM = b"\xef\xbb\xbf"
+
+
+def _read_bytes(path: Path) -> Optional[bytes]:
+    """Raw bytes of a regular file, ``None`` when absent; links and non-files are refused."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ProposalError(f"{path} is not a regular file")
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _decode(raw: bytes, path: Path) -> str:
+    try:
+        return raw.removeprefix(_BOM).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProposalError(f"{path} is not UTF-8 text") from exc
+
+
+def read_text(path: Path) -> Optional[str]:
+    """Current text exactly as it would be rewritten (only a leading BOM is set aside)."""
+    raw = _read_bytes(path)
+    return None if raw is None else _decode(raw, path)
+
+
+@dataclass
+class Target:
+    """One resolved write: ``skill`` names the skill dir for skill targets, else ``None``."""
+
+    path: Path
+    before: str
+    after: str
+    creates: bool
+    skill: Optional[str] = None
+    _raw: Optional[bytes] = field(default=None, repr=False)
+    _tmp: Optional[Path] = field(default=None, repr=False)
+    _made_dirs: list = field(default_factory=list, repr=False)
+    _done: bool = field(default=False, repr=False)
+
+
+def _skill_gate(target: Target) -> None:
+    from approval import write_approval
+    from tools import skill_manager_tool as smt
+    from tools.skill_manager_guards import _locked_guard
+
+    if write_approval.write_approval_enabled(write_approval.SKILLS):
+        raise ProposalError("skills.write_approval is on, so skill changes go through /skills approve; "
+                            "drop the skill lesson or turn the gate off")
+    name, action = target.skill or "", "create" if target.creates else "edit"
+    if locked := _locked_guard(name, action):
+        raise ProposalError(locked.get("error") or f"skill {name!r} is locked")
+    err = (smt._validate_name(name) or smt._validate_frontmatter(target.after)
+           or smt._validate_content_size(target.after)
+           or smt._description_budget_error(target.after, before=None if target.creates else target.before))
+    if err:
+        raise ProposalError(f"skill {name!r}: {err}")
+    if target.creates and (found := smt._find_skill(name)):
+        raise ProposalError(f"a skill named {name!r} already exists at {found['path']}")
+
+
+def _prepare(target: Target) -> None:
+    raw = _read_bytes(target.path)
+    current = None if raw is None else _decode(raw, target.path)
+    if (current is not None) if target.creates else (current != target.before):
+        raise ProposalError(f"target changed since the proposal was made: {target.path}")
+    target._raw = raw
+    missing = [p for p in [target.path.parent, *target.path.parent.parents] if not p.exists()]
+    for directory in reversed(missing):
+        directory.mkdir()
+        target._made_dirs.append(directory)
+    bom = _BOM if raw is not None and raw.startswith(_BOM) else b""
+    mode = (target.path.stat().st_mode & 0o7777) if raw is not None else 0o644
+    fd, name = tempfile.mkstemp(prefix=".learn_", dir=target.path.parent)
+    target._tmp = Path(name)
+    with os.fdopen(fd, "wb") as f:
+        f.write(bom + target.after.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(name, mode)
+
+
+def _commit(target: Target) -> None:
+    if _read_bytes(target.path) != target._raw:
+        raise ProposalError(f"target changed while saving: {target.path}")
+    tmp = target._tmp
+    assert tmp is not None, "commit before prepare"
+    if target.creates:
+        os.link(tmp, target.path)  # fails if the file appeared meanwhile: never clobber
+        tmp.unlink()
+    else:
+        os.replace(tmp, target.path)
+    target._tmp, target._done = None, True
+
+
+def _undo(target: Target) -> None:
+    if target._tmp is not None:
+        with suppress(OSError):
+            target._tmp.unlink()
+    if target._done:
+        if target._raw is None:
+            target.path.unlink(missing_ok=True)
+        else:
+            from utils import atomic_write_bytes
+            atomic_write_bytes(target.path, target._raw)
+    for directory in reversed(target._made_dirs):
+        with suppress(OSError):  # rmdir only: anything else put there meanwhile stays
+            directory.rmdir()
+
+
+def _scan(targets: list[Target]) -> None:
+    from tools import skill_manager_tool as smt
+    for target in targets:
+        if target.skill and (err := smt._security_scan_skill(target.path.parent)):
+            raise ProposalError(err)
+
+
+def apply_all(targets: list[Target]) -> None:
+    """Write every target or none (see module docstring); raises :class:`ProposalError`."""
+    skills = sorted({t.skill for t in targets if t.skill})
+    for target in targets:
+        if target.skill:
+            _skill_gate(target)
+    with ExitStack() as locks:
+        try:
+            if skills:
+                from tools.skill_manager_tool import _skill_mutation_locks
+                locks.enter_context(_skill_mutation_locks(skills))
+            for target in targets:
+                _prepare(target)
+            for target in targets:
+                _commit(target)
+            _scan(targets)
+        except BaseException as exc:
+            for target in reversed(targets):
+                with suppress(Exception):
+                    _undo(target)
+            if isinstance(exc, ProposalError):
+                raise
+            if isinstance(exc, OSError):
+                raise ProposalError(f"could not write {getattr(exc, 'filename', None) or 'a target'}: "
+                                    f"{exc.strerror or exc}") from exc
+            raise

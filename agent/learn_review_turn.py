@@ -19,7 +19,7 @@ module enforces it in the runtime, for that one turn only.
   replaces the answer with the exact diffs, the version and the digest. Nothing is written.
 * :func:`approve_command` is the only save path: the user's own ``/learn --approve v<N> <digest>``
   (a host-side slash handler, never a model turn). Every target is re-read and must still match the
-  text the proposal was diffed against before anything is written.
+  text the proposal was diffed against; :mod:`agent.learn_apply` then saves all files or none.
 """
 
 from __future__ import annotations
@@ -31,9 +31,9 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from agent import learn_apply
 from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
 from hermes_constants import get_hermes_home
-from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -147,17 +147,18 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
 
 def _reader(scope: ProposalScope):
     def read(kind: LessonKind, destination: str) -> Optional[str]:
-        path = _target(scope, kind, destination)
-        return path.read_text(encoding="utf-8-sig") if path.is_file() else None
+        return learn_apply.read_text(_target(scope, kind, destination))
     return read
 
 
 def _applier(scope: ProposalScope):
+    """All-or-nothing writer (``agent.learn_apply``): every target re-verified at write time, skill
+    targets through the skill_manage content gates, any failure rolled back."""
     def apply(changes: tuple[StagedChange, ...]) -> None:
-        for change in changes:
-            path = _target(scope, change.kind, change.destination)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(path, change.after, preserve_mode=True)
+        learn_apply.apply_all([
+            learn_apply.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates,
+                               skill=c.destination if c.kind is LessonKind.SKILL else None)
+            for c in changes])
     return apply
 
 

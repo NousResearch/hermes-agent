@@ -35,11 +35,11 @@ export interface AlertRoute {
 export function alertRoute({ alertsOn, presence, shown }: AlertRouteInputs): AlertRoute {
   const desktop: DesktopRoute = !shown ? 'notShown' : alertsOn ? 'shown' : 'shownButOff'
 
-  if (presence.kind !== 'watching') {
+  if (presence.kind !== 'watching' || presence.idleSeconds === null) {
     return { desktop, phone: 'notReported' }
   }
 
-  const active = presence.idleSeconds !== null && presence.idleSeconds < PRESENCE_ACTIVE_SECONDS
+  const active = presence.idleSeconds < PRESENCE_ACTIVE_SECONDS
 
   return { desktop, phone: active ? 'held' : 'mayAlert' }
 }

@@ -8,6 +8,7 @@ import { $gateway } from '@/store/gateway'
 import { setNativeNotifyEnabled } from '@/store/native-notifications'
 import { startPresenceReporter } from '@/store/presence'
 
+import { alertRoute } from './alert-route'
 import { NotificationsSettings } from './notifications-settings'
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
@@ -22,7 +23,11 @@ async function runTest({ connected = true, idleSeconds = 4, shown = true }) {
     presence: { get: async () => snapshot, onChange: () => () => undefined }
   } as never
   window.location.hash = '#/settings/notifications'
-  $gateway.set({ clientActivity: true, connectionState: connected ? 'open' : 'connecting', request: vi.fn(async () => ({})) } as never)
+  $gateway.set({
+    clientActivity: true,
+    connectionState: connected ? 'open' : 'connecting',
+    request: vi.fn(async () => ({}))
+  } as never)
   stop = startPresenceReporter()
   await act(() => vi.advanceTimersByTimeAsync(0))
 
@@ -36,6 +41,12 @@ async function runTest({ connected = true, idleSeconds = 4, shown = true }) {
 
   return screen.getByRole('status', { name: 'Where alerts land' }).textContent ?? ''
 }
+
+it('does not infer absence from a missing activity sample', () => {
+  expect(alertRoute({ alertsOn: true, presence: { idleSeconds: null, kind: 'watching' }, shown: true }).phone).toBe(
+    'notReported'
+  )
+})
 
 beforeEach(() => {
   vi.useFakeTimers()

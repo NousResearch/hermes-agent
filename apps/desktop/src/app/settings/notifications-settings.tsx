@@ -117,7 +117,11 @@ function readPresence(): PresenceReadout {
   return age ? { kind: 'watching', ...age } : { kind: 'unsupported' }
 }
 
-function presenceDescription(readout: PresenceReadout, copy: NotificationSettingsTranslations['phonePresence'], locale: string) {
+function presenceDescription(
+  readout: PresenceReadout,
+  copy: NotificationSettingsTranslations['phonePresence'],
+  locale: string
+) {
   if (readout.kind !== 'watching') {
     return readout.kind === 'disconnected' ? copy.disconnected : copy.unsupported
   }
@@ -127,7 +131,9 @@ function presenceDescription(readout: PresenceReadout, copy: NotificationSetting
     return copy.watchingWindowNoInput
   }
 
-  return (readout.basis === 'system' ? copy.watchingComputer : copy.watchingWindow)(formatElapsed(readout.idleSeconds, locale))
+  return (readout.basis === 'system' ? copy.watchingComputer : copy.watchingWindow)(
+    formatElapsed(readout.idleSeconds, locale)
+  )
 }
 
 /** Read-only: what this window tells Hermes while a conversation is open in it, with the evidence it
@@ -163,6 +169,13 @@ function PhonePresenceRow() {
 function AlertRouteReport({ route }: { route: AlertRoute | null }) {
   const { t } = useI18n()
 
+  const report = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    // The test button is at the end of the page. Reveal the new result without moving focus.
+    report.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [route])
+
   if (!route) {
     return null
   }
@@ -170,7 +183,7 @@ function AlertRouteReport({ route }: { route: AlertRoute | null }) {
   const copy = t.settings.notifications.route
 
   return (
-    <div aria-label={copy.title} className="flex flex-col gap-1" role="status">
+    <div aria-label={copy.title} className="flex scroll-mb-4 flex-col gap-1" ref={report} role="status">
       <Caption>{copy.desktop[route.desktop]}</Caption>
       <Caption>
         {copy.phone[route.phone]} {copy.phoneUnconfirmed}

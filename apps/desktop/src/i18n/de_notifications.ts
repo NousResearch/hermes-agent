@@ -53,12 +53,16 @@ export const deNotifications = {
   },
   phonePresence: {
     title: 'Dieser Computer für Telefon-Benachrichtigungen',
-    description: 'Was dieses Fenster Hermes darüber mitteilt, ob du hier bist. Ein Plugin für Telefon-Benachrichtigungen entscheidet, was daraus folgt.',
+    description:
+      'Was dieses Fenster Hermes darüber mitteilt, ob du hier bist. Ein Plugin für Telefon-Benachrichtigungen entscheidet, was daraus folgt.',
     unsupported: 'Telefon-Benachrichtigungen hängen auf diesem Backend nicht von deiner Aktivität ab.',
     disconnected: 'Nicht verbunden.',
-    watchingComputer: (time: string) => `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du diesen Computer zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
-    watchingWindow: (time: string) => `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
-    watchingWindowNoInput: 'Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Noch keine Eingabe bemerkt.'
+    watchingComputer: (time: string) =>
+      `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du diesen Computer zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
+    watchingWindow: (time: string) =>
+      `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
+    watchingWindowNoInput:
+      'Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Noch keine Eingabe bemerkt.'
   },
   test: 'Testbenachrichtigung senden',
   testTitle: 'Hermes',
@@ -69,13 +73,15 @@ export const deNotifications = {
   route: {
     title: 'Wohin Benachrichtigungen gehen',
     desktop: {
-      shown: 'Dieser Computer: angezeigt. Echte Benachrichtigungen erscheinen, wenn Hermes im Hintergrund ist oder der Chat nicht sichtbar ist.',
-      shownButOff: 'Dieser Computer: Der Test wurde angezeigt, aber Benachrichtigungen sind aus, daher erscheinen hier keine echten.',
-      notShown: 'Dieser Computer: nicht angezeigt. Dieses System unterstützt keine nativen Benachrichtigungen.'
+      shown:
+        'Dieser Computer: Test gesendet. Hinweise sind möglich, wenn Hermes im Hintergrund oder der Chat nicht sichtbar ist.',
+      shownButOff: 'Dieser Computer: Test gesendet. Reguläre Desktop-Hinweise sind deaktiviert.',
+      notShown: 'Dieser Computer: Die Testbenachrichtigung konnte nicht gesendet werden.'
     },
     phone: {
       held: 'Telefon: Du bist an diesem Computer aktiv, daher würde ein Telefon-Benachrichtigungs-Plugin, das Aktivität berücksichtigt, seine Benachrichtigung zurückhalten.',
-      mayAlert: 'Telefon: Du bist nicht an diesem Computer, daher kann ein Telefon-Benachrichtigungs-Plugin benachrichtigen.',
+      mayAlert:
+        'Telefon: Du bist nicht an diesem Computer, daher kann ein Telefon-Benachrichtigungs-Plugin benachrichtigen.',
       notReported: 'Telefon: unbekannt. Dieses Fenster teilt Hermes gerade nicht mit, ob du hier bist.'
     },
     phoneUnconfirmed: 'Hermes kann nicht bestätigen, dass ein Telefon gekoppelt ist oder etwas erhalten hat.'

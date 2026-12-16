@@ -54,12 +54,16 @@ export const frNotifications = {
   },
   phonePresence: {
     title: 'Cet ordinateur pour les notifications du téléphone',
-    description: 'Ce que cette fenêtre indique à Hermes sur votre présence. Un plugin de notifications sur téléphone décide quoi en faire.',
+    description:
+      'Ce que cette fenêtre indique à Hermes sur votre présence. Un plugin de notifications sur téléphone décide quoi en faire.',
     unsupported: 'Sur ce backend, les notifications du téléphone ne dépendent pas de votre activité.',
     disconnected: 'Non connecté.',
-    watchingComputer: (time: string) => `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cet ordinateur pour la dernière fois. Dernière saisie il y a ${time}.`,
-    watchingWindow: (time: string) => `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Dernière saisie il y a ${time}.`,
-    watchingWindowNoInput: 'Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Aucune saisie détectée pour l’instant.'
+    watchingComputer: (time: string) =>
+      `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cet ordinateur pour la dernière fois. Dernière saisie il y a ${time}.`,
+    watchingWindow: (time: string) =>
+      `Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Dernière saisie il y a ${time}.`,
+    watchingWindowNoInput:
+      'Tant qu’une conversation est ouverte dans cette fenêtre, Hermes sait quand vous avez utilisé cette fenêtre pour la dernière fois. Aucune saisie détectée pour l’instant.'
   },
   test: 'Envoyer une notification de test',
   testTitle: 'Hermes',
@@ -70,16 +74,18 @@ export const frNotifications = {
   route: {
     title: 'Où arrivent les alertes',
     desktop: {
-      shown: 'Cet ordinateur : affichée. Les vraies alertes apparaissent quand Hermes est en arrière-plan ou que la conversation n\'est pas à l\'écran.',
-      shownButOff: 'Cet ordinateur : le test s\'est affiché, mais les notifications sont désactivées, donc aucune vraie alerte n\'apparaîtra ici.',
-      notShown: 'Cet ordinateur : non affichée. Ce système ne prend pas en charge les notifications natives.'
+      shown:
+        'Cet ordinateur : test envoyé. Les alertes peuvent apparaître si Hermes est en arrière-plan ou si la conversation est masquée.',
+      shownButOff: 'Cet ordinateur : test envoyé. Les notifications habituelles sont désactivées.',
+      notShown: 'Cet ordinateur : impossible d’envoyer la notification de test.'
     },
     phone: {
-      held: 'Téléphone : vous êtes actif sur cet ordinateur, donc un plugin de notifications téléphone qui suit l\'activité retiendrait son alerte.',
-      mayAlert: 'Téléphone : vous n\'utilisez pas cet ordinateur, donc un plugin de notifications téléphone peut alerter.',
-      notReported: 'Téléphone : inconnu. Cette fenêtre n\'indique pas à Hermes si vous êtes là en ce moment.'
+      held: "Téléphone : vous êtes actif sur cet ordinateur, donc un plugin de notifications téléphone qui suit l'activité retiendrait son alerte.",
+      mayAlert:
+        "Téléphone : vous n'utilisez pas cet ordinateur, donc un plugin de notifications téléphone peut alerter.",
+      notReported: "Téléphone : inconnu. Cette fenêtre n'indique pas à Hermes si vous êtes là en ce moment."
     },
-    phoneUnconfirmed: 'Hermes ne peut pas confirmer qu\'un téléphone est associé ni qu\'il a reçu quoi que ce soit.'
+    phoneUnconfirmed: "Hermes ne peut pas confirmer qu'un téléphone est associé ni qu'il a reçu quoi que ce soit."
   },
   muteSoundsTitle: 'Couper les sons de l’interface',
   muteSoundsDesc:

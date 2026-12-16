@@ -54,12 +54,16 @@ export const esNotifications = {
   },
   phonePresence: {
     title: 'Este equipo para notificaciones del teléfono',
-    description: 'Lo que esta ventana le dice a Hermes sobre si estás aquí. Un plugin de notificaciones del teléfono decide qué hacer con ello.',
+    description:
+      'Lo que esta ventana le dice a Hermes sobre si estás aquí. Un plugin de notificaciones del teléfono decide qué hacer con ello.',
     unsupported: 'En este backend, las notificaciones del teléfono no dependen de tu actividad.',
     disconnected: 'Sin conexión.',
-    watchingComputer: (time: string) => `Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste este equipo por última vez. Última entrada hace ${time}.`,
-    watchingWindow: (time: string) => `Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste esta ventana por última vez. Última entrada hace ${time}.`,
-    watchingWindowNoInput: 'Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste esta ventana por última vez. Aún no se ha detectado ninguna entrada.'
+    watchingComputer: (time: string) =>
+      `Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste este equipo por última vez. Última entrada hace ${time}.`,
+    watchingWindow: (time: string) =>
+      `Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste esta ventana por última vez. Última entrada hace ${time}.`,
+    watchingWindowNoInput:
+      'Mientras haya una conversación abierta en esta ventana, Hermes sabe cuándo usaste esta ventana por última vez. Aún no se ha detectado ninguna entrada.'
   },
   test: 'Enviar notificación de prueba',
   testTitle: 'Hermes',
@@ -70,9 +74,10 @@ export const esNotifications = {
   route: {
     title: 'Dónde llegan los avisos',
     desktop: {
-      shown: 'Este equipo: mostrado. Los avisos reales aparecen cuando Hermes está en segundo plano o el chat no está en pantalla.',
-      shownButOff: 'Este equipo: la prueba se mostró, pero las notificaciones están desactivadas, así que aquí no aparecerán avisos reales.',
-      notShown: 'Este equipo: no se mostró. Este sistema no admite notificaciones nativas.'
+      shown:
+        'Este equipo: prueba enviada. Puede haber avisos si Hermes está en segundo plano o el chat no está visible.',
+      shownButOff: 'Este equipo: prueba enviada. Los avisos habituales están desactivados.',
+      notShown: 'Este equipo: no se pudo enviar la notificación de prueba.'
     },
     phone: {
       held: 'Teléfono: Estás activo en este equipo, así que un plugin de notificaciones del teléfono que siga la actividad retendría su aviso.',

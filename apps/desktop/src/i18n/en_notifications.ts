@@ -53,12 +53,16 @@ export const enNotifications = {
   },
   phonePresence: {
     title: 'This computer for phone notifications',
-    description: 'What this window tells Hermes about you being here. A phone notification plugin decides what to do with it.',
+    description:
+      'What this window tells Hermes about you being here. A phone notification plugin decides what to do with it.',
     unsupported: 'Phone notifications are not affected by activity on this backend.',
     disconnected: 'Not connected.',
-    watchingComputer: (time: string) => `While a conversation is open in this window, Hermes is told when you last used this computer. Last input ${time} ago.`,
-    watchingWindow: (time: string) => `While a conversation is open in this window, Hermes is told when you last used this window. Last input ${time} ago.`,
-    watchingWindowNoInput: 'While a conversation is open in this window, Hermes is told when you last used this window. No input seen yet.'
+    watchingComputer: (time: string) =>
+      `While a conversation is open in this window, Hermes is told when you last used this computer. Last input ${time} ago.`,
+    watchingWindow: (time: string) =>
+      `While a conversation is open in this window, Hermes is told when you last used this window. Last input ${time} ago.`,
+    watchingWindowNoInput:
+      'While a conversation is open in this window, Hermes is told when you last used this window. No input seen yet.'
   },
   test: 'Send test notification',
   testTitle: 'Hermes',
@@ -68,9 +72,9 @@ export const enNotifications = {
   route: {
     title: 'Where alerts land',
     desktop: {
-      shown: 'This computer: shown. Real alerts appear while Hermes is in the background or the chat is not on screen.',
-      shownButOff: 'This computer: the test was shown, but notifications are off, so real alerts will not appear here.',
-      notShown: 'This computer: not shown. This system does not support native notifications.'
+      shown: 'This computer: test sent. Alerts can appear when Hermes is in the background or the chat is off screen.',
+      shownButOff: 'This computer: test sent. Regular desktop notifications are off.',
+      notShown: 'This computer: could not send the test notification.'
     },
     phone: {
       held: 'Phone: You are active on this computer, so a phone notification plugin that follows activity would hold its alert.',

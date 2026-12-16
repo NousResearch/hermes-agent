@@ -56,7 +56,7 @@ afterEach(() => {
 it('active here: says the phone alert is held and that Hermes cannot confirm the phone', async () => {
   const report = await runTest({ idleSeconds: 4 })
 
-  expect(report).toContain('This computer: shown.')
+  expect(report).toContain('This computer: test sent.')
   expect(report).toContain('You are active on this computer')
   expect(report).toContain('Hermes cannot confirm a phone is paired or received anything.')
   expect(report).not.toMatch(/phone: (sent|delivered|seen)/i)

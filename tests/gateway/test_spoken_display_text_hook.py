@@ -222,7 +222,8 @@ async def test_failed_auto_tts_leaves_the_text_unchanged(monkeypatch):
 
     adapter = await _run_turn(Platform.DISCORD, MessageType.VOICE, _reply(CUED))
 
-    assert adapter.sent == [CUED]
+    assert adapter.sent[-1] == CUED  # the reply text still goes out
+    assert any(str(item).startswith("Voice reply failed") for item in adapter.sent)
     assert calls == []
 
 

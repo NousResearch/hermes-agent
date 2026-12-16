@@ -354,7 +354,7 @@ def _read_aloud_text(text: str) -> str:
     """``transform_spoken_text`` for the whole-reply fallback; the raw text when no plugin changed
     it, since ``text_to_speech_tool`` normalizes its input either way. No session id reaches here."""
     from tools.tts_spoken_text_hook import apply_spoken_text_hook
-    from tools.tts_text_normalize import prepare_spoken_text
+    from speech.synthesis.text_normalize import prepare_spoken_text
     spoken = prepare_spoken_text(text, max_chars=None)
     replaced = apply_spoken_text_hook(spoken, surface="read_aloud", platform="desktop")
     return text if replaced == spoken else replaced

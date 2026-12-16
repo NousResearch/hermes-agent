@@ -39,7 +39,7 @@ def apply_spoken_display_text_hook(
 
 def _first_str_result(hook_name: str, text: str, **kwargs) -> str:
     try:
-        from hermes_cli.lifecycle import has_hook, invoke_hook
+        from hermes_cli.lifecycle import has_hook, invoke_hook  # health: allow PLC0415 -- plugin dispatch pulls the CLI lifecycle; speech paths must not import it at startup
         if not text or not has_hook(hook_name):
             return text
         results = invoke_hook(hook_name, text=text, **kwargs)

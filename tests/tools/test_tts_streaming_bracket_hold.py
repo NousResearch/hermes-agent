@@ -7,7 +7,7 @@ A ``transform_spoken_text`` plugin sees one sentence at a time while streaming, 
 
 from __future__ import annotations
 
-from tools.tts_streaming import SentenceChunker
+from speech.synthesis.streaming import SentenceChunker
 
 
 def _feed_all(chunker, deltas):

@@ -654,7 +654,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             actual_paths = paths
             # Only audio that went out lets the adapter's text send apply the display hook: a
             # plugin hiding the text must never leave the user with neither audio nor text.
-            event._voice_reply_sent = await self._deliver_voice_reply(event, actual_paths)
+            event._voice_reply_sent = await self._deliver_voice_reply(event, actual_paths)  # ty: ignore[missing-attribute]
         except Exception as e:
             logger.warning("Auto voice reply failed: %s", e, exc_info=True)
             error = str(e) or type(e).__name__

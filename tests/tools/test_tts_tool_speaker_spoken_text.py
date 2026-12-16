@@ -7,12 +7,11 @@ per-sentence path with a fake ``text_to_speech_tool`` and no audio device.
 from __future__ import annotations
 
 import queue
-import sys
 import threading
 from unittest.mock import MagicMock, patch
 
 from tools import tts_tool
-from tools.tts_tool_speaker import stream_tts_to_speaker
+from speech.synthesis.speaker import stream_tts_to_speaker
 
 
 def _fake_spoken_hook(monkeypatch, reply):
@@ -38,11 +37,11 @@ def _speak(monkeypatch, deltas, **kwargs):
             fh.write(b"x" * 100)
 
     monkeypatch.setattr(tts_tool, "text_to_speech_tool", fake_synth)
-    monkeypatch.setitem(sys.modules, "tools.voice_mode", MagicMock())
+    monkeypatch.setattr("speech.voice.mode.play_audio_file", lambda *_a, **_k: None)
     text_queue = queue.Queue()
     for delta in [*deltas, None]:
         text_queue.put(delta)
-    with patch("tools.tts_streaming.resolve_streaming_provider", return_value=None):
+    with patch("speech.synthesis.streaming.resolve_streaming_provider", return_value=None):
         stream_tts_to_speaker(text_queue, threading.Event(), threading.Event(), **kwargs)
     return synthesized
 

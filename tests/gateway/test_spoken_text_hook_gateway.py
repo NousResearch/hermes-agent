@@ -246,7 +246,7 @@ class _SilentStreamer(_Streamer):
 
 
 async def _stream_consumer(monkeypatch, deltas, streamer):
-    monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: streamer)
+    monkeypatch.setattr("speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: streamer)
     consumer = StreamingTTSConsumer(
         _StreamingAdapter(), "chat-1", {}, asyncio.get_running_loop(), session_id="sess-stream")
     consumer.start()

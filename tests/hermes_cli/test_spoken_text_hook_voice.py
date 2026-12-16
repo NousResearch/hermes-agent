@@ -40,7 +40,7 @@ def _record_tts(monkeypatch):
         return json.dumps({"success": False, "error": "not synthesized in tests"})
 
     monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", _tts)
-    monkeypatch.setattr("tools.voice_mode.play_audio_file", lambda _path: None)
+    monkeypatch.setattr("hermes_cli.voice.play_audio_file", lambda _path: None)
     return spoken
 
 
@@ -89,7 +89,7 @@ def test_tui_whole_file_reply_carries_the_tui_session(monkeypatch):
     spoken = _record_tts(monkeypatch)
     calls = _fake_spoken_hook(monkeypatch, lambda kw: f"[sighs] {kw['text']}")
 
-    voice._speak_whole_file("Fine, it passed.", "sess-tui")
+    voice._speak_whole_file("Fine, it passed.", session_id="sess-tui")
 
     assert spoken == ["[sighs] Fine, it passed."]
     assert [(c["surface"], c["platform"], c["session_id"]) for c in calls] == [("cli_voice", "tui", "sess-tui")]
@@ -133,7 +133,7 @@ def _speak_stream(client, monkeypatch, text):
     from hermes_cli import web_server
 
     streamer = _Streamer()
-    monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: streamer)
+    monkeypatch.setattr("speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: streamer)
     monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"streaming": {"min_len": 1}})
     monkeypatch.setattr("tools.tts_tool._get_provider", lambda cfg: "fake")
     monkeypatch.setattr("tools.tts_tool._resolve_max_text_length", lambda provider, cfg: 4000)

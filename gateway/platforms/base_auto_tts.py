@@ -66,9 +66,10 @@ async def _attempt(adapter, text_content: str, output_path_for, session_key: str
             return [], None, "no text-to-speech provider is available"
         speech_text = adapter.prepare_tts_text(text_content)
         if speech_text:
+            identity = _hook_identity(adapter, session_key)
             speech_text = await asyncio.to_thread(
                 apply_spoken_text_hook, speech_text, surface="auto_tts",
-                **_hook_identity(adapter, session_key))
+                platform=identity["platform"], session_id=identity["session_id"])
         if not speech_text:
             logger.debug("[%s] Auto-TTS skipped: nothing speakable after markdown cleanup", adapter.name)
             return [], None, None

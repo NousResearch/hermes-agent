@@ -138,7 +138,7 @@ class AutoRefusal(StrEnum):
 
 
 class GiveUpOutcome(StrEnum):
-    """``not_owed`` (a cancel cleared the debt: nothing written), ``no_route`` (marked, no unit row to report on), ``route_moved`` (the unit row changed since the caller read it: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
+    """``not_owed`` (no promise for this unit: nothing written), ``no_route`` (marked, no unit named), ``route_moved`` (the unit row changed or disappeared: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
 
     NOT_OWED = "not_owed"
     NO_ROUTE = "no_route"
@@ -284,7 +284,9 @@ class SubagentLedger(Protocol):
         ...
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
-        """A promised record will not be resumed, in one write: an owed ``resumable`` or ``expired`` row takes ``auto_gave_up``, ``auto_off`` and ``auto_note`` ``reason`` and ``updated_at``; then, with ``completion`` and its unit row present, the failed completion is inserted (state ``failed``, delivery ``pending``, never replacing a row). See :class:`GiveUpOutcome`; ``route_moved`` and ``not_owed`` write nothing."""
+        """Settle only the promise for ``completion.unit_id`` (or a child without a unit when ``completion`` is None).
+        Mark the owed resumable or expired child and insert its pending failure in one write. An occupied report
+        ID raises ``AuthorityRefusal("admission_conflict")`` without changing either row. See :class:`GiveUpOutcome`."""
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:

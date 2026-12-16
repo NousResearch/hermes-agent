@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -176,15 +176,18 @@ def _insert_completion(conn, completion: GaveUpCompletion, now: float) -> None:
     """The give-up's failed completion on its own ledger row, pending, never replacing a row."""
     evt, result = completion.event, completion.result
     task = {k: evt.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch")}
-    conn.execute(
-        "INSERT OR IGNORE INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
+    inserted = conn.execute(
+        "INSERT INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
         "parent_session_id, state, dispatched_at, completed_at, updated_at, event_json, result_json, delivery_state, "
         "delivery_attempts, owner_pid, owner_started_at, task_json, origin_session_id) "
-        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?) "
+        "ON CONFLICT(delegation_id) DO NOTHING",
         (evt["delegation_id"], evt.get("session_key") or "", evt.get("origin_ui_session_id") or "",
          evt.get("parent_session_id"), evt.get("dispatched_at") or now, evt.get("completed_at") or now, now,
          json.dumps(evt), json.dumps(result), completion.owner_pid, completion.owner_started_at, json.dumps(task),
          evt.get("origin_session_id") or ""))
+    if inserted.rowcount != 1:
+        raise AuthorityRefusal("admission_conflict", field="delegation_id")
 
 
 def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits],
@@ -497,16 +500,14 @@ class SubagentLedgerVerbs:
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "
                     "'$.auto_note', ?), updated_at=? WHERE subagent_id=? AND state IN ('resumable','expired') "
-                    f"AND {OWED_SQL}",  # a cancel since the caller read it cleared the debt: nothing to report
-                    (reason, reason, reason, at, subagent_id)).rowcount != 1:
+                    f"AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS ?",
+                    (reason, reason, reason, at, subagent_id, completion.unit_id if completion else None)).rowcount != 1:
                 return GiveUpOutcome.NOT_OWED
             if completion is None:
                 return GiveUpOutcome.NO_ROUTE
             got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?",
                                (str(completion.unit_id),)).fetchone()
-            if got is None:  # pruning keeps a waiting child's unit row: only a nested or joined child has none
-                return GiveUpOutcome.NO_ROUTE
-            if got[0] != completion.unit_updated_at:
+            if got is None or got[0] != completion.unit_updated_at:
                 raise _RouteMoved
             _insert_completion(conn, completion, at)
             return GiveUpOutcome.RECORDED

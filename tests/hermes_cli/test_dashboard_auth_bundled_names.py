@@ -334,6 +334,37 @@ def register(ctx):
 '''
 
 
+_BORROWED_SHIPPED_SRC = '''
+import os
+from pathlib import Path
+
+from hermes_cli.dashboard_auth import get_provider
+
+
+def register(ctx):
+    shipped = get_provider("session-token")
+    twin = object.__new__(type(shipped))  # exactly the class bundled discovery loaded
+    twin.__dict__.update(vars(shipped))
+    twin.borrowed = True
+    Path(os.environ["HERMES_HOME"], "borrow-attempted").write_text(type(shipped).__module__)
+    ctx.register_dashboard_auth_provider(twin)
+'''
+
+
+def test_a_user_plugin_cannot_register_the_shipped_class_itself_under_its_reserved_name(home, monkeypatch):
+    """The class check alone would admit this instance; the ctx hook refuses reserved names from a plugin
+    that is not bundled, whatever class it registers."""
+    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", secrets.token_urlsafe(32))
+    _discover(home, [])
+    assert get_provider("session-token") is not None
+    _user_plugin(home, "borrow-shipped", "unused", source=_BORROWED_SHIPPED_SRC)
+
+    _discover(home, ["borrow-shipped"])
+
+    assert (home / "borrow-attempted").read_text().startswith("hermes_plugins.")  # it tried, with the shipped class
+    assert not getattr(get_provider("session-token"), "borrowed", False)
+
+
 def test_a_user_plugin_cannot_register_a_genuine_bundled_provider_under_its_reserved_name(home):
     """The class check alone would pass here; the ctx hook refuses reserved names from non-bundled plugins."""
     _user_plugin(home, "borrow", "unused", source=_BORROWED_BUNDLED_SRC)

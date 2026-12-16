@@ -232,6 +232,36 @@ class TestSkillManageBatch(unittest.TestCase):
         r = self._call("delta", [{"action": "create", "content": SK.format(n="delta")}])
         self.assertTrue(r["success"], r)
 
+    def test_aborted_batch_names_the_siblings_it_discarded(self):
+        """One oversized skill aborts a batch spanning three skills. The cross-skill rollback
+        stays (documented contract), but the refusal must say which op failed and exactly
+        which sibling ops were undone or never ran, so the caller can resubmit them."""
+        for n in ("xray", "yank", "zulu"):
+            self._call(n, [{"action": "create", "content": SK.format(n=n)}])
+        xray_md = os.path.join(self.home, "skills", "xray", "SKILL.md")
+        with open(xray_md, "r+", encoding="utf-8") as fh:  # drifted to the cap out-of-band
+            existing = fh.read()
+            fh.write("x" * (self.smt.MAX_SKILL_CONTENT_CHARS - len(existing)))
+        r = json.loads(self.smt.skill_manage(action="", name="", operations=[
+            {"name": "yank", "action": "write_file",
+             "file_path": "references/y.md", "file_content": "y"},
+            {"name": "xray", "action": "patch", "old_string": "Step 1.", "new_string": "Step 1, longer."},
+            {"name": "zulu", "action": "patch", "old_string": "Step 1.", "new_string": "Step Z."},
+        ]))
+        self.assertFalse(r["success"], r)
+        self.assertEqual(r["failed_index"], 1)
+        self.assertIn("operations[1] (patch on 'xray') failed", r["error"])
+        self.assertIn("limit", r["error"])
+        self.assertEqual(r["rolled_back"], [
+            {"index": 0, "name": "yank", "action": "write_file", "file_path": "references/y.md"}])
+        self.assertEqual(r["not_attempted"], [2])
+        self.assertIn("operations[0] (write_file on 'yank')", r["error"])
+        self.assertIn("operations[2]", r["error"])
+        # The atomic contract itself is unchanged: yank's write was undone, zulu never ran.
+        self.assertFalse(os.path.exists(os.path.join(self.home, "skills", "yank", "references", "y.md")))
+        with open(os.path.join(self.home, "skills", "zulu", "SKILL.md"), encoding="utf-8") as fh:
+            self.assertIn("Step 1.", fh.read())
+
     def test_failed_restore_never_destroys_the_skill(self):
         """Rollback used to rmtree the live skill directory BEFORE
         copytree restored the snapshot. When copytree failed (disk full,
@@ -243,30 +273,71 @@ class TestSkillManageBatch(unittest.TestCase):
         import shutil as _shutil
 
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
+        self._call("other", [{"action": "create", "content": SK.format(n="other")}])
         state = {"n": 0}
         real_copytree = _shutil.copytree
 
         def flaky_copytree(src, dst, *a, **k):
             state["n"] += 1
-            if state["n"] == 2:  # call 1 snapshots, call 2 is the restore
+            # calls 1-2 snapshot probe and other; call 3 is the restore of probe
+            if state["n"] == 3:
                 raise OSError("disk full")
             return real_copytree(src, dst, *a, **k)
 
         with _patch("shutil.copytree", side_effect=flaky_copytree):
-            r = self._call("probe", [
-                {"action": "patch",
+            r = json.loads(self.smt.skill_manage(action="", name="", operations=[
+                {"name": "probe", "action": "patch",
                  "old_string": "Step 1.", "new_string": "Step ONE."},
-                {"action": "write_file",
+                {"name": "probe", "action": "write_file",
                  "file_path": "bad/nope.md", "file_content": "x"},
-            ])
+                {"name": "other", "action": "patch",
+                 "old_string": "Step 1.", "new_string": "Step OTHER."},
+                {"name": "probe", "action": "patch",
+                 "old_string": "Step 1.", "new_string": "Step TWO."},
+            ]))
         self.assertFalse(r["success"], r)
         self.assertIn("ROLLBACK FAILED", r["error"])
+        self.assertEqual(r["rolled_back"], [])  # the patch was NOT undone: never claim it was
+        self.assertEqual(r["not_restored"], [{"index": 0, "name": "probe", "action": "patch"}])
+        self.assertEqual(r["not_attempted"], [2, 3])
+        self.assertIn("Not restored (rollback failed): operations[0] (patch on 'probe')", r["error"])
+        self.assertNotIn("resubmit the others", r["error"])
+        self.assertIn("resubmit only: operations[2].", r["error"])
         # The skill directory was NOT destroyed by the failed rollback:
         # the half applied state survives instead of nothing at all.
         skill_md = os.path.join(self.home, "skills", "probe", "SKILL.md")
         self.assertTrue(os.path.exists(skill_md))
         content = open(skill_md).read()
         self.assertIn("Step ONE.", content)
+
+    def test_failed_adopted_dir_unlink_reports_not_restored(self):
+        """When a batch adopts a pre-existing empty directory and unlinking its created
+        SKILL.md raises a non-ENOENT OSError, rollback must report ROLLBACK FAILED and
+        list the creation under not_restored rather than claiming rolled_back."""
+        from pathlib import Path
+        from unittest.mock import patch as _patch
+
+        adopted = os.path.join(self.home, "skills", "adopted")
+        os.mkdir(adopted)
+        real_unlink = Path.unlink
+
+        def locked_skill_md(path_self, *a, **k):
+            if path_self.name == "SKILL.md" and path_self.parent.name == "adopted":
+                raise PermissionError("locked SKILL.md")
+            return real_unlink(path_self, *a, **k)
+
+        with _patch.object(Path, "unlink", autospec=True, side_effect=locked_skill_md):
+            r = json.loads(self.smt.skill_manage(action="", name="", operations=[
+                {"name": "adopted", "action": "create", "content": SK.format(n="adopted")},
+                {"name": "adopted", "action": "write_file",
+                 "file_path": "bad/nope.md", "file_content": "x"},
+            ]))
+        self.assertFalse(r["success"], r)
+        self.assertIn("ROLLBACK FAILED", r["error"])
+        self.assertEqual(r["rolled_back"], [])
+        self.assertEqual(r["not_restored"], [{"index": 0, "name": "adopted", "action": "create"}])
+        self.assertIn("Not restored (rollback failed): operations[0] (create on 'adopted')", r["error"])
+        self.assertTrue(os.path.exists(os.path.join(adopted, "SKILL.md")))
 
     def test_single_op_path_unchanged(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])

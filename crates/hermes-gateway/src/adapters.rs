@@ -12,6 +12,8 @@
 //! ([`Redactor::constant_time_eq`]) so signature comparisons do not leak timing
 //! information.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -59,8 +61,15 @@ const WEBHOOK_PLATFORM: &str = "webhook";
 /// Default Telegram Bot API base URL.
 const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 
+/// Maximum bytes streamed from a non-successful webhook response body.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// Maximum response-body preview included in transport errors.
 const MAX_ERROR_BODY_CHARS: usize = 512;
+
+/// Minimum length for individual URL path segments or query values to be added
+/// as standalone webhook redaction candidates (avoiding trivial tokens like `v1`).
+const MIN_WEBHOOK_SECRET_SEGMENT_LEN: usize = 4;
 
 /// Maximum UTF-8 byte length retained in sanitized Telegram error descriptions
 /// and logged diagnostic messages.
@@ -656,6 +665,7 @@ impl DiscordAdapter {
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
         let webhook_url = normalize_endpoint(webhook_url, false)?;
+        ensure_https_scheme(&webhook_url, false, "discord webhook URL")?;
         Ok(Self {
             webhook_url,
             auth: SenderAuth::new(pairing)?,
@@ -752,6 +762,7 @@ impl SlackAdapter {
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
         let webhook_url = normalize_endpoint(webhook_url, false)?;
+        ensure_https_scheme(&webhook_url, false, "slack webhook URL")?;
         Ok(Self {
             webhook_url,
             auth: SenderAuth::new(pairing)?,
@@ -875,6 +886,7 @@ impl WebhookAdapter {
         allow_private: bool,
     ) -> HermesResult<Self> {
         let endpoint = normalize_endpoint(endpoint, allow_private)?;
+        ensure_https_scheme(&endpoint, allow_private, "webhook endpoint URL")?;
         Ok(Self {
             endpoint,
             allow_private,
@@ -923,7 +935,7 @@ impl fmt::Debug for WebhookAdapter {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("WebhookAdapter")
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &"[REDACTED]")
             .field("allow_private", &self.allow_private)
             .field("auth", &self.auth)
             .finish_non_exhaustive()
@@ -973,6 +985,9 @@ pub fn verify_hmac_sha256_base64(secret: &[u8], payload: &[u8], signature_base64
 
 /// Compare a supplied digest against a freshly computed HMAC-SHA256 digest.
 fn verify_hmac_sha256(secret: &[u8], payload: &[u8], supplied: &[u8]) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
         return false;
     };
@@ -1000,6 +1015,7 @@ fn default_http_client() -> HermesResult<reqwest::Client> {
 fn pinned_http_client(domain: Option<&str>, addrs: &[SocketAddr]) -> HermesResult<reqwest::Client> {
     let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(30));
     if let Some(domain) = domain {
         builder = builder.resolve_to_addrs(domain, addrs);
@@ -1078,8 +1094,11 @@ async fn post_validated_json<B: Serialize>(
     payload: &B,
     operation: &str,
 ) -> HermesResult<()> {
-    let (url, addrs) = resolve_and_validate_url_bounded(target, allow_private, "Gateway").await?;
-    let client = pinned_http_client(url.domain(), &addrs)?;
+    let (url, addrs) = resolve_and_validate_url_bounded(target, allow_private, "Gateway")
+        .await
+        .map_err(|error| redact_webhook_error(error, target))?;
+    let client = pinned_http_client(url.domain(), &addrs)
+        .map_err(|error| redact_webhook_error(error, url.as_str()))?;
     post_json(&client, url.as_str(), payload, operation).await
 }
 
@@ -1094,6 +1113,20 @@ fn normalize_endpoint(endpoint: impl Into<String>, allow_private: bool) -> Herme
     }
     SsrfPolicy::validate_url(trimmed, allow_private)?;
     Ok(trimmed.to_owned())
+}
+
+/// Require transport encryption unless private targets were explicitly allowed.
+fn ensure_https_scheme(endpoint: &str, allow_private: bool, label: &str) -> HermesResult<()> {
+    if !allow_private
+        && !endpoint
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        return Err(HermesError::Validation(format!(
+            "{label} must use https:// when private endpoints are disallowed"
+        )));
+    }
+    Ok(())
 }
 
 /// Validate platform identity and text length for an outbound message.
@@ -1162,10 +1195,9 @@ async fn post_json<B: Serialize>(
         .send()
         .await
         .map_err(|error| {
-            HermesError::Provider(format!(
-                "{operation} transport failure: {}",
-                error.without_url()
-            ))
+            let detail = scrub_webhook_text(&error.without_url().to_string(), url);
+            let detail: String = detail.chars().take(MAX_ERROR_BODY_CHARS).collect();
+            HermesError::Provider(format!("{operation} transport failure: {detail}"))
         })?;
 
     let status = response.status();
@@ -1173,11 +1205,170 @@ async fn post_json<B: Serialize>(
         return Ok(());
     }
 
-    let body = response.text().await.unwrap_or_default();
-    let preview: String = body.chars().take(MAX_ERROR_BODY_CHARS).collect();
+    let body = read_bounded_body(response, MAX_ERROR_BODY_BYTES, operation)
+        .await
+        .unwrap_or_default();
+    let body = String::from_utf8_lossy(&body);
+    let preview: String = scrub_webhook_text(&body, url)
+        .chars()
+        .take(MAX_ERROR_BODY_CHARS)
+        .collect();
     Err(HermesError::Provider(format!(
         "{operation} returned HTTP {status}: {preview}"
     )))
+}
+
+fn insert_webhook_candidate(candidates: &mut BTreeSet<String>, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    candidates.insert(value.to_owned());
+    let upper = percent_encode_token(value, true);
+    let lower = percent_encode_token(value, false);
+    candidates.insert(upper);
+    candidates.insert(lower);
+}
+
+fn percent_decode_lossy(input: &str) -> Option<String> {
+    if !input.contains('%') {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[idx + 1]), hex_nibble(bytes[idx + 2]))
+        {
+            out.push((hi << 4) | lo);
+            idx += 3;
+            continue;
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn collect_webhook_candidates(url: &str) -> Vec<String> {
+    let mut candidates = BTreeSet::new();
+    let trimmed = url.trim();
+    insert_webhook_candidate(&mut candidates, trimmed);
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        insert_webhook_candidate(&mut candidates, parsed.as_str());
+        if !parsed.username().is_empty() {
+            insert_webhook_candidate(&mut candidates, parsed.username());
+            if let Some(decoded) = percent_decode_lossy(parsed.username()) {
+                insert_webhook_candidate(&mut candidates, &decoded);
+            }
+        }
+        if let Some(password) = parsed.password()
+            && !password.is_empty()
+        {
+            insert_webhook_candidate(&mut candidates, password);
+            if let Some(decoded) = percent_decode_lossy(password) {
+                insert_webhook_candidate(&mut candidates, &decoded);
+            }
+        }
+        let path = parsed.path();
+        if path.len() > 1 {
+            insert_webhook_candidate(&mut candidates, path);
+            for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+                if segment.len() >= MIN_WEBHOOK_SECRET_SEGMENT_LEN {
+                    insert_webhook_candidate(&mut candidates, segment);
+                }
+                if let Some(decoded) = percent_decode_lossy(segment)
+                    && decoded.len() >= MIN_WEBHOOK_SECRET_SEGMENT_LEN
+                {
+                    insert_webhook_candidate(&mut candidates, &decoded);
+                }
+            }
+        }
+        if let Some(query) = parsed.query()
+            && !query.is_empty()
+        {
+            insert_webhook_candidate(&mut candidates, query);
+            for part in query.split('&').filter(|part| !part.is_empty()) {
+                let value = part.split_once('=').map_or(part, |(_, value)| value);
+                if value.len() >= MIN_WEBHOOK_SECRET_SEGMENT_LEN {
+                    insert_webhook_candidate(&mut candidates, value);
+                }
+            }
+            for (_, value) in parsed.query_pairs() {
+                if value.len() >= MIN_WEBHOOK_SECRET_SEGMENT_LEN {
+                    insert_webhook_candidate(&mut candidates, &value);
+                }
+            }
+        }
+    }
+    let mut sorted: Vec<String> = candidates.into_iter().collect();
+    sorted.sort_by_key(|candidate| Reverse(candidate.len()));
+    sorted
+}
+
+/// Replace all occurrences of `candidates` in `text` with `"[REDACTED]"` using a
+/// single non-overlapping pass over the original input so replacement markers are
+/// never re-scanned.
+fn replace_candidates_single_pass(text: &str, candidates: &[String]) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for candidate in candidates {
+        if candidate.is_empty() {
+            continue;
+        }
+        for (start, matched) in text.match_indices(candidate.as_str()) {
+            spans.push((start, start + matched.len()));
+        }
+    }
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut idx = 0;
+    while idx < spans.len() {
+        let (start, mut end) = spans[idx];
+        idx += 1;
+        if start < cursor {
+            continue;
+        }
+        while idx < spans.len() && spans[idx].0 < end {
+            end = end.max(spans[idx].1);
+            idx += 1;
+        }
+        out.push_str(&text[cursor..start]);
+        out.push_str("[REDACTED]");
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Redact the complete webhook URL and any credential-bearing URL components in a
+/// single non-overlapping pass, then apply shape-based redaction and strip control
+/// characters.
+fn scrub_webhook_text(text: &str, url: &str) -> String {
+    let candidates = collect_webhook_candidates(url);
+    let replaced = replace_candidates_single_pass(text, &candidates);
+    let redacted = Redactor::redact_text(&replaced, None);
+    redacted
+        .chars()
+        .filter_map(|ch| match ch {
+            '\r' | '\n' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -1293,28 +1484,35 @@ fn telegram_http_client(
     })
 }
 
-async fn read_telegram_body(
+async fn read_telegram_body(response: reqwest::Response, operation: &str) -> HermesResult<Vec<u8>> {
+    let operation = format!("Telegram {operation}");
+    read_bounded_body(response, TELEGRAM_MAX_RESPONSE_BYTES, &operation).await
+}
+
+/// Stream a response body while enforcing a hard byte limit.
+async fn read_bounded_body(
     mut response: reqwest::Response,
+    max_bytes: usize,
     operation: &str,
 ) -> HermesResult<Vec<u8>> {
     if response
         .content_length()
-        .is_some_and(|length| length > TELEGRAM_MAX_RESPONSE_BYTES as u64)
+        .is_some_and(|length| length > max_bytes as u64)
     {
         return Err(HermesError::Protocol(format!(
-            "Telegram {operation} response exceeds {TELEGRAM_MAX_RESPONSE_BYTES} bytes"
+            "{operation} response exceeds {max_bytes} bytes"
         )));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         HermesError::Provider(format!(
-            "Telegram {operation} response read failed: {}",
+            "{operation} response read failed: {}",
             error.without_url()
         ))
     })? {
-        if bytes.len().saturating_add(chunk.len()) > TELEGRAM_MAX_RESPONSE_BYTES {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err(HermesError::Protocol(format!(
-                "Telegram {operation} response exceeds {TELEGRAM_MAX_RESPONSE_BYTES} bytes"
+                "{operation} response exceeds {max_bytes} bytes"
             )));
         }
         bytes.extend_from_slice(&chunk);
@@ -1384,8 +1582,7 @@ pub(crate) fn sanitize_error_text(text: &str, max_bytes: usize) -> String {
     out
 }
 
-fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
-    let scrub = |message: String| scrub_telegram_text(&message, token);
+fn map_error_message(error: HermesError, scrub: impl Fn(String) -> String) -> HermesError {
     match error {
         HermesError::Config(message) => HermesError::Config(scrub(message)),
         HermesError::Io(error) => {
@@ -1403,6 +1600,14 @@ fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
         HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message)),
         HermesError::Timeout(message) => HermesError::Timeout(scrub(message)),
     }
+}
+
+fn redact_webhook_error(error: HermesError, url: &str) -> HermesError {
+    map_error_message(error, |message| scrub_webhook_text(&message, url))
+}
+
+fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
+    map_error_message(error, |message| scrub_telegram_text(&message, token))
 }
 
 #[cfg(test)]
@@ -1454,6 +1659,69 @@ mod tests {
                 .unwrap();
         assert_eq!(recovered, 99);
         assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[test]
+    fn hmac_helpers_reject_empty_secrets_even_with_valid_signatures() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use hmac::Mac;
+
+        use super::{HmacSha256, verify_hmac_sha256_base64, verify_hmac_sha256_hex};
+
+        let payload = b"webhook payload";
+        let mut mac = HmacSha256::new_from_slice(b"").unwrap();
+        mac.update(payload);
+        let signature = mac.finalize().into_bytes();
+        let hex_signature = hex::encode(signature.as_slice());
+        let base64_signature = STANDARD.encode(signature.as_slice());
+
+        assert!(!verify_hmac_sha256_hex(b"", payload, &hex_signature));
+        assert!(!verify_hmac_sha256_base64(b"", payload, &base64_signature));
+    }
+
+    #[test]
+    fn outbound_adapters_reject_plaintext_http_for_public_endpoints() {
+        use super::{DiscordAdapter, SlackAdapter, WebhookAdapter};
+
+        assert!(
+            DiscordAdapter::new(
+                "http://discord.com/api/webhooks/1234567890/webhook-token",
+                "pairing-key",
+            )
+            .is_err()
+        );
+        assert!(
+            SlackAdapter::new(
+                "http://hooks.slack.com/services/T000/B000/webhook-token",
+                "pairing-key",
+            )
+            .is_err()
+        );
+        assert!(WebhookAdapter::new("http://example.com/hook", "pairing-key").is_err());
+        assert!(
+            WebhookAdapter::with_private_access("http://127.0.0.1:8080/hook", "pairing-key", true,)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn webhook_adapter_debug_redacts_endpoint_path_query_and_tokens() {
+        use super::WebhookAdapter;
+
+        let endpoint = "https://example.com/private/hook-token?access_token=query-secret";
+        let adapter = WebhookAdapter::new(endpoint, "pairing-key").unwrap();
+        let debug = format!("{adapter:?}");
+
+        for secret in [
+            endpoint,
+            "/private/hook-token",
+            "hook-token",
+            "access_token=query-secret",
+            "query-secret",
+        ] {
+            assert!(!debug.contains(secret), "debug output: {debug}");
+        }
+        assert!(debug.contains("[REDACTED]"));
     }
 
     #[test]
@@ -1537,5 +1805,135 @@ mod tests {
         assert!(clean.len() <= MAX_SANITIZED_ERROR_BYTES);
         assert!(!clean.chars().any(char::is_control));
         assert!(clean.starts_with("line1   line2[31mred "));
+    }
+
+    #[test]
+    fn scrub_webhook_text_avoids_self_redaction_and_exponential_blowup() {
+        use super::scrub_webhook_text;
+
+        let path = "/D".repeat(30);
+        let url_seg = format!("https://example.com{path}?p=D&q=REDACTED");
+        let out_seg = scrub_webhook_text(&format!("failed for {url_seg} D REDACTED"), &url_seg);
+        assert!(!out_seg.contains("[RE["), "{out_seg}");
+        assert!(!out_seg.contains("example.com"), "{out_seg}");
+        assert!(out_seg.len() < 128, "{out_seg}");
+        assert_eq!(out_seg, "failed for [REDACTED] D [REDACTED]");
+
+        // Even when `D` is included explicitly via userinfo, `[REDACTED]` is never re-scanned.
+        let url_userinfo = format!("https://D:D@example.com{path}?p=D&q=REDACTED");
+        let out_userinfo = scrub_webhook_text("err D REDACTED D", &url_userinfo);
+        assert_eq!(out_userinfo, "err [REDACTED] [REDACTED] [REDACTED]");
+    }
+
+    #[test]
+    fn scrub_webhook_text_redacts_url_components_and_strips_controls() {
+        use super::scrub_webhook_text;
+
+        let url = "https://alice_u:pw_secret_77@example.com/api/v1/tok_path_12345/enc%2Dseg%2F99?x=1&key=raw%20query%2Btok&plain=plain_q_secret";
+        let raw = format!(
+            "api v1 {url} alice_u pw_secret_77 tok_path_12345 enc%2Dseg%2F99 enc-seg/99 raw%20query%2Btok raw query+tok plain_q_secret\r\n\t\x00\x1b"
+        );
+        let scrubbed = scrub_webhook_text(&raw, url);
+        for leaked in [
+            url,
+            "alice_u",
+            "pw_secret_77",
+            "tok_path_12345",
+            "enc%2Dseg%2F99",
+            "enc-seg/99",
+            "raw%20query%2Btok",
+            "raw query+tok",
+            "plain_q_secret",
+        ] {
+            assert!(!scrubbed.contains(leaked), "leaked {leaked}: {scrubbed}");
+        }
+        assert!(scrubbed.starts_with("api v1 "), "{scrubbed}");
+        assert!(!scrubbed.chars().any(char::is_control), "{scrubbed:?}");
+        assert!(scrubbed.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn post_json_redacts_truncates_and_bounds_error_bodies() {
+        use std::convert::Infallible;
+
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+        use futures_util::stream;
+        use serde_json::json;
+
+        use super::{MAX_ERROR_BODY_BYTES, MAX_ERROR_BODY_CHARS, post_json};
+
+        let token = "tok_secret_98765";
+        let app = Router::new()
+            .route(
+                "/hook/{tok}/err",
+                post(|| async {
+                    let body = format!(
+                        "bad\r\n\t\x07 tok_secret_98765 {}tok_secret_98765{}",
+                        "a".repeat(480),
+                        "b".repeat(400)
+                    );
+                    (StatusCode::BAD_GATEWAY, body)
+                }),
+            )
+            .route(
+                "/hook/{tok}/huge-cl",
+                post(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        vec![b'x'; MAX_ERROR_BODY_BYTES + 1024],
+                    )
+                }),
+            )
+            .route(
+                "/hook/{tok}/huge-stream",
+                post(|| async {
+                    let chunks = vec![
+                        Ok::<_, Infallible>(vec![b'y'; 16 * 1024]),
+                        Ok(vec![b'y'; 16 * 1024]),
+                        Ok(vec![b'y'; 16 * 1024]),
+                        Ok(vec![b'y'; 16 * 1024]),
+                        Ok(vec![b'y'; 4 * 1024]),
+                    ];
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Body::from_stream(stream::iter(chunks)),
+                    )
+                        .into_response()
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let err_url = format!("http://{addr}/hook/{token}/err");
+        let err = post_json(&client, &err_url, &json!({"ok": true}), "Webhook")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("tok_secret"), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+        let preview = err.split_once("502 Bad Gateway: ").unwrap().1;
+        assert_eq!(preview.chars().count(), MAX_ERROR_BODY_CHARS);
+        assert!(preview.contains("[REDACTED]"), "{preview}");
+
+        for path in ["huge-cl", "huge-stream"] {
+            let url = format!("http://{addr}/hook/{token}/{path}");
+            let rendered = post_json(&client, &url, &json!({}), "Webhook")
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                rendered.ends_with("500 Internal Server Error: "),
+                "{path}: {rendered}"
+            );
+        }
+        server.abort();
     }
 }

@@ -69,6 +69,18 @@ async def prepare_model(authority, live, payload, prepared):
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
+        # A picker can resend the same provider:vendor/model id it used for session.create.
+        # Only decode that unambiguous form here: vendor:model on an aggregator and
+        # vendor/model:tag are ordinary model ids, and an explicit provider always wins.
+        raw = kwargs['raw_input']
+        prefix, _, model = raw.partition(':')
+        if not kwargs['explicit_provider'] and '/' in model and '/' not in prefix:
+            from hermes_cli.models import parse_model_input
+            # Resolve custom ids from the owning profile, never the daemon's default config.
+            custom_ids = {_custom_provider_name(entry) for entry in kwargs['custom_providers']}
+            provider, bare = parse_model_input(raw, '', custom_ids=custom_ids)
+            if provider:
+                kwargs.update(raw_input=bare, explicit_provider=provider)
         result = switch_model(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],

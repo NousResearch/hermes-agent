@@ -208,13 +208,25 @@ describe('import from another assistant', () => {
     expect(await screen.findByText(/Profile 'default' does not exist\./)).toBeTruthy()
   })
 
-  it('sends the user back to preview again when the server says the preview is stale', async () => {
+  it('shows upgrade guidance for a missing route through Electron', async () => {
+    $profiles.set([profile('default')])
+    vi.mocked(previewPreferenceImport).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'hermes:api': Error: 405: {"detail":"Method Not Allowed"}`)
+    )
+    openAndPaste('default')
+    fireEvent.click(screen.getByText('Preview'))
+    expect(await screen.findByText(/too old to import preferences/)).toBeTruthy()
+    expect(screen.queryByText(/Error invoking remote method/)).toBeNull()
+  })
+
+  it.each(['http', 'electron'])('retires a stale preview over %s', async (transport) => {
     $profiles.set([profile('default')])
     vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('tok-old'))
+    const stale = '409: {"detail":{"code":"preview_stale","message":"Preview again."}}'
     vi.mocked(applyPreferenceImport).mockRejectedValue(
-      Object.assign(new Error('409: {"detail":{"code":"preview_stale","message":"Preview again."}}'), {
-        statusCode: 409
-      })
+      transport === 'electron'
+        ? new Error(`Error invoking remote method 'hermes:api': Error: ${stale}`)
+        : Object.assign(new Error(stale), { statusCode: 409 })
     )
 
     openAndPaste('default', '- Works on drones')

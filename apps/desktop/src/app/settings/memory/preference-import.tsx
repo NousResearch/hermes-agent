@@ -121,7 +121,8 @@ export interface ImportError {
 /** A REST helper's error as the import reads it: the HTTP status (`statusCode`, or the bridge's
  *  `"409: {json}"` prefix) and FastAPI's `detail`, a string or `{ code, message }`. */
 export function importError(err: unknown): ImportError {
-  const raw = err instanceof Error ? err.message : String(err)
+  const text = err instanceof Error ? err.message : String(err)
+  const raw = text.replace(/^Error invoking remote method 'hermes:api': Error: /, '')
   const prefix = /^(\d{3}):\s*/.exec(raw)
   const statusCode = (err as { statusCode?: unknown } | null)?.statusCode
   const status = typeof statusCode === 'number' ? statusCode : prefix ? Number(prefix[1]) : Number.NaN

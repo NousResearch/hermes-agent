@@ -13,6 +13,7 @@ import {
 } from 'react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
+import { $contextMenu } from '@/app/context-menu/store'
 import { SIDEBAR_PROFILE_GROUP_HEADER_AREA } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { FadeScroll } from '@/components/ui/fade-scroll'
@@ -21,6 +22,7 @@ import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
@@ -905,11 +907,22 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               draggable={!singleDevice && armedMachine === machineKey}
               key={gatewayId}
               onBlurCapture={event => {
+                const menu = $contextMenu.get()
+                // An edit menu pointed at one of this device's editors only borrows focus: the
+                // rename field's menu returns it when it closes. Folding now would unmount that
+                // field and throw the caret and the draft away, so hold the deferral until the
+                // editor actually goes.
+                const borrowsFocus =
+                  menu?.kind === 'dom' &&
+                  Boolean(menu.target.editable && event.currentTarget.contains(menu.target.editable))
+
                 // Only a focus that leaves the device entirely reopens the fold question; tabbing
                 // between two fields inside it must not drop the one just left.
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  setEditingMachine(current => (current === machineKey ? null : current))
+                if (borrowsFocus || event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  return
                 }
+
+                setEditingMachine(current => (current === machineKey ? null : current))
               }}
               onDragEnd={() => {
                 const origin = machineDragOrigin.current
@@ -983,6 +996,21 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 if (singleDevice && event.target instanceof HTMLInputElement) {
                   setEditingMachine(machineKey)
                 }
+              }}
+              onKeyDownCapture={event => {
+                // Enter and Escape finish the rename from inside the field, which unmounts it
+                // without a blur. Release the deferral after the field's own handler has committed
+                // or cancelled, or a saved-closed device would stay unfolded forever.
+                if (
+                  editingMachine !== machineKey ||
+                  (!isSubmitEnter(event) && event.key !== 'Escape') ||
+                  !(event.target instanceof HTMLElement) ||
+                  !event.target.closest('.portal-project-rename-input')
+                ) {
+                  return
+                }
+
+                queueMicrotask(() => setEditingMachine(current => (current === machineKey ? null : current)))
               }}
               // Native drag starts only from the machine's own name row: a press anywhere else (an
               // agent card, its chats) stays theirs, and a plain click on the row still folds it.

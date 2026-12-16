@@ -1,4 +1,5 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
+import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -6,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
+import { AppContextMenu } from '@/app/context-menu/app-context-menu'
+import { $contextMenu } from '@/app/context-menu/store'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
@@ -22,6 +25,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $sidebarShowArchived, $sidebarStatusFilter } from '@/store/layout'
 import { $portalAgentOrderByMachine, $portalMachineOrder } from '@/store/portal-agent-order'
+import { $portalAgentProjects, agentPortalProjectsFor, createPortalProject } from '@/store/portal-projects'
 import * as profile from '@/store/profile'
 import {
   $activeSessionId,
@@ -39,6 +43,7 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
+import { PortalAgentProjects } from './portal-agent-projects'
 import type * as AgentScreen from './portal-agent-screen'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 
@@ -84,6 +89,25 @@ const onNewSessionSplit = vi.fn()
 /** Studio is this window's machine; Lab box is another. */
 function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
   return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
+}
+
+/** The shipped project rows, so a rename uses the real field and edit menu. */
+function RealProjects({ agent }: { agent: SimplifiedAgent }) {
+  const owner = { connectionId: agent.connectionId, profile: agent.profile }
+  const projects = agentPortalProjectsFor(useStore($portalAgentProjects), owner).projects
+
+  return (
+    <PortalAgentProjects
+      agent={agent}
+      allAgentSessionIds={[]}
+      gatewayOpen
+      owner={owner}
+      projects={projects}
+      renderChats={() => null}
+      searching={false}
+      sessionsByProject={new Map()}
+    />
+  )
 }
 
 function groupsTree(
@@ -177,6 +201,8 @@ function StatefulGroups({ filtering = false, many }: { filtering?: boolean; many
 beforeEach(() => {
   stubMenuDomApis()
   previewInterfaceMode('advanced')
+  $contextMenu.set(null)
+  $portalAgentProjects.set({})
   onNewAgent.mockReset()
   onNewSessionSplit.mockReset()
   $activeSessionId.set(null)
@@ -196,6 +222,8 @@ afterEach(() => {
   cleanup()
   previewInterfaceMode(null)
   vi.restoreAllMocks()
+  $contextMenu.set(null)
+  $portalAgentProjects.set({})
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $botMeta.set({})
@@ -1328,6 +1356,154 @@ it.each([true, false])(
     // Leaving the editor settles the fold a saved-closed device asked for all along.
     act(() => draft.blur())
     await waitFor(() => expect(draft.isConnected).toBe(savedOpen))
+  }
+)
+
+it('HADESK-501: holds a saved-closed device open while the rename field’s edit menu borrows focus', async () => {
+  // Right-clicking the inline rename field opens the edit menu in a portal, which takes focus
+  // without ending the edit. If that blur released the deferral, the saved-closed device would
+  // fold, unmount the field and throw away the draft the menu was opened to edit.
+  $fleetRoster.set(null)
+  $connectionsRegistry.set(null)
+  profile.$profiles.set([{ name: 'default' }] as never)
+
+  const owner = { connectionId: 'studio', profile: 'default' }
+  createPortalProject(owner, 'Alpha')
+
+  const single = agent('studio', 'default', 'This device')
+  const remote = agent('lab', 'ops', 'Lab box')
+  const savedExpanded = { [JSON.stringify(['gateway', 'studio'])]: false }
+  const onToggle = vi.fn()
+  const tree = (agents: SimplifiedAgent[]) => (
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <AppContextMenu />
+          <Groups
+            agents={{ agents, owner: 'studio', sessionsByAgent: new Map() }}
+            allSessions={[]}
+            expanded={savedExpanded}
+            filtering={false}
+            onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={onToggle}
+            pending={null}
+            query=""
+            renderSessions={(_sessions, one) => <RealProjects agent={one} />}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  const view = render(tree([single]))
+
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Project actions: Alpha' }), { button: 2 })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+  const input = (await screen.findByRole('textbox', { name: 'Rename Alpha' })) as HTMLInputElement
+  await waitFor(() => expect(window.document.activeElement).toBe(input))
+  fireEvent.change(input, { target: { value: 'Draft name' } })
+
+  // A saved remote joins the fleet: the device rows appear, the saved-closed fold defers.
+  act(() => {
+    $fleetRoster.set({
+      agents: [installed('studio', 'default'), installed('lab', 'ops')],
+      sources: [source('studio'), source('lab')]
+    } as never)
+  })
+  view.rerender(tree([single, remote]))
+
+  const machine = input.closest('.portal-machine-agents-clip')!.parentElement!
+  expect(machine.getAttribute('data-open')).toBe('true')
+
+  fireEvent.contextMenu(input, { button: 2 })
+  expect(await screen.findByRole('menuitem', { name: /paste/i })).toBeTruthy()
+
+  // The menu owns focus now; the device must stay unfolded and keep the field and its draft.
+  act(() => input.blur())
+  expect(input.isConnected).toBe(true)
+  expect(input.value).toBe('Draft name')
+  expect(machine.getAttribute('data-open')).toBe('true')
+
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  await waitFor(() => expect($contextMenu.get()).toBeNull())
+  await waitFor(() => expect(window.document.activeElement).toBe(input))
+  expect(input.value).toBe('Draft name')
+
+  // The saved preference was never rewritten, and an ordinary blur still lands its fold.
+  expect(onToggle).not.toHaveBeenCalled()
+  fireEvent.blur(input)
+  await waitFor(() => expect(input.isConnected).toBe(false))
+  expect(machine.getAttribute('data-open')).toBe('false')
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
+it.each(['Enter', 'Escape'])(
+  'HADESK-501: a rename finished with %s releases the saved-closed deferral',
+  async key => {
+    // Enter commits and Escape cancels from inside the field, unmounting it without a blur; the
+    // saved-closed device must still fold instead of staying unfolded at data-open="true".
+    $fleetRoster.set(null)
+    $connectionsRegistry.set(null)
+    profile.$profiles.set([{ name: 'default' }] as never)
+
+    const owner = { connectionId: 'studio', profile: 'default' }
+    createPortalProject(owner, 'Alpha')
+
+    const single = agent('studio', 'default', 'This device')
+    const remote = agent('lab', 'ops', 'Lab box')
+    const savedExpanded = { [JSON.stringify(['gateway', 'studio'])]: false }
+    const tree = (agents: SimplifiedAgent[]) => (
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <Groups
+              agents={{ agents, owner: 'studio', sessionsByAgent: new Map() }}
+              allSessions={[]}
+              expanded={savedExpanded}
+              filtering={false}
+              onNewAgent={onNewAgent}
+              onNewSessionSplit={onNewSessionSplit}
+              onOpenAgent={() => {}}
+              onResumeSession={() => {}}
+              onToggle={() => {}}
+              pending={null}
+              query=""
+              renderSessions={(_sessions, one) => <RealProjects agent={one} />}
+              scrollRef={{ current: null }}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    const view = render(tree([single]))
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Project actions: Alpha' }), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = (await screen.findByRole('textbox', { name: 'Rename Alpha' })) as HTMLInputElement
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+    fireEvent.change(input, { target: { value: 'Draft name' } })
+
+    act(() => {
+      $fleetRoster.set({
+        agents: [installed('studio', 'default'), installed('lab', 'ops')],
+        sources: [source('studio'), source('lab')]
+      } as never)
+    })
+    view.rerender(tree([single, remote]))
+
+    const machine = input.closest('.portal-machine-agents-clip')!.parentElement!
+    expect(machine.getAttribute('data-open')).toBe('true')
+
+    fireEvent.keyDown(input, { key })
+    await waitFor(() => expect(machine.getAttribute('data-open')).toBe('false'))
+    expect(screen.queryByRole('textbox', { name: 'Rename Alpha' })).toBeNull()
   }
 )
 

@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use hermes_core::{HermesError, HermesResult};
-use hermes_security::SsrfPolicy;
+use hermes_security::{Redactor, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -27,6 +27,12 @@ pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default CDP operation and discovery timeout.
 pub const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum accepted CDP operation and discovery timeout.
+pub const MAX_CDP_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum length of sanitized diagnostics returned by a CDP peer.
+const MAX_CDP_ERROR_CHARS: usize = 1_024;
 
 /// Upper bound applied to closing a CDP target, context, or WebSocket.
 pub(crate) const CDP_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -121,6 +127,12 @@ impl CdpConfig {
             return Err(HermesError::Config(
                 "CDP timeout must be greater than zero".to_owned(),
             ));
+        }
+        if self.timeout > MAX_CDP_TIMEOUT {
+            return Err(HermesError::Config(format!(
+                "CDP timeout must not exceed {} seconds",
+                MAX_CDP_TIMEOUT.as_secs()
+            )));
         }
         if self.max_payload_bytes == 0 || self.max_payload_bytes > DEFAULT_MAX_PAYLOAD_BYTES {
             return Err(HermesError::Config(format!(
@@ -1266,7 +1278,8 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
         builder = builder.resolve_to_addrs(domain, &checked.addresses);
     }
     let client = builder.build().map_err(|error| {
-        HermesError::Provider(format!("cannot construct CDP HTTP client: {error}"))
+        let detail = sanitize_cdp_error_text(&error.without_url().to_string());
+        HermesError::Provider(format!("cannot construct CDP HTTP client: {detail}"))
     })?;
     let mut response = client
         .get(request_url)
@@ -1301,14 +1314,30 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
     })
 }
 
+fn sanitize_cdp_error_text(input: &str) -> String {
+    Redactor::redact_text(input, None)
+        .chars()
+        .filter_map(|character| match character {
+            '\r' | '\n' => Some(' '),
+            '\t' => Some(character),
+            _ if character.is_control() => None,
+            _ => Some(character),
+        })
+        .take(MAX_CDP_ERROR_CHARS)
+        .collect()
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn cdp_http_error(error: reqwest::Error) -> HermesError {
-    if error.is_timeout() {
-        HermesError::Timeout(format!("CDP HTTP discovery: {error}"))
-    } else if error.is_redirect() {
-        HermesError::Security(format!("CDP HTTP redirect was refused: {error}"))
+    let is_timeout = error.is_timeout();
+    let is_redirect = error.is_redirect();
+    let detail = sanitize_cdp_error_text(&error.without_url().to_string());
+    if is_timeout {
+        HermesError::Timeout(format!("CDP HTTP discovery: {detail}"))
+    } else if is_redirect {
+        HermesError::Security(format!("CDP HTTP redirect was refused: {detail}"))
     } else {
-        HermesError::Provider(format!("CDP HTTP discovery failed: {error}"))
+        HermesError::Provider(format!("CDP HTTP discovery failed: {detail}"))
     }
 }
 
@@ -1529,14 +1558,11 @@ fn parse_inbound_message(
         )));
     }
     if let Some(error) = message.error {
-        return Err(HermesError::Protocol(format!(
-            "CDP error {}: {} ({})",
-            error.code,
-            error.message,
-            error
-                .data
-                .map_or_else(|| "no details".to_owned(), |data| data.to_string())
-        )));
+        let details = error
+            .data
+            .map_or_else(|| "no details".to_owned(), |data| data.to_string());
+        let rendered = format!("CDP error {}: {} ({details})", error.code, error.message);
+        return Err(HermesError::Protocol(sanitize_cdp_error_text(&rendered)));
     }
     message.result.map(InboundMessage::Response).ok_or_else(|| {
         HermesError::Protocol(format!(
@@ -1558,6 +1584,7 @@ fn parse_response(text: &str, expected_id: u64) -> HermesResult<Option<Value>> {
 
 fn evaluation_value(response: &Value) -> HermesResult<Value> {
     if let Some(details) = response.get("exceptionDetails") {
+        let details = sanitize_cdp_error_text(&details.to_string());
         return Err(HermesError::Tool(format!(
             "browser JavaScript evaluation failed: {details}"
         )));
@@ -1650,6 +1677,68 @@ mod tests {
         let mut bad = config;
         bad.max_payload_bytes = DEFAULT_MAX_PAYLOAD_BYTES + 1;
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn cdp_config_rejects_timeout_above_upper_bound() {
+        let mut config = CdpConfig {
+            timeout: MAX_CDP_TIMEOUT,
+            ..CdpConfig::default()
+        };
+        assert!(config.validate().is_ok());
+
+        config.timeout = MAX_CDP_TIMEOUT + Duration::from_millis(1);
+        let error = config.validate().unwrap_err();
+        assert!(matches!(error, HermesError::Config(_)), "{error}");
+        assert!(error.to_string().contains("300 seconds"), "{error}");
+    }
+
+    #[test]
+    fn cdp_errors_are_redacted_sanitized_and_bounded() {
+        let payload = json!({
+            "id": 7,
+            "error": {
+                "code": -1,
+                "message": "bad\r\n\u{1b}[31m sk-abcdefghijklmnop\u{85}",
+                "data": "Bearer abcdefghijklmnop"
+            }
+        });
+        let error = parse_response(&payload.to_string(), 7).unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        let rendered = error.to_string();
+        assert!(rendered.contains("CDP error -1: bad"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(!rendered.contains("sk-abcdefghijklmnop"), "{rendered}");
+        assert!(!rendered.contains("Bearer abcdefghijklmnop"), "{rendered}");
+        assert!(!rendered.chars().any(char::is_control));
+
+        let payload = json!({
+            "id": 7,
+            "error": {"code": -1, "message": "é".repeat(3 * 1024)}
+        });
+        let error = parse_response(&payload.to_string(), 7).unwrap_err();
+        if let HermesError::Protocol(rendered) = &error {
+            assert_eq!(rendered.chars().count(), MAX_CDP_ERROR_CHARS);
+        } else {
+            panic!("unexpected error variant: {error}");
+        }
+    }
+
+    #[test]
+    fn evaluation_exceptions_are_redacted_and_bounded() {
+        let secret = "sk-abcdefghijklmnop";
+        let response = json!({
+            "exceptionDetails": {
+                "text": format!("boom\r\n{secret} {}", "x".repeat(3 * 1024))
+            }
+        });
+        let error = evaluation_value(&response).unwrap_err();
+        assert!(matches!(&error, HermesError::Tool(_)), "{error}");
+        let rendered = error.to_string();
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(!rendered.contains(secret), "{rendered}");
+        assert!(!rendered.chars().any(char::is_control));
+        assert!(rendered.chars().count() <= MAX_CDP_ERROR_CHARS + 64);
     }
 
     #[test]

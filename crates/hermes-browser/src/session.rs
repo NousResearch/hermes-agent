@@ -21,8 +21,12 @@ pub const MAX_VIEWPORT_DIMENSION: u32 = 8_192;
 pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_mins(30);
 /// Default maximum number of simultaneously open sessions and tabs.
 pub const DEFAULT_MAX_SESSIONS: usize = 64;
+/// Default maximum number of active tabs within one session namespace.
+pub const DEFAULT_MAX_TABS_PER_SESSION: usize = 8;
 /// Default maximum number of URLs retained per tab.
 pub const DEFAULT_MAX_URL_HISTORY: usize = 100;
+/// Maximum UTF-8 byte length of one URL retained in navigation history.
+pub const MAX_HISTORY_URL_BYTES: usize = 4_096;
 
 /// Bounded browser or desktop viewport dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +114,8 @@ pub struct SessionConfig {
     pub viewport: Viewport,
     /// Maximum total open tabs across all namespaces.
     pub max_sessions: usize,
+    /// Maximum active tabs within one session namespace.
+    pub max_tabs_per_session: usize,
     /// Maximum URL entries retained per tab.
     pub max_url_history: usize,
 }
@@ -120,6 +126,7 @@ impl Default for SessionConfig {
             idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             viewport: Viewport::default(),
             max_sessions: DEFAULT_MAX_SESSIONS,
+            max_tabs_per_session: DEFAULT_MAX_TABS_PER_SESSION,
             max_url_history: DEFAULT_MAX_URL_HISTORY,
         }
     }
@@ -193,6 +200,7 @@ impl BrowserSessionManager {
             config: SessionConfig {
                 idle_ttl: config.idle_ttl.max(Duration::from_millis(1)),
                 max_sessions: config.max_sessions.max(1),
+                max_tabs_per_session: config.max_tabs_per_session.max(1),
                 max_url_history: config.max_url_history.max(1),
                 ..config
             },
@@ -202,7 +210,7 @@ impl BrowserSessionManager {
     /// Open a uniquely named tab with an injected real or mock transport.
     ///
     /// Tabs whose idle deadline has passed are swept before the capacity
-    /// check, so expired entries never consume [`SessionConfig::max_sessions`]
+    /// checks, so expired entries never consume global or per-session quota
     /// slots or collide with a re-opened tab name.
     pub async fn open_session(
         &self,
@@ -243,6 +251,16 @@ impl BrowserSessionManager {
             return Err(HermesError::Validation(format!(
                 "browser session limit of {} tabs has been reached",
                 self.config.max_sessions
+            )));
+        }
+        let session_tabs = sessions
+            .keys()
+            .filter(|existing| existing.session_id == session_id)
+            .count();
+        if session_tabs >= self.config.max_tabs_per_session {
+            return Err(HermesError::Validation(format!(
+                "browser session '{session_id}' tab limit of {} has been reached",
+                self.config.max_tabs_per_session
             )));
         }
         sessions.insert(key, session);
@@ -292,7 +310,7 @@ impl BrowserSessionManager {
         title: Option<String>,
     ) -> HermesResult<()> {
         self.update(session_id, tab, |session| {
-            session.info.url_history.push(url.to_owned());
+            session.info.url_history.push(sanitize_history_url(url));
             let overflow = session
                 .info
                 .url_history
@@ -512,6 +530,17 @@ fn key(session_id: &str, tab: &str) -> SessionKey {
     }
 }
 
+fn sanitize_history_url(url: &str) -> String {
+    let mut sanitized = String::with_capacity(url.len().min(MAX_HISTORY_URL_BYTES));
+    for character in url.chars().filter(|character| !character.is_control()) {
+        if sanitized.len() + character.len_utf8() > MAX_HISTORY_URL_BYTES {
+            break;
+        }
+        sanitized.push(character);
+    }
+    sanitized
+}
+
 fn validate_component(value: &str, name: &str) -> HermesResult<()> {
     if value.is_empty()
         || value.len() > 128
@@ -558,6 +587,79 @@ mod tests {
             self.closes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn per_session_tab_quota_leaves_capacity_for_other_sessions() {
+        let sessions = BrowserSessionManager::default();
+        for index in 0..DEFAULT_MAX_TABS_PER_SESSION {
+            sessions
+                .open_session(
+                    "one",
+                    &format!("tab-{index}"),
+                    Arc::new(CountingTransport::default()),
+                )
+                .await
+                .unwrap();
+        }
+
+        let error = sessions
+            .open_session("one", "overflow", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("tab limit of 8"), "{error}");
+
+        sessions
+            .set_title("one", "tab-0", Some("updated".to_owned()))
+            .await
+            .unwrap();
+        sessions
+            .open_session("two", "main", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions.session_count().await,
+            DEFAULT_MAX_TABS_PER_SESSION + 1
+        );
+        assert_eq!(
+            sessions
+                .info("one", "tab-0")
+                .await
+                .unwrap()
+                .last_title
+                .as_deref(),
+            Some("updated")
+        );
+    }
+
+    #[tokio::test]
+    async fn history_urls_strip_controls_and_truncate_at_utf8_boundaries() {
+        let sessions = BrowserSessionManager::default();
+        sessions
+            .open_session("one", "main", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap();
+        let url = format!(
+            "https://example.test/\0{}",
+            "é".repeat(MAX_HISTORY_URL_BYTES)
+        );
+        sessions
+            .record_navigation("one", "main", &url, None)
+            .await
+            .unwrap();
+
+        let info = sessions.info("one", "main").await.unwrap();
+        let recorded = info.url_history.first().unwrap();
+        assert!(url.len() > MAX_HISTORY_URL_BYTES);
+        assert!(recorded.len() <= MAX_HISTORY_URL_BYTES);
+        assert!(recorded.len() >= MAX_HISTORY_URL_BYTES - 1);
+        assert!(recorded.ends_with('é'));
+        assert!(
+            !recorded
+                .chars()
+                .any(|character| character.is_ascii_control())
+        );
     }
 
     #[tokio::test]

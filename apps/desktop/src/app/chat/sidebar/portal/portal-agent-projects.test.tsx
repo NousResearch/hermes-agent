@@ -35,6 +35,11 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import {
+  $projectInstructionsDialog,
+  closeProjectInstructions,
+  loadProjectInstructions
+} from '@/store/project-instructions'
 import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -423,6 +428,36 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     const row = screen.getByRole('button', { name: /^Local archive/i })
     expect(row.querySelector('.portal-project-count')?.textContent).toBe('2')
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
+  it('opens Project instructions from the project menu on the machine and agent that own it', async () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/site' }],
+        id: 'p_site',
+        name: 'Site',
+        primary_path: '/srv/site'
+      }
+    ])
+    renderProjectList({})
+
+    const trigger = screen.getByRole('button', { name: 'Project actions: Site' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Project instructions…' }))
+
+    const dialog = $projectInstructionsDialog.get()
+    expect(dialog).toEqual({ name: 'Site', owner: { connectionId: 'ham', profile: 'default' }, projectId: 'p_site' })
+
+    requestGatewayForAgent.mockResolvedValueOnce({ folders: [] })
+    await loadProjectInstructions(dialog!.projectId, dialog!.owner)
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('ham', 'default', 'projects.instructions', {
+      id: 'p_site',
+      profile: 'default'
+    })
+    closeProjectInstructions()
   })
 
   it('fetches immediately when a backend project is already expanded at boot', async () => {

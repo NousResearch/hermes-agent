@@ -15,6 +15,7 @@ import {
   closeProjectInstructions,
   isStaleInstructionsError,
   loadProjectInstructions,
+  type ProjectInstructionsOwner,
   saveProjectInstructions
 } from '@/store/project-instructions'
 
@@ -39,7 +40,7 @@ export function ProjectInstructionsDialog() {
     setFailed(false)
 
     try {
-      setData(await loadProjectInstructions(state.projectId))
+      setData(await loadProjectInstructions(state.projectId, state.owner))
     } catch (err) {
       setFailed(true)
       notifyError(err, copy.loadFailed)
@@ -69,7 +70,14 @@ export function ProjectInstructionsDialog() {
         {data && state && (
           <div className="flex flex-col gap-3">
             {data.folders.map(folder => (
-              <FolderCard copy={copy} folder={folder} key={folder.path} onReload={reload} projectId={state.projectId} />
+              <FolderCard
+                copy={copy}
+                folder={folder}
+                key={folder.path}
+                onReload={reload}
+                owner={state.owner}
+                projectId={state.projectId}
+              />
             ))}
           </div>
         )}
@@ -122,10 +130,11 @@ interface FolderCardProps {
   copy: ProjectInstructionsTranslations
   folder: ProjectInstructionFolder
   projectId: string
+  owner?: ProjectInstructionsOwner
   onReload: () => Promise<void>
 }
 
-function FolderCard({ copy, folder, projectId, onReload }: FolderCardProps) {
+function FolderCard({ copy, folder, projectId, owner, onReload }: FolderCardProps) {
   return (
     <section
       className="flex flex-col gap-2 rounded-lg border border-(--ui-stroke-tertiary) p-3"
@@ -153,14 +162,16 @@ function FolderCard({ copy, folder, projectId, onReload }: FolderCardProps) {
           ))}
         </ul>
       )}
-      {folder.editable && <InstructionEditor copy={copy} folder={folder} onReload={onReload} projectId={projectId} />}
+      {folder.editable && (
+        <InstructionEditor copy={copy} folder={folder} onReload={onReload} owner={owner} projectId={projectId} />
+      )}
     </section>
   )
 }
 
 type SaveOutcome = 'idle' | 'saved' | 'stale'
 
-function InstructionEditor({ copy, folder, projectId, onReload }: FolderCardProps) {
+function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderCardProps) {
   const { t } = useI18n()
   const file = folder.editable!
   const [draft, setDraft] = useState(file.content)
@@ -177,7 +188,7 @@ function InstructionEditor({ copy, folder, projectId, onReload }: FolderCardProp
     setSaving(true)
 
     try {
-      const saved = await saveProjectInstructions(projectId, folder.path, draft, revision)
+      const saved = await saveProjectInstructions(projectId, folder.path, draft, revision, owner)
       setRevision(saved.revision)
       setOutcome('saved')
       await onReload()

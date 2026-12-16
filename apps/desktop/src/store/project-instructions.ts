@@ -4,33 +4,54 @@
 import { JsonRpcGatewayError, type ProjectInstructionFile, type ProjectInstructionsResult } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { requestGatewayForAgent } from './gateway'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
 export const INSTRUCTIONS_STALE = 5067
 
+/** The machine and agent that own the project. Absent = the active gateway's profile (classic sidebar). */
+export interface ProjectInstructionsOwner {
+  connectionId: null | string
+  profile: string
+}
+
 export interface ProjectInstructionsDialogState {
   projectId: string
   name: string
+  owner?: ProjectInstructionsOwner
 }
 
 export const $projectInstructionsDialog = atom<null | ProjectInstructionsDialogState>(null)
 
-export function openProjectInstructions(project: { id: string; name: string }): void {
-  $projectInstructionsDialog.set({ name: project.name, projectId: project.id })
+export function openProjectInstructions(project: { id: string; name: string }, owner?: ProjectInstructionsOwner): void {
+  $projectInstructionsDialog.set({ name: project.name, projectId: project.id, ...(owner ? { owner } : {}) })
+}
+
+/** Sends to the project's own machine and agent; without an owner, to the active project context. */
+async function requestForProject<T>(
+  method: string,
+  params: Record<string, unknown>,
+  owner?: ProjectInstructionsOwner
+): Promise<T> {
+  if (owner) {
+    return requestGatewayForAgent<T>(owner.connectionId, owner.profile, method, { ...params, profile: owner.profile })
+  }
+
+  const context = await activeProjectsContext()
+
+  return context.gateway.request<T>(method, projectParams(params, context.profile))
 }
 
 export function closeProjectInstructions(): void {
   $projectInstructionsDialog.set(null)
 }
 
-export async function loadProjectInstructions(projectId: string): Promise<ProjectInstructionsResult> {
-  const context = await activeProjectsContext()
-
-  return context.gateway.request<ProjectInstructionsResult>(
-    'projects.instructions',
-    projectParams({ id: projectId }, context.profile)
-  )
+export async function loadProjectInstructions(
+  projectId: string,
+  owner?: ProjectInstructionsOwner
+): Promise<ProjectInstructionsResult> {
+  return requestForProject<ProjectInstructionsResult>('projects.instructions', { id: projectId }, owner)
 }
 
 /** Saves only while `revision` still matches the file on disk; a stale save throws with code 5067. */
@@ -38,13 +59,14 @@ export async function saveProjectInstructions(
   projectId: string,
   folder: string,
   content: string,
-  revision: string
+  revision: string,
+  owner?: ProjectInstructionsOwner
 ): Promise<ProjectInstructionFile> {
-  const context = await activeProjectsContext()
-
-  const result = await context.gateway.request<{
-    editable: ProjectInstructionFile
-  }>('projects.save_instructions', projectParams({ content, id: projectId, path: folder, revision }, context.profile))
+  const result = await requestForProject<{ editable: ProjectInstructionFile }>(
+    'projects.save_instructions',
+    { content, id: projectId, path: folder, revision },
+    owner
+  )
 
   return result.editable
 }

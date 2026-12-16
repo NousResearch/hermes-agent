@@ -192,7 +192,8 @@ def _new_backend(permission_mode: str) -> ComputerUseBackend:
     from plugins.computer_use import get_active_provider
     return get_active_provider().create_backend(permission_mode=permission_mode)
 
-def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str) -> ComputerUseBackend:
+def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str, *,
+                     on_user_device: bool) -> ComputerUseBackend:
     """Record a backend in the session caches. Caller holds ``_backend_lock``."""
     from tools.computer_use.cua_backend import desktop_identity
     _backends[sid], _backend_permission_modes[sid] = backend, permission_mode
@@ -201,8 +202,8 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
     from bots.desktop.runtime import idle_stop_seconds  # health: allow PLC0415 -- like handle_computer_use's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     # A device="user" backend (``<sid>#<task>``) drives the user's computer, not this Bot Desktop: its
     # daemon's own watchdog ends it, so this machine's screen window never applies to it.
-    device = "#" in sid.partition("@")[0]
-    _backend_idle_limits[sid], _backend_last_used[sid] = (0.0 if device else idle_stop_seconds()), time.monotonic()
+    _backend_idle_limits[sid] = 0.0 if on_user_device else idle_stop_seconds()
+    _backend_last_used[sid] = time.monotonic()
     _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
     if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():
         _idle_sweeper_started.set()
@@ -313,7 +314,7 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
                 else:
                     backend = _new_backend(permission_mode)
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
-                return _install_backend(sid, backend, permission_mode)
+                return _install_backend(sid, backend, permission_mode, on_user_device=bool(device_task))
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
             if (_backend_permission_modes.get(sid, "standard") == permission_mode
                     and not backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):

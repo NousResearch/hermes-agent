@@ -79,6 +79,24 @@ function rememberAppend(text: string, blocks: string[]): void {
   }
 }
 
+// Whitespace `\s` folds but CommonMark labels keep (NBSP, \f, \v, ...).
+const NON_COMMONMARK_SPACE_RE = /[^\S\t\n\r ]/
+
+// The splitter drops a definition `marked` deems a duplicate, but `marked`
+// folds labels with `\s`, so `[a b]` + `[a\u00a0b]` loses the second, distinct
+// definition's text. Only such whitespace makes the two foldings disagree, so
+// only then does a split that does not rebuild its input (CRLF aside: the
+// splitter normalizes it, as the renderer does) render whole instead.
+function splitFaithfully(text: string): string[] {
+  const blocks = parseMarkdownIntoBlocks(text)
+
+  if (!NON_COMMONMARK_SPACE_RE.test(text) || blocks.join('') === text.replace(/\r\n?/g, '\n')) {
+    return blocks
+  }
+
+  return [text]
+}
+
 function lexIncrementally(text: string): null | string[] {
   const entry = appendCache.find(cached => text.length > cached.text.length && text.startsWith(cached.text))
 
@@ -125,7 +143,7 @@ function lexIncrementally(text: string): null | string[] {
     settledLength += block.length
   }
 
-  return [...settled, ...parseMarkdownIntoBlocks(text.slice(settledLength))]
+  return [...settled, ...splitFaithfully(text.slice(settledLength))]
 }
 
 export function parseMarkdownIntoBlocksCached(markdown: string, streaming = true): string[] {
@@ -156,7 +174,7 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
     return hit.blocks
   }
 
-  const blocks = lexIncrementally(markdown) ?? parseMarkdownIntoBlocks(markdown)
+  const blocks = lexIncrementally(markdown) ?? splitFaithfully(markdown)
 
   rememberAppend(markdown, blocks)
   exactCache.set(markdown, { blocks, settled: !streaming })
@@ -200,11 +218,14 @@ const DEFINITION_HINT_RE = /\]:/
 // Bracketed spans a reference could name; CommonMark caps labels at 999.
 const BRACKET_LABEL_RE = /\[((?:[^[\]\\]|\\.){1,999})\]/g
 
-// CommonMark label matching: collapse whitespace, trim, case-fold.
+// CommonMark label matching, the renderer's `normalizeIdentifier` exactly:
+// collapse and trim ASCII whitespace only, then case-fold. `\s` and `trim()`
+// also eat NBSP and other Unicode spaces, which CommonMark keeps significant,
+// so `[a\u00a0b]` and `[a b]` (or `[\u00a0a]` and `[a]`) are distinct labels.
 function normalizeLabel(label: string): string {
   return label
     .replace(/[\t\n\r ]+/g, ' ')
-    .trim()
+    .replace(/^ | $/g, '')
     .toLowerCase()
     .toUpperCase()
 }
@@ -221,12 +242,14 @@ function walk(node: ReferenceNode, onNode: (node: ReferenceNode) => void): void 
 
 // Re-serialized from the parsed node (not sliced), so a definition nested in
 // a list or quote travels without its container markers. Escaping keeps the
-// parsed destination and title byte-for-byte on the re-parse.
+// parsed destination and title byte-for-byte on the re-parse. `label` is the
+// node's identifier, already whitespace-normalized by the renderer; it is
+// emitted as-is so non-ASCII spaces (NBSP) still match their references.
 function definitionSource(label: string, url: string, title: null | string | undefined): string {
   const destination = `<${url.replace(/[\\<>&]/g, '\\$&')}>`
   const suffix = title == null ? '' : ` "${title.replace(/[\\"&]/g, '\\$&')}"`
 
-  return `[${label.replace(/\s+/g, ' ')}]: ${destination}${suffix}`
+  return `[${label}]: ${destination}${suffix}`
 }
 
 interface BlockReferenceInfo {

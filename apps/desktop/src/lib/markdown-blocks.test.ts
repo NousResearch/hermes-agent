@@ -2,7 +2,7 @@ import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
 import { unified } from 'unified'
 import { describe, expect, it, vi } from 'vitest'
 
-import { parseMarkdownIntoBlocksCached, referenceBlocks } from './markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceBlocks, referenceParser } from './markdown-blocks'
 
 // The contract: streaming through the cached splitter (one call per growing
 // prefix, exactly how Streamdown calls it per flush) must produce, at every
@@ -303,6 +303,52 @@ describe('referenceBlocks', () => {
     } finally {
       parse.mockRestore()
     }
+  })
+
+  it('matches labels like the renderer: only ASCII whitespace folds, so NBSP labels stay distinct (#170322)', () => {
+    // What each borrowing block's own parse resolves, via the renderer's parser.
+    const resolved = (block: string) => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: { children?: unknown[]; identifier?: string; type: string; url?: string }) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+
+        node.children?.forEach(child => visit(child as typeof node))
+      }
+
+      visit(referenceParser.parse(block))
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const cases: [string, string[]][] = [
+      ['[x][a\u00a0b]', ['[a\u00a0b]: https://nbsp.test']],
+      ['[x][a\u00a0b] [y][a b] [z][A \t B]', ['[a b]: https://space.test', '[a\u00a0b]: https://nbsp.test']],
+      ['[x][\u00a0a] [y][a] [z][ a ]', ['[a]: https://plain.test', '[\u00a0a]: https://nbsp.test']]
+    ]
+
+    const expected = [
+      ['https://nbsp.test'],
+      ['https://nbsp.test', 'https://space.test', 'https://space.test'],
+      ['https://nbsp.test', 'https://plain.test', 'https://plain.test']
+    ]
+
+    cases.forEach(([body, defs], index) => {
+      const text = `${body}\n\n${defs.join('\n')}\n`
+      const raw = parseMarkdownIntoBlocksCached(text, false)
+      const blocks = referenceBlocks(raw)
+
+      // The splitter's `\s` folding must not drop the distinct NBSP definition.
+      expect(raw.join('')).toBe(text)
+      expect(resolved(blocks[0])).toEqual(expected[index])
+      expect(referenceBlocks(raw)).toBe(blocks)
+    })
   })
 
   it('re-decorates cached blocks when the definition they borrow changes', () => {

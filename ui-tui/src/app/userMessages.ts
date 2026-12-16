@@ -5,6 +5,7 @@
 // resolved against the active locale at call time, never at import time.
 
 import type { ErrorSurface } from '@hermes/shared/gateway-events'
+import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared/gateway-failure'
 
 import { messages, t } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
@@ -133,12 +134,20 @@ export const isVersionSkewError = (err: unknown): boolean => {
 export const versionSkewMessage = (): string => t('userMessages.rpc.versionSkew')
 
 const SESSION_NOT_FOUND_RE = /session not found/i
-const NOT_CONNECTED_RE = /^gateway not (?:connected|running)\b/
-const TIMED_OUT_RE = /^request timed out after (\d+)s/
+
+/** The sentence for each gateway transport failure (`userMessages.rpc.*`). */
+const GATEWAY_FAILURE_COPY = {
+  connection_changed: 'connectionChanged',
+  disconnected: 'disconnected',
+  no_reply: 'noReply',
+  not_connected: 'notConnected',
+  restarting: 'restarting',
+  unreachable: 'unreachable'
+} as const satisfies Record<GatewayFailureKind, string>
 
 type RpcErrorRow = [
-  matcher: (code: number | undefined, text: string) => RegExpExecArray | boolean | null,
-  render: (m: RegExpExecArray | null) => string
+  matcher: (code: number | undefined, text: string, err: unknown) => RegExpExecArray | boolean | null,
+  render: (m: RegExpExecArray | null, err: unknown) => string
 ]
 
 // Ordered: first matching row wins. 4001 is reused by the backend for unrelated
@@ -152,11 +161,17 @@ const RPC_ERROR_ROWS: RpcErrorRow[] = [
   // A stored chat the gateway opens read-only (gateway/session_history_mount.py) names its refusal by reason.
   [(_code, text) => text === 'session_read_only', () => t('userMessages.rpc.sessionReadOnly')],
   [(_code, text) => text === 'session_has_children', () => t('userMessages.rpc.sessionHasChildren')],
-  [(_code, text) => NOT_CONNECTED_RE.test(text), () => t('userMessages.rpc.notConnected')],
+  // A transport failure, typed where it happened (@hermes/shared/gateway-failure): never the method or the timeout.
+  [(_code, _text, err) => gatewayFailureKind(err) !== null, (_m, err) => gatewayFailureText(err)],
   [(_code, text) => UNAVAILABLE_METHOD_RE.exec(text), m => t('userMessages.rpc.methodUnavailable', m?.[1] ?? '?')],
-  [(_code, text) => text.trim() === 'launch_credentials_unavailable', () => t('userMessages.rpc.launchCredentialsChanged')],
-  [(_code, text) => TIMED_OUT_RE.exec(text), m => t('userMessages.rpc.timedOut', m?.[1] ?? '?')]
+  [(_code, text) => text.trim() === 'launch_credentials_unavailable', () => t('userMessages.rpc.launchCredentialsChanged')]
 ]
+
+const gatewayFailureText = (err: unknown): string => {
+  const kind = gatewayFailureKind(err)
+
+  return kind ? t(`userMessages.rpc.${GATEWAY_FAILURE_COPY[kind]}`) : t('rpc.requestFailed')
+}
 
 let rpcErrorLogSink: ((line: string) => void) | null = null
 
@@ -181,12 +196,12 @@ export const describeRpcError = (err: unknown): string => {
   }
 
   for (const [matcher, render] of RPC_ERROR_ROWS) {
-    const m = matcher(code, text)
+    const m = matcher(code, text, err)
 
     if (m) {
       logReplacedWireText(code, text)
 
-      return render(m === true ? null : m)
+      return render(m === true ? null : m, err)
     }
   }
 

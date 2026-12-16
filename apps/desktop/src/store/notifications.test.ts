@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
@@ -345,4 +345,29 @@ test('a proxy’s HTML error page toasts as one sentence with no markup detail; 
   const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
   notifyError(new Error(reason), 'Could not duplicate agent')
   expect($notifications.get()[0]?.detail).toBe(reason.trim())
+})
+
+// The Desktop log's most common error toasts (Oct-Dec 2026): 120 "Resume failed: request timed out after 30s:
+// session.resume", 38 "Hermes gateway connection closed", 10 "connection changed; reopen the session". The toast
+// names what happened in words; the wire text (method, seconds, close code) stays in Details for support.
+test.each([
+  ['request timed out after 30s: session.resume', en.notifications.errors.gatewayNoReply],
+  ["Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create", en.notifications.errors.gatewayNoReply],
+  ['Hermes gateway connection closed', en.notifications.errors.gatewayDisconnected],
+  ['Hermes gateway connection changed; reopen the session', en.notifications.errors.gatewayConnectionChanged],
+  ['Hermes gateway is not connected', en.notifications.errors.gatewayNotConnected],
+  ['Could not connect to Hermes gateway (no WebSocket open within 15000 ms)', en.notifications.errors.gatewayUnreachable]
+])('a gateway transport failure (%s) toasts plain words and keeps the wire text in Details', (wire, sentence) => {
+  notifyError(new Error(wire), 'Resume failed')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(sentence)
+  expect(shown?.message).not.toMatch(/session\.(resume|create)|\d+s\b|gateway/)
+  expect(shown?.detail).toBe(wire.replace(/^Error invoking remote method '[^']+': Error: /, ''))
+})
+
+test('a typed transport failure is named by its kind, not by matching its text', () => {
+  notifyError(new GatewayTransportError('restarting', 'anything at all'), 'Could not create a new session')
+
+  expect(lastMessage()).toBe(en.notifications.errors.gatewayRestarting)
 })

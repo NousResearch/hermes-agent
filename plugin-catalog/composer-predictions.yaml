@@ -1,7 +1,7 @@
 name: composer-predictions
 title: Hermes Composer Predictions
 repo: https://github.com/xuhuawork/hermes-composer-predictions
-sha: 64192f7fe7c3ef46992210ee8cc8fb36773b3a23
+sha: ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff
 description: "Up to four context-aware full-prompt next-step cards inside the Hermes 1.0 Portal composer, with zero-idle footprint, 2D arrow-key and hover gliding highlight, inline settings (count, 1-col/2-col FLIP layout, lines, trigger, draft policy, language), and full reduced-motion support. Click or press Enter to populate an editable draft; never auto-sends. Old choices stay visible in hold state while refreshing or raising count. Built for Hermes 1.0 (pre-1.0 Desktop users should install v0.3.1). Disclosure — Desktop-only plugin, on by default: after every completed assistant reply it reads up to the latest 6 visible user/assistant messages (12,000-character cap) via session.history and makes one extra stateless llm.oneshot request (task 'composer_predictions') through the session's configured model provider, skipped only when the same turn was already answered from its in-memory cache; visible history is sent without redaction, drafts are never sent, and it never writes conversation history, reads credential files, runs shell commands, or submits turns automatically. Switch it off in the composer actions bar to stop the requests."
 maintainer: xuhuawork
 tier: community
@@ -9,15 +9,15 @@ category: desktop
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/xuhuawork/hermes-composer-predictions#readme
 version: "0.4.0"
-image: https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/banner.png
+image: https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/banner.png
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/screenshots/composer-predictions.png
-  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/screenshots/composer-predictions-light.png
-  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/screenshots/composer-predictions-settings.png
-  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/posters/poster-en.png
-  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/64192f7fe7c3ef46992210ee8cc8fb36773b3a23/docs/posters/poster-zh-cn.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/screenshots/composer-predictions.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/screenshots/composer-predictions-light.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/screenshots/composer-predictions-settings.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/posters/poster-en.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/ed7a84d472f4da54c0cb7f60499c27b9c0d8e7ff/docs/posters/poster-zh-cn.png
 known_issues:
   - "v0.4.0 is designed for Hermes 1.0 (Portal Composer with composer.actions); users on pre-1.0 Hermes Desktop releases should install v0.3.1 from GitHub Releases."
   - "In-composer gray preview and Tab / ArrowRight / Escape require a Hermes Desktop build with PR #151206; current Desktop builds use the bottom suggestion cards."

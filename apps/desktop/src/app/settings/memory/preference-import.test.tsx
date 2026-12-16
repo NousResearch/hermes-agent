@@ -259,6 +259,26 @@ describe('import from another assistant', () => {
     )
   })
 
+  it('requires a new preview when a save fails after switching connections', async () => {
+    $profiles.set([profile('worker')])
+    $apiRequestScope.set({ connectionId: 'machine-a', profile: null })
+    vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('from-a'))
+    const save = deferred<typeof saved>()
+    vi.mocked(applyPreferenceImport).mockReturnValue(save.promise)
+    openAndPaste('worker')
+    fireEvent.click(screen.getByText('Preview'))
+    fireEvent.click(await screen.findByText('Save 1 fact'))
+    act(() => $apiRequestScope.set({ connectionId: 'machine-b', profile: null }))
+    await act(async () => save.reject(new Error('Disconnected')))
+    expect(screen.queryByText('Save 1 fact')).toBeNull()
+    expect(await screen.findByText(/The connection changed/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Preview'))
+    expect(previewPreferenceImport).toHaveBeenLastCalledWith(
+      { connectionId: 'machine-b', profile: 'worker' },
+      '- Works on drones'
+    )
+  })
+
   it('ignores a preview that resolves after the dialog closed', async () => {
     $profiles.set([profile('default')])
     const pending = deferred<ReturnType<typeof previewOf>>()

@@ -194,7 +194,9 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
   // The machine (or the embedded page's agent) changed under the dialog: a preview read from the old
   // one must not be saved here. A save already sent finishes and reports where it went.
   useEffect(() => {
-    if (owner === seenOwner) {
+    // A failed save leaves the old picks on screen. Recheck ownership when it settles
+    // before allowing a retry, while still reporting a successful save to its original agent.
+    if (owner === seenOwner || busy === 'save') {
       return
     }
 
@@ -204,17 +206,13 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
       setTarget(pinned)
     }
 
-    if (inFlight.current === 'save') {
-      return
-    }
-
     if (inFlight.current === 'preview' || step.kind === 'pick') {
       retire()
       setBusy('')
       setStep({ kind: 'paste' })
       setError(p.machineChanged)
     }
-  }, [fixed, owner, p.machineChanged, pinned, seenOwner, step.kind])
+  }, [busy, fixed, owner, p.machineChanged, pinned, seenOwner, step.kind])
 
   const runPreview = async () => {
     if (inFlight.current) {

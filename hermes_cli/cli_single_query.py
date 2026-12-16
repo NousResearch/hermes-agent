@@ -195,6 +195,13 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     )
 
 
+def _print_spend_ceiling_record(result) -> None:
+    """The machine-readable spend-ceiling stop (ceiling, estimate, overshoot, calls) on stderr for CI logs,
+    for both one-shot paths (-Q and -q); the exit code says which stop it was. A running tally alone is not a stop."""
+    if isinstance(result, dict) and (result.get("spend_ceiling") or {}).get("stop"):  # a running tally is not a stop
+        print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
+
+
 def _run_quiet_single_query(cli, effective_query, emitter=None):
     """Quiet (-Q) one-shot turn: run, print the response (stderr for errors/session_id), then sys.exit with the automation exit code.
     With a ``StreamJsonEmitter`` the final answer and the exit line become the terminal ``result`` JSONL record instead.
@@ -210,8 +217,6 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     )
 
     author = take_turn_author_from_env()
-    from agent.spend_ceiling import bind as _bind_spend_ceiling
-    _bind_spend_ceiling(cli.agent, *getattr(cli, "_spend_ceiling", (None, False)))
     # A spawner that bounds only the turn (cron Bot Chat lane) learns the outcome from this
     # report, written before the linger below; popped so tool subprocesses do not inherit it.
     turn_report_path = take_turn_report_path()
@@ -367,9 +372,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             _report_turn(result)
 
     # Emitted from the settled result, after every follow-up / steer / goal turn that could replace it.
-    if isinstance(result, dict) and (result.get("spend_ceiling") or {}).get("stop"):  # a running tally is not a stop
-        # The machine-readable stop (ceiling, estimate, overshoot, calls) for CI logs; the exit code says which.
-        print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
+    _print_spend_ceiling_record(result)
 
     if emitter is None:
         print(f"\nsession_id: {cli.session_id}", file=sys.stderr)
@@ -527,6 +530,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
     """``-q``/``--image`` entry: seed an interactive session on a TTY, else run the one-shot turn and exit.
     ``stream_json`` (implies quiet) swaps the plain-text final answer for the JSONL event protocol."""
     from cli import _SeededQueryMessage, _collect_kanban_task_images, _collect_query_images, _configure_quiet_agent, _finalize_single_query, _route_single_query_images, _run_kanban_goal_loop_chat, _run_quiet_single_query, _should_seed_interactive, _single_query_exit_code
+    # A spend ceiling is a one-shot contract (stop, exit code, record): on a TTY too, never an interactive seed.
+    oneshot = oneshot or getattr(cli, "_spend_ceiling", (None, False))[0] is not None
     if _should_seed_interactive(query, image, quiet, oneshot):
         seeded_query, seeded_images = _collect_query_images(query, image)
         logger.info(
@@ -654,6 +659,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             except Exception as _goal_exc:
                 logger.debug("kanban goal loop failed: %s", _goal_exc)
         _steer.report_undelivered_steers(_take_steers())  # handed back by a goal turn
+        _print_spend_ceiling_record(getattr(cli, "_last_turn_result", None))  # same record as -Q
         cli._print_exit_summary(clear_screen=False)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.

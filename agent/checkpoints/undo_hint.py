@@ -171,7 +171,8 @@ def rollback_rewinds_newest_turn(history: list, user_indices: list[int], taken) 
         return bool(user_indices)
     when, exact = taken
     stamps = [_epoch(m.get("timestamp")) for m in history[user_indices[-1]:]
-              if isinstance(m, dict) and not is_compaction_summary_message(m)]
+              if isinstance(m, dict) and m.get("display_kind") not in ("model_switch", "personality_switch")
+              and not is_compaction_summary_message(m)]
     known = [s for s in stamps if s is not None]
     if not stamps or len(known) != len(stamps):
         return True

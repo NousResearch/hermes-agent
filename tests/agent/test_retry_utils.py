@@ -224,3 +224,42 @@ def test_zai_1302_on_china_coding_endpoint_gets_long_backoff():
     err = _zai_coded_error("1302", "您的账户已达到速率限制，请您控制请求频率")
     assert is_zai_coding_overload_error(
         base_url="https://open.bigmodel.cn/api/coding/paas/v4", model="glm-5.3-flash", error=err)
+
+
+@pytest.mark.real_retry_backoff
+def test_zai_anthropic_1302_gets_long_backoff():
+    import anthropic
+    import httpx
+
+    body = {
+        "type": "error",
+        "error": {
+            "type": "rate_limit_error", "code": "1302", "message": "[1302][Rate limit reached for requests]",
+        },
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(429, json=body))
+    with anthropic.Anthropic(
+        base_url="https://api.z.ai/api/anthropic", api_key="test", max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    ) as client:
+        with pytest.raises(anthropic.RateLimitError) as exc:
+            client.messages.create(model="glm-5.4", max_tokens=8, messages=[{"role": "user", "content": "hi"}])
+
+        wait, policy = adaptive_rate_limit_backoff(
+            4, base_url=str(client.base_url), model="glm-5.4", error=exc.value, default_wait=2.6,
+        )
+    assert policy == "zai_coding_overload_long"
+    assert 30.0 <= wait <= 36.0
+
+
+@pytest.mark.parametrize("base_url, code", [
+    ("https://api.anthropic.com", "1302"),
+    ("https://notapi.z.ai/api/anthropic", "1302"),
+    ("https://api.z.ai/api/anthropic", "1305"),
+    ("https://api.z.ai/api/anthropic", "1308"),
+])
+def test_zai_anthropic_backoff_requires_zai_host_and_1302(base_url, code):
+    err = _zai_coded_error(code, "Rate limit reached")
+    assert adaptive_rate_limit_backoff(
+        4, base_url=base_url, model="glm-5.2", error=err, default_wait=2.6,
+    ) == (2.6, None)

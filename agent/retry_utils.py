@@ -165,11 +165,14 @@ def is_zai_coding_throttle_error(*, base_url: str | None, model: str | None, err
     """True for the Z.AI Coding Plan 429s that a longer wait rides out: code 1302 ("Rate limit
     reached for requests" — the plan's short request-frequency window, which sends no
     ``Retry-After``) on any model, and the GLM-5.2 overload shape (code 1305 / "temporarily
-    overloaded"). Quota 429s (1308 / 1310) and fair-use (1313) still fail fast: waiting does
-    not refill a quota."""
+    overloaded"). Quota (1308 / 1310) and fair-use (1313) errors keep the default retry policy."""
     if getattr(error, "status_code", None) != 429:
         return False
     url = (base_url or "").lower()
+    # The Anthropic adapter strips a trailing /v1. Only opt in Z.AI's explicit 1302,
+    # not generic Anthropic rate limits or the Coding Plan's GLM-5.2 overload rule.
+    if url.rstrip("/").removesuffix("/v1") == "https://api.z.ai/api/anthropic":
+        return _zai_error_code(error) == "1302"
     if not any(endpoint in url for endpoint in _ZAI_CODING_ENDPOINTS):
         return False
     code = _zai_error_code(error)

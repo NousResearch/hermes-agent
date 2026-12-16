@@ -54,7 +54,7 @@ def bind_client(cli: Any, client: Any) -> None:
 
 
 def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: float = 0.0,
-         unmetered: bool = False) -> None:
+         unmetered: bool = False, *, unattributed: bool = False) -> None:
     """Attach this invocation's ceiling to its agent (None = no ceiling). Spend is measured from here:
     a resumed or cached agent's earlier runs never count against a new invocation's ceiling.
     ``spent_usd`` / ``unmetered`` carry what this invocation's EARLIER turns (follow-ups, steers,
@@ -65,6 +65,9 @@ def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: floa
     agent.spend_ceiling_base_calls = int(getattr(agent, "session_api_calls", 0) or 0)
     agent.spend_ceiling_prior_usd = float(spent_usd or 0.0)
     agent.spend_ceiling_prior_unmetered = bool(unmetered and ceiling_usd is not None)
+    # A gateway-admitted completion whose producing run is unknown while a budgeted run is attached
+    # (gateway/session_cli_turn.attached_spend_row): refused before its first call, charged to no one.
+    agent.spend_ceiling_unattributed = bool(unattributed and ceiling_usd is not None)
 
 
 def bound_ceiling(agent: Any) -> Optional[float]:
@@ -82,6 +85,8 @@ def _unmetered_cause(agent: Any, status: Any) -> Optional[str]:
     """Why the next request cannot be metered, else None. The route is checked before every request,
     never only the first: the route answering now may not be the one that was checked. A response
     this invocation already got must have been priced: an earlier priced one never stands in for it."""
+    if getattr(agent, "spend_ceiling_unattributed", False):
+        return "owner_unknown"
     if not _route_has_pricing(agent):
         return "route_unpriced"
     if getattr(agent, "spend_ceiling_prior_unmetered", False):  # an earlier turn of this invocation
@@ -106,6 +111,12 @@ def tally(agent: Any, api_call_count: int) -> Optional[dict[str, Any]]:
             "cost_status": status, "model": getattr(agent, "model", None)}
 
 
+_UNMETERED_WHY = {
+    "response_unmetered": "the last model response could not be metered (no usage or no price)",
+    "owner_unknown": "this background result cannot be attributed to the budgeted run",
+}
+
+
 def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str, dict[str, Any]]]:
     """``(exit_reason, message, report)`` when the next model call must not be made, else None."""
     report = tally(agent, api_call_count)
@@ -114,8 +125,7 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     ceiling, spent, status = report["ceiling_usd"], report["estimated_usd"], report["cost_status"]
     if getattr(agent, "spend_ceiling_strict", False) and (cause := _unmetered_cause(agent, status)):
         report["stop"], report["cause"] = "unpriced", cause
-        why = (f"no price is known for {report['model']}" if cause == "route_unpriced"
-               else "the last model response could not be metered (no usage or no price)")
+        why = _UNMETERED_WHY.get(cause) or f"no price is known for {report['model']}"
         return (UNPRICED_EXIT_REASON, f"Spend ceiling ${ceiling:.2f} requires pricing, but {why}; "
                 "no further model call was made.", report)
     if spent >= ceiling:

@@ -254,60 +254,43 @@ def bind_turn_spend_ceiling(turn, agent):
     from agent.spend_ceiling import bind, unenforceable_refusal
     ceiling = cli_turn(turn._ctx.inbound_message_id).get('spend_ceiling') or {}
     bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')), ceiling.get('spent_usd', 0.0),
-         bool(ceiling.get('unmetered')))
+         bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')))
     return unenforceable_refusal(agent)
 
 
 def note_attached_ceiling(live, actor, request_id, payload):
-    """A ``--max-budget-usd`` submission opens (or continues) its viewer's invocation balance on the
-    live session: while that viewer stays attached, turns the gateway admits itself (a background
-    process's exit, an async delegation's result) run under the same limit and spend
-    (``attached_spend_row``). Keyed by the submitting actor, so another viewer's resume never inherits it."""
+    """A ``--max-budget-usd`` submission marks its viewer as a budgeted run attached to the live
+    session (``attached_spend_row``). Only the limit is kept, never a balance: the one-shot client owns
+    its invocation total, so a detach, reconnect or later resume never inherits spend from here."""
     ceiling = (payload.get('cli_turn_v1') or {}).get('spend_ceiling')
     if ceiling is None or live is None:
         return
-    ledger = next((held for member, held in live.spend_ledgers if member == actor), None)
-    if ledger is None:
-        ledger = {'requests': set(), 'spent_usd': 0.0, 'unmetered': False}
-        live.spend_ledgers.append((actor, ledger))
-    ledger.update(usd=ceiling['usd'], require_pricing=ceiling['require_pricing'],
-                  spent_usd=max(ceiling['spent_usd'], ledger['spent_usd']),
-                  unmetered=ceiling['unmetered'] or ledger['unmetered'])
-    ledger['requests'].add(request_id)
+    live.spend_ledgers[:] = [(member, held) for member, held in live.spend_ledgers if member != actor]
+    live.spend_ledgers.append((actor, {'usd': ceiling['usd']}))
 
 
 def attached_spend_row(authority, ref, row):
-    """``(cli_turn_v1 fields to bind, balance to settle into)`` for executing *row*. A completion the
-    gateway admitted itself (``local_automation_v1`` that resumes or wakes the parent: a background
-    process's exit, an async delegation's result) runs under the balance of the ``--max-budget-usd``
-    viewer still attached; that viewer's own admissions continue the balance those turns spent. Other
-    gateway-admitted turns (heartbeat ticks, plugin injections, diagnostic notices) never bind it. With
-    two budgeted viewers attached the completion's owner is unknown: it runs under the tightest
-    remaining limit, settled into neither balance. A detached viewer's balance is dropped: nothing
-    outside its attached run reads it. Bound for this execution only (``cli_turn_scope``): the stored
-    row never changes, so a retry decides afresh."""
+    """The ``cli_turn_v1`` fields to bind for executing *row*. A completion the gateway admitted itself
+    (``local_automation_v1`` that resumes or wakes the parent: a background process's exit, an async
+    delegation's result) carries no producer invocation identity, so while a ``--max-budget-usd`` viewer
+    is attached it cannot be told apart from a process an earlier, unbudgeted turn (or another viewer)
+    started. It is never charged to a guessed run: it binds an ``unattributed`` ceiling, refused before
+    its first model call (``agent/spend_ceiling``), and settles into no balance. Heartbeat ticks, plugin
+    injections and notices never bind it; once every budgeted viewer detached, completions run as
+    before. Bound for this execution only (``cli_turn_scope``): the stored row never changes."""
     committed = row['payload'].get('cli_turn_v1') or {}
     live = authority.sessions.get(ref.session_id)
     if live is None or not live.spend_ledgers:
-        return committed, None
+        return committed
     attached = list(live.subscribers.values())
     live.spend_ledgers[:] = [(member, held) for member, held in live.spend_ledgers if member in attached]
-    own = committed.get('spend_ceiling')
     automation = row['payload'].get('local_automation_v1') or {}
-    if own is not None:
-        ledger = next((held for _m, held in live.spend_ledgers if row.get('request_id') in held['requests']), None)
-        if ledger is None:
-            return committed, None
-        ceiling = {**own, 'spent_usd': max(own['spent_usd'], ledger['spent_usd']),
-                   'unmetered': own['unmetered'] or ledger['unmetered']}
-    elif live.spend_ledgers and (automation.get('resumes_parent') or automation.get('wakes_parent')):
-        ledgers = [held for _m, held in live.spend_ledgers]
-        tightest = min(ledgers, key=lambda held: held['usd'] - held['spent_usd'])
-        ceiling = {key: tightest[key] for key in ('usd', 'require_pricing', 'spent_usd', 'unmetered')}
-        ledger = tightest if len(ledgers) == 1 else None
-    else:
-        return committed, None
-    return {**committed, 'spend_ceiling': ceiling}, ledger
+    if (committed.get('spend_ceiling') is not None or not live.spend_ledgers
+            or not (automation.get('resumes_parent') or automation.get('wakes_parent'))):
+        return committed
+    tightest = min(held['usd'] for _m, held in live.spend_ledgers)
+    return {**committed, 'spend_ceiling': {'usd': tightest, 'require_pricing': True, 'spent_usd': 0.0,
+                                           'unmetered': True, 'unattributed': True}}
 
 
 def turn_message_id(row):
@@ -315,27 +298,6 @@ def turn_message_id(row):
     carries its producer identity (``restore_local_automation``), any other its admission id."""
     automation = row['payload'].get('local_automation_v1')
     return automation.get('identity', row.get('admission_id')) if automation else row.get('admission_id')
-
-
-def settle_attached_spend(ledger, captured):
-    """Carry the turn's invocation total (its ``spend_ceiling`` tally) into the viewer's balance.
-    *captured* is the execution's own ``pending_results`` entry, read when it returned (None when it
-    raised or was cancelled). A turn that called the model without a tally, or whose result never
-    arrived, spent an unknown amount: ``--require-pricing`` then refuses the viewer's next call."""
-    if ledger is None:
-        return
-    if captured is None:
-        ledger['unmetered'] = True
-        return
-    result = captured.get('result') or {}
-    report = result.get('spend_ceiling')
-    spent = report.get('estimated_usd') if isinstance(report, dict) else None
-    if _dollars(spent):
-        ledger['spent_usd'] = max(ledger['spent_usd'], float(spent))
-        if report.get('cost_status') == 'unknown' and (report.get('model_calls') or 0) > 0:
-            ledger['unmetered'] = True
-    elif (result.get('api_calls') or 0) > 0:
-        ledger['unmetered'] = True
 
 
 def one_turn_reasoning(turn, reasoning_config):

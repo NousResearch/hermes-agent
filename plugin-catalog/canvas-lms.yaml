@@ -1,21 +1,21 @@
 name: canvas-lms
 title: Canvas LMS
 repo: https://github.com/LilKurisuu/hermes-canvas-lms
-sha: "da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4"
+sha: "a44cc7de368236c7fbf527883c5ca481429a2185"
 description: "Student tools for Canvas LMS: deadlines, submissions, grades, announcements, courses and inbox, with six inline cards. Disclosure: uses your personal access token to contact your configured Canvas site, saves local snapshots and course names, and supports confirmation-gated messages. Enable Read-only to disable sends."
 maintainer: LilKurisuu
 tier: community
 category: tools
 requires_hermes: ">=1.0.4"
-version: "1.2.0"
+version: "1.2.1"
 docs_url: https://github.com/LilKurisuu/hermes-canvas-lms#readme
 screenshots:
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-due-light.png
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-grades-dark.png
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-past_grades-light.png
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-inbox-dark.png
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-announcements-light.png
-  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/da9b0e65fcad630aaeaa39fb0fa5bcee7471d0f4/docs/card-course-dark.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-due-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-grades-dark.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-past_grades-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-inbox-dark.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-announcements-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-course-dark.png
 capabilities:
   provides_tools:
     - canvas_profile

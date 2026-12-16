@@ -1380,7 +1380,7 @@ impl TelegramPoller {
             .create_session(session_id, TELEGRAM_PLATFORM)
             .await?;
         let _ = self.adapter.send_chat_action(chat_id, "typing").await;
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = mpsc::channel(crate::server::TURN_EVENT_CHANNEL_CAPACITY);
         let event_task = tokio::spawn(forward_telegram_approvals(
             Arc::clone(&self.adapter),
             Arc::clone(&self.approval_broker),
@@ -1466,7 +1466,7 @@ async fn forward_telegram_approvals(
     broker: Arc<GatewayApprovalBroker>,
     session_id: SessionId,
     chat_id: String,
-    mut events: mpsc::UnboundedReceiver<AgentEvent>,
+    mut events: mpsc::Receiver<AgentEvent>,
 ) {
     while let Some(event) = events.recv().await {
         if let AgentEvent::ApprovalRequested {
@@ -1862,7 +1862,7 @@ mod tests {
             &self,
             _session_id: &SessionId,
             prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<crate::server::EventSender>,
             _cancel: watch::Receiver<bool>,
         ) -> HermesResult<crate::server::TurnOutput> {
             self.prompts.lock().unwrap().push(prompt.to_owned());
@@ -1884,7 +1884,7 @@ mod tests {
             &self,
             _session_id: &SessionId,
             prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<crate::server::EventSender>,
             mut cancel: watch::Receiver<bool>,
         ) -> HermesResult<crate::server::TurnOutput> {
             self.prompts.lock().unwrap().push(prompt.to_owned());
@@ -1919,7 +1919,7 @@ mod tests {
             &self,
             session_id: &SessionId,
             _prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<crate::server::EventSender>,
             mut cancel: watch::Receiver<bool>,
         ) -> HermesResult<crate::server::TurnOutput> {
             let approval = self

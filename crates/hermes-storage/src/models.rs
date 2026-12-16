@@ -5,8 +5,19 @@
 //! tying callers to `rusqlite` row types.
 
 use chrono::{DateTime, Utc};
-use hermes_core::SessionId;
+use hermes_core::{Message, SessionId};
 use serde::{Deserialize, Serialize};
+
+/// One bounded, ordered slice of a session transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagePage {
+    /// Messages in ascending `(seq, id)` order.
+    pub messages: Vec<Message>,
+    /// Whether additional rows exist after this page.
+    pub has_more: bool,
+    /// Sequence number of the last returned message, for `after_seq` continuation.
+    pub next_after_seq: Option<i64>,
+}
 
 /// A durable, first-write-wins stop marker for one parent session.
 ///

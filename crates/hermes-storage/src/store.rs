@@ -20,8 +20,8 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::models::{
-    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
-    SessionStop,
+    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
+    SearchHit, SessionStop,
 };
 use crate::schema;
 
@@ -479,6 +479,92 @@ impl StateStore {
     pub fn load_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
         let connection = self.lock()?;
         load_connection_messages(&connection, session_id)
+    }
+
+    /// Load at most `limit` messages for `session_id` in ascending `(seq, id)` order.
+    ///
+    /// When `after_seq` is `Some(cursor)`, only rows with `seq > cursor` are returned.
+    /// Probes `limit + 1` rows through `idx_messages_session_seq` so `has_more` is
+    /// exact without a separate `COUNT(*)` query.
+    pub fn load_messages_page(
+        &self,
+        session_id: &SessionId,
+        after_seq: Option<i64>,
+        offset: usize,
+        limit: usize,
+    ) -> HermesResult<MessagePage> {
+        self.load_messages_page_inner(session_id, after_seq, offset, limit, None)
+    }
+
+    /// Like [`StateStore::load_messages_page`], stopping early once cumulative
+    /// serialized payload bytes would exceed `max_bytes` (always retaining at
+    /// least one row when available so cursor pagination makes forward progress).
+    pub fn load_messages_page_bounded(
+        &self,
+        session_id: &SessionId,
+        after_seq: Option<i64>,
+        offset: usize,
+        limit: usize,
+        max_bytes: usize,
+    ) -> HermesResult<MessagePage> {
+        self.load_messages_page_inner(session_id, after_seq, offset, limit, Some(max_bytes))
+    }
+
+    fn load_messages_page_inner(
+        &self,
+        session_id: &SessionId,
+        after_seq: Option<i64>,
+        offset: usize,
+        limit: usize,
+        max_bytes: Option<usize>,
+    ) -> HermesResult<MessagePage> {
+        let cursor = after_seq.unwrap_or(i64::MIN);
+        let offset = usize_to_i64(offset)?;
+        let fetch_limit = usize_to_i64(limit.saturating_add(1))?;
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
+                        tool_name, created_at, seq
+                 FROM messages
+                 WHERE session_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC, id ASC
+                 LIMIT ?3 OFFSET ?4",
+            )
+            .storage()?;
+        let rows = statement
+            .query_map(
+                params![session_id.as_str(), cursor, fetch_limit, offset],
+                |row| Ok((message_from_row(row)?, row.get::<_, i64>(7)?)),
+            )
+            .storage()?;
+        let mut messages = Vec::new();
+        let mut has_more = false;
+        let mut next_after_seq = None;
+        let mut used_bytes = 0_usize;
+        for row in rows {
+            let (message, seq) = row.storage()?;
+            if messages.len() >= limit {
+                has_more = true;
+                break;
+            }
+            let message_bytes = approx_message_bytes(&message);
+            if let Some(budget) = max_bytes
+                && !messages.is_empty()
+                && used_bytes.saturating_add(message_bytes) > budget
+            {
+                has_more = true;
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(message_bytes);
+            next_after_seq = Some(seq);
+            messages.push(message);
+        }
+        Ok(MessagePage {
+            messages,
+            has_more,
+            next_after_seq,
+        })
     }
 
     /// Atomically replace a transcript with a compressed set of messages.
@@ -1205,6 +1291,26 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         name: row.get(5)?,
         created_at: column_time(row, 6)?,
     })
+}
+
+fn approx_message_bytes(message: &Message) -> usize {
+    let tool_bytes: usize = message
+        .tool_calls
+        .iter()
+        .map(|call| {
+            call.id
+                .len()
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.to_string().len())
+        })
+        .fold(0_usize, usize::saturating_add);
+    message
+        .content
+        .len()
+        .saturating_add(message.reasoning.as_ref().map_or(0, String::len))
+        .saturating_add(message.tool_call_id.as_ref().map_or(0, String::len))
+        .saturating_add(message.name.as_ref().map_or(0, String::len))
+        .saturating_add(tool_bytes)
 }
 
 fn compression_from_row(row: &Row<'_>) -> rusqlite::Result<CompressionRecord> {

@@ -101,7 +101,7 @@ mod tests {
             &self,
             _session_id: &SessionId,
             prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<crate::server::EventSender>,
             mut cancel: watch::Receiver<bool>,
         ) -> HermesResult<TurnOutput> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -161,7 +161,7 @@ mod tests {
             &self,
             _session_id: &SessionId,
             prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<crate::server::EventSender>,
             mut cancel: watch::Receiver<bool>,
         ) -> HermesResult<TurnOutput> {
             if prompt.starts_with("park") {
@@ -1359,13 +1359,14 @@ mod tests {
     #[tokio::test]
     async fn websocket_first_text_delta_bypasses_any_coalescing_delay() {
         let session_id = SessionId("first-delta".to_owned());
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = mpsc::channel(16);
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel(16);
         spawn_ws_event_forwarder(events_rx, &outgoing_tx, session_id, None);
         events_tx
             .send(AgentEvent::TextDelta {
                 delta: "first token".to_owned(),
             })
+            .await
             .unwrap();
 
         let message = timeout(Duration::from_secs(1), outgoing_rx.recv())
@@ -1631,7 +1632,7 @@ mod tests {
             .agent
             .ensure_session(&SessionId("live-events".to_owned()), "ws")
             .unwrap();
-        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (events_tx, mut events_rx) = mpsc::channel(32);
         let backend: Arc<dyn GatewayAgent> = fixture.agent.clone();
         let output = run_controlled_turn(
             backend,
@@ -1814,8 +1815,8 @@ mod tests {
             .agent
             .ensure_session(&SessionId("iso-two".to_owned()), "ws")
             .unwrap();
-        let (tx1, mut rx1) = mpsc::unbounded_channel();
-        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let (tx1, mut rx1) = mpsc::channel(32);
+        let (tx2, mut rx2) = mpsc::channel(32);
         let backend: Arc<dyn GatewayAgent> = fixture.agent.clone();
         let controls = Arc::new(TurnControls::default());
 
@@ -2805,7 +2806,7 @@ mod tests {
                 &self,
                 _session_id: &SessionId,
                 _prompt: &str,
-                _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+                _events: Option<crate::server::EventSender>,
                 mut cancel: watch::Receiver<bool>,
             ) -> HermesResult<TurnOutput> {
                 self.started.notify_one();
@@ -2887,5 +2888,366 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn global_turn_permit_exhaustion_rejects_excess_without_creating_sessions() {
+        let (agent, mut started_rx, mut dropped_rx) = streaming_test_agent();
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"global-cap-pairing").unwrap()));
+        let (router, store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                max_concurrent_turns_global: 2,
+                max_concurrent_turns_per_conn: 2,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+
+        // 1. Occupy slot 1 with a parked SSE turn.
+        let mut sse = openai_http_request(address, "sess-http-1", "park-http", true).await;
+        assert_eq!(sse.status(), reqwest::StatusCode::OK);
+        let _initial = timeout(Duration::from_secs(2), sse.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 2. Occupy slot 2 with a parked WS turn.
+        let mut ws = WsClient::connect(address).await;
+        ws.send_text(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "turn.send",
+                "params": { "session_id": "sess-ws-1", "prompt": "park-ws" }
+            })
+            .to_string(),
+        )
+        .await;
+
+        let mut started = Vec::new();
+        for _ in 0..2 {
+            started.push(
+                timeout(Duration::from_secs(2), started_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        started.sort();
+        assert_eq!(started, vec!["park-http", "park-ws"]);
+
+        // 3. Excess HTTP (sync & SSE) and WS turns are rejected without creating sessions.
+        let rejected_http =
+            openai_http_request(address, "sess-http-rejected", "hello", false).await;
+        assert_eq!(
+            rejected_http.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(
+            store
+                .get_session(&SessionId("sess-http-rejected".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+
+        let rejected_sse = openai_http_request(address, "sess-sse-rejected", "hello", true).await;
+        assert_eq!(
+            rejected_sse.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(
+            store
+                .get_session(&SessionId("sess-sse-rejected".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+
+        ws.send_text(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "turn.send",
+                "params": { "session_id": "sess-ws-rejected", "prompt": "hello" }
+            })
+            .to_string(),
+        )
+        .await;
+        let ws_err = ws_responses(&mut ws, &[2]).await;
+        assert_eq!(ws_err[0]["error"]["code"], -32029);
+        assert!(
+            store
+                .get_session(&SessionId("sess-ws-rejected".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+
+        // 4. Cancelling the WS turn still succeeds under saturation and frees its permit.
+        ws.send_text(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "turn.cancel",
+                "params": { "session_id": "sess-ws-1" }
+            })
+            .to_string(),
+        )
+        .await;
+        let cancel_resp = ws_responses(&mut ws, &[1, 3]).await;
+        let cancel_ack = cancel_resp.iter().find(|r| r["id"] == json!(3)).unwrap();
+        assert_eq!(cancel_ack["result"]["cancelled"], true);
+        assert_eq!(
+            timeout(Duration::from_secs(2), dropped_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-ws".to_owned())
+        );
+        let recovered = openai_http_request(address, "sess-after-cancel", "ok", false).await;
+        assert_eq!(recovered.status(), reqwest::StatusCode::OK);
+
+        // 5. Dropping the SSE stream cancels it and frees its permit too.
+        drop(sse);
+        assert_eq!(
+            timeout(Duration::from_secs(2), dropped_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-http".to_owned())
+        );
+        // Yield briefly for SSE abort task cleanup to release its permit.
+        let mut admitted = false;
+        for _ in 0..40 {
+            let mut s1 = openai_http_request(address, "sess-recheck-1", "park-r1", true).await;
+            if s1.status() != reqwest::StatusCode::OK {
+                sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            let _ = s1.chunk().await;
+            let s2 = openai_http_request(address, "sess-recheck-2", "ok", false).await;
+            if s2.status() == reqwest::StatusCode::OK {
+                admitted = true;
+                drop(s1);
+                break;
+            }
+            drop(s1);
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(admitted, "SSE permit was not released after drop");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn per_connection_ws_turn_permit_exhaustion_isolates_other_connections() {
+        let (agent, mut started_rx, mut dropped_rx) = streaming_test_agent();
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"conn-cap-pairing").unwrap()));
+        let (router, store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                max_concurrent_turns_global: 3,
+                max_concurrent_turns_per_conn: 1,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+
+        let mut client_a = WsClient::connect(address).await;
+        let mut client_b = WsClient::connect(address).await;
+        client_a
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "turn.send",
+                    "params": { "session_id": "sess-a1", "prompt": "park-a1" }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(
+            timeout(Duration::from_secs(2), started_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-a1".to_owned())
+        );
+
+        // Second concurrent turn on client_a is rejected without creating a session.
+        client_a
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "turn.send",
+                    "params": { "session_id": "sess-a2", "prompt": "park-a2" }
+                })
+                .to_string(),
+            )
+            .await;
+        let a_err = ws_responses(&mut client_a, &[2]).await;
+        assert_eq!(a_err[0]["error"]["code"], -32029);
+        assert!(
+            store
+                .get_session(&SessionId("sess-a2".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+
+        // client_b still has its own per-connection permit and global headroom.
+        client_b
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "turn.send",
+                    "params": { "session_id": "sess-b1", "prompt": "ok-b1" }
+                })
+                .to_string(),
+            )
+            .await;
+        let b_ok = ws_responses(&mut client_b, &[10]).await;
+        assert_eq!(b_ok[0]["result"]["response"], "completed: ok-b1");
+
+        // Disconnecting client_a cancels park-a1 cleanly and drops its permits.
+        drop(client_a);
+        assert_eq!(
+            timeout(Duration::from_secs(2), dropped_rx.recv())
+                .await
+                .unwrap(),
+            Some("park-a1".to_owned())
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn websocket_session_history_paginates_and_clamps_limit_preserving_legacy_array() {
+        let fixture = fixture(None, None);
+        let session_id = SessionId("sess-hist".to_owned());
+        let now = chrono::Utc::now();
+        fixture
+            .store
+            .create_session(&hermes_core::SessionMetadata {
+                id: session_id.clone(),
+                title: "History".to_owned(),
+                platform: "ws".to_owned(),
+                provider: "mock".to_owned(),
+                model: "hermes".to_owned(),
+                cwd: "/".to_owned(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        for index in 1..=5 {
+            fixture
+                .store
+                .append_message(
+                    &session_id,
+                    &hermes_core::Message::user(format!("h-{index}")),
+                )
+                .unwrap();
+        }
+        let big_id = SessionId("sess-hist-big".to_owned());
+        fixture
+            .store
+            .create_session(&hermes_core::SessionMetadata {
+                id: big_id.clone(),
+                title: "Big History".to_owned(),
+                platform: "ws".to_owned(),
+                provider: "mock".to_owned(),
+                model: "hermes".to_owned(),
+                cwd: "/".to_owned(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        for index in 1..=205 {
+            fixture
+                .store
+                .append_message(&big_id, &hermes_core::Message::user(format!("b-{index}")))
+                .unwrap();
+        }
+
+        let (address, server) = spawn_router(fixture.router).await;
+        let mut client = WsClient::connect(address).await;
+
+        // Legacy call (no pagination params) returns a JSON array capped at default 200.
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.history",
+                    "params": { "session_id": "sess-hist" }
+                })
+                .to_string(),
+            )
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.history",
+                    "params": { "session_id": "sess-hist-big" }
+                })
+                .to_string(),
+            )
+            .await;
+        // Paginated calls return { messages, has_more, next_after_seq }.
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.history",
+                    "params": { "session_id": "sess-hist", "limit": 2 }
+                })
+                .to_string(),
+            )
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "session.history",
+                    "params": { "session_id": "sess-hist", "after_seq": 2, "limit": 2 }
+                })
+                .to_string(),
+            )
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session.history",
+                    "params": { "session_id": "sess-hist", "offset": 4, "limit": 999_999 }
+                })
+                .to_string(),
+            )
+            .await;
+
+        let responses = ws_responses(&mut client, &[1, 2, 3, 4, 5]).await;
+        let by_id = |id: i64| responses.iter().find(|r| r["id"] == json!(id)).unwrap();
+        assert_eq!(by_id(1)["result"].as_array().unwrap().len(), 5);
+        assert_eq!(by_id(2)["result"].as_array().unwrap().len(), 200);
+        assert_eq!(by_id(3)["result"]["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(by_id(3)["result"]["has_more"], true);
+        assert_eq!(by_id(3)["result"]["next_after_seq"], 2);
+        assert_eq!(by_id(4)["result"]["messages"][0]["content"], "h-3");
+        assert_eq!(by_id(4)["result"]["messages"][1]["content"], "h-4");
+        assert_eq!(by_id(4)["result"]["has_more"], true);
+        assert_eq!(by_id(5)["result"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(by_id(5)["result"]["messages"][0]["content"], "h-5");
+        assert_eq!(by_id(5)["result"]["has_more"], false);
+        server.abort();
     }
 }

@@ -222,7 +222,8 @@ async fn handle_request(
             let controls = Arc::clone(controls);
             let outgoing = outgoing.clone();
             tasks.spawn(async move {
-                let (events_tx, mut events_rx) = mpsc::unbounded_channel::<AgentEvent>();
+                let (events_tx, mut events_rx) =
+                    mpsc::channel::<AgentEvent>(crate::server::TURN_EVENT_CHANNEL_CAPACITY);
                 let turn = run_controlled_turn_prebooked(
                     agent,
                     controls,

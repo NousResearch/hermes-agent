@@ -48,7 +48,8 @@ use crate::protocol::{OpenAiChatResponse, PROTOCOL_VERSION};
 use crate::telegram_poller::TelegramPollerHealth;
 
 type HmacSha256 = Hmac<Sha256>;
-type SharedSender = mpsc::UnboundedSender<WsMessage>;
+type SharedSender = mpsc::Sender<WsMessage>;
+pub(crate) type EventSender = mpsc::Sender<AgentEvent>;
 
 /// Strict Content-Security-Policy applied to React 19 dashboard responses.
 pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -67,6 +68,38 @@ const WS_CONCURRENT_READ_LIMIT: usize = 2;
 /// Maximum number of read-only RPCs waiting for a running slot before the socket reader applies backpressure.
 const WS_WAITING_READ_LIMIT: usize = 16;
 
+/// Maximum number of agent turns executing concurrently across the entire gateway.
+const MAX_CONCURRENT_TURNS_GLOBAL: usize = 64;
+/// Maximum number of agent turns executing concurrently on one WebSocket connection.
+const MAX_CONCURRENT_TURNS_PER_CONN: usize = 8;
+/// Maximum number of concurrent read-only RPCs executing across the entire gateway.
+const MAX_CONCURRENT_READS_GLOBAL: usize = 32;
+
+/// Bounded capacity of per-turn live event channels shared by SSE, WS, ACP, and Telegram.
+pub(crate) const TURN_EVENT_CHANNEL_CAPACITY: usize = 256;
+/// Bounded capacity of the per-stream SSE output frame channel.
+const SSE_OUTPUT_CHANNEL_CAPACITY: usize = 256;
+/// Bounded capacity of the per-WebSocket outgoing frame channel.
+const WS_OUTGOING_CHANNEL_CAPACITY: usize = 256;
+/// Maximum time a WebSocket or SSE producer waits on a full outgoing queue before aborting.
+const STREAM_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Explicit safety cap on simultaneous active-turn entries inside `TurnControls`.
+const MAX_ACTIVE_TURNS_TRACKED: usize = 256;
+/// Maximum number of distinct sessions holding queued steering messages.
+const MAX_STEERING_SESSIONS: usize = 1_024;
+/// Maximum number of queued steering messages retained per session.
+const MAX_STEERING_PER_SESSION: usize = 32;
+
+/// Maximum number of parked approvals and `call_id` aliases retained by `GatewayApprovalBroker`.
+const MAX_PENDING_APPROVALS: usize = 512;
+const MAX_APPROVAL_ALIASES: usize = 1_024;
+
+/// Default and maximum row/byte bounds for `session.history` RPC reads.
+const SESSION_HISTORY_DEFAULT_LIMIT: usize = 200;
+const SESSION_HISTORY_MAX_LIMIT: usize = 1_000;
+const SESSION_HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 #[cfg(test)]
 pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
 
@@ -74,6 +107,23 @@ pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
 struct BrokerInner {
     pending: HashMap<String, (u64, oneshot::Sender<ApprovalChoice>)>,
     aliases: HashMap<String, String>,
+}
+
+impl BrokerInner {
+    fn prune_closed_pending(&mut self) {
+        let mut removed = std::collections::HashSet::new();
+        self.pending.retain(|key, (_, tx)| {
+            if tx.is_closed() {
+                removed.insert(key.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !removed.is_empty() {
+            self.aliases.retain(|_, target| !removed.contains(target));
+        }
+    }
 }
 
 struct PendingApprovalGuard {
@@ -169,6 +219,15 @@ impl GatewayApprovalBroker {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        inner.prune_closed_pending();
+        if !inner.pending.contains_key(&key) && inner.pending.len() >= MAX_PENDING_APPROVALS {
+            tracing::warn!(
+                max = MAX_PENDING_APPROVALS,
+                "gateway approval broker pending map saturated; failing closed"
+            );
+            drop(sender);
+            return receiver;
+        }
         inner.pending.insert(key, (entry_id, sender));
         receiver
     }
@@ -185,6 +244,21 @@ impl GatewayApprovalBroker {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if !inner.aliases.contains_key(&call_id) && inner.aliases.len() >= MAX_APPROVAL_ALIASES {
+            inner.prune_closed_pending();
+            if inner.aliases.len() >= MAX_APPROVAL_ALIASES {
+                let live_keys: std::collections::HashSet<String> =
+                    inner.pending.keys().cloned().collect();
+                inner.aliases.retain(|_, target| live_keys.contains(target));
+            }
+            if inner.aliases.len() >= MAX_APPROVAL_ALIASES {
+                tracing::warn!(
+                    max = MAX_APPROVAL_ALIASES,
+                    "gateway approval broker alias map saturated; dropping new alias"
+                );
+                return;
+            }
+        }
         inner.aliases.insert(call_id, key);
     }
 
@@ -364,6 +438,14 @@ impl GatewayApprovalBroker {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            inner.prune_closed_pending();
+            if !inner.pending.contains_key(&key) && inner.pending.len() >= MAX_PENDING_APPROVALS {
+                tracing::warn!(
+                    max = MAX_PENDING_APPROVALS,
+                    "gateway approval broker pending map saturated; denying request"
+                );
+                return Ok(ApprovalChoice::Deny);
+            }
             inner.pending.insert(key.clone(), (entry_id, sender));
         }
         let _guard = PendingApprovalGuard {
@@ -437,9 +519,15 @@ struct RuntimeState {
     web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
+    turn_permits: Arc<tokio::sync::Semaphore>,
+    read_permits: Arc<tokio::sync::Semaphore>,
     readyz_probes: Arc<tokio::sync::Semaphore>,
     shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
+    max_concurrent_turns_per_conn: usize,
+    ws_outgoing_capacity: usize,
+    sse_output_capacity: usize,
+    stream_send_timeout: Duration,
     #[cfg(test)]
     ws_read_hook: Option<Arc<WsReadHook>>,
 }
@@ -477,7 +565,7 @@ pub(crate) trait GatewayAgent: Send + Sync {
         &self,
         session_id: &SessionId,
         prompt: &str,
-        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+        events: Option<EventSender>,
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<TurnOutput>;
 
@@ -511,27 +599,46 @@ impl GatewayAgent for AIAgent {
         &self,
         session_id: &SessionId,
         prompt: &str,
-        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+        events: Option<EventSender>,
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<TurnOutput> {
         let output = if let Some(events) = events {
             let mut receiver = self.subscribe_session(session_id.clone());
             let (done_tx, mut done_rx) = watch::channel(false);
+            let mut forward_cancel = cancel.clone();
             let forwarder = tokio::spawn(async move {
                 loop {
+                    if shutdown_requested(Some(&forward_cancel)) {
+                        break;
+                    }
                     tokio::select! {
-                        changed = done_rx.changed() => {
-                            if changed.is_err() || *done_rx.borrow() {
-                                while let Ok(event) = receiver.try_recv() {
-                                    let _ = events.send(event);
+                        () = wait_for_shutdown(&mut forward_cancel) => break,
+                        () = wait_for_shutdown(&mut done_rx) => {
+                            while let Ok(event) = receiver.try_recv() {
+                                if !forward_agent_event(
+                                    &events,
+                                    event,
+                                    &mut forward_cancel,
+                                    &mut done_rx,
+                                )
+                                .await
+                                {
+                                    break;
                                 }
-                                break;
                             }
+                            break;
                         }
                         event = receiver.recv() => {
                             match event {
                                 Some(event) => {
-                                    if events.send(event).is_err() {
+                                    if !forward_agent_event(
+                                        &events,
+                                        event,
+                                        &mut forward_cancel,
+                                        &mut done_rx,
+                                    )
+                                    .await
+                                    {
                                         break;
                                     }
                                 }
@@ -633,6 +740,11 @@ impl TurnControls {
                 "session '{session_id}' already has a running turn"
             )));
         }
+        if active.len() >= MAX_ACTIVE_TURNS_TRACKED {
+            return Err(HermesError::Conflict(
+                "too many concurrent turns".to_owned(),
+            ));
+        }
         let previous = self
             .next_generation
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
@@ -702,7 +814,18 @@ impl TurnControls {
             .steering
             .lock()
             .map_err(|_| HermesError::Storage("turn steering registry is poisoned".to_owned()))?;
-        steering.entry(session_id).or_default().push(text);
+        if !steering.contains_key(&session_id) && steering.len() >= MAX_STEERING_SESSIONS {
+            return Err(HermesError::Validation(
+                "too many sessions with queued steering instructions".to_owned(),
+            ));
+        }
+        let queue = steering.entry(session_id).or_default();
+        if queue.len() >= MAX_STEERING_PER_SESSION {
+            return Err(HermesError::Validation(format!(
+                "session already has {MAX_STEERING_PER_SESSION} queued steering instructions"
+            )));
+        }
+        queue.push(text);
         Ok(())
     }
 
@@ -763,7 +886,7 @@ pub(crate) async fn run_controlled_turn(
     controls: Arc<TurnControls>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
 ) -> HermesResult<TurnOutput> {
     run_controlled_turn_inner(agent, controls, None, session_id, prompt, events, None).await
 }
@@ -775,7 +898,7 @@ pub(crate) async fn run_controlled_turn_with_broker(
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
 ) -> HermesResult<TurnOutput> {
     run_controlled_turn_inner(
         agent,
@@ -796,7 +919,7 @@ pub(crate) async fn run_controlled_turn_prebooked(
     controls: Arc<TurnControls>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
     prebooked: (watch::Receiver<bool>, ActiveTurn),
 ) -> HermesResult<TurnOutput> {
     run_controlled_turn_inner(
@@ -817,7 +940,7 @@ async fn run_controlled_turn_prebooked_with_broker(
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
     prebooked: (watch::Receiver<bool>, ActiveTurn),
 ) -> HermesResult<TurnOutput> {
     run_controlled_turn_inner(
@@ -838,7 +961,7 @@ async fn run_controlled_turn_inner(
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
     prebooked: Option<(watch::Receiver<bool>, ActiveTurn)>,
 ) -> HermesResult<TurnOutput> {
     let guard = TurnTraceGuard::new(session_id.to_string());
@@ -865,7 +988,7 @@ async fn run_controlled_turn_traced(
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     session_id: SessionId,
     prompt: String,
-    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    events: Option<EventSender>,
     prebooked: Option<(watch::Receiver<bool>, ActiveTurn)>,
 ) -> HermesResult<TurnOutput> {
     match control_action(&prompt) {
@@ -904,7 +1027,7 @@ async fn run_controlled_turn_traced(
             queued.join("\n")
         )
     };
-    let (cancel, _active) = match prebooked {
+    let (mut cancel, _active) = match prebooked {
         Some(pair) => pair,
         None => controls.begin(session_id.clone())?,
     };
@@ -917,29 +1040,30 @@ async fn run_controlled_turn_traced(
         trace.admitted();
     }
     if !agent.streams_events() {
-        emit(
+        let _ = emit(
             events.as_ref(),
+            &mut cancel,
             AgentEvent::TurnStarted {
                 session_id: session_id.clone(),
                 turn: 1,
             },
-        );
+        )
+        .await;
     }
 
     let turn_session_id = session_id.clone();
     let output = match agent
-        .execute_turn(&turn_session_id, &prompt, events.clone(), cancel)
+        .execute_turn(&turn_session_id, &prompt, events.clone(), cancel.clone())
         .await
     {
         Ok(output) => output,
         Err(error @ HermesError::Cancelled(_)) => {
-            emit(
-                events.as_ref(),
-                AgentEvent::Status {
+            if let Some(events) = events.as_ref() {
+                let _ = events.try_send(AgentEvent::Status {
                     level: "warn".to_owned(),
                     message: "Turn cancelled.".to_owned(),
-                },
-            );
+                });
+            }
             return Err(error);
         }
         Err(error) => return Err(error),
@@ -947,16 +1071,26 @@ async fn run_controlled_turn_traced(
 
     if !agent.streams_events() {
         for chunk in stable_chunks(&output.content) {
-            emit(events.as_ref(), AgentEvent::TextDelta { delta: chunk });
+            if !emit(
+                events.as_ref(),
+                &mut cancel,
+                AgentEvent::TextDelta { delta: chunk },
+            )
+            .await
+            {
+                break;
+            }
         }
-        emit(
+        let _ = emit(
             events.as_ref(),
+            &mut cancel,
             AgentEvent::TurnCompleted {
                 session_id,
                 final_response: output.content.clone(),
                 usage: output.usage,
             },
-        );
+        )
+        .await;
     }
     Ok(output)
 }
@@ -982,9 +1116,58 @@ pub(crate) fn stable_chunks(text: &str) -> Vec<String> {
     chunks
 }
 
-fn emit(events: Option<&mpsc::UnboundedSender<AgentEvent>>, event: AgentEvent) {
-    if let Some(events) = events {
-        let _ = events.send(event);
+async fn forward_agent_event(
+    events: &EventSender,
+    event: AgentEvent,
+    cancel: &mut watch::Receiver<bool>,
+    done: &mut watch::Receiver<bool>,
+) -> bool {
+    if shutdown_requested(Some(cancel)) {
+        return false;
+    }
+    match events.try_send(event) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+        Err(mpsc::error::TrySendError::Full(event)) => {
+            if shutdown_requested(Some(done)) {
+                return tokio::select! {
+                    () = wait_for_shutdown(cancel) => false,
+                    result = tokio::time::timeout(STREAM_SEND_TIMEOUT, events.send(event)) => {
+                        matches!(result, Ok(Ok(())))
+                    }
+                };
+            }
+            let send = events.send(event);
+            tokio::pin!(send);
+            tokio::select! {
+                () = wait_for_shutdown(cancel) => return false,
+                result = &mut send => return result.is_ok(),
+                () = wait_for_shutdown(done) => {}
+            }
+            tokio::select! {
+                () = wait_for_shutdown(cancel) => false,
+                result = tokio::time::timeout(STREAM_SEND_TIMEOUT, &mut send) => {
+                    matches!(result, Ok(Ok(())))
+                }
+            }
+        }
+    }
+}
+
+async fn emit(
+    events: Option<&EventSender>,
+    cancel: &mut watch::Receiver<bool>,
+    event: AgentEvent,
+) -> bool {
+    let Some(events) = events else {
+        return true;
+    };
+    if *cancel.borrow() {
+        return false;
+    }
+    tokio::select! {
+        result = events.send(event) => result.is_ok(),
+        () = wait_for_shutdown(cancel) => false,
     }
 }
 
@@ -1014,9 +1197,15 @@ fn runtime_from_gateway(
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
+        turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
+        read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         shutdown,
         ws_auth_timeout: WS_AUTH_TIMEOUT,
+        max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+        ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
+        sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
+        stream_send_timeout: STREAM_SEND_TIMEOUT,
         #[cfg(test)]
         ws_read_hook: None,
     })
@@ -1244,6 +1433,20 @@ async fn chat_completions(
         Ok(prompt) => prompt,
         Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
     };
+    let immediate_control = matches!(
+        control_action(&prompt),
+        ControlAction::Stop | ControlAction::Approve(_)
+    );
+    let turn_permit = if immediate_control {
+        None
+    } else {
+        match Arc::clone(&state.turn_permits).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return error_response(StatusCode::TOO_MANY_REQUESTS, "Too many concurrent turns");
+            }
+        }
+    };
     let session_id = headers
         .get("x-hermes-session-id")
         .and_then(|value| value.to_str().ok())
@@ -1256,8 +1459,9 @@ async fn chat_completions(
     }
     let response_id = format!("chatcmpl-{}", Uuid::new_v4());
     if request.get("stream").and_then(Value::as_bool) == Some(true) {
-        stream_chat(state, session_id, prompt, &model, &response_id)
+        stream_chat(state, session_id, prompt, &model, &response_id, turn_permit)
     } else {
+        let _turn_permit = turn_permit;
         match run_controlled_turn_with_broker(
             state.agent.clone(),
             state.controls.clone(),
@@ -1339,6 +1543,7 @@ fn stream_chat(
     prompt: String,
     model: &str,
     response_id: &str,
+    turn_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Response {
     let immediate_control = matches!(
         control_action(&prompt),
@@ -1353,14 +1558,18 @@ fn stream_chat(
         }
     };
     let generation = prebooked.as_ref().map(|(_, active)| active.generation);
-    let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let (result_tx, result_rx) = mpsc::unbounded_channel::<HermesResult<TurnOutput>>();
+    let (events_tx, events_rx) = mpsc::channel::<AgentEvent>(TURN_EVENT_CHANNEL_CAPACITY);
+    let (result_tx, result_rx) = oneshot::channel::<HermesResult<TurnOutput>>();
     let turn_completed = Arc::new(AtomicBool::new(false));
     let controls = Arc::clone(&state.controls);
+    let shutdown = state.shutdown.clone();
+    let sse_capacity = state.sse_output_capacity;
+    let send_timeout = state.stream_send_timeout;
     let turn_task = {
         let turn_session_id = session_id.clone();
         let turn_completed = Arc::clone(&turn_completed);
         tokio::spawn(async move {
+            let _turn_permit = turn_permit;
             let result = if let Some(prebooked) = prebooked {
                 run_controlled_turn_prebooked_with_broker(
                     state.agent.clone(),
@@ -1387,13 +1596,18 @@ fn stream_chat(
             let _ = result_tx.send(result);
         })
     };
-    let (done_tx, done_rx) = mpsc::unbounded_channel::<String>();
+    let (done_tx, done_rx) = mpsc::channel::<String>(sse_capacity);
+    let cancel_target =
+        generation.map(|gen_id| (Arc::clone(&controls), session_id.clone(), gen_id));
     let forward_task = tokio::spawn(forward_openai_events(
         events_rx,
         result_rx,
         done_tx,
         response_id.to_owned(),
         model.to_owned(),
+        shutdown,
+        send_timeout,
+        cancel_target,
     ));
     let guard = SseStreamGuard {
         controls,
@@ -1463,45 +1677,69 @@ impl Drop for SseStreamGuard {
     }
 }
 
+async fn send_bounded<T>(
+    sender: &mpsc::Sender<T>,
+    item: T,
+    shutdown: &mut Option<watch::Receiver<bool>>,
+    send_timeout: Duration,
+) -> bool {
+    if shutdown_requested(shutdown.as_ref()) {
+        return false;
+    }
+    tokio::select! {
+        () = wait_for_optional_shutdown(shutdown), if shutdown.is_some() => false,
+        result = tokio::time::timeout(send_timeout, sender.send(item)) => {
+            matches!(result, Ok(Ok(())))
+        }
+    }
+}
+
+type TurnCancelTarget = (Arc<TurnControls>, SessionId, u64);
+
+fn cancel_turn_target(target: Option<&TurnCancelTarget>) {
+    if let Some((controls, session_id, generation)) = target {
+        let _ = controls.cancel_generation(session_id, *generation);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn forward_openai_events(
-    mut events: mpsc::UnboundedReceiver<AgentEvent>,
-    mut result: mpsc::UnboundedReceiver<HermesResult<TurnOutput>>,
-    output: mpsc::UnboundedSender<String>,
+    mut events: mpsc::Receiver<AgentEvent>,
+    result: oneshot::Receiver<HermesResult<TurnOutput>>,
+    output: mpsc::Sender<String>,
     id: String,
     model: String,
+    mut shutdown: Option<watch::Receiver<bool>>,
+    send_timeout: Duration,
+    cancel_target: Option<TurnCancelTarget>,
 ) {
     let mut reply_id = id;
     let mut reply_stream = crate::stream::ReplySegmentTracker::default();
-    while let Some(event) = events.recv().await {
+    while let Some(event) = tokio::select! {
+        () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => None,
+        event = events.recv() => event,
+    } {
         match event {
             AgentEvent::TextDelta { delta } => {
                 let _ = reply_stream.record_delta(&delta);
-                if output
-                    .send(openai_chunk(&reply_id, &model, None, Some(&delta), None))
-                    .is_err()
-                {
+                let chunk = openai_chunk(&reply_id, &model, None, Some(&delta), None);
+                if !send_bounded(&output, chunk, &mut shutdown, send_timeout).await {
+                    cancel_turn_target(cancel_target.as_ref());
                     return;
                 }
             }
             AgentEvent::ReplySegmentSealed { next_segment, .. } => {
                 if let Some(sealed) = reply_stream.seal_before_follow_up(next_segment) {
-                    if output
-                        .send(openai_chunk(&reply_id, &model, None, None, Some("stop")))
-                        .is_err()
-                    {
+                    let stop_chunk = openai_chunk(&reply_id, &model, None, None, Some("stop"));
+                    if !send_bounded(&output, stop_chunk, &mut shutdown, send_timeout).await {
+                        cancel_turn_target(cancel_target.as_ref());
                         return;
                     }
                     reply_id = format!("{reply_id}-reply-{}", sealed.next_segment);
-                    if output
-                        .send(openai_chunk(
-                            &reply_id,
-                            &model,
-                            Some("assistant"),
-                            None,
-                            None,
-                        ))
-                        .is_err()
-                    {
+                    let start_chunk =
+                        openai_chunk(&reply_id, &model, Some("assistant"), None, None);
+                    if !send_bounded(&output, start_chunk, &mut shutdown, send_timeout).await {
+                        cancel_turn_target(cancel_target.as_ref());
                         return;
                     }
                 }
@@ -1509,21 +1747,30 @@ async fn forward_openai_events(
             _ => {}
         }
     }
-    match result.recv().await {
-        Some(Ok(_)) => {
-            let _ = output.send(openai_chunk(&reply_id, &model, None, None, Some("stop")));
-        }
+    if shutdown_requested(shutdown.as_ref()) {
+        cancel_turn_target(cancel_target.as_ref());
+        return;
+    }
+    let terminal = match tokio::select! {
+        () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => None,
+        outcome = result => outcome.ok(),
+    } {
+        Some(Ok(_)) => openai_chunk(&reply_id, &model, None, None, Some("stop")),
         Some(Err(error)) => {
             let message = Redactor::redact_text(&error.to_string(), None);
-            let _ = output.send(
-                json!({ "error": { "message": message, "type": "agent_error" } }).to_string(),
-            );
+            json!({ "error": { "message": message, "type": "agent_error" } }).to_string()
         }
-        None => {
-            let _ = output.send(json!({ "error": { "message": "agent turn ended without a result", "type": "agent_error" } }).to_string());
+        None if shutdown_requested(shutdown.as_ref()) => {
+            cancel_turn_target(cancel_target.as_ref());
+            return;
         }
+        None => json!({ "error": { "message": "agent turn ended without a result", "type": "agent_error" } }).to_string(),
+    };
+    if send_bounded(&output, terminal, &mut shutdown, send_timeout).await {
+        let _ = send_bounded(&output, "[DONE]".to_owned(), &mut shutdown, send_timeout).await;
+    } else {
+        cancel_turn_target(cancel_target.as_ref());
     }
-    let _ = output.send("[DONE]".to_owned());
 }
 
 fn sse(data: String) -> Event {
@@ -1706,22 +1953,59 @@ fn handle_ws_auth_frame(value: &Value, state: &RuntimeState) -> (bool, Value) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authenticated: bool) {
     let (mut writer, mut reader) = socket.split();
-    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<WsMessage>();
+    let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<WsMessage>(state.ws_outgoing_capacity);
+    let (writer_closed_tx, mut writer_closed_rx) = oneshot::channel::<()>();
+    let mut writer_shutdown = state.shutdown.clone();
+    let writer_send_timeout = state.stream_send_timeout;
+    let mut writer_task = tokio::spawn(async move {
+        loop {
+            if shutdown_requested(writer_shutdown.as_ref()) {
+                break;
+            }
+            let next = tokio::select! {
+                () = wait_for_optional_shutdown(&mut writer_shutdown), if writer_shutdown.is_some() => None,
+                message = outgoing_rx.recv() => message,
+            };
+            let Some(message) = next else {
+                break;
+            };
+            let sent = tokio::select! {
+                () = wait_for_optional_shutdown(&mut writer_shutdown), if writer_shutdown.is_some() => false,
+                result = tokio::time::timeout(writer_send_timeout, writer.send(message)) => {
+                    matches!(result, Ok(Ok(())))
+                }
+            };
+            if !sent {
+                break;
+            }
+        }
+        drop(outgoing_rx);
+        let _ = writer_closed_tx.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
+    });
+
     let mut tasks = JoinSet::new();
     let mut shutdown = state.shutdown.clone();
+    let conn_turn_permits = Arc::new(tokio::sync::Semaphore::new(
+        state.max_concurrent_turns_per_conn,
+    ));
     let read_admission = Arc::new(tokio::sync::Semaphore::new(
         WS_CONCURRENT_READ_LIMIT.saturating_add(WS_WAITING_READ_LIMIT),
     ));
     let read_running = Arc::new(tokio::sync::Semaphore::new(WS_CONCURRENT_READ_LIMIT));
     let auth_deadline = tokio::time::Instant::now() + state.ws_auth_timeout;
     loop {
-        if shutdown.as_ref().is_some_and(|receiver| *receiver.borrow()) {
+        if shutdown_requested(shutdown.as_ref()) {
             break;
         }
         tokio::select! {
             () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => {
+                break;
+            }
+            _ = &mut writer_closed_rx => {
                 break;
             }
             () = tokio::time::sleep_until(auth_deadline), if !authenticated => {
@@ -1731,7 +2015,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                     "Unauthorized: authentication timeout",
                     None,
                 );
-                let _ = writer.send(ws_text(&response)).await;
+                let _ = outgoing_tx.try_send(ws_text(&response));
                 break;
             }
             incoming = reader.next() => {
@@ -1746,8 +2030,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                                     "Parse error",
                                     Some(json!(error.to_string())),
                                 );
-                                let _ = writer.send(ws_text(&response)).await;
-                                if !authenticated {
+                                if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
                                     break;
                                 }
                                 continue;
@@ -1755,7 +2038,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                         };
                         if !authenticated {
                             let (ok, response) = handle_ws_auth_frame(&value, &state);
-                            if writer.send(ws_text(&response)).await.is_err() || !ok {
+                            if outgoing_tx.try_send(ws_text(&response)).is_err() || !ok {
                                 break;
                             }
                             authenticated = true;
@@ -1771,15 +2054,21 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                         ) {
                             continue;
                         }
-                        if let Some(response) =
-                            handle_ws_request(&value, &state, &outgoing_tx, &mut tasks).await
-                            && writer.send(ws_text(&response)).await.is_err()
+                        if let Some(response) = handle_ws_request(
+                            &value,
+                            &state,
+                            &outgoing_tx,
+                            &conn_turn_permits,
+                            &mut tasks,
+                        )
+                        .await
+                            && outgoing_tx.try_send(ws_text(&response)).is_err()
                         {
                             break;
                         }
                     }
                     Some(Ok(WsMessage::Ping(payload))) => {
-                        if writer.send(WsMessage::Pong(payload)).await.is_err() {
+                        if outgoing_tx.try_send(WsMessage::Pong(payload)).is_err() {
                             break;
                         }
                     }
@@ -1790,20 +2079,10 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                         } else {
                             ws_rpc_error(Value::Null, -32001, "Unauthorized", None)
                         };
-                        if writer.send(ws_text(&response)).await.is_err() || !authenticated {
+                        if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
                             break;
                         }
                     }
-                }
-            }
-            outgoing = outgoing_rx.recv() => {
-                match outgoing {
-                    Some(message) => {
-                        if writer.send(message).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
                 }
             }
             completed = tasks.join_next(), if !tasks.is_empty() => {
@@ -1817,7 +2096,9 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
     }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
+    drop(outgoing_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(3), &mut writer_task).await;
+    writer_task.abort();
 }
 
 fn is_concurrent_ws_read(value: &Value) -> bool {
@@ -1842,7 +2123,7 @@ fn dispatch_ws_read(
     let Ok(admission_permit) = Arc::clone(admission).try_acquire_owned() else {
         if let Some(id) = value.get("id").cloned() {
             let response = ws_rpc_error(id, -32029, "Too many concurrent read requests", None);
-            let _ = outgoing.send(ws_text(&response));
+            let _ = outgoing.try_send(ws_text(&response));
         }
         return true;
     };
@@ -1852,12 +2133,24 @@ fn dispatch_ws_read(
     let running = Arc::clone(running);
     tasks.spawn(async move {
         let _admission_permit = admission_permit;
-        let Ok(_running_permit) = running.acquire_owned().await else {
+        let Ok(running_permit) = running.acquire_owned().await else {
             return;
         };
-        match tokio::task::spawn_blocking(move || handle_ws_read_request(&value, &state)).await {
+        let Ok(global_read_permit) = Arc::clone(&state.read_permits).acquire_owned().await else {
+            return;
+        };
+        let mut shutdown = state.shutdown.clone();
+        let send_timeout = state.stream_send_timeout;
+        match tokio::task::spawn_blocking(move || {
+            let _running_permit = running_permit;
+            let _global_read_permit = global_read_permit;
+            handle_ws_read_request(&value, &state)
+        })
+        .await
+        {
             Ok(Some(response)) => {
-                let _ = outgoing.send(ws_text(&response));
+                let _ =
+                    send_bounded(&outgoing, ws_text(&response), &mut shutdown, send_timeout).await;
             }
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "WebSocket read task failed"),
@@ -1899,10 +2192,37 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Va
             }
         }
         "session.history" => match required_ws_session(&params) {
-            Ok(session_id) => match state.store.load_messages(&session_id) {
-                Ok(messages) => to_value(&messages),
-                Err(error) => Err((-32603, error.to_string())),
-            },
+            Ok(session_id) => {
+                let limit = params.get("limit").and_then(Value::as_u64).map_or(
+                    SESSION_HISTORY_DEFAULT_LIMIT,
+                    |value| {
+                        usize::try_from(value)
+                            .unwrap_or(SESSION_HISTORY_MAX_LIMIT)
+                            .min(SESSION_HISTORY_MAX_LIMIT)
+                    },
+                );
+                let after_seq = params.get("after_seq").and_then(Value::as_i64);
+                let offset = params
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .unwrap_or(0);
+                let paginated = params.get("paginated").and_then(Value::as_bool) == Some(true)
+                    || params.get("limit").is_some()
+                    || params.get("after_seq").is_some()
+                    || params.get("offset").is_some();
+                match state.store.load_messages_page_bounded(
+                    &session_id,
+                    after_seq,
+                    offset,
+                    limit,
+                    SESSION_HISTORY_MAX_BYTES,
+                ) {
+                    Ok(page) if paginated => to_value(&page),
+                    Ok(page) => to_value(&page.messages),
+                    Err(error) => Err((-32603, error.to_string())),
+                }
+            }
             Err(error) => Err(error),
         },
         "cron.list" => match state.cron.list_jobs() {
@@ -1922,6 +2242,7 @@ async fn handle_ws_request(
     value: &Value,
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
+    conn_turn_permits: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
 ) -> Option<Value> {
     let id = value.get("id").cloned();
@@ -1965,6 +2286,7 @@ async fn handle_ws_request(
                     return spawn_ws_turn(
                         state,
                         outgoing,
+                        conn_turn_permits,
                         tasks,
                         session_id.clone(),
                         prompt.to_owned(),
@@ -2045,14 +2367,66 @@ async fn handle_ws_request(
     Some(response)
 }
 
+struct WsTurnGuard {
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    generation: Option<u64>,
+    forwarder: tokio::task::AbortHandle,
+    _permits: (
+        Option<tokio::sync::OwnedSemaphorePermit>,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
+    completed: bool,
+}
+
+impl Drop for WsTurnGuard {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Some(generation) = self.generation
+        {
+            let _ = self
+                .controls
+                .cancel_generation(&self.session_id, generation);
+        }
+        self.forwarder.abort();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn spawn_ws_turn(
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
+    conn_turn_permits: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
     session_id: SessionId,
     prompt: String,
     response_id: Value,
 ) -> Option<Value> {
+    let immediate_control = matches!(
+        control_action(&prompt),
+        ControlAction::Stop | ControlAction::Approve(_)
+    );
+    let permits = if immediate_control {
+        (None, None)
+    } else {
+        let Ok(conn_permit) = Arc::clone(conn_turn_permits).try_acquire_owned() else {
+            return Some(ws_rpc_error(
+                response_id,
+                -32029,
+                "Too many concurrent turns on this connection",
+                None,
+            ));
+        };
+        let Ok(global_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
+            return Some(ws_rpc_error(
+                response_id,
+                -32029,
+                "Too many concurrent turns",
+                None,
+            ));
+        };
+        (Some(conn_permit), Some(global_permit))
+    };
     if let Err(error) =
         ensure_session_for_agent(&state.agent, &state.store, &session_id, "ws", "hermes").await
     {
@@ -2060,32 +2434,64 @@ async fn spawn_ws_turn(
     }
     // Pre-book the active-turn slot synchronously so an immediately following
     // `turn.cancel` frame can never race the spawned `begin()` call.
-    let prebooked = match state.controls.begin(session_id.clone()) {
-        Ok(pair) => pair,
-        Err(error) => {
-            return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+    let prebooked = if immediate_control {
+        None
+    } else {
+        match state.controls.begin(session_id.clone()) {
+            Ok(pair) => Some(pair),
+            Err(error) => {
+                return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+            }
         }
     };
+    let generation = prebooked.as_ref().map(|(_, active)| active.generation);
     let state = Arc::clone(state);
     let outgoing = outgoing.clone();
     tasks.spawn(async move {
-        let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
-        spawn_ws_event_forwarder(
+        let (events_tx, events_rx) = mpsc::channel::<AgentEvent>(TURN_EVENT_CHANNEL_CAPACITY);
+        let cancel_target =
+            generation.map(|gen_id| (Arc::clone(&state.controls), session_id.clone(), gen_id));
+        let forwarder = spawn_ws_event_forwarder_inner(
             events_rx,
             &outgoing,
             session_id.clone(),
             state.approval_broker.clone(),
+            state.shutdown.clone(),
+            state.stream_send_timeout,
+            cancel_target,
         );
-        let result = run_controlled_turn_prebooked_with_broker(
-            state.agent.clone(),
-            state.controls.clone(),
-            state.approval_broker.clone(),
-            session_id.clone(),
-            prompt,
-            Some(events_tx),
-            prebooked,
-        )
-        .await;
+        let mut guard = WsTurnGuard {
+            controls: Arc::clone(&state.controls),
+            session_id: session_id.clone(),
+            generation,
+            forwarder: forwarder.abort_handle(),
+            _permits: permits,
+            completed: false,
+        };
+        let result = if let Some(prebooked) = prebooked {
+            run_controlled_turn_prebooked_with_broker(
+                state.agent.clone(),
+                state.controls.clone(),
+                state.approval_broker.clone(),
+                session_id.clone(),
+                prompt,
+                Some(events_tx),
+                prebooked,
+            )
+            .await
+        } else {
+            run_controlled_turn_with_broker(
+                state.agent.clone(),
+                state.controls.clone(),
+                state.approval_broker.clone(),
+                session_id.clone(),
+                prompt,
+                Some(events_tx),
+            )
+            .await
+        };
+        guard.completed = true;
+        let _ = forwarder.await;
         let response = match result {
             Ok(output) => ws_rpc_result(
                 response_id,
@@ -2097,21 +2503,52 @@ async fn spawn_ws_turn(
             ),
             Err(error) => ws_rpc_error(response_id, -32603, &error.to_string(), None),
         };
-        let _ = outgoing.send(ws_text(&response));
+        let mut shutdown = state.shutdown.clone();
+        let _ = send_bounded(
+            &outgoing,
+            ws_text(&response),
+            &mut shutdown,
+            state.stream_send_timeout,
+        )
+        .await;
     });
     None
 }
 
+#[cfg(test)]
 pub(crate) fn spawn_ws_event_forwarder(
-    mut events: mpsc::UnboundedReceiver<AgentEvent>,
+    events: mpsc::Receiver<AgentEvent>,
     outgoing: &SharedSender,
     session_id: SessionId,
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
 ) {
+    drop(spawn_ws_event_forwarder_inner(
+        events,
+        outgoing,
+        session_id,
+        approval_broker,
+        None,
+        STREAM_SEND_TIMEOUT,
+        None,
+    ));
+}
+
+fn spawn_ws_event_forwarder_inner(
+    mut events: mpsc::Receiver<AgentEvent>,
+    outgoing: &SharedSender,
+    session_id: SessionId,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    mut shutdown: Option<watch::Receiver<bool>>,
+    send_timeout: Duration,
+    cancel_target: Option<TurnCancelTarget>,
+) -> tokio::task::JoinHandle<()> {
     let outgoing = outgoing.clone();
     tokio::spawn(async move {
         let mut reply_stream = crate::stream::ReplySegmentTracker::default();
-        while let Some(event) = events.recv().await {
+        while let Some(event) = tokio::select! {
+            () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => None,
+            event = events.recv() => event,
+        } {
             if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
                 && let Some(broker) = approval_broker.as_ref()
             {
@@ -2146,11 +2583,19 @@ pub(crate) fn spawn_ws_event_forwarder(
                 "method": "event",
                 "params": { "session_id": session_id, "event": event_payload }
             });
-            if outgoing.send(ws_text(&notification)).is_err() {
+            if !send_bounded(
+                &outgoing,
+                ws_text(&notification),
+                &mut shutdown,
+                send_timeout,
+            )
+            .await
+            {
+                cancel_turn_target(cancel_target.as_ref());
                 break;
             }
         }
-    });
+    })
 }
 
 fn ws_text(value: &Value) -> WsMessage {
@@ -2582,6 +3027,12 @@ async fn dispatch_webhook_message(
     if text.trim().is_empty() {
         return Ok((StatusCode::ACCEPTED, json!({ "accepted": true })));
     }
+    let Ok(_turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
+        return Err(error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent turns",
+        ));
+    };
     if let Err(error) =
         ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
     {
@@ -2898,6 +3349,12 @@ pub(crate) struct TestRouterOptions {
     pub(crate) web_dist_dir: Option<PathBuf>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
+    pub(crate) max_concurrent_turns_global: usize,
+    pub(crate) max_concurrent_turns_per_conn: usize,
+    pub(crate) ws_outgoing_capacity: usize,
+    pub(crate) sse_output_capacity: usize,
+    pub(crate) stream_send_timeout: Duration,
+    pub(crate) shutdown: Option<watch::Receiver<bool>>,
     pub(crate) ws_read_hook: Option<Arc<WsReadHook>>,
 }
 
@@ -2915,6 +3372,12 @@ impl Default for TestRouterOptions {
             web_dist_dir: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
+            max_concurrent_turns_global: MAX_CONCURRENT_TURNS_GLOBAL,
+            max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+            ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
+            sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
+            stream_send_timeout: STREAM_SEND_TIMEOUT,
+            shutdown: None,
             ws_read_hook: None,
         }
     }
@@ -2982,9 +3445,17 @@ pub(crate) fn build_router_for_test_with_options(
         web_dist_dir: options.web_dist_dir,
         config: options.config,
         controls: controls.clone(),
+        turn_permits: Arc::new(tokio::sync::Semaphore::new(
+            options.max_concurrent_turns_global,
+        )),
+        read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
-        shutdown: None,
+        shutdown: options.shutdown,
         ws_auth_timeout: options.ws_auth_timeout,
+        max_concurrent_turns_per_conn: options.max_concurrent_turns_per_conn,
+        ws_outgoing_capacity: options.ws_outgoing_capacity,
+        sse_output_capacity: options.sse_output_capacity,
+        stream_send_timeout: options.stream_send_timeout,
         ws_read_hook: options.ws_read_hook,
     });
     Ok((router_from_runtime(runtime), store, controls))
@@ -3018,9 +3489,15 @@ pub(crate) async fn serve_for_test(
         web_dist_dir: None,
         config: GatewayConfig::default(),
         controls: Arc::new(TurnControls::default()),
+        turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
+        read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         shutdown: Some(shutdown.clone()),
         ws_auth_timeout: WS_AUTH_TIMEOUT,
+        max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+        ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
+        sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
+        stream_send_timeout: STREAM_SEND_TIMEOUT,
         ws_read_hook: None,
     });
     serve_runtime(listener, runtime, shutdown).await
@@ -3073,7 +3550,7 @@ mod turn_control_tests {
             &self,
             _session_id: &SessionId,
             _prompt: &str,
-            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _events: Option<EventSender>,
             _cancel: watch::Receiver<bool>,
         ) -> HermesResult<TurnOutput> {
             Ok(TurnOutput {
@@ -3256,5 +3733,139 @@ mod turn_control_tests {
         assert_eq!(single.available_permits(), 0);
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(single.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn bounded_stream_forwarders_cancel_on_backpressure_and_exit_on_shutdown() {
+        // 1. WS forwarder cancels its turn and exits when outgoing stays full past timeout.
+        let controls = Arc::new(TurnControls::default());
+        let session = SessionId("ws-stalled".to_owned());
+        let (cancel_rx, active) = controls.begin(session.clone()).unwrap();
+        let (events_tx, events_rx) = mpsc::channel(4);
+        let (outgoing_tx, _outgoing_rx) = mpsc::channel(1);
+        outgoing_tx
+            .send(WsMessage::Text("fill".into()))
+            .await
+            .unwrap();
+        let forwarder = spawn_ws_event_forwarder_inner(
+            events_rx,
+            &outgoing_tx,
+            session.clone(),
+            None,
+            None,
+            Duration::from_millis(40),
+            Some((Arc::clone(&controls), session, active.generation)),
+        );
+        events_tx
+            .send(AgentEvent::TextDelta {
+                delta: "blocked".to_owned(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_millis(500), forwarder)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(*cancel_rx.borrow());
+        drop(active);
+
+        // 2. WS forwarder wakes immediately on shutdown even with a long send timeout.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (events_tx, events_rx) = mpsc::channel(4);
+        let (outgoing_tx, _outgoing_rx) = mpsc::channel(1);
+        outgoing_tx
+            .send(WsMessage::Text("fill".into()))
+            .await
+            .unwrap();
+        let forwarder = spawn_ws_event_forwarder_inner(
+            events_rx,
+            &outgoing_tx,
+            SessionId("ws-shutdown".to_owned()),
+            None,
+            Some(shutdown_rx),
+            Duration::from_secs(30),
+            None,
+        );
+        events_tx
+            .send(AgentEvent::TextDelta {
+                delta: "waiting".to_owned(),
+            })
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_millis(500), forwarder)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 3. SSE forwarder cancels its turn and exits when output stays full past timeout.
+        let sse_session = SessionId("sse-stalled".to_owned());
+        let (sse_cancel_rx, sse_active) = controls.begin(sse_session.clone()).unwrap();
+        let (events_tx, events_rx) = mpsc::channel(4);
+        let (_result_tx, result_rx) = oneshot::channel();
+        let (output_tx, _output_rx) = mpsc::channel(1);
+        output_tx.send("fill".to_owned()).await.unwrap();
+        let sse_forwarder = tokio::spawn(forward_openai_events(
+            events_rx,
+            result_rx,
+            output_tx,
+            "chatcmpl-1".to_owned(),
+            "hermes".to_owned(),
+            None,
+            Duration::from_millis(40),
+            Some((Arc::clone(&controls), sse_session, sse_active.generation)),
+        ));
+        events_tx
+            .send(AgentEvent::TextDelta {
+                delta: "blocked".to_owned(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_millis(500), sse_forwarder)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(*sse_cancel_rx.borrow());
+        drop(sse_active);
+    }
+
+    #[test]
+    fn steering_and_approval_maps_enforce_cardinality_caps() {
+        let controls = TurnControls::default();
+        let s0 = SessionId("steer-0".to_owned());
+        for i in 0..MAX_STEERING_PER_SESSION {
+            controls.steer(s0.clone(), format!("msg-{i}")).unwrap();
+        }
+        assert!(controls.steer(s0, "overflow".to_owned()).is_err());
+
+        for i in 1..MAX_STEERING_SESSIONS {
+            controls
+                .steer(SessionId(format!("steer-{i}")), "msg".to_owned())
+                .unwrap();
+        }
+        assert!(
+            controls
+                .steer(SessionId("steer-overflow".to_owned()), "msg".to_owned())
+                .is_err()
+        );
+
+        let broker = GatewayApprovalBroker::new();
+        let mut live = Vec::new();
+        for i in 0..MAX_PENDING_APPROVALS {
+            live.push(broker.register(format!("approval-{i}")));
+        }
+        let rejected = broker.register("approval-overflow");
+        assert!(rejected.blocking_recv().is_err());
+        assert_eq!(broker.pending_count(), MAX_PENDING_APPROVALS);
+
+        // Dropping one receiver allows pruning and re-admitting a new approval.
+        let _ = live.pop();
+        let admitted = broker.register("approval-recovered");
+        assert!(broker.respond("approval-recovered", ApprovalChoice::ApproveOnce));
+        assert_eq!(
+            admitted.blocking_recv().unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
     }
 }

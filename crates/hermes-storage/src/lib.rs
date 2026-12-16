@@ -12,8 +12,8 @@ pub mod schema;
 pub mod store;
 
 pub use models::{
-    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
-    SessionStop,
+    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
+    SearchHit, SessionStop,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::StateStore;
@@ -768,6 +768,88 @@ mod tests {
         assert!(store.delete_session(&session.id).unwrap());
         assert_eq!(store.load_messages(&session.id).unwrap().len(), 0);
         assert_eq!(store.search_sessions("cascade", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn load_messages_page_paginates_by_cursor_offset_and_byte_budget() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("paged");
+        store.create_session(&session).unwrap();
+        for index in 1..=5 {
+            store
+                .append_message(&session.id, &Message::user(format!("msg-{index:02}")))
+                .unwrap();
+        }
+
+        // Cursor-based pagination walks all rows deterministically.
+        let p1 = store.load_messages_page(&session.id, None, 0, 2).unwrap();
+        assert_eq!(
+            p1.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["msg-01", "msg-02"]
+        );
+        assert!(p1.has_more);
+        assert_eq!(p1.next_after_seq, Some(2));
+
+        let p2 = store
+            .load_messages_page(&session.id, p1.next_after_seq, 0, 2)
+            .unwrap();
+        assert_eq!(
+            p2.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["msg-03", "msg-04"]
+        );
+        assert!(p2.has_more);
+        assert_eq!(p2.next_after_seq, Some(4));
+
+        let p3 = store
+            .load_messages_page(&session.id, p2.next_after_seq, 0, 2)
+            .unwrap();
+        assert_eq!(
+            p3.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["msg-05"]
+        );
+        assert!(!p3.has_more);
+        assert_eq!(p3.next_after_seq, Some(5));
+
+        // Offset and zero limit work cleanly.
+        let off = store.load_messages_page(&session.id, None, 3, 10).unwrap();
+        assert_eq!(
+            off.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["msg-04", "msg-05"]
+        );
+        assert!(!off.has_more);
+
+        let zero = store.load_messages_page(&session.id, None, 0, 0).unwrap();
+        assert_eq!(zero.messages.len(), 0);
+        assert!(zero.has_more);
+        assert_eq!(zero.next_after_seq, None);
+
+        // Byte budget stops early while always making forward progress with at least 1 row.
+        let tiny = store
+            .load_messages_page_bounded(&session.id, None, 0, 10, 1)
+            .unwrap();
+        assert_eq!(tiny.messages.len(), 1);
+        assert_eq!(tiny.messages[0].content, "msg-01");
+        assert!(tiny.has_more);
+        assert_eq!(tiny.next_after_seq, Some(1));
+
+        let two_msgs = store
+            .load_messages_page_bounded(&session.id, None, 0, 10, 12)
+            .unwrap();
+        assert_eq!(two_msgs.messages.len(), 2);
+        assert!(two_msgs.has_more);
+        assert_eq!(two_msgs.next_after_seq, Some(2));
     }
 
     #[test]

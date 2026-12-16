@@ -1,12 +1,16 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
+import { decideLivenessForceClose, JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.
 const PAIRED_WAKE_COALESCE_MS = 250
 
 export type ReconnectAttemptSource = 'backoff' | 'manual' | 'request' | 'wake'
+
+/** A manual reconnect is the user's own open: it may re-ask a refused Cloud sign-in (main parks
+ *  every other dial behind the Sign in again prompt). */
+export function userWakeOpts(source: ReconnectAttemptSource): { wake: true } | undefined {
+  return source === 'manual' ? { wake: true } : undefined
+}
 
 export type WakeSignalSource = 'focus' | 'manual' | 'online' | 'power-resume' | 'visibility'
 
@@ -113,6 +117,50 @@ export function createPrimaryRecoveryHandler<TGateway>({
       reauthError: outcome.reauthError
     }
   }
+}
+
+/** Call `desktop.revalidateConnection` with bounded timeout, forcing cache drop on auth recovery. */
+export function revalidateGatewayDescriptor(
+  revalidateConnection:
+    | ((opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<unknown>)
+    | undefined,
+  options: { connectionId?: null | string; force?: boolean; primary?: boolean } = {}
+): Promise<unknown> {
+  if (!revalidateConnection) {
+    return Promise.resolve()
+  }
+
+  return options.force
+    ? revalidateConnection({ connectionId: options.connectionId ?? null, force: true, primary: options.primary })
+    : revalidateConnection()
+}
+
+/** Join any in-flight primary reconnect dial instead of returning while revalidation/dial is pending.
+ *  Returns `'done'` when the caller should stop (aborted, reauth surfaced, or already connected
+ *  without needing a forced descriptor reset), or `'redial'` when a fresh manual dial should run. */
+export async function joinInFlightPrimaryReconnect(
+  wakeRecovery: Pick<WakeRecoveryCoordinator, 'awaitActiveDial' | 'isReconnecting'>,
+  options: { forceRevalidate?: boolean; isCurrent: () => boolean }
+): Promise<'done' | 'redial'> {
+  while (wakeRecovery.isReconnecting()) {
+    const activeDial = wakeRecovery.awaitActiveDial()
+
+    if (!activeDial) {
+      break
+    }
+
+    const outcome = await activeDial
+
+    if (!options.isCurrent()) {
+      return 'done'
+    }
+
+    if (outcome.reauthError || (outcome.connected && !options.forceRevalidate)) {
+      return 'done'
+    }
+  }
+
+  return options.isCurrent() ? 'redial' : 'done'
 }
 
 function tokensMatch(a: LivenessProbeToken, b: LivenessProbeToken): boolean {

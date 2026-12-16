@@ -1,8 +1,8 @@
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import type { CollapsedLiveSummary } from '@/store/session-dot-state'
 
-import { PortalStatusGlyph } from './portal-live-mark'
 import { PortalTypeLabel, type TypeLabelSegment } from './portal-type-label'
 
 type RowCopy = Translations['sidebar']['row']

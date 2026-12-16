@@ -68,6 +68,18 @@ export const ROTATE_ARTWORK = 'rotate'
 export type ArtworkChoice = Artwork | typeof NO_ARTWORK
 export type StoredArtworkChoice = ArtworkChoice | typeof ROTATE_ARTWORK
 
+/** The three background states telemetry reports, daily-unique: the rotating default (art on, no explicit
+ *  pick), a picked artwork, or none. */
+export type AppearanceArtBucket = 'appearance_art_custom' | 'appearance_art_default' | 'appearance_art_none'
+
+export function appearanceArtBucket(choice: StoredArtworkChoice | null | undefined): AppearanceArtBucket {
+  if (choice === NO_ARTWORK) {
+    return 'appearance_art_none'
+  }
+
+  return choice && choice !== ROTATE_ARTWORK && isArtwork(choice) ? 'appearance_art_custom' : 'appearance_art_default'
+}
+
 /** The artwork the person chose (defaults to NO_ARTWORK / no background on fresh installs), or
  *  ROTATE_ARTWORK / null when the user explicitly re-enables rotating launches via Settings' switch. */
 export const ARTWORK_CHOICE_KEY = 'hermes.desktop.portalArtwork.v1'

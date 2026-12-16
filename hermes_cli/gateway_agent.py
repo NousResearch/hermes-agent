@@ -14,6 +14,7 @@ from typing import Any
 import json
 import logging
 import queue
+import re
 import threading
 import time
 import uuid
@@ -38,7 +39,7 @@ _RESULT_DEFAULTS = {
     "completed": True, "interrupted": False, "interrupt_message": None, "api_calls": 0,
     "pending_steer": None, "last_reasoning": None, "response_previewed": False,
     "response_transformed": False, "pre_transform_response": None, "billing_block": None,
-    "auxiliary_usage": {},
+    "auxiliary_usage": {}, "unsaved": None, "warning": None,
 }
 # ``session.usage`` / ``session.stats`` (wave_a2 contract, session-cumulative) → the agent attributes
 # main's status bar, spinner (``↓ N tok``) and /usage read off ``AIAgent``.
@@ -64,6 +65,67 @@ def _stats_from_snapshot_usage(usage) -> dict | None:
     return stats
 
 
+class ClipRefused(ValueError):
+    """An attached clip ``_stage_clip`` will not read (missing, not a regular file, over the cap)."""
+
+
+_CLIP_HINT_RE = re.compile(r"^\[(Audio|Video) attached at: (.+?)(?: \| [^\]\n]*)?\]$")
+
+
+def _split_clip_parts(parts, trusted=()):
+    """``(clip_paths, remaining_parts)``: the audio/video files the user attached (*trusted*: the CLI's own
+    attachment list, never the prompt text) whose hint lines appear in the text parts, and the parts
+    without those hints and without each clip's pre-built parts (``input_audio`` parts; a video's group =
+    its ``[Video frames from …]`` label and the parts after it up to the next text part). A hint line
+    naming any other path is the user's own text: it stays and nothing is staged for it."""
+    from agent.media_input import AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX
+    trusted = {str(p) for p in trusted or ()}
+    clips, kept, in_group = [], [], False
+
+    def attached(line):
+        m = _CLIP_HINT_RE.match(line)
+        return m[2] if m and m[2] in trusted else None
+
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind == "text":
+            text = str(part.get("text") or "")
+            in_group = text.startswith(VIDEO_GROUP_LABEL_PREFIX)
+            if in_group:
+                continue
+            lines = text.splitlines()
+            clips += [p for p in map(attached, lines) if p and p not in clips]
+            part = {**part, "text": "\n".join(ln for ln in lines if not attached(ln))}
+        elif in_group or kind in AUDIO_PART_TYPES:
+            continue
+        kept.append(part)
+    return clips, kept
+
+
+def _stage_clip(connection, session_id, path):
+    """One clip file staged on the owner as ``{path, mime}`` (bytes read here, locally). Only a regular,
+    readable file under the owner's media cap is read; anything else is a failed turn, not an upload."""
+    import base64
+    import os
+    import stat
+    from pathlib import Path
+    from tui_gateway.prompt_attachments import _MEDIA_ATTACH_BYTES_MAX_BYTES
+    clip = Path(path)
+    try:
+        info = os.stat(clip)
+    except OSError as exc:
+        raise ClipRefused(f"attached file {clip.name} cannot be read: {exc.strerror or exc}") from None
+    if not stat.S_ISREG(info.st_mode) or not os.access(clip, os.R_OK):
+        raise ClipRefused(f"attached file {clip.name} is not a readable regular file")
+    if info.st_size > _MEDIA_ATTACH_BYTES_MAX_BYTES:
+        raise ClipRefused(f"attached file {clip.name} is over the {_MEDIA_ATTACH_BYTES_MAX_BYTES // 2**20} MiB limit")
+    staged = connection.call("media.attach_bytes", session_id=session_id, filename=clip.name,
+                             content_base64=base64.b64encode(clip.read_bytes()).decode("ascii"))
+    return {"path": staged["path"], "mime": staged["mime"]}
+
+
 class _CompressorView:
     """``agent.context_compressor`` as the status bar / banner read it (plain attributes)."""
 
@@ -86,6 +148,8 @@ class _Turn:
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
         self.seen, self.answered, self.gapped = set(), set(), False
+        # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
+        self.reasoned = False
 
     @property
     def shown(self):
@@ -98,6 +162,7 @@ class _Turn:
     def close_segment(self):
         self.seen |= {self.shown.strip(), self.spoken.strip()}
         self._shown, self._spoken = [], []
+        self.reasoned = False
 
 
 class GatewayAgent:
@@ -177,6 +242,9 @@ class GatewayAgent:
         self._persist_user_message_timestamp = None
         self._pending_cli_user_message = None
         self._voice_turn_pending = False
+        # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
+        # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
+        self._client_surface_pending: str | None = None
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -735,6 +803,8 @@ class GatewayAgent:
             params["turn_author"] = turn_author
         if self._voice_turn_pending:
             params["voice_turn"] = True
+        if self._client_surface_pending:
+            params["surface"] = self._client_surface_pending
         staged = self._pending_cli_user_message
         if isinstance(staged, dict) and staged.get("display_kind"):
             params["display_kind"] = staged["display_kind"]
@@ -776,11 +846,23 @@ class GatewayAgent:
         if taken and self._turn_route is None:
             self._turn_route, self._turn_reasoning = taken
 
+    def set_turn_attachments(self, paths):
+        """The local files the user attached to the next turn (main's composer / ``--image`` list): the
+        only files ``_stage_content_parts`` may read and upload. Replaced on every turn main builds."""
+        self._turn_attachment_paths = tuple(str(p) for p in paths or ())
+
     def _stage_content_parts(self, parts):
-        """``[{type: text}, {type: image_url, image_url: {url: data:...}}]`` -> (text, attachments): each
+        """``[{type: text}, {type: image_url, image_url: {url: data:...}}, ...]`` -> (text, attachments): each
         image is staged on the owner with ``image.attach_bytes`` (bytes read here, locally, by main's
         ``build_native_content_parts``); main's ``[Image attached at: <local path>]`` hints are dropped
-        because the gateway names its own staged copies."""
+        because the gateway names its own staged copies.
+
+        An audio file or video (``[Audio|Video attached at: <path> | …]`` hint) is staged as the original
+        FILE with ``media.attach_bytes``: the owner's native-media route builds frames + soundtrack from
+        it. Its pre-built parts (an ``input_audio`` part; a video's labelled group) are not sent. Only a
+        file main attached this turn (``set_turn_attachments``) is staged: a hint line typed in the prompt
+        is text, never an upload."""
+        clips, parts = _split_clip_parts(parts, getattr(self, "_turn_attachment_paths", ()))
         texts, attachments = [], []
         for part in parts:
             if not isinstance(part, dict):
@@ -793,6 +875,7 @@ class GatewayAgent:
                 if isinstance(url, str) and url.startswith("data:image/"):
                     staged = self.connection.call("image.attach_bytes", session_id=self.session_id, content_base64=url)
                     attachments.append({"path": staged["path"], "mime": staged["mime"]})
+        attachments += [_stage_clip(self.connection, self.session_id, path) for path in clips]
         return "\n\n".join(t for t in texts if t), attachments
 
     def run_conversation(self, user_message, conversation_history=None, stream_callback=None,
@@ -830,6 +913,8 @@ class GatewayAgent:
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
                 return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
+            except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
+                return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.
@@ -1031,18 +1116,27 @@ class GatewayAgent:
     def _close_segment(self, starts, separator=False):
         """A segment boundary: the ``text: None`` separator, or a later boundary when it fell in a gap."""
         turn = self._turn
-        if self.stream_delta_callback is not None and (separator or any(turn._shown)):
+        if turn is None:
+            return
+        if self.stream_delta_callback is not None and (separator or any(turn._shown) or turn.reasoned):
             self.stream_delta_callback(None)
         turn.close_segment()
 
     def _on_interim(self, payload, stream_callback, starts):
-        text = payload.get("text")
+        text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return  # no turn to seal (the same guard as ``_close_segment``)
+        stripped = str(text or "").strip()
+        # ``already_streamed`` names the server's stream; after a replay gap this viewer dropped the
+        # live deltas, so the seal is the only copy it gets unless its own segment already holds it.
+        received = bool(payload.get("already_streamed")) and (
+            not turn.gapped or stripped in (turn.shown.strip(), turn.spoken.strip()))
         self._close_segment(starts)
-        self._turn.seen.add(str(text or "").strip())
         if self.interim_assistant_callback is not None:
-            self.interim_assistant_callback(text, already_streamed=bool(payload.get("already_streamed")))
-        elif text and str(text).strip():
+            self.interim_assistant_callback(text, already_streamed=received)
+        elif not received and stripped:
             self._emit_print(text)
+        turn.seen.add(stripped)  # shown: by its deltas, the callback, or the print above
 
     def _on_tool_generating(self, payload, stream_callback, starts):
         if self.tool_gen_callback is not None:
@@ -1130,6 +1224,8 @@ class GatewayAgent:
 
     def _on_reasoning(self, payload, stream_callback, starts):
         if self.reasoning_callback is not None:
+            if self._turn is not None:
+                self._turn.reasoned = True
             self.reasoning_callback(payload.get("text") or "")
 
     def _on_reasoning_available(self, payload, stream_callback, starts):
@@ -1367,6 +1463,8 @@ class GatewayAgent:
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
         out = {**_RESULT_DEFAULTS, **stored}
+        for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
+            out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
             out["final_response"] = (complete or {}).get("text") or (complete or {}).get("content") or ""
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
@@ -1574,6 +1672,12 @@ _SERVER_REQUESTS = {
     "vault.code": GatewayAgent._ask_vault_code,
     "clarify": GatewayAgent._ask_clarify,
 }
+
+
+def terminal_answers(method: str) -> bool:
+    """Whether a terminal chat answers the server request *method* (its prompts); any other is a window's."""
+    return method in _SERVER_REQUESTS
+
 
 _HANDLERS = {
     "message.delta": GatewayAgent._on_delta,

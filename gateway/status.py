@@ -23,13 +23,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
-from gateway.status_inline_source import (
-    command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index,
-)
-from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
+from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
+from gateway.status_launcher import resolve_cli_launcher_names
+from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
-from pm.environments import cli_launcher_names
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
+from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
 if sys.platform == "win32":
@@ -37,6 +36,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+cli_launcher_names = resolve_cli_launcher_names()
 _GATEWAY_KIND = "hermes-gateway"
 _RUNTIME_STATUS_FILE = "gateway_state.json"
 _LOCKS_DIRNAME = "gateway-locks"
@@ -427,21 +427,7 @@ def terminate_pid(
     if not (force and _IS_WINDOWS):
         os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
         return
-    # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    try:
-        result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
-            check=False,
-        )
-    except FileNotFoundError:
-        os.kill(pid, signal.SIGTERM)
-        return
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or "").strip()
-        raise OSError(details or f"taskkill failed for PID {pid}")
+    taskkill_tree(pid)
 
 
 def _start_times_agree(current: Any, *recorded: Any) -> bool:
@@ -662,8 +648,8 @@ def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
 
 
 def _profile_name_for_home(profile_home: Path) -> Optional[str]:
-    """Profile id for ``<root>/profiles/<name>``; None for the root/default home (bare gateway)."""
-    return profile_home.name if profile_home.parent.name == "profiles" else None
+    """Profile id for ``<root>/profiles/<name>`` (``..`` applied); None for the root/default home (bare gateway)."""
+    return profile_layout_name(profile_home)
 
 
 def profile_flag_value(command: str) -> Optional[str]:
@@ -916,11 +902,11 @@ def _cleanup_invalid_pid_path(
             path.unlink(missing_ok=True)
 
 
-def _try_acquire_file_lock(handle) -> bool:
-    try:
+def _try_acquire_file_lock(handle, initialize: bool = True) -> bool:
+    try:  # initialize: a Windows lock owner's empty file gets its one byte; a probe writes nothing
         if _IS_WINDOWS:
             handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
+            if initialize and handle.tell() == 0:
                 handle.write("\n")
                 handle.flush()
             handle.seek(_WINDOWS_LOCK_OFFSET)
@@ -997,7 +983,7 @@ def owns_gateway_runtime_lock() -> bool:
 def _probe_lock_file(handle) -> bool:
     """True when another process holds the lock (a won probe is released); closes ``handle``."""
     try:
-        held = not _try_acquire_file_lock(handle)
+        held = not _try_acquire_file_lock(handle, initialize=False)
         if not held:
             _release_file_lock(handle)
         return held
@@ -1011,10 +997,10 @@ def is_gateway_runtime_lock_active(lock_path: Optional[Path] = None) -> bool:
     resolved_lock_path = lock_path or _get_gateway_lock_path()
     if owns_gateway_runtime_lock() and resolved_lock_path == _get_gateway_lock_path():
         return True
-    if not resolved_lock_path.exists():
-        return False
     try:
-        handle = open(resolved_lock_path, "a+", encoding="utf-8")
+        handle = open(resolved_lock_path, "r+", encoding="utf-8")  # never creates it, unlike "a+"
+    except FileNotFoundError:
+        return False
     except PermissionError:
         # Unknown ownership is not permission to delete a potentially held inode.
         return True

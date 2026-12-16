@@ -1173,7 +1173,7 @@ function Invoke-HermesStep([string]$Exe, [string[]]$HermesArgs, [string]$Tag) {
     # this script dies first), so no update work can run before the delegate
     # line is published under the marker lock -- and none runs when it can't be.
     if ($Tag -eq 'update') {
-        $delegate = Add-MarkerDelegate @($proc.Id)
+        $delegate = Add-MarkerDelegate @($proc.Id) -StartedProcess $proc
         if ($delegate -notin @('published', 'kept')) {
             [void][HermesUpdateJob]::TerminateAndWait($started.Job, 1, 5000)
             [HermesUpdateJob]::Close($started.Job)
@@ -1349,13 +1349,19 @@ function Get-CommittedReceiptOutcome {
     # hermes_constants.get_default_hermes_root: a <root>\profiles\<name> home files under <root>
     $parent = Split-Path -Parent $root
     if ($parent -and (Split-Path -Leaf $parent) -eq 'profiles') { $root = Split-Path -Parent $parent }
-    $path = Join-Path $root 'logs\update_receipts\latest.json'
-    $receipt = $null
-    try { $receipt = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
-    if ($null -eq $receipt -or -not $script:UpdateCorrelation) { return $null }
-    if ([string]$receipt.correlation_id -cne $script:UpdateCorrelation -or -not $receipt.finished_at) { return $null }
-    $outcome = [string]$receipt.outcome
-    if ($outcome -cin @('success', 'partial', 'interrupted')) { return $outcome }
+    if (-not $script:UpdateCorrelation) { return $null }
+    # The first pointer holding this run closed: latest.json when latest-update.json is missing or
+    # unreadable, or still shows the run open because a pre-PMF-01 parent closed it in latest.json.
+    foreach ($name in @('latest-update.json', 'latest.json')) {
+        $path = Join-Path $root "logs\update_receipts\$name"
+        $receipt = $null
+        try { $receipt = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { continue }
+        if ($null -eq $receipt) { continue }
+        if ([string]$receipt.correlation_id -cne $script:UpdateCorrelation -or -not $receipt.finished_at) { continue }
+        $outcome = [string]$receipt.outcome
+        if ($outcome -cin @('success', 'partial', 'interrupted')) { return $outcome }
+        return $null
+    }
     return $null
 }
 
@@ -1437,7 +1443,7 @@ if ($SelfTestPipeDrain) {
     $childPs1 = Join-Path $TempDir "hermes-pipe-drain-$stamp.ps1"
     $floodPs1 = Join-Path $TempDir "hermes-pipe-flood-$stamp.ps1"
     $pidFile = Join-Path $TempDir "hermes-pipe-drain-$stamp.pid"
-    $stallPs1 = Join-Path $TempDir "hermes-step-stall-$stamp.ps1"
+    $stallExe = Join-Path $TempDir "hermes-step-stall-$stamp.exe"
     $stallPidFile = Join-Path $TempDir "hermes-step-stall-$stamp.pid"
     $stallGrandchildPidFile = Join-Path $TempDir "hermes-step-stall-grandchild-$stamp.pid"
     $logStallPs1 = Join-Path $TempDir "hermes-step-logstall-$stamp.ps1"
@@ -1473,19 +1479,31 @@ for ($i = 0; $i -lt [Math]::Ceiling($Kb / 128); $i++) { [Console]::Out.Write($ch
 exit 5
 '@
     $stallSource = @'
-param([int]$Hold, [string]$PidFile, [string]$GrandchildPidFile)
-[System.IO.File]::WriteAllText($PidFile, [string]$PID)
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = Join-Path $PSHOME "powershell.exe"
-$psi.Arguments = "-NoProfile -Command Start-Sleep -Seconds $Hold"
-$psi.UseShellExecute = $false
-$psi.CreateNoWindow = $true
-$grandchild = [System.Diagnostics.Process]::Start($psi)
-[System.IO.File]::WriteAllText($GrandchildPidFile, [string]$grandchild.Id)
-Write-Output "step entered silent finalization"
-[Console]::Out.Flush()
-Start-Sleep -Seconds $Hold
-exit 0
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+
+public static class SilentStep {
+    public static void Main(string[] args) {
+        var self = Process.GetCurrentProcess();
+        int holdMs = int.Parse(args[0]) * 1000;
+        if (args.Length == 1) {
+            // No PowerShell engine / periodic timer in the supervised tree. The
+            // timeout is only a cleanup backstop if the watchdog never cancels.
+            using (var gate = new ManualResetEvent(false)) { gate.WaitOne(holdMs); }
+            return;
+        }
+        var start = new ProcessStartInfo(typeof(SilentStep).Assembly.Location, args[0]);
+        start.UseShellExecute = false;
+        using (var child = Process.Start(start)) {
+            File.WriteAllText(args[1], self.Id.ToString());
+            File.WriteAllText(args[2], child.Id.ToString());
+            Console.WriteLine("step entered silent finalization");
+            child.WaitForExit();
+        }
+    }
+}
 '@
     # Pipe-silent but log-writing: one stdout line, then only Add-Content to
     # the progress log every second. With Hold far above the idle ceiling,
@@ -1499,7 +1517,7 @@ exit 3
 '@
     [System.IO.File]::WriteAllText($childPs1, $childSource)
     [System.IO.File]::WriteAllText($floodPs1, $floodSource)
-    [System.IO.File]::WriteAllText($stallPs1, $stallSource)
+    Add-Type -TypeDefinition $stallSource -OutputAssembly $stallExe -OutputType ConsoleApplication -ErrorAction Stop
     [System.IO.File]::WriteAllText($logStallPs1, $logStallSource)
     # The leak arm measures post-exit draining, not cold PowerShell startup.
     $savedIdle = $script:StepIdleTimeoutSeconds
@@ -1538,11 +1556,7 @@ exit 3
     $floodBytes = $flood.Output.Length
 
     $stallSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $stall = Invoke-HermesStep $powershell @(
-        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $stallPs1,
-        "-Hold", [string]$hold, "-PidFile", $stallPidFile,
-        "-GrandchildPidFile", $stallGrandchildPidFile
-    ) "stepstall"
+    $stall = Invoke-HermesStep $stallExe @([string]$hold, $stallPidFile, $stallGrandchildPidFile) "stepstall"
     $stallSw.Stop()
     $stallElapsed = [Math]::Round($stallSw.Elapsed.TotalSeconds, 2)
     $stallPid = 0
@@ -1575,7 +1589,7 @@ exit 3
     $logStallSw.Stop()
     $logStallElapsed = [Math]::Round($logStallSw.Elapsed.TotalSeconds, 2)
 
-    Remove-Item -LiteralPath $childPs1, $floodPs1, $stallPs1, $logStallPs1, $pidFile, $stallPidFile, $stallGrandchildPidFile, $logStallProgress -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $childPs1, $floodPs1, $stallExe, $logStallPs1, $pidFile, $stallPidFile, $stallGrandchildPidFile, $logStallProgress -Force -ErrorAction SilentlyContinue
 
     # The grandchild still being alive at return is what makes this a proof
     # rather than a timing coincidence: the pipe was demonstrably still open.

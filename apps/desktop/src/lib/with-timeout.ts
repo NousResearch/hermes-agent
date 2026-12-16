@@ -43,7 +43,7 @@ export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
  * then connected anyway (withTimeout does not cancel the dial), which read as a
  * failure the user had to retry. The per-IPC budget still catches the #93454
  * class from inside the dial; this one only has to outlast a legitimate dial. */
-export { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
+export { CLOUD_WAKE_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 /** Rejection raised by withTimeout. The bounded work is NOT cancelled — the
  * caller decides what a straggler that settles later means. */

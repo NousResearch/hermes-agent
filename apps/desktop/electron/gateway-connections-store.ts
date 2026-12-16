@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { cloudMachineLink, type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
 import {
   connectionIdForLabel,
@@ -54,8 +55,10 @@ import {
   type RegistryConnection,
   uniqueLabel
 } from './connection-registry'
+import { NativeAuthChangedError } from './native-access-token'
 import type { NativeTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 export const GATEWAY_CONNECTIONS_FILE = 'gateway-connections.json'
 export const GATEWAY_CONNECTION_TOKENS_FILE = 'gateway-connection-tokens.json'
@@ -401,13 +404,19 @@ export function mergeRegistries(store: ConnectionRegistry, incoming: ConnectionR
   const primary = store.primary === LOCAL_CONNECTION_ID ? mapId(incoming.primary) : store.primary
   const lastUsed = store.lastUsed === store.primary ? mapId(incoming.lastUsed) : store.lastUsed
 
+  const disconnectedCloudMachines = normalizeDisconnectedCloudMachines([
+    ...(store.disconnectedCloudMachines || []),
+    ...(incoming.disconnectedCloudMachines || [])
+  ])
+
   return normalizeRegistry({
     ...store,
     connections,
     primary,
     launchMode: store.launchMode === 'primary' ? incoming.launchMode : store.launchMode,
     lastUsed,
-    ...(quarantined.length ? { quarantined } : {})
+    ...(quarantined.length ? { quarantined } : {}),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : {})
   })
 }
 
@@ -443,6 +452,21 @@ function rebaseOwnerTokens(
   return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
 }
 
+const disconnectedKey = (item: CloudMachineLink) => `${item.accountId}\0${item.machineId}`
+
+function rebaseDisconnectedCloudMachines(
+  base: CloudMachineLink[] | undefined,
+  next: CloudMachineLink[] | undefined,
+  disk: CloudMachineLink[] | undefined
+): CloudMachineLink[] {
+  const baseKeys = new Set((base || []).map(disconnectedKey))
+  const nextKeys = new Set((next || []).map(disconnectedKey))
+  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
+
+  return normalizeDisconnectedCloudMachines([...kept, ...added])
+}
+
 /**
  * Re-apply what a caller changed (`base` → `next`) on top of a store another
  * writer moved meanwhile (`disk`): changed/added entries upsert, entries the
@@ -474,13 +498,20 @@ export function rebaseRegistry(
   const pick = <K extends 'lastUsed' | 'launchMode' | 'primary' | 'quarantined'>(key: K) =>
     sameJson(base[key], next[key]) ? disk[key] : next[key]
 
+  const disconnectedCloudMachines = rebaseDisconnectedCloudMachines(
+    base.disconnectedCloudMachines,
+    next.disconnectedCloudMachines,
+    disk.disconnectedCloudMachines
+  )
+
   return normalizeRegistry({
     ...disk,
     connections,
     primary: pick('primary'),
     launchMode: pick('launchMode'),
     lastUsed: pick('lastUsed'),
-    quarantined: pick('quarantined')
+    quarantined: pick('quarantined'),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : { disconnectedCloudMachines: undefined })
   })
 }
 
@@ -595,11 +626,22 @@ export function signedInIdsGone(before: ConnectionRegistry, after: ConnectionReg
     .map(c => c.id)
 }
 
-/** A connection's set as main's loader reads it, or null when it was issued for another URL. */
-function boundSet(set: BoundTokenSet, entryUrl: unknown): NativeTokenSet | null {
-  const key = safeUrl(entryUrl)
+function matchesMachine(set: NativeTokenSet, entry: RegistryConnection | undefined): boolean {
+  const source = set.machinePassSource
 
-  if (!key || safeUrl(set?.baseUrl) !== key) {
+  if (source === undefined || source === 'portal') {
+    return true
+  }
+
+  const link = cloudMachineLink(entry)
+
+  return !!link && source?.accountId === link.accountId && source.machineId === link.machineId
+}
+
+function boundSet(set: BoundTokenSet, entry: RegistryConnection | undefined): NativeTokenSet | null {
+  const key = safeUrl(entry?.url)
+
+  if (!key || safeUrl(set?.baseUrl) !== key || !matchesMachine(set, entry)) {
     return null
   }
 
@@ -797,8 +839,14 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     })
   }
 
+  // Whether the last fresh read parsed a real list (a missing, corrupt or malformed file is rebuilt).
+  let freshFromDisk = false
+  // The last list read from a real one: a rebuilt list in between must not hide a detach.
+  let verified: ConnectionRegistry | null = null
+
   const readFresh = (): ConnectionRegistry => {
     const { doc } = readDoc<StoreDoc>(file)
+    freshFromDisk = Array.isArray(doc?.connections)
 
     if (!doc?.importedFrom?.[userDataKey]) {
       return importUserData()
@@ -813,9 +861,22 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     }
 
     try {
-      return readFresh()
+      const after = readFresh()
+
+      // A rebuilt list is not a detach: compare real lists only, across any rebuild between them.
+      if (freshFromDisk) {
+        if (verified && verified !== after) {
+          dropTokens([], verified, after)
+        }
+
+        verified = after
+      }
+
+      return after
     } catch (error) {
       deps.log?.(`[connections] ${(error as Error).message}; keeping the last known list`)
+      // Read again next time, so a sign-out cleanup that failed here is retried.
+      cacheStamp = null
 
       return cache || normalizeRegistry(null)
     }
@@ -833,19 +894,38 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       const next = moved ? rebaseRegistry(base, plain, disk) : normalizeRegistry(plain)
 
       const stored = land(doc, corrupt, stillOurs, next)
-      dropTokens(signedInIdsGone(disk, stored))
+      dropTokens(signedInIdsGone(disk, stored), disk, stored)
     })
   }
 
   /** Forget the sign-ins kept under `ids` (store lock, then tokens lock: the import's order). */
-  function dropTokens(ids: string[]): void {
-    if (!ids.length || !fs.existsSync(tokensFile)) {
+  function dropTokens(ids: string[], before: ConnectionRegistry, after: ConnectionRegistry): void {
+    const now = new Map(after.connections.map(c => [c.id, c]))
+    // Only a row still listed with another link is a detach; an absent row may be a rebuild's gap.
+    const detached = before.connections.filter(c =>
+      now.has(c.id) && cloudMachineLink(c) && !sameJson(cloudMachineLink(c), cloudMachineLink(now.get(c.id)))
+    )
+
+    if ((!ids.length && !detached.length) || !fs.existsSync(tokensFile)) {
       return
     }
 
     withStoreLockSync(tokensFile, stillOurs => {
       const { corrupt, doc: raw } = readDoc<TokensDoc>(tokensFile)
       const doc = emptyTokens(raw)
+
+      for (const row of detached) {
+        const set = doc.tokens[row.id]
+
+        // Older passes cannot tell a gateway mint from Desktop's own Portal login.
+        if (
+          set?.provider === CLOUD_AGENT_TOKEN_PROVIDER &&
+          set.machinePassSource !== 'portal' &&
+          matchesMachine(set, row)
+        ) {
+          ids.push(row.id)
+        }
+      }
 
       if (!ids.some(id => id in doc.tokens)) {
         return
@@ -865,8 +945,9 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     // maps it onto the id-keyed doc and writes only what that call changed.
     let lastRead: Record<string, SecretEnvelope> = {}
 
-    const asMap = (doc: TokensDoc): Record<string, SecretEnvelope> => {
+    const asMap = (): Record<string, SecretEnvelope> => {
       const registry = read()
+      const doc = emptyTokens(readDoc<TokensDoc>(tokensFile).doc)
       const out: Record<string, SecretEnvelope> = {}
 
       // Kept as imported: the keychain may open them on a later launch.
@@ -875,13 +956,15 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       }
 
       for (const [url, set] of Object.entries(doc.unbound)) {
-        out[url] = { encoding: 'plain', value: JSON.stringify(set) }
+        if (matchesMachine(set, undefined)) {
+          out[url] = { encoding: 'plain', value: JSON.stringify(set) }
+        }
       }
 
       for (const [id, set] of Object.entries(doc.tokens)) {
-        const url = registry.connections.find(c => c.id === id)?.url
-        const key = safeUrl(url)
-        const usable = boundSet(set, url)
+        const entry = registry.connections.find(c => c.id === id)
+        const key = safeUrl(entry?.url)
+        const usable = boundSet(set, entry)
 
         if (key && usable) {
           out[key] = { encoding: 'plain', value: JSON.stringify(usable) }
@@ -898,7 +981,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
           ? String((secret as SecretEnvelope).value || '')
           : deps.decrypt(secret),
       readStoreText: () => {
-        lastRead = asMap(emptyTokens(readDoc<TokensDoc>(tokensFile).doc))
+        lastRead = asMap()
 
         return JSON.stringify(lastRead)
       },
@@ -929,6 +1012,15 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
                 wanted[url].encoding === 'plain' ? String(wanted[url].value || '') : deps.decrypt(wanted[url])
 
               const set = plain ? (JSON.parse(plain) as NativeTokenSet) : null
+
+              if (set?.machinePassSource && set.machinePassSource !== 'portal') {
+                // Recheck under the token lock: a detach may have landed since the mint returned.
+                const current = normalizeRegistry(readDoc<StoreDoc>(file).doc).connections.find(c => c.id === id)
+
+                if (!current || safeUrl(current.url) !== safeUrl(url) || !matchesMachine(set, current)) {
+                  throw new NativeAuthChangedError()
+                }
+              }
 
               if (!set) {
                 doc.undecrypted[url] = wanted[url]

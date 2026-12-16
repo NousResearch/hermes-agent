@@ -184,9 +184,9 @@ def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Op
     quoted multi-line value counts too, and so does the line that opens one (a whole-value tokenizer
     rejects that line alone): the refusal is safe. Off Windows (*is_windows* defaults to this host) such
     a key is another variable."""
-    from agent.secret_scope import _decode_env_bytes
     from hermes_cli import managed_scope
     from hermes_cli.config import _IS_WINDOWS
+    from hermes_cli.dotenv_parser import decode_dotenv_bytes
     if not (_IS_WINDOWS if is_windows is None else is_windows):
         return None
 
@@ -194,7 +194,7 @@ def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Op
         found, read_as = [], []
         for path in paths:
             try:
-                lines = _decode_env_bytes(Path(path).read_bytes()).splitlines()
+                lines = decode_dotenv_bytes(Path(path).read_bytes()).splitlines()
             except OSError:
                 continue
             hits = [(number, key) for number, key in enumerate(map(_assigned_name, lines), 1)
@@ -262,7 +262,7 @@ def _multiline_refusal() -> Optional[str]:
     it needs whole-assignment removal, is not UTF-8 text (which the rewrite would re-encode) and has an
     override assignment to remove. With none to remove, the file is left alone, as on main."""
     from hermes_cli.config import get_env_path
-    from hermes_cli.env_loader import _quoted_name, dotenv_assigned, dotenv_multiline
+    from hermes_cli.dotenv_parser import dotenv_assigned, dotenv_has_quoted_name, dotenv_multiline
     try:
         raw = get_env_path().read_bytes()
         raw.decode("utf-8")
@@ -271,7 +271,7 @@ def _multiline_refusal() -> Optional[str]:
         return None
     except UnicodeDecodeError:
         assigned = set(SHADOWING_ENV) & set(dotenv_assigned(raw))
-        if not assigned or not (dotenv_multiline(raw) or any(_quoted_name(raw, key) for key in assigned)):
+        if not assigned or not (dotenv_multiline(raw) or any(dotenv_has_quoted_name(raw, key) for key in assigned)):
             return None
     return (f"{get_env_path()} is not UTF-8 text, so "
             f"{', '.join(SHADOWING_ENV)} cannot be removed from it safely: remove them there by hand")
@@ -282,7 +282,7 @@ def _dotenv_shadows() -> list[str]:
     (the loader) assigns under a quoted name (``'KEY'=value``), which the line reader keeps quoted. The refusal
     before the write and the cleanup after it both use this list."""
     from hermes_cli.config import get_env_path, load_env
-    from hermes_cli.env_loader import dotenv_assigned
+    from hermes_cli.dotenv_parser import dotenv_assigned
     try:
         assigned = set(dotenv_assigned(get_env_path().read_bytes()))
     except OSError:
@@ -295,7 +295,7 @@ def _clear_dotenv_shadows() -> tuple[list[str], list[str]]:
     ``remove_env_value`` removes whole assignments from a ``.env`` with a quoted value over several lines, so a
     name the line reader saw only inside another value there is not one to remove."""
     from hermes_cli.config import get_env_path, remove_env_value
-    from hermes_cli.env_loader import dotenv_assigned, dotenv_multiline
+    from hermes_cli.dotenv_parser import dotenv_assigned, dotenv_multiline
     in_dotenv = _dotenv_shadows()
     removed, left = [], []
     for name in in_dotenv:
@@ -328,7 +328,7 @@ def _hermes_command(home) -> str:
     return f"hermes {profile_arg}" if profile_arg else f"HERMES_HOME={shlex.quote(str(home))} hermes"
 
 
-def _profile_scope_lines(home) -> list[str]:
+def _profile_scope_lines(home, *, command_name: str = "dashboard") -> list[str]:
     """For a named profile: which listeners read its own sign-in. Dashboard sign-in belongs to a
     listener's launch home, and ``hermes -p NAME dashboard`` / ``serve`` open the machine dashboard
     unless ``--isolated``, so a profile's credentials reach only the listeners it launches itself."""
@@ -338,24 +338,28 @@ def _profile_scope_lines(home) -> list[str]:
     if not profile_arg:
         return []
     name, own, machine = profile_arg.split()[-1], _hermes_command(home), _hermes_command(get_default_hermes_root())
+    if command_name == "webapp":
+        return [f"  This is profile '{name}''s own sign-in: a standalone gateway this profile runs by itself uses it. "
+                "A gateway serving several profiles signs in with its own home's credentials: set those with "
+                f"{machine} webapp password."]
     return [f"  This is profile '{name}''s own sign-in: {own} dashboard --isolated (or serve) and a gateway this "
             f"profile runs by itself use it. {own} dashboard without --isolated opens the machine dashboard, "
             "and a gateway serving several profiles signs in with its own home's credentials: set those with "
             f"{machine} dashboard password."]
 
 
-def _restart_lines() -> list[str]:
+def _restart_lines(*, command_name: str = "dashboard") -> list[str]:
     """Which running listeners must restart to use the new sign-in (they read it when they start)."""
     from hermes_constants import get_hermes_home
     from hermes_cli.web_server_port_holder import running_gateway
     home = get_hermes_home()
-    lines = _profile_scope_lines(home)
+    lines = _profile_scope_lines(home, command_name=command_name)
     restart = []
     gateway = running_gateway()
     if gateway is not None and Path(gateway.control_home).resolve() != Path(home).resolve():
         lines.append(f"  ⚠ The running gateway serves this profile from {gateway.control_home} and signs in with "
                      f"that home's credentials, not these: change them with "
-                     f"{_hermes_command(gateway.control_home)} dashboard password.")
+                     f"{_hermes_command(gateway.control_home)} {command_name} password.")
     elif gateway is not None:
         restart.append("  The gateway is running: restart it to use the new sign-in "
                        f"({_hermes_command(home)} gateway restart).")
@@ -366,16 +370,23 @@ def _restart_lines() -> list[str]:
         backends = []  # a failed scan only drops this hint
     if backends:
         pids = ", ".join(str(pid) for pid in backends)
-        restart.append(f"  hermes dashboard / hermes serve is running (PID {pids}): restart it to use the new sign-in.")
+        if command_name == "webapp":
+            restart.append(f"  A standalone web backend is running (PID {pids}): restart it to use the new sign-in.")
+        else:
+            restart.append(f"  hermes dashboard / hermes serve is running (PID {pids}): restart it to use the new sign-in.")
     if not restart:
-        restart.append("  A gateway or hermes dashboard / hermes serve started from now on uses it.")
+        if command_name == "webapp":
+            restart.append("  The gateway uses it on its next start (run hermes webapp --host 0.0.0.0 to expose "
+                           "the Webapp on your network, or hermes gateway restart).")
+        else:
+            restart.append("  A gateway or hermes dashboard / hermes serve started from now on uses it.")
     return lines + restart
 
 
-def cmd_dashboard_password(args) -> int:
+def cmd_dashboard_password(args, *, command_name: str = "dashboard") -> int:
     from hermes_cli.config import is_managed, managed_error
     if is_managed():
-        managed_error("set the dashboard password")
+        managed_error("set the Webapp password" if command_name == "webapp" else "set the dashboard password")
         return 1
     username = (getattr(args, "username", None) or "").strip() or _current_username() or "admin"
     if any(ch.isspace() for ch in username):
@@ -407,7 +418,8 @@ def cmd_dashboard_password(args) -> int:
         print(f"✗ config.yaml was updated{done}, but {', '.join(left)} could not be removed from {get_env_path()} "
               "and still overrides it: remove it there by hand, then restart.", file=sys.stderr)
         return 1
-    print(f"✓ Dashboard sign-in set for user '{username}' (config.yaml, dashboard.basic_auth: a password hash, "
+    surface = "Webapp" if command_name == "webapp" else "Dashboard"
+    print(f"✓ {surface} sign-in set for user '{username}' (config.yaml, dashboard.basic_auth: a password hash, "
           "never the password).")
     if created_secret:
         print("  Created a signing secret (dashboard.basic_auth.secret) so sign-ins survive a restart.")
@@ -419,9 +431,19 @@ def cmd_dashboard_password(args) -> int:
         print(f"  ⚠ {', '.join(inherited)} is set in the environment this command runs in and overrides "
               "config.yaml: a gateway or backend started from it (or from a service with the same "
               "Environment=) still signs in with that value, not the new one. Unset it there.")
-    print("  Sign-ins made with the old password end once a listener restarts with the new one. The same "
-          "sign-in works on hermes dashboard / hermes serve and on the gateway's Webapp; it is asked for on a "
-          "non-loopback address or a public URL, while a loopback-only listener opens without it.")
-    for line in _restart_lines():
+    if command_name == "webapp":
+        print("  Sign-ins made with the old password end once the gateway restarts with the new one. Sign-in is "
+              "asked for on a non-loopback address (e.g. hermes webapp --host 0.0.0.0) or webapp.public_url, "
+              "while a loopback-only Webapp opens without it.")
+    else:
+        print("  Sign-ins made with the old password end once a listener restarts with the new one. The same "
+              "sign-in works on hermes dashboard / hermes serve and on the gateway's Webapp; it is asked for on a "
+              "non-loopback address or a public URL, while a loopback-only listener opens without it.")
+    for line in _restart_lines(command_name=command_name):
         print(line)
     return 0
+
+
+def cmd_webapp_password(args) -> int:
+    """``hermes webapp password``: set or change the Webapp username and password."""
+    return cmd_dashboard_password(args, command_name="webapp")

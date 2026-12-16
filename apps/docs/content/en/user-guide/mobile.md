@@ -21,7 +21,15 @@ Update Hermes directly inside the **Hermes Desktop** app, or run `hermes update`
 hermes update
 ```
 
-Updating to the latest Hermes automatically installs and enables the official **Hermes Mobile** connector plugin (`hermes-mobile-app-connector`), which handles device pairing and end-to-end encrypted push notification previews.
+On default installs, updating to the latest Hermes automatically installs and enables the official **Hermes Mobile** connector plugin (`hermes-mobile-app-connector`), which handles device pairing and end-to-end encrypted push notification previews. Automatic installs are skipped if `security.allow_lazy_installs` is disabled, if you previously disabled or removed the plugin, or if the catalog download failed — you can check or install it manually before pairing notifications in Step 6:
+
+```bash
+hermes plugins list
+# If missing or disabled:
+hermes plugins install hermes-mobile-app-connector
+hermes plugins enable hermes-mobile-app-connector
+hermes gateway restart
+```
 
 ## 2. Make sure the gateway runs in the background
 
@@ -151,5 +159,6 @@ If your phone can't connect later, check these first:
 - **Your host computer is awake and logged in:** Keep **Run Hermes in the background at login** enabled in **Settings → System → Startup** (macOS LaunchAgents and Windows Task Scheduler tasks start at login; on Linux check `hermes gateway status` to confirm systemd linger is active).
 - **Web access still shows Running / Serving:** Confirm **Settings → Web access** shows **Running** in Hermes Desktop, or run `hermes webapp --status` on the host and verify it prints `Serving at http://127.0.0.1:9120`. If it prints `Unavailable` or `The gateway is not running`, address the printed reason and run `hermes gateway restart`.
 - **URL rejected or won't connect:** Make sure you entered `https://<your-hostname>` with **no `:9120` port** — Tailscale Serve and Cloudflare Tunnel both terminate HTTPS on standard port 443.
+- **Notification pairing fails or connector plugin is missing:** Run `hermes plugins list` on your host to confirm `hermes-mobile-app-connector` is installed and enabled. If it was skipped (`security.allow_lazy_installs: false`, previously disabled/removed, or an earlier download failure), run `hermes plugins install hermes-mobile-app-connector && hermes plugins enable hermes-mobile-app-connector && hermes gateway restart`, then retry **Set up notifications** in the mobile app.
 
 For other sign-in providers (such as self-hosted OIDC or deployment session tokens) and reverse-proxy details, see [Webapp Authentication](./features/webapp-auth.md). Basic username/password auth is discouraged and should only be used as an offline/isolated LAN fallback.

@@ -180,9 +180,55 @@ export function mainDraftOwner(): MainDraft | null {
     return null
   }
 
-  const route = resolveNewChatOwnerRoute()
+  const owner = resolveDraftOwner({
+    activeConnection: $activeConnectionId.get(),
+    activeProfile: $activeGatewayProfile.get(),
+    newChatConnection: $newChatConnectionId.get(),
+    newChatProfile: $newChatProfile.get(),
+    route: $newChatRoute.get()
+  })
 
-  return { ...ownerFromRoute(route, $newChatProfile.get() || $activeGatewayProfile.get()), cwd: resolveFreshDraftCwd() }
+  return { ...owner, cwd: resolveFreshDraftCwd() }
+}
+
+/** Everything the draft's owner depends on, as values. */
+interface DraftOwnerInputs {
+  /** The machine the user is looking at; the resolver reads its registry twin. */
+  activeConnection: null | string
+  activeProfile: string
+  /** The source captured with the profile pick. */
+  newChatConnection: null | string
+  newChatProfile: null | string
+  /** An explicit agent route. */
+  route: AgentProfileRoute | null
+}
+
+/** The draft's owner from its inputs, in `resolveNewChatOwnerRoute`'s order.
+ *
+ *  Taking the inputs as arguments is what keeps the hook live: the React
+ *  Compiler keys a memo only on values the computation receives, and drops a
+ *  bare `void x` read. A machine switch that keeps the profile (`default` on
+ *  both) changes only a route or connection, so a parameterless resolver call
+ *  stayed cached on the machine the user had left.
+ *
+ *  The explicit route and a captured pick are decided here from those values,
+ *  exactly as the resolver decides them. An uncaptured pick and the ambient
+ *  case need the gateway registry's active source, so they go to the resolver
+ *  itself; `activeConnection` re-runs that call when the machine changes. */
+function resolveDraftOwner(inputs: DraftOwnerInputs): DraftOwner {
+  const fallbackProfile = inputs.newChatProfile || inputs.activeProfile
+
+  if (inputs.route) {
+    return ownerFromRoute(inputs.route, fallbackProfile)
+  }
+
+  const capturedConnection = inputs.newChatConnection?.trim()
+
+  if (inputs.newChatProfile && capturedConnection) {
+    return ownerFromRoute({ connectionId: capturedConnection, profile: inputs.newChatProfile }, fallbackProfile)
+  }
+
+  return ownerFromRoute(resolveNewChatOwnerRoute(), fallbackProfile)
 }
 
 /** Live store snapshot for non-React callers and tests. */
@@ -210,15 +256,17 @@ function useDraftOwner(): DraftOwner {
   const activeProfile = useStore($activeGatewayProfile)
   const activeConnection = useStore($activeConnectionId)
 
-  return useMemo(() => {
-    // These subscribed values all feed `resolveNewChatOwnerRoute()`; naming
-    // them here keys the memo on an intent the resolver reads without params.
-    void route
-    void newChatConnection
-    void activeConnection
-
-    return ownerFromRoute(resolveNewChatOwnerRoute(), newChatProfile || activeProfile)
-  }, [activeConnection, activeProfile, newChatConnection, newChatProfile, route])
+  return useMemo(
+    () =>
+      resolveDraftOwner({
+        activeConnection,
+        activeProfile,
+        newChatConnection,
+        newChatProfile,
+        route
+      }),
+    [activeConnection, activeProfile, newChatConnection, newChatProfile, route]
+  )
 }
 
 /** The main draft's folder, computed FROM the subscribed values: the React

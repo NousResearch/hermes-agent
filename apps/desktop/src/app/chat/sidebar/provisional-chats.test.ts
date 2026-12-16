@@ -221,6 +221,31 @@ describe('provisional new-chat rows (HADESK-587)', () => {
 
     expect(result.current).toMatchObject([{ connection_id: 'remote-x', profile: 'default' }])
   })
+
+  // Two machines both serving `default`: the profile never changes across the
+  // switch, so a row keyed on the profile alone stays filed under the machine
+  // the user just left (a Studio box draft highlighted from This device).
+  it('refiles its row when the owner moves machines under the same profile', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'studio-box', profile: 'default' })
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+
+    act(() => $newChatRoute.set({ connectionId: 'local', profile: 'default' }))
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+
+    act(() => {
+      $newChatRoute.set(null)
+      $newChatProfile.set('default')
+      $newChatConnectionId.set('studio-box')
+    })
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+
+    act(() => $newChatConnectionId.set('local'))
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+  })
 })
 
 describe('deleting a provisional row', () => {

@@ -1349,31 +1349,48 @@ def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary
     return msg
 
 
-def _session_join_ids(conn, session_id: str) -> set[int]:
-    """Check all repairs together, within this segment and the caller's read snapshot."""
-    return _assistant_join_ids(conn.execute(
-        "SELECT id, role, active, compacted, message_uid, absorbed_message_uids, content, "
-        "tool_calls, _compressed_summary, display_metadata FROM messages "
-        "WHERE session_id = ? AND role = 'assistant' AND (active = 1 OR compacted = 1) "
-        "AND (compacted = 1 OR absorbed_message_uids IS NOT NULL) ORDER BY id", (session_id,)))
+_JOIN_COLUMNS = ("id, role, active, compacted, message_uid, absorbed_message_uids, content, "
+                 "tool_calls, _compressed_summary, display_metadata")
+
+
+def _session_join_ids(conn, session_id: str, window=None) -> set[int]:
+    """Check window candidates in one UID lookup. Counts and jumps need all candidates."""
+    if window is None:
+        window = conn.execute(
+            f"SELECT {_JOIN_COLUMNS} FROM messages WHERE session_id = ? AND role = 'assistant' "
+            "AND absorbed_message_uids IS NOT NULL AND (active = 1 OR compacted = 1)", (session_id,))
+    candidates = {r["id"]: r for r in window if r["role"] == "assistant" and r["absorbed_message_uids"]}
+    if not candidates:
+        return set()
+    uids = {uid for row in candidates.values()
+            for uid in (row["message_uid"], *_uid_list(row["absorbed_message_uids"])) if uid}
+    # Sort just the matched rows in Python so SQLite needn't walk the session in id order.
+    originals = conn.execute(
+        f"SELECT {_JOIN_COLUMNS} FROM messages WHERE session_id = ? AND role = 'assistant' "
+        "AND compacted = 1 AND message_uid IN (SELECT value FROM json_each(?))",
+        (session_id, json.dumps(list(uids))))
+    by_id = {row["id"]: row for row in originals}
+    by_id.update(candidates)
+    return _assistant_join_ids(by_id[key] for key in sorted(by_id)) & candidates.keys()
 
 
 def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = None,
                             offset: int = 0, latest: bool = False, after: Optional[int] = None,
                             tool_preview_chars: Optional[int] = None,
                             extra_whole_tool_names: frozenset[str] = frozenset()):
-    """Keep the indexed fast path unless the requested window contains a possible join."""
-    def fetch(hidden, skip):
-        return _indexed_display_rows(conn, session_id, hidden, limit=limit, offset=skip, latest=latest,
-                                     after=after, tool_preview_chars=tool_preview_chars,
+    """Check the skipped prefix too: a hidden join there changes the visible offset."""
+    skip = max(0, offset)
+    size = None if limit is None or limit < 0 else skip + limit
+    hidden = set()
+    while True:
+        rows = _indexed_display_rows(conn, session_id, hidden, limit=size, latest=latest, after=after,
+                                     tool_preview_chars=tool_preview_chars,
                                      extra_whole_tool_names=extra_whole_tool_names)
-
-    # A join before the offset also shifts the window. Exclude it before grouping and LIMIT.
-    if not offset:
-        rows = fetch(set(), 0)
-        if not any(r["role"] == "assistant" and r["absorbed_message_uids"] for r in rows):
-            return rows
-    return fetch(_session_join_ids(conn, session_id), offset)
+        joins = _session_join_ids(conn, session_id, rows)
+        if not joins:
+            return rows[:-skip] if latest and skip else rows[skip:]
+        # Refill through the same index so another copy in a vacated slot can win.
+        hidden.update(joins)
 
 
 def _indexed_display_rows(conn, session_id: str, hidden: set[int], *, limit: Optional[int] = None,

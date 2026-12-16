@@ -10,6 +10,7 @@ from persistence.sqlite.conversation._store.messages import (
     get_messages_as_conversation,
 )
 from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.conversation._store.timeline import get_session_messages_around, get_session_timeline
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
 from session_rules.turns import _merge_consecutive_assistants
 
@@ -143,3 +144,48 @@ def test_second_compaction_only_hides_explicit_model_only(backend, scope_a, expl
     assert [row["content"] for row in get_messages_as_conversation(db, "s", include_compacted=True)] == expected
     page, _, _ = get_messages_page(db, "s", include_compacted=True, latest=True, limit=2)
     assert [row["content"] for row in page] == expected[-2:]
+
+
+def test_timeline_jumps_match_display_offsets(backend, scope_a):
+    db = backend.open(scope_a).holder()
+    _compact_notices(db)
+    entries = get_session_timeline(db, "s")["entries"]
+    assert [entry["preview"] for entry in entries] == ["first", "next"]
+    for entry, offset in zip(entries, (0, 4), strict=True):
+        jump = get_session_messages_around(db, "s", entry["row_id"])
+        page, _, _ = get_messages_page(db, "s", include_compacted=True, offset=offset, limit=120)
+        assert jump["pagination"]["total"] == display_message_count(db, "s") == 6
+        assert jump["pagination"]["offset"] == offset
+        assert [r["content"] for r in jump["messages"]] == [r["content"] for r in page] == _SEED[offset:]
+
+
+def test_latest_window_cost_with_offset_and_join(backend, scope_a):
+    db = backend.open(scope_a).holder()
+    db._wal_active = False
+
+    def measure(sid, offset):
+        ticks = []
+        db._conn.set_progress_handler(lambda: ticks.append(1), 100)
+        try:
+            rows, _, _ = get_messages_page(db, sid, include_compacted=True, latest=True, limit=120,
+                                           offset=offset, with_pagination=False)
+        finally:
+            db._conn.set_progress_handler(None, 0)
+        assert len(rows) == 120
+        assert rows[-1]["content"] == (f"t{int(sid) - 1}" if offset else "notice")
+        return len(ticks)
+
+    before, after = [], []
+    for size in (2000, 20000):
+        sid = str(size)
+        create_session(db, sid, source="desktop")
+        rows = [dict(role="assistant" if i % 2 else "user", content=f"t{i}", timestamp=100 + i) for i in range(size)]
+        rows.append(dict(role="assistant", content="notice", timestamp=100 + size))
+        append_messages_batch(db, sid, rows, chunk_rows=500)
+        before.append(measure(sid, 1))
+        merged, repairs = _merge_consecutive_assistants(get_messages_as_conversation(db, sid, include_row_ids=True))
+        assert repairs == 1
+        archive_and_compact(db, sid, merged[-120:])
+        after.append(measure(sid, 0))
+    assert before[1] < 3 * before[0], before
+    assert after[1] < 3 * after[0], after

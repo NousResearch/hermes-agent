@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+import json
 import re
 from contextlib import contextmanager
 from itertools import takewhile
@@ -12,7 +13,7 @@ from session_rules.turns import (
 from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_set, _encode_content,
-    _resume_lineage_ids, _row_to_message_dict,
+    _resume_lineage_ids, _row_to_message_dict, _session_join_ids,
 )
 from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
@@ -91,7 +92,10 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     # The timeline lists prompts: a steer row holding the turn's prompt is none and never stands for one (a row
     # stored before its sidecar was keyed shares the prompt's display slot; a group of such rows alone has no
     # representative, so it lists nothing).
-    prompts = " AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else ""
+    prompts = (" AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else
+               " AND {0}id NOT IN (SELECT value FROM json_each(:hidden))")
+    if not users_only:
+        filters += prompts.format("m.") if indexed else ""
     if indexed:
         return f"""WITH display_rows AS (
             SELECT (SELECT candidate.id FROM messages candidate
@@ -234,7 +238,8 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         if anchor is None or not _prompt_preview(db, *anchor):
             return None
         sql = _display_rows_sql(conn, session_id)
-        params = {"sid": session_id, "row_id": row_id, "limit": limit}
+        params = {"sid": session_id, "row_id": row_id, "limit": limit,
+                  "hidden": json.dumps(sorted(_session_join_ids(conn, session_id)))}
         selected = conn.execute(sql + """
             SELECT sort_id FROM display_rows WHERE row_id = :row_id
         """, params).fetchone()

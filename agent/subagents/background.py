@@ -29,6 +29,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.recovery_hints import cleared_transcript_tails, git_state_hint
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 logger = logging.getLogger(__name__)
@@ -289,7 +290,6 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
         # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
         # continue or re-dispatch from the event alone instead of opening files (#116000).
-        from agent.subagents.recovery_hints import cleared_transcript_tails, git_state_hint
         if tails := cleared_transcript_tails(store, {**task, "parent_session_id": row.parent_session_id}):
             diagnostics["transcript_tails"] = tails
         if hint := git_state_hint(task.get("owner_cwd")):

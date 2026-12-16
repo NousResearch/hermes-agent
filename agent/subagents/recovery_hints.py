@@ -61,7 +61,7 @@ def _cleared(store: Any, parent_id: Any, session_id: Any) -> bool:
     try:
         child = meeting_recall._lineage_tags(store, session_id)
         return not child or (isinstance(parent_id, str) and child <= meeting_recall._lineage_tags(store, parent_id))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail closed on any store error; never log private transcript data
         return False
 
 

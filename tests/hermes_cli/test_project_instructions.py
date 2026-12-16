@@ -118,7 +118,8 @@ def test_preview_queues_no_warning_after_a_prior_truncation(tmp_path):
     assert len(pb.drain_truncation_warnings()) == 1
 
 
-@pytest.mark.skipif(not hasattr(os, "fchmod") or os.geteuid() == 0, reason="POSIX modes, non-root reads")
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="non-root reads")
 def test_save_keeps_shared_access_and_never_overwrites_unseen_content(tmp_path, monkeypatch):
     rules = tmp_path / ".hermes.md"
     rules.write_text("Shared.\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Project preparation tasks: ``hooks.project_setup`` entries run by ``hermes hooks setup`` only.
+"""Project preparation tasks: ``hooks.project_setup`` entries for explicit setup and opted-in new worktrees.
 
 A task is a user-configured command (never one read from the repository) that prepares a checkout
 for work: install dependencies, generate files, seed a database. Tasks never run inside an agent turn
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent import shell_hooks
-from agent.session_worktrees import git_toplevel
+from agent.session_worktrees import _git_dir, git_toplevel
 
 EVENT = "project_setup"
 DEFAULT_PHASE = "init"
@@ -79,7 +79,21 @@ def configured_tasks(cfg: Optional[dict[str, Any]]) -> list[SetupTask]:
 
 
 def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[SetupTask]:
-    return [t for t in tasks if t.phase == phase and (t.project is None or t.project == root)]
+    roots = {None, root}
+    lane = Path(root)
+    # A retry from a linked checkout must select the same repo-bound tasks as creation.
+    # A copied .git pointer is not enough: check the registration back to this exact lane.
+    if phase == LANE_PHASE and lane.parent.name == ".worktrees":
+        repo = lane.parent.parent
+        try:
+            registration = _git_dir(root).resolve()
+            if registration.parent == (repo / ".git" / "worktrees").resolve():
+                back = (registration / "gitdir").read_text(encoding="utf-8-sig").strip()
+                if Path(back) == lane / ".git":
+                    roots.add(str(repo))
+        except (OSError, ValueError, RuntimeError):
+            pass  # Never inherit repo-scoped setup from unreadable metadata.
+    return [t for t in tasks if t.phase == phase and t.project in roots]
 
 
 def consent_state(task: SetupTask) -> str:

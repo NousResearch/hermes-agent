@@ -8,6 +8,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import shlex
 import re
 import shutil
 import subprocess
@@ -501,7 +502,7 @@ def _bootstrap_lane(info: dict[str, str]) -> Optional[str]:
     _cprint(f"\033[33m⚠ Lane setup {_LANE_SETUP_REASON.get(report['status'], report['status'])}:\033[0m "
             f"{bad['command']} ({detail})")
     print("  The lane is usable but NOT ready.")
-    print(f"  Retry: hermes hooks setup --phase worktree --project {info['path']}")
+    print(f"  Retry: hermes hooks setup --phase worktree --project {shlex.quote(info['path'])}")
     return report["status"]
 
 

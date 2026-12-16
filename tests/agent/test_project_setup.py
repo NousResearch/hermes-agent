@@ -99,6 +99,12 @@ def test_new_lane_bootstrap_is_opt_in_failure_keeps_lane_and_edit_needs_consent(
 
     shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
     assert boot(cfg, "good")["status"] == "ready" and (lanes["good"] / "deps-installed").exists()
+    tasks = project_setup.configured_tasks(cfg)
+    assert project_setup.select_tasks(tasks, phase="worktree", root=str(lanes["bad"])) == tasks
+    unrelated = repo / ".worktrees" / "unregistered"
+    unrelated.mkdir()
+    (unrelated / ".git").write_text((lanes["bad"] / ".git").read_text())
+    assert not project_setup.select_tasks(tasks, phase="worktree", root=str(unrelated))
     bad = boot(cfg, "bad")
     assert bad["status"] == "failed" and bad["tasks"][0]["returncode"] == 4
     assert lanes["bad"].is_dir() and not (lanes["bad"] / "deps-installed").exists()  # usable, visibly unready

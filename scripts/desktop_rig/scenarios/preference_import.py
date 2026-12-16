@@ -41,7 +41,7 @@ def _home(leg) -> Path:
 
 def _user_md(home: Path) -> str:
     path = home / "memories" / "USER.md"
-    return "|".join(path.read_text(encoding="utf-8").split(DELIM)) if path.exists() else ""
+    return "|".join(path.read_text(encoding="utf-8-sig").split(DELIM)) if path.exists() else ""
 
 
 def _seed_worker(leg) -> Path:
@@ -58,7 +58,7 @@ def _seed_worker(leg) -> Path:
     (worker / "memories" / "USER.md").write_text("Name: Alex", encoding="utf-8")
     shutil.rmtree(worker / "pending", ignore_errors=True)
     config = worker / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8").replace(_APPROVAL, ""), encoding="utf-8")
+    config.write_text(config.read_text(encoding="utf-8-sig").replace(_APPROVAL, ""), encoding="utf-8")
     (home / "memories").mkdir(exist_ok=True)
     (home / "memories" / "USER.md").unlink(missing_ok=True)
     return worker
@@ -137,7 +137,7 @@ def run(leg) -> None:
     leg.wait_for("!document.querySelector('[data-slot=preference-import-dialog]')", 10, "dialog closed")
 
     config = worker / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8") + _APPROVAL, encoding="utf-8")
+    config.write_text(config.read_text(encoding="utf-8-sig") + _APPROVAL, encoding="utf-8")
     before = _user_md(worker)
     _start_import(leg, "- Lives in Lisbon\n")
     _preview(leg)

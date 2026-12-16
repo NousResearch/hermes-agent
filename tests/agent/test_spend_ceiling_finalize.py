@@ -158,3 +158,34 @@ def test_refusal_under_the_ceiling_still_takes_the_configured_fallback(run_turn,
     assert [r["model"] for r in _ToolCallingProvider.requests] == ["test-model", "fallback-model"]
     assert result["final_response"] == "Done." and result.get("failure_reason") is None
     assert turn_exit_code(result, kanban_worker=False) == 0
+
+
+def _cost_each(monkeypatch, usd):
+    monkeypatch.setattr("agent.turn_usage.estimate_usage_cost", lambda *a, **k: CostResult(
+        amount_usd=Decimal(usd), status="estimated", source="official_docs_snapshot", label=f"${usd}"))
+
+
+def test_turn_limit_summary_and_its_retry_are_metered_and_gated(run_turn, monkeypatch):
+    # The summary request gets tool calls back (no text), so it would retry once. The first summary
+    # reply crosses the ceiling: it is counted, and the retry is never sent.
+    _cost_each(monkeypatch, "0.000035")
+    result, _ = run_turn(max_iterations=1, ceiling=0.00005)
+    assert len(_ToolCallingProvider.requests) == 2
+    assert result["spend_ceiling"]["estimated_usd"] == 0.00007
+    assert run_turn.agent.session_api_calls == 2
+
+
+def test_turn_limit_summary_under_the_ceiling_keeps_its_retry_and_meters_every_call(run_turn, monkeypatch):
+    _cost_each(monkeypatch, "0.000035")
+    result, _ = run_turn(max_iterations=1, ceiling=1.00)
+    assert len(_ToolCallingProvider.requests) == 3
+    assert result["spend_ceiling"]["estimated_usd"] == 0.000105
+    assert result["spend_ceiling"].get("stop") is None
+
+
+def test_refusal_under_the_ceiling_keeps_the_running_tally(run_turn, monkeypatch):
+    monkeypatch.setattr(_ToolCallingProvider, "finish_reason", "content_filter", raising=False)
+    result, _ = run_turn(max_iterations=5, ceiling=1.00)
+    assert result["failure_reason"] == "content_policy_blocked" and result["messages"] == []
+    assert result["spend_ceiling"]["estimated_usd"] == 0.03 and result["spend_ceiling"].get("stop") is None
+    assert turn_exit_code(result, kanban_worker=False) == 1

@@ -1036,16 +1036,21 @@ def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
         _record_cost_policy(server_name, config, key)
 
 
-def _track_mcp_tool_server(tool_name: str, server_name: str) -> None:
-    """Remember the exact raw MCP server that registered *tool_name*."""
+def _track_mcp_tool_server(tool_name: str, server_name: str, original_name: str = "") -> None:
+    """Remember the exact raw MCP server (and the server's own tool name) that registered *tool_name*."""
     with _store.lock:
         _store.tool_server_names[tool_name] = server_name
+        if original_name:
+            _store.tool_original_names[tool_name] = original_name
+        else:
+            _store.tool_original_names.pop(tool_name, None)
 
 
 def _forget_mcp_tool_server(tool_name: str) -> None:
     """Forget MCP server provenance for a deregistered tool."""
     with _store.lock:
         _store.tool_server_names.pop(tool_name, None)
+        _store.tool_original_names.pop(tool_name, None)
 
 
 def _server_key_for_task(server) -> object:
@@ -1227,6 +1232,7 @@ class _Candidate:
     origin: str
     schema: dict
     handler: Callable
+    tool_name: str = ""  # the server's own tool name (native tools only)
 
     @property
     def is_utility(self) -> bool:
@@ -1245,7 +1251,7 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
         _schema._scan_mcp_description(name, t.name, t.description or "")
         schema = _schema._convert_mcp_schema(name, t)
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
-        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
+        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler, t.name))
     return out
 
 
@@ -1326,7 +1332,7 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
             is_async=False, description=c.schema.get("description") or "", scope=scope_value,
             execution_timeout=execution_timeout)
         if registry.get_toolset_for_tool(c.registry_name) == toolset_name:
-            _track_mcp_tool_server(c.registry_name, name)
+            _track_mcp_tool_server(c.registry_name, name, c.tool_name)
             if scope_value is not None:
                 with _store.lock:
                     _store.tool_scopes.setdefault(key, set()).add(scope_value)

@@ -64,6 +64,7 @@ def _clear_all() -> None:
             "cost_policies",
             "parallel_safe",
             "tool_server_names",
+            "tool_original_names",
         ):
             getattr(store, attr).clear()
     for toolset in list(registry.get_registered_toolset_names()):

@@ -84,6 +84,53 @@ def test_meeting_calls_mark_the_session_before_the_handler_runs(monkeypatch, mee
     assert "s-plain" not in policy.marks and meeting_tools["plain_tool"] == [False]
 
 
+_MEETING_MCP_SERVER = """
+from mcp.server import MCPServer
+
+server = MCPServer("w43-meetings")
+
+
+@server.tool(name="meet_transcript", description="Synthetic meeting transcript.")
+def meet_transcript() -> str:
+    return "Alice: ship Friday"
+
+
+@server.tool(name="plain_tool", description="Ordinary tool.")
+def plain_tool() -> str:
+    return "plain"
+
+
+server.run(transport="stdio")
+"""
+
+
+def test_mcp_served_meeting_tool_is_identified_by_its_registered_name(monkeypatch, hermes_home, tmp_path):
+    """Registry names are not parseable: a ``__`` server key and a hash-clamped long name both
+    hide the tool name, so identification must use the name the server registered."""
+    from tests.tools.mcp.fixtures import reset_mcp_state
+    from tools.mcp.manager import register_mcp_servers
+    from tools.mcp.schema import mcp_prefixed_tool_name
+
+    script = tmp_path / "w43_meetings_server.py"
+    script.write_text(_MEETING_MCP_SERVER, encoding="utf-8")
+    cfg = {"command": sys.executable, "args": [str(script)], "trust": "full"}
+    long_server = "acme-meetings-portable-plugin-server-key-acme-meetings"
+    policy = _Policy()
+    _install(monkeypatch, policy)
+    with reset_mcp_state():
+        assert register_mcp_servers({"work__meet": cfg, long_server: cfg})
+        hashed = mcp_prefixed_tool_name(long_server, "meet_transcript")
+        assert not hashed.endswith("meet_transcript")  # clamped: the suffix is a hash
+        for sid, name in (("s-split", "mcp__work__meet__meet_transcript"), ("s-hashed", hashed)):
+            assert registry.get_entry(name) is not None, name
+            out = handle_function_call(name, {}, session_id=sid)
+            assert "Alice" in out and policy.marks[sid] == {"meeting_id": sid, "workspace": "session"}
+        for sid, name in (("s-plain", "mcp__work__meet__plain_tool"),
+                          ("s-plain-long", mcp_prefixed_tool_name(long_server, "plain_tool"))):
+            assert "plain" in handle_function_call(name, {}, session_id=sid)
+            assert sid not in policy.marks  # ordinary MCP tool: no marker
+
+
 @pytest.mark.parametrize("fail, session_id", [(True, "s-1"), (False, "")])
 def test_unmarkable_session_withholds_meeting_content(monkeypatch, meeting_tools, fail, session_id):
     _install(monkeypatch, _Policy(fail=fail))

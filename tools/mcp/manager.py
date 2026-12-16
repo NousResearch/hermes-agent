@@ -805,6 +805,13 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return bool(server_name and _server_key(server_name) in _store.parallel_safe)
 
 
+def get_mcp_original_tool_name(tool_name: str) -> Optional[str]:
+    """The server's own name for registered MCP tool *tool_name* (recorded at registration), or None
+    for a name no MCP server registered as a native tool."""
+    with _store.lock:
+        return _store.tool_original_names.get(tool_name)
+
+
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
     status (connected / disabled / connecting / failed / lazy / configured) and error for failed.

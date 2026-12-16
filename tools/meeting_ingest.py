@@ -35,12 +35,18 @@ DEFAULT_WORKSPACE = "session"
 
 
 def _bare_tool_name(name: str) -> str:
-    """The tool's own name: ``mcp__<server>__<tool>`` (the same plugin served over MCP) yields ``<tool>``."""
-    if name.startswith("mcp__"):
-        server_and_tool = name[len("mcp__"):]
-        if "__" in server_and_tool:
-            return server_and_tool.split("__", 1)[1]
-    return name
+    """The tool's own name. An MCP registry name resolves to the tool name its server registered,
+    because ``mcp__<server>__<tool>`` cannot be parsed back: the server key may itself contain ``__``
+    and long names are hash-clamped. A name no MCP server registered falls back to the prefix split."""
+    if not name.startswith("mcp__"):
+        return name
+    from tools.mcp.manager import get_mcp_original_tool_name  # health: allow PLC0415 -- MCP runtime loads only for MCP names
+
+    original = get_mcp_original_tool_name(name)
+    if original:
+        return original
+    server_and_tool = name[len("mcp__"):]
+    return server_and_tool.split("__", 1)[1] if "__" in server_and_tool else name
 
 
 def _bare_skill_name(name: Any) -> str:

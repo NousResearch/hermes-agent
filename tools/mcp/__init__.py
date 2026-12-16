@@ -33,6 +33,7 @@ _EXPORTS: dict[str, str] = {
     "MCPManager": "tools.mcp.manager",
     "discover_mcp_tools": "tools.mcp.manager",
     "get_mcp_manager": "tools.mcp.manager",
+    "get_mcp_original_tool_name": "tools.mcp.manager",
     "get_mcp_status": "tools.mcp.manager",
     "get_registered_mcp_server_names": "tools.mcp.manager",
     "has_registered_mcp_tools": "tools.mcp.manager",

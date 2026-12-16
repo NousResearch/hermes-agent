@@ -48,6 +48,9 @@ class MCPRuntimeStore:
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
+    # Registry name -> the server's own tool name; the registry name is sanitized, may contain a
+    # ``__`` server key and may be hash-clamped, so it cannot be parsed back.
+    tool_original_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None

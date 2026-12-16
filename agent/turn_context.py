@@ -1591,6 +1591,9 @@ def build_api_messages(
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
     api_messages = []
+    # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
+    # history or unrelated transports: later user-role nudges must not renew a task deadline.
+    root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
     for idx, msg in enumerate(canonical_messages):
         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
         # persisted history via nested containers; see _clone_message_for_send.
@@ -1643,6 +1646,8 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
+        if idx > root and msg.get("role") == "user" and _str_attr(agent, "api_mode") == "codex_responses":
+            api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         if agent._should_sanitize_tool_calls():

@@ -52,8 +52,10 @@ export const zhHantChat = {
     voiceEngineGeminiLive: 'Gemini Live（全雙工，委託給 Hermes）',
     voiceEngineLiveNeedsKey: 'GPT-Live：登入 Nous 或 ChatGPT，或新增 OpenAI API 金鑰',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：新增 Gemini API 金鑰',
-    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 帳戶（付費權限）、ChatGPT 登入或 OpenAI 金鑰；其他即時語音使用你自己的 xAI、Google 或 ElevenLabs 帳戶。語音轉文字 + Hermes 語音可用 Nous。',
-    voiceAccessDescription: '即時語音使用你的訂閱登入、你自己的 API 金鑰或（GPT-Live）你的 Nous 帳戶。自動模式下先用你自己的訂閱，再用 API 金鑰，最後用 Nous 額度，前一項無法接通時才用下一項。',
+    voiceEngineNotInNous:
+      'GPT-Live 可使用你的 Nous 帳戶（付費權限）、ChatGPT 登入或 OpenAI 金鑰；其他即時語音使用你自己的 xAI、Google 或 ElevenLabs 帳戶。語音轉文字 + Hermes 語音可用 Nous。',
+    voiceAccessDescription:
+      '即時語音使用你的訂閱登入、你自己的 API 金鑰或（GPT-Live）你的 Nous 帳戶。自動模式下先用你自己的訂閱，再用 API 金鑰，最後用 Nous 額度，前一項無法接通時才用下一項。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先訂閱，再 API 金鑰',
     voiceAccessAutoNous: '先訂閱，再 API 金鑰，最後 Nous',
@@ -431,7 +433,8 @@ export const zhHantChat = {
     sudoRequestClosed: '指令已不再等待密碼。請再執行一次。',
     secretSendFailed: '無法傳送密鑰',
     sudoTitle: '管理員密碼',
-    sudoDesc: '輸入 sudo 密碼前，請先確認指令。Hermes 會將密碼保存在記憶體中，並傳給 sudo 而不是模型，用於此指令及本次工作階段中之後的任何 sudo 指令。指令的輸出仍會傳給模型。',
+    sudoDesc:
+      '輸入 sudo 密碼前，請先確認指令。Hermes 會將密碼保存在記憶體中，並傳給 sudo 而不是模型，用於此指令及本次工作階段中之後的任何 sudo 指令。指令的輸出仍會傳給模型。',
     sudoCommandUnavailable: '此代理未提供指令。如果無法在對話中確認，請取消。',
     sudoInstallDesc:
       'Hermes 需要您的 sudo 密碼，以在閘道主機上安裝 Bot Screen 套件（TigerVNC + Xfce）。它只會傳送到該主機。',
@@ -471,8 +474,7 @@ export const zhHantChat = {
     sessionOpenFailed: '無法開啟此工作階段',
     sessionUnavailable: '工作階段不可用',
     sessionOwnerConflictTitle: '無法開啟此聊天',
-    sessionOwnerConflictBody:
-      '已開啟另一個具有相同 ID 的聊天。請先關閉它，或在新視窗中開啟此聊天。',
+    sessionOwnerConflictBody: '已開啟另一個具有相同 ID 的聊天。請先關閉它，或在新視窗中開啟此聊天。',
     createSessionFailed: '無法建立新工作階段',
     promptFailed: '提示詞傳送失敗',
     providerCredentialRequired: '傳送第一則訊息前請先新增提供方憑證。',

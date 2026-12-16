@@ -14,12 +14,7 @@ import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
-import {
-  recheckAfterUpdate,
-  refreshMachineVersion,
-  uncheckedMachines,
-  updateAllPlan
-} from '@/store/machine-versions'
+import { recheckAfterUpdate, refreshMachineVersion, uncheckedMachines, updateAllPlan } from '@/store/machine-versions'
 import { notify } from '@/store/notifications'
 
 import { connectionTargetKey } from '../../electron/connection-target'

@@ -8,7 +8,6 @@ from typing import Optional
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.docker_media_paths import stage_docker_media
 from gateway.session import SessionSource
 
 logger = logging.getLogger("gateway.run")
@@ -136,6 +135,7 @@ class GatewayBackgroundMixin:
             if response:
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+                from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
             if text_content:

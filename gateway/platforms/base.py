@@ -20,7 +20,6 @@ import weakref
 from abc import ABC, abstractmethod
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
-from gateway.platforms.docker_media_paths import stage_docker_media
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
@@ -4205,6 +4204,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                len(pre_extract), event.source.chat_id)
                 text_content = _recovered
         with self._media_delivery_scope(event.source):
+            from gateway.platforms.docker_media_paths import stage_docker_media
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547

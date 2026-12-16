@@ -426,7 +426,7 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
 # update could leak ``../escape``/absolute/nested values into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "suggestion_claim"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -1812,6 +1812,7 @@ def create_job(
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
+    _suggestion_claim: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1912,6 +1913,8 @@ def create_job(
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
         ("paused_draft", _paused_draft),
+        # The accept claim that created this job, so a dead accept is reconciled by identity.
+        ("suggestion_claim", _suggestion_claim),
     ):
         if value is not None:
             job[key] = value

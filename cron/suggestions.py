@@ -61,6 +61,11 @@ class SuggestionStoreBusy(TimeoutError):
 class SuggestionChanged(ValueError):
     """The job a person reviewed is not what accepting would schedule now; nothing was changed."""
 
+
+class SuggestionClaimAmbiguous(RuntimeError):
+    """A dead accept from before claim ids may already have created a job that cannot be told apart
+    from a look-alike; nothing was changed. Check the cron jobs, then dismiss or retry."""
+
 # Cap pending suggestions so the list never becomes a nag wall; when full, new ones are dropped.
 MAX_PENDING = 5
 
@@ -257,6 +262,7 @@ def get_suggestion(ref: str) -> Optional[dict[str, Any]]:
 def _resolve_record(record: dict[str, Any], status: str, **fields: Any) -> None:
     """Move a claimed record to its final ``status``; call under ``_store_lock`` and save after."""
     record.pop("accepting_at", None)
+    record.pop("accepting_claim", None)
     record.update(fields, status=status, resolved_at=_hermes_now().isoformat())
 
 
@@ -295,22 +301,33 @@ def open_step_draft(ref: str) -> Optional[dict[str, Any]]:
 def _job_from_dead_claim(record: dict[str, Any], spec: dict[str, Any]) -> Optional[dict[str, Any]]:
     """A pending record still carrying ``accepting_at`` was claimed by an accept that died before
     recording its outcome (we hold the lock now, so that holder is gone). Its ``create_job`` either
-    landed in jobs.json or never ran: return the job it created, else None (safe to create)."""
+    landed in jobs.json stamped with the claim's ``accepting_claim`` id, or never ran: return exactly
+    that job, else None (safe to create). A look-alike job (same prompt, created later by hand or by
+    another suggestion) is never adopted.
+
+    A legacy claim (written before claim ids) carries no identity: when any job could be the one it
+    created, raise :class:`SuggestionClaimAmbiguous` rather than adopt a stranger or duplicate it."""
     from cron.jobs import load_jobs
 
+    claim_id = record.get("accepting_claim")
+    if claim_id:
+        return next((j for j in load_jobs() if j.get("suggestion_claim") == claim_id), None)
     try:
         claimed = datetime.fromisoformat(str(record["accepting_at"]))
     except (KeyError, TypeError, ValueError):
-        return None
+        claimed = None
     prompt = str(spec.get("prompt") or "").strip()
     for job in load_jobs():
+        if job.get("suggestion_claim") or job.get("prompt") != prompt:
+            continue
         try:
             created = datetime.fromisoformat(str(job.get("created_at")))
         except (TypeError, ValueError):
-            continue
-        if (created >= claimed and job.get("prompt") == prompt
-                and (not spec.get("name") or job.get("name") == spec["name"])):
-            return job
+            created = None
+        if claimed is None or created is None or created >= claimed:
+            raise SuggestionClaimAmbiguous(
+                f"suggestion {record.get('id')}: an interrupted accept may already have created job "
+                f"{job.get('id')}; check `hermes cron list`, then dismiss or accept again")
     return None
 
 
@@ -364,7 +381,8 @@ def accept_suggestion(
     The claim, the job creation and the outcome all happen under the cross-process store lock, so
     concurrent accepts (REST, CLI, gateway; any process) create exactly one durable job and a dismiss
     waits for the outcome. ``accepting_at`` is persisted before creating so a holder that dies
-    mid-accept is reconciled against jobs.json by the next accept instead of duplicated.
+    mid-accept is reconciled against jobs.json by the next accept instead of duplicated: the claim's id
+    (``accepting_claim``) is stored on the job it creates, so only that job is ever adopted.
 
     ``guard`` is called with the locked record (a copy) before anything is claimed; it raises (for
     example :class:`SuggestionChanged` when the record no longer matches what was reviewed) to refuse,
@@ -389,11 +407,13 @@ def accept_suggestion(
                 _resolve_record(s, _STATUS_ACCEPTED, job_id=job.get("id"))
                 _save_raw(suggestions)
                 return job
+        claim_id = uuid.uuid4().hex
         s["accepting_at"] = _hermes_now().isoformat()
+        s["accepting_claim"] = claim_id
         _save_raw(suggestions)
 
         try:
-            job = create_job_with_scheduler_registration(**spec)
+            job = create_job_with_scheduler_registration(**spec, _suggestion_claim=claim_id)
         except CronSchedulerRegistrationError as exc:
             # The job is already durable: resolve the suggestion so a retry cannot create a second copy.
             _resolve_record(s, _STATUS_ACCEPTED, job_id=exc.job.get("id"))
@@ -402,6 +422,7 @@ def accept_suggestion(
         except Exception:
             # Nothing was persisted (create_job validates before writing): release the claim.
             s.pop("accepting_at", None)
+            s.pop("accepting_claim", None)
             _save_raw(suggestions)
             raise
         _resolve_record(s, _STATUS_ACCEPTED, job_id=job.get("id"))

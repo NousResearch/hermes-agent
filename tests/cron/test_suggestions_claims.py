@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork to race real processes")
+pytestmark = pytest.mark.platforms("posix")  # races real forked processes
 
 _CTX = multiprocessing.get_context("fork") if hasattr(os, "fork") else None
 
@@ -134,6 +134,39 @@ def test_accept_that_died_mid_flight_is_reconciled_not_duplicated(store, die_aft
     assert [j["id"] for j in load_jobs()] == [job["id"]]
     final = store.get_suggestion(rec["id"])
     assert final["status"] == "accepted" and final["job_id"] == job["id"] and "accepting_at" not in final
+
+
+def test_dead_claim_adopts_only_the_job_it_created(store):
+    """Reconciliation matches the claim's own id, never a look-alike job; a legacy claim (no id)
+    with a plausible candidate fails closed instead of guessing."""
+    from cron.jobs import create_job, load_jobs
+    from cron import scheduler
+
+    rec = _job(store)
+
+    def die_before_create():
+        scheduler.create_job_with_scheduler_registration = lambda **spec: os._exit(0)
+        store.accept_suggestion(rec["id"])
+
+    proc = _CTX.Process(target=die_before_create)
+    proc.start()
+    proc.join(30)
+    assert store.get_suggestion(rec["id"]).get("accepting_at")
+    # The user schedules an identical job by hand after the dead claim: it is not the suggestion's.
+    mine = create_job(prompt="summarize the day", schedule="every 1d", name="Race", deliver="local")
+    job = store.accept_suggestion(rec["id"])
+    assert job["id"] != mine["id"]
+    assert sorted(j["id"] for j in load_jobs()) == sorted([mine["id"], job["id"]])
+
+    legacy = _job(store, key="legacy")
+    with store._store_lock():
+        raw = store._load_raw()["suggestions"]
+        next(r for r in raw if r["id"] == legacy["id"])["accepting_at"] = "2000-01-01T00:00:00+00:00"
+        store._save_raw(raw)
+    with pytest.raises(store.SuggestionClaimAmbiguous):
+        store.accept_suggestion(legacy["id"])
+    assert len(load_jobs()) == 2 and store.get_suggestion(legacy["id"])["status"] == "pending"
+    assert store.dismiss_suggestion(legacy["id"]) is True
 
 
 def test_failed_create_releases_claim_and_wedged_holder_fails_closed(store, monkeypatch):

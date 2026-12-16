@@ -633,10 +633,15 @@ class AuthorityConnection:
                 sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                 if store.sessions.get(sid) is None:
                     skills_prompt, preloaded = await asyncio.to_thread(render_launch_skills, params, sid)
+            from tools.meeting_ingest import loads_meeting_skill
+            meeting_preload = loads_meeting_skill(preloaded)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
+            # A meeting-skill preload is frozen with its marker requirement (WORK-043): every restore of
+            # the session, this create's and any exact retry's included, tags it before it is served.
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+                                      desktop_local=getattr(self.transport, 'desktop_local', False),
+                                      meeting_preload=meeting_preload)
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)
@@ -649,12 +654,14 @@ class AuthorityConnection:
                 receipt = ref
                 await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
+                if meeting_preload:
+                    from gateway.session_local_recovery import require_meeting_tag
+                    from gateway.session_policy import restore_policy
+                    # The tag write runs off the owner loop too (N50); the restore below then only reads it.
+                    await tracked_write(self.authority, partial(
+                        require_meeting_tag, store,
+                        restore_policy(store.bindings.receipt(receipt['session_id']).policy), receipt['session_id']))
                 ref = restore_local_session(self.authority, receipt['session_id'])
-            from tools.meeting_ingest import loads_meeting_skill, mark_session
-            if loads_meeting_skill(preloaded):
-                # The preload is frozen into this new session and served from its first turn: the
-                # session is meeting-derived from birth (WORK-043), marked before anything runs.
-                await tracked_write(self.authority, partial(mark_session, ref.session_id, store=store))
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy

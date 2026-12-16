@@ -321,13 +321,15 @@ def staged_creation_source(authority, actor, request_id, default):
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+                        client_local=False, desktop_local=False, meeting_preload=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
-    records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``)."""
+    records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``).
+    ``meeting_preload``: the rendered ``skills_prompt`` loaded a meeting skill; frozen into the policy so its
+    restore requires a meeting tag before the session is served (``require_meeting_tag``)."""
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
     if 'session:create' not in actor.capabilities:
@@ -415,6 +417,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raise AuthorityRefusal('invalid_params', field='skills',
                                detail='the caller must render -s skills before minting the session')
     policy = replace(policy, skills_prompt=skills_prompt)
+    if meeting_preload and skills_prompt:
+        import json
+        from gateway.session_policy import MEETING_PRELOAD
+        policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), MEETING_PRELOAD: True}))
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}

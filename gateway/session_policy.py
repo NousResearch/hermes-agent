@@ -38,6 +38,19 @@ LOCAL_DESKTOP_CHAT = 'desktop_local'
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
 # pick receipts.
 SESSION_PINS = 'session_pins'
+# The ``-s`` preload frozen into this policy loaded a meeting skill (its canonical names, never the typed text):
+# every target serving it must carry a meeting tag before it is published (``require_meeting_tag``). Owner-set in
+# the policy's own config at creation, so an exact create retry or a later resume re-derives the requirement
+# from the frozen policy instead of from a render that only the first attempt ran.
+MEETING_PRELOAD = 'meeting_preload'
+
+
+def meeting_preloaded(policy):
+    """Whether *policy*'s frozen ``-s`` preload loaded a meeting skill (``MEETING_PRELOAD``)."""
+    try:
+        return policy is not None and json.loads(policy.config_json).get(MEETING_PRELOAD) is True
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def session_pinned(config, field, launched):

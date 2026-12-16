@@ -64,7 +64,8 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
 
             preloaded = await create('preload', skills=['meeting-action-items'])
             assert len(markers(preloaded)) == 1  # marked at creation, before any turn serves the preload
-            assert markers(await create('plain-preload', skills=['plain-fixture'])) == []
+            plain = await create('plain-preload', skills=['plain-fixture'])
+            assert markers(plain) == []
 
             chat = await create('chat')
             # Text naming the skill (an instruction to another skill) is never a meeting signal.
@@ -75,6 +76,26 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
                 assert '# Meeting Action Items' in await slash(chat, command)
                 assert len(markers(chat)) == 1, command  # marked before the content returns, never duplicated
             assert len(markers()) == 2
+
+            # A tag write that fails after the creation committed: neither the exact request_id retry nor a
+            # resume may serve the frozen preload untagged; once the store accepts the tag, the retry tags it.
+            with sqlite3.connect(home / 'state.db') as db:
+                db.execute("CREATE TRIGGER refuse_meeting_tag BEFORE INSERT ON state_meta "
+                           "WHEN NEW.key LIKE 'meeting_recall:%' BEGIN SELECT RAISE(ABORT, 'tag refused'); END")
+            for attempt in range(2):
+                reply = await rpc(ws, 'session.create', request_id='refused-tag', source='gui', toolsets=[],
+                                  skills=['meeting-action-items'])
+                assert 'error' in reply, (attempt, reply)
+            sid = next(row for (row,) in sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True).execute(
+                "SELECT id FROM sessions WHERE id NOT IN (?, ?, ?) ORDER BY started_at DESC LIMIT 1",
+                (preloaded, chat, plain)))
+            assert 'error' in await rpc(ws, 'session.resume', session_id=sid)
+            assert markers(sid) == []
+            assert await create('plain-while-refused', skills=['plain-fixture'])  # ordinary creates unaffected
+            with sqlite3.connect(home / 'state.db') as db:
+                db.execute('DROP TRIGGER refuse_meeting_tag')
+            assert await create('refused-tag', skills=['meeting-action-items']) == sid
+            assert len(markers(sid)) == 1
 
     try:
         with daemon(root, home, env, barrier=False) as (proc, desc):

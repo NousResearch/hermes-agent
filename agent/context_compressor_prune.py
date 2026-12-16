@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
+from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -144,6 +145,19 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
         f"narrower command) rather than re-running this call."
         f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
+
+
+def fallback_tool_action(tool_name: str, tool_args: str, content: Any, text: str) -> str:
+    """Static-fallback Completed-Actions line for one dropped tool result, summarized from the whole
+    (redacted) result: eliding a JSON envelope first broke it, so terminal's ``executed: false`` refusal
+    marker was lost and a refused call read as one that ran. A prune stub naming its archived original
+    already IS that summary; re-summarizing it turned "did not run" into "ran ... -> exit ?". Stubs open
+    with ``[``, so a JSON envelope whose output merely quotes a pointer is still parsed."""
+    cc = _cc()
+    if isinstance(content, str) and content.startswith("[") and has_archive_pointer(content):
+        return cc._compact_fallback_turn(content.partition(ARCHIVE_POINTER_SEP)[0])
+    raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
+    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))
 
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""

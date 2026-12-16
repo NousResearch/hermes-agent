@@ -41,6 +41,32 @@ def test_refused_terminal_call_is_not_summarised_as_ran(tmp_path):
     assert unread_excerpt_stub("terminal", json.dumps(args), body) == stub
 
 
+def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
+    """The deterministic fallback must not turn a refusal into "ran": not when the refusal envelope is
+    long enough to be elided, nor when an earlier prune already replaced it with its archived stub. A
+    real exit 126, and an envelope that only quotes the marker in its output, still read as ran."""
+    from agent.context_compressor import ContextCompressor
+    from tools.results import ARCHIVE_POINTER_SEP
+    from tools.terminal_tool import terminal_tool
+
+    args = {"command": "printf OK > receipt", "workdir": str(tmp_path / ("x" * 220) / ("y" * 220) / "missing")}
+    refused = terminal_tool(args["command"], workdir=args["workdir"], task_id="refused-long-workdir-fallback")
+    assert len(refused) > 700  # past _FALLBACK_TURN_MAX_CHARS, so the old path parsed an elided envelope
+    archived = _summary("terminal", args, refused) + ARCHIVE_POINTER_SEP + "~/.hermes/cache/pruned/t-1.txt"
+    quoted = json.dumps({"output": f'{{"executed": false}}{ARCHIVE_POINTER_SEP}~/.hermes/cache/pruned/q.txt',
+                         "exit_code": 0})
+    bodies = [refused, archived, json.dumps({"output": "", "exit_code": 126}), quoted]
+    turns = []
+    for i, body in enumerate(bodies):
+        call = {"id": f"t{i}", "type": "function", "function": {"name": "terminal", "arguments": json.dumps(args)}}
+        turns += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                  {"role": "tool", "tool_call_id": f"t{i}", "content": body}]
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=131072, quiet_mode=True)
+    actions = [a for a in compressor._fallback_anchors(turns)["completed"] if "[terminal]" in a]
+    assert [a.split("] ", 1)[1].split(" `")[0] for a in actions] == ["did not run", "did not run", "ran", "ran"]
+    assert "-> exit 126" in actions[2] and "-> exit 0" in actions[3]
+
+
 def test_delegate_batch_names_count_and_first_goal():
     tasks = [{"goal": "a" * 80}, {"goal": "second"}, {"goal": "third"}]
     stub = _summary("delegate_task", {"tasks": tasks}, "done")

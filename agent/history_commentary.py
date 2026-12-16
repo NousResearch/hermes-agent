@@ -1,15 +1,16 @@
-"""Display-only Codex commentary projection shared by REST and gateway history.
+"""Display-only history projection shared by REST and gateway history.
 
 Provider items and the stored reasoning string remain untouched for model replay.
 Only the projected fields may be used for public transcript text.
 """
 
 import json
+import re
 from contextlib import contextmanager
 from typing import Any
 
 from agent.redact import redact_sensitive_text
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import PROFILE_ID_RE, reset_hermes_home_override, set_hermes_home_override
 from utils import is_truthy_value
 
 
@@ -156,13 +157,47 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
     return projected
 
 
+# Adopted local sessions keep their legacy chat IDs in the final route slot.
+_LOCAL_DM_ROUTE = re.compile(r"agent:([^:]+):local:dm:[^:\s]+")
+_COMPLETION_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _project_local_cron_note(message: dict) -> dict:
+    if message.get("role") != "user" or message.get("display_kind") != "internal_notification":
+        return message
+    metadata = message.get("display_metadata")
+    if not isinstance(metadata, dict) or metadata.get("model_only"):
+        return message
+    if metadata.get("notification_category", "result") != "result":
+        return message
+    source = metadata.get("cron_result_source")
+    admission, notes = metadata.get("completion_admission"), metadata.get("completion_note")
+    if (
+        ("cron_result_source" in metadata and source not in ("agent", "script"))
+        or not isinstance(admission, str) or not _COMPLETION_ID.fullmatch(admission)
+        or not isinstance(notes, list) or len(notes) != 1 or not isinstance(notes[0], str)
+    ):
+        return message
+    try:
+        identity = json.loads(notes[0])
+    except (ValueError, RecursionError):
+        return message
+    match identity:
+        case ["cron", str(route), str(request_id)] if _COMPLETION_ID.fullmatch(request_id):
+            local = _LOCAL_DM_ROUTE.fullmatch(route)
+            if local and (local[1] == "main~" or PROFILE_ID_RE.fullmatch(local[1])):
+                # The stored user role keeps the report in context. Old notes have no author provenance.
+                return {**message, "role": "assistant" if source == "agent" else "system"}
+    return message
+
+
 def project_history_commentary(messages: list[dict], *, home: Any = None) -> list[dict]:
-    """Project a batch inside the owning profile's config and redaction scope."""
+    """Project public transcript fields. Commentary reads the owning profile's policy."""
     if not any(
         isinstance(message, dict) and message.get("codex_message_items")
         for message in messages
     ):
-        return messages
+        return [_project_local_cron_note(message) if isinstance(message, dict) else message for message in messages]
     with _owning_home(home):
         from hermes_cli.config import load_config
 
@@ -176,7 +211,7 @@ def project_history_commentary(messages: list[dict], *, home: Any = None) -> lis
         except Exception:
             enabled = False  # unreadable policy must not publish raw provider items
         return [
-            _project_one(message, enabled=enabled)
+            _project_local_cron_note(_project_one(message, enabled=enabled))
             if isinstance(message, dict)
             else message
             for message in messages

@@ -129,7 +129,8 @@ async def note_if_unviewed(authority, ref, row):
     from gateway.session_persistence import authority_persistence
     from gateway.session_viewer_close import _physical_target
     metadata = {'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})}
-    metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
+    metadata.update({key: descriptor[key]
+                     for key in ('display_text', 'notification_category', 'plugin_card', 'cron_result_source')
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)
     # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.

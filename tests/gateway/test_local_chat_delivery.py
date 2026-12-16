@@ -5,12 +5,14 @@ rides the event stream), so a Kanban wake, a due heartbeat or a cron result that
 adapter path was refused or silently dropped.
 """
 import asyncio
+import json
 import threading
 import time
 
 import pytest
 
-from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_read import conversation, transcript_rows
+from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_session_end_delegations import _local
 
 
@@ -197,14 +199,22 @@ async def test_a_classic_cli_resume_with_no_heartbeat_leaves_the_tick_to_the_pol
 @pytest.mark.asyncio
 @pytest.mark.parametrize('live_adapters', [False, True], ids=['no-local-adapter-yet', 'in-gateway-ticker'])
 @pytest.mark.parametrize('viewer', [False, True], ids=['unviewed', 'viewed'])
-async def test_cron_result_for_a_local_origin_is_a_note_not_a_turn(tmp_path, monkeypatch, live_adapters, viewer):
+@pytest.mark.parametrize(('no_agent', 'display_role'), [(False, 'assistant'), (True, 'system')])
+async def test_cron_result_for_a_local_origin_is_a_note_not_a_turn(
+        tmp_path, monkeypatch, live_adapters, viewer, no_agent, display_role):
     from cron import scheduler_delivery as sd
+    from hermes_cli.web_routers.sessions import _project_for_display
+    from persistence.conversation.messages import ConversationRequest
     from tests.gateway.test_session_end_delegations import _record_turns
     from tests.gateway.test_unviewed_completion_notes import _target
+    from tui_gateway import server
     runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    store = authority.persistence
+    target = _target(runner, authority, ref)
+    seed_messages(store, target, {'role': 'user', 'content': 'Before the scheduled report'})
     if viewer:
         authority.sessions[ref.session_id].subscribers['viewer'] = actor
-    job = {'id': 'j1', 'name': 'digest', 'deliver': 'origin',
+    job = {'id': 'j1', 'name': 'digest', 'deliver': 'origin', 'no_agent': no_agent, 'script': 'collect.sh',
            'origin': {'platform': 'local', 'chat_id': ref.session_id}}
     # The ticker delivers from its own thread; the owner admits on its loop.
     error = await asyncio.to_thread(sd._deliver_result, job, 'CRON_RESULT_j1',
@@ -216,10 +226,49 @@ async def test_cron_result_for_a_local_origin_is_a_note_not_a_turn(tmp_path, mon
     assert turns == [], 'the finished result must not cost a model turn'
     [row] = _admissions(authority, ref, 'CRON_RESULT_j1')
     assert row.outcome == 'completed'
-    [note] = [m for m in transcript_rows(authority.persistence, _target(runner, authority, ref))
-              if 'CRON_RESULT_j1' in str(m.get('content'))]
+    [_, note] = transcript_rows(store, target)
+    assert 'CRON_RESULT_j1' in note['content']
     assert note['role'] == 'user' and note['display_metadata']['completion_admission'] == row.admission_id
     assert 'summarize for the chat' not in note['content'], 'no model framing on a note'
+    seed_messages(store, target, {'role': 'user', 'content': note['content']})
+    stored = transcript_rows(store, target)
+    raw = conversation(store, target, ConversationRequest(include_row_ids=True))
+    rest = _project_for_display(stored)
+    rpc = server._history_to_messages(raw)
+    assert [m['role'] for m in rest] == [m['role'] for m in rpc] == ['user', display_role, 'user']
+    assert rest[1]['content'] == rpc[1]['text'] == note['content']
+    assert rest[1]['id'] == rpc[1]['row_id'] == note['id']
+    for key in ('timestamp', 'display_kind', 'display_metadata'):
+        assert rest[1][key] == rpc[1][key] == note[key]
+    assert note['display_metadata']['cron_result_source'] == ('script' if no_agent else 'agent')
+    assert [m['role'] for m in raw] == [m['role'] for m in stored] == ['user'] * 3
+
+
+def test_only_verified_local_cron_results_receive_display_attribution():
+    from agent.history_commentary import project_history_commentary
+
+    latest = ['cron', 'agent:work:local:dm:local-' + 'a' * 64, 'b' * 32]
+    legacy = ['cron', 'agent:main:local:dm:20260101_120000_abcd', 'b' * 32]
+    note = {'role': 'user', 'display_kind': 'internal_notification', 'content': 'Report complete'}
+    receipt = {'completion_admission': 'c' * 32, 'completion_note': [json.dumps(latest)]}
+    metadata_and_roles = [
+        (receipt, 'system'),  # The persisted receipt predates author provenance.
+        ({**receipt, 'completion_note': [json.dumps(legacy)]}, 'system'),
+        ({**receipt, 'cron_result_source': 'agent'}, 'assistant'),
+        ({**receipt, 'cron_result_source': 'unknown'}, 'user'),
+        ({**receipt, 'cron_result_source': 'agent', 'notification_category': 'diagnostic'}, 'user'),
+        ({**receipt, 'cron_result_source': 'agent', 'model_only': True}, 'user'),
+        ({**receipt, 'completion_admission': 'invalid'}, 'user'),
+        ({**receipt, 'completion_note': ['invalid']}, 'user'),
+        ({**receipt, 'completion_note': [json.dumps(latest), json.dumps(legacy)]}, 'user'),
+        ({**receipt, 'completion_note': [json.dumps(['completion', *latest[1:]])]}, 'user'),
+        ({**receipt, 'completion_note': [json.dumps(['cron', 'agent:work:slack:dm:42', 'b' * 32])]}, 'user'),
+    ]
+    rows = [{**note, 'display_metadata': metadata} for metadata, _ in metadata_and_roles]
+    assert project_history_commentary(rows) == [
+        {**row, 'role': role} for row, (_, role) in zip(rows, metadata_and_roles, strict=True)
+    ]
+    assert all(row['role'] == 'user' for row in rows)
 
 
 @pytest.mark.asyncio

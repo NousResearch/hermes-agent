@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import threading
+from typing import Literal
 
 from gateway.session_contract import SessionActor, SessionRef
 from gateway.session_persistence import authority_persistence
@@ -40,7 +41,7 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+async def _admit_local_delivery(authority, chat_id, text, *, diagnostic, result_source):
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
@@ -59,10 +60,14 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
+        metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+        if source.platform == Platform.LOCAL and not diagnostic and result_source is not None:
+            metadata['cron_result_source'] = result_source
         return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
 
 
-def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
+def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False,
+                          result_source: Literal['agent', 'script'] | None = None):
     """Admit a cron result into local chat *chat_id*'s FIFO; at the head it is written into the chat's
     history as a note, never a turn (``session_completion_notes``). A local chat has no push transport
     (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only the owner in this
@@ -71,10 +76,10 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
     if owner is None:
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
-    metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
     try:
         admitted = asyncio.run_coroutine_threadsafe(
-            _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+            _admit_local_delivery(authority, chat_id, text, diagnostic=diagnostic, result_source=result_source),
+            loop).result(timeout=60)
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
     return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"

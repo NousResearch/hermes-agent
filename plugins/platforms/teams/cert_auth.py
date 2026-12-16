@@ -187,13 +187,18 @@ def _decode_thumbprint(value: str) -> bytes:
 def _x5t_header(cert, thumbprint: str) -> tuple[str, str]:
     supplied = _decode_thumbprint(thumbprint) if thumbprint else None
     der = cert.public_bytes(Encoding.DER) if cert is not None else None
-    if supplied is None and der is None:
-        raise ValueError(
-            "Teams certificate auth needs TEAMS_CLIENT_CERT_PATH or TEAMS_CLIENT_CERT_THUMBPRINT "
-            "so the client assertion can name the certificate")
-    if supplied is not None and der is not None and supplied != _digest_for(der, len(supplied)):
-        raise ValueError("TEAMS_CLIENT_CERT_THUMBPRINT does not match TEAMS_CLIENT_CERT_PATH")
-    raw = supplied if supplied is not None else _digest_for(der, 20)
+    if supplied is None:
+        # `cert.public_bytes` is untyped, so `der` is `Unknown | None`. Raising
+        # here is the same missing-certificate error and leaves `der` as bytes.
+        if der is None:
+            raise ValueError(
+                "Teams certificate auth needs TEAMS_CLIENT_CERT_PATH or TEAMS_CLIENT_CERT_THUMBPRINT "
+                "so the client assertion can name the certificate")
+        raw = _digest_for(der, 20)
+    else:
+        if der is not None and supplied != _digest_for(der, len(supplied)):
+            raise ValueError("TEAMS_CLIENT_CERT_THUMBPRINT does not match TEAMS_CLIENT_CERT_PATH")
+        raw = supplied
     header = "x5t#S256" if len(raw) == 32 else "x5t"
     return header, base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 

@@ -40,6 +40,22 @@ def _make_agent(**overrides):
     return SimpleNamespace(**base)
 
 
+def test_profile_style_choices_match_desktop_after_loading_config(tmp_path, monkeypatch):
+    from agent.agent_init import _apply_display_config
+    from hermes_cli.config import load_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "display:\n  response_style:\n    warmth: more\n    enthusiasm: LESS\n"
+        "    formatting: ' more '\n    emoji: ' LESS '\n", encoding="utf-8",
+    )
+    agent = _make_agent(skip_context_files=True)
+    _apply_display_config(agent, load_config(), "cli")
+    assert agent._response_style == (
+        "Response style: Use a warmer tone. Be more understated. Use more headings and lists. Use fewer emoji."
+    )
+
+
 def test_response_style_is_independent_of_personality_and_frozen_on_resume():
     from agent.agent_init import _apply_display_config
     from agent.system_prompt import restore_response_style

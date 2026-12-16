@@ -794,7 +794,11 @@ def response_style(value: Any) -> str:
     """Only fixed choices enter the prompt. Defaults cost no tokens."""
     if not isinstance(value, dict):
         return ""
-    parts = [choices[value[key]] for key, choices in _STYLE_CHOICES.items() if value.get(key) in ("less", "more")]
+    parts = []
+    for key, choices in _STYLE_CHOICES.items():
+        selection = value.get(key)
+        if isinstance(selection, str) and (level := selection.strip().lower()) in choices:
+            parts.append(choices[level])
     return _STYLE_LABEL + " ".join(parts) if parts else ""
 
 

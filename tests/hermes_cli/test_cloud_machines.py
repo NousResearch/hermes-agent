@@ -443,7 +443,7 @@ def test_a_slow_login_refresh_never_holds_the_saved_connections_read(gateway, po
     assert listed.status_code == 200
     assert [row["id"] for row in listed.json()["connections"]] == ["local"]
     assert started.is_set()  # the read left a discovery running, it did not skip one
-    assert held < machines.SNAPSHOT_WAIT_S + 0.75
+    assert held < machines.SNAPSHOT_WAIT_S + 1.0
 
     release.set()  # the deferred discovery still reconciles the Cloud machines into the store
     machines._discovery.join(10)

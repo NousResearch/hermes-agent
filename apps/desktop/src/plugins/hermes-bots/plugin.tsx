@@ -46,14 +46,11 @@ import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
   $lastRoster,
-  botFriendlyNames,
   botHandle,
-  botMentionTag,
   botSelectionKey,
   cachedUnionRoster,
   claimDefaultHandles,
   isActiveRosterBot,
-  mentionNameForms,
   migrateBotMeta,
   primeRoster,
   resolveRosterMentions
@@ -77,6 +74,7 @@ import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
 import { displayName } from './labels'
+import { buildOfferMentionTags } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts } from './roster-actions'
@@ -123,44 +121,6 @@ interface ComposerDraftPayload {
 
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
-
-function buildOfferMentionTags(offered: RosterRow[]): {
-  tagCounts: Map<string, number>
-  tagFor: (profile: RosterRow) => string
-} {
-  const perConnection = new Map<string, number>()
-
-  for (const profile of offered) {
-    const key = `${String(profile.connectionId || '').toLowerCase()}::${botMentionTag(profile).toLowerCase()}`
-    perConnection.set(key, (perConnection.get(key) || 0) + 1)
-  }
-
-  const tagFor = (profile: RosterRow): string => {
-    const handle = botHandle(profile.name, profile)
-    const tag = botMentionTag(profile)
-    const key = `${String(profile.connectionId || '').toLowerCase()}::${tag.toLowerCase()}`
-
-    return (perConnection.get(key) || 0) > 1 && tag.toLowerCase() !== handle.toLowerCase() ? handle : tag
-  }
-
-  const tagCounts = new Map<string, number>()
-
-  for (const profile of offered) {
-    // Submit matches every alias a row carries (its name, its handle, its friendly names), so a
-    // tag the picker offers must count the same forms — not just the one it chose to show.
-    const forms = new Set([
-      String(profile.name || '').toLowerCase(),
-      botHandle(profile.name, profile).toLowerCase(),
-      ...botFriendlyNames(profile).flatMap(mentionNameForms)
-    ])
-
-    for (const key of forms) {
-      tagCounts.set(key, (tagCounts.get(key) || 0) + 1)
-    }
-  }
-
-  return { tagCounts, tagFor }
-}
 
 export default {
   id: ID,

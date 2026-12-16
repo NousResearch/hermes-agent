@@ -83,6 +83,23 @@ export function deliverCreatedSessionView(
   }
 }
 
+export function retryPendingCreatedNavigation(
+  storedId: string,
+  originFreshKey: string,
+  navigate: SessionActionsOptions['navigate'],
+  releaseGuard: () => void
+): void {
+  if (freshDraftScope() === originFreshKey) {
+    try {
+      void navigate(sessionRoute(storedId), { replace: true })
+    } catch {
+      // Ignore — release below still unblocks recovery.
+    }
+  }
+
+  releaseGuard()
+}
+
 export interface CreatedSessionView {
   created: SessionCreateResponse
   stored: null | string

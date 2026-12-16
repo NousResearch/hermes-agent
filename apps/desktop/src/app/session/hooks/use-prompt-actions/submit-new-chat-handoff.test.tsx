@@ -3,12 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { clearSessionDraft, rotateFreshDraftKey } from '@/store/composer'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions, $turnStartedAt } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import { deferred } from '@/test/deferred'
 
 import type { SessionCreateOverrides } from '../use-session-actions/create-overrides'
 
+import { adoptPreparedSubmission } from './prepared-submissions'
 import { useSubmitPrompt } from './submit'
 import type { GatewayRequest } from './utils'
 
@@ -16,6 +20,16 @@ vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   retainGatewayForSessionTurn: vi.fn(async () => () => undefined)
 }))
+
+vi.mock('./prepared-submissions', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  const realAdopt = actual.adoptPreparedSubmission as typeof adoptPreparedSubmission
+
+  return {
+    ...actual,
+    adoptPreparedSubmission: vi.fn((...args: Parameters<typeof adoptPreparedSubmission>) => realAdopt(...args))
+  }
+})
 
 type ClientSessionState = ReturnType<typeof createClientSessionState>
 type CreateForSend = (preview: null | string | undefined, overrides?: SessionCreateOverrides) => Promise<null | string>
@@ -32,6 +46,7 @@ const ENTER = 1_000_000
 
 beforeEach(() => {
   window.localStorage.clear()
+  clearNotifications()
   $sessions.set([])
   $sessionStates.set({})
   $connection.set(null)
@@ -40,12 +55,16 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  clearNotifications()
+  clearSessionDraft(null)
+  rotateFreshDraftKey()
   vi.restoreAllMocks()
 })
 
 // A new-chat submit (no active runtime) whose session.create is `create`; the clock reads ENTER.
 function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
   const states = new Map<string, ClientSessionState>()
+  const busyRef = { current: false }
 
   const refs: NewChatRefs = {
     activeSessionIdRef: { current: null },
@@ -63,12 +82,14 @@ function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
     submission_id: params?.submission_id
   })) as unknown as GatewayRequest & ReturnType<typeof vi.fn>
 
+  const createBackendSessionForSend = vi.fn(create(refs))
+
   const deps = {
     activeSessionIdRef: refs.activeSessionIdRef,
     selectedStoredSessionIdRef: refs.selectedStoredSessionIdRef,
-    busyRef: { current: false },
+    busyRef,
     copy: en.desktop,
-    createBackendSessionForSend: vi.fn(create(refs)),
+    createBackendSessionForSend,
     getRoutedStoredSessionId: () => null,
     getRuntimeIdForStoredSession: (id: string) => (id === 'stored-new' ? 'rt-new' : null),
     getRouteToken: () => refs.routeToken.current,
@@ -87,8 +108,10 @@ function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
   return {
+    busyRef,
+    createBackendSessionForSend,
     refs,
-    send: (text = 'first message') => result.current(text),
+    send: (text = 'first message', options?: { submission_id?: string }) => result.current(text, options),
     submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit').length
   }
 }
@@ -211,4 +234,30 @@ it('abandons, never publishes, the held view when the user switches chats during
   expect(submits()).toBe(0)
   expect(published).toBe(0)
   expect(abandoned).toBe(1)
+})
+
+it('aborts an explicit fresh retry before creating a session when the fresh key rotates during adoption', async () => {
+  rotateFreshDraftKey()
+  const adoption = deferred<Awaited<ReturnType<typeof adoptPreparedSubmission>>>()
+  vi.mocked(adoptPreparedSubmission).mockImplementationOnce(() => adoption.promise)
+
+  const { busyRef, createBackendSessionForSend, send, submits } = newChatSubmit(() => async () => 'rt-unexpected')
+
+  let sendPromise!: Promise<boolean>
+  act(() => {
+    sendPromise = send('retry prompt', { submission_id: 'retry-sub-1' })
+  })
+
+  // Fresh B starts while the retry adoption lookup is still awaiting storage.
+  rotateFreshDraftKey()
+
+  await act(async () => {
+    adoption.resolve(undefined)
+    expect(await sendPromise).toBe(false)
+  })
+
+  expect(createBackendSessionForSend).not.toHaveBeenCalled()
+  expect(submits()).toBe(0)
+  expect(busyRef.current).toBe(false)
+  expect($notifications.get()).toEqual([])
 })

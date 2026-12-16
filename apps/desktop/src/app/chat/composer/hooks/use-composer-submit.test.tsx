@@ -72,6 +72,7 @@ function renderSubmitHook({
   const editorRef = { current: editor }
   const focusInput = vi.fn()
   const loadIntoComposer = vi.fn()
+  const rememberDraftRetry = vi.fn()
   const stashAt = vi.fn()
   const onCancel = vi.fn()
   const onSteer = vi.fn(async () => true)
@@ -137,6 +138,7 @@ function renderSubmitHook({
         queueCurrentDraft,
         queueEdit: null,
         queuedPrompts: [],
+        rememberDraftRetry,
         sessionId: 'runtime-session',
         setComposerText: vi.fn(),
         stashAt
@@ -145,7 +147,9 @@ function renderSubmitHook({
   )
 
   return {
+    draftScopeRef,
     loadIntoComposer,
+    rememberDraftRetry,
     stashAt,
     clearDraft,
     editor,
@@ -1450,5 +1454,39 @@ describe('useComposerSubmit on an insecure origin (plain-HTTP LAN: no crypto.ran
     expect(clearDraft).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(loadIntoComposer).toHaveBeenCalledWith('keep these words', [attachment]))
     expect(stashAt).toHaveBeenCalledWith('stored-session', 'keep these words', [attachment])
+  })
+
+  it('restores a rejected fresh submit to its originating fresh lifecycle without overwriting fresh B', async () => {
+    let resolveSubmit!: (accepted: boolean) => void
+    const { draftScopeRef, hook, loadIntoComposer, onSubmit, rememberDraftRetry, stashAt } = renderSubmitHook({
+      sessionKey: '__new__:fresh-a',
+      text: 'message from A'
+    })
+
+    onSubmit.mockImplementation(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveSubmit = resolve
+        })
+    )
+
+    act(() => hook.result.current.submitDraft())
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith('message from A', expect.objectContaining({ composerScope: null }))
+
+    // Rotate composer scope to fresh B while A's submit is still pending.
+    draftScopeRef.current = '__new__:fresh-b'
+
+    await act(async () => {
+      resolveSubmit(false)
+      await Promise.resolve()
+    })
+
+    expect(stashAt).toHaveBeenCalledWith('__new__:fresh-a', 'message from A', [])
+    expect(rememberDraftRetry).toHaveBeenCalledWith(
+      '__new__:fresh-a',
+      expect.objectContaining({ text: 'message from A' })
+    )
+    expect(loadIntoComposer).not.toHaveBeenCalled()
   })
 })

@@ -17,12 +17,13 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { readDraftRetry, writeDraftRetry } from '@/store/composer-draft-retry'
 
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
 import { routeClipboardToComposer } from './paste-to-focus'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
 import { ComposerSurfaceProvider } from './scope'
-import type { ChatBarState } from './types'
+import type { ChatBarProps, ChatBarState } from './types'
 
 import { ChatBar } from './index'
 
@@ -141,12 +142,15 @@ describe('a pasted URL survives the paste', () => {
 function LargePasteHarness({
   freshDraftKey,
   onAttachPastedText,
+  onSubmit,
   queueSessionKey
 }: {
   freshDraftKey?: string
   onAttachPastedText: (text: string, isCurrent?: () => boolean) => Promise<boolean>
+  onSubmit?: ChatBarProps['onSubmit']
   queueSessionKey: string | null
 }) {
+  const defaultSubmit = vi.fn(async () => true)
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -165,7 +169,7 @@ function LargePasteHarness({
             gateway={null}
             onAttachPastedText={onAttachPastedText}
             onCancel={vi.fn()}
-            onSubmit={vi.fn(async () => true)}
+            onSubmit={onSubmit ?? defaultSubmit}
             queueSessionKey={queueSessionKey}
             state={state}
           />
@@ -216,8 +220,11 @@ describe('large focused paste handoff and cancellation', () => {
     clearSessionDraft('stored-2')
     clearSessionDraft('session-gone')
     clearSessionDraft('hidden-sess')
+    writeDraftRetry(null, undefined)
     while (rotatedKeys.length > 0) {
-      clearSessionDraft(rotatedKeys.pop())
+      const key = rotatedKeys.pop()
+      clearSessionDraft(key)
+      writeDraftRetry(key, undefined)
     }
     mainComposerScope.clear()
   })
@@ -654,5 +661,88 @@ describe('large focused paste handoff and cancellation', () => {
     unmount()
 
     expect(takeSessionDraft('stored-1').text).toContain(HUGE)
+  })
+
+  it('keeps fresh B’s text and pending paste intact when fresh A’s delayed submit rejects', async () => {
+    const freshKeyA = trackFreshKey()
+    let resolveSubmit!: (value: boolean) => void
+    const onSubmit = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveSubmit = resolve
+        })
+    )
+
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { container, rerender } = render(
+      <LargePasteHarness
+        freshDraftKey={freshKeyA}
+        onAttachPastedText={onAttachPastedText}
+        onSubmit={onSubmit}
+        queueSessionKey={null}
+      />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, 'hello from A')
+    act(() => {
+      fireEvent.keyDown(editor, { key: 'Enter' })
+    })
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('hello from A', expect.objectContaining({ composerScope: null }))
+
+    // User opens fresh chat B while A's submit is in flight, types in B, and starts a large paste.
+    const freshKeyB = trackFreshKey()
+    rerender(
+      <LargePasteHarness
+        freshDraftKey={freshKeyB}
+        onAttachPastedText={onAttachPastedText}
+        onSubmit={onSubmit}
+        queueSessionKey={null}
+      />
+    )
+
+    pasteInto(editor, 'private draft in B')
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    // A's aborted submit rejects late: must restore only to freshKeyA without overwriting B or cancelling B's paste.
+    await act(async () => {
+      resolveSubmit(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('private draft in B')
+    expect(capturedIsCurrent?.()).toBe(true)
+    expect(takeSessionDraft(freshKeyA).text).toBe('hello from A')
+    expect(readDraftRetry(freshKeyA)?.text).toBe('hello from A')
+    expect(readDraftRetry(freshKeyB)).toBeUndefined()
+
+    await act(async () => {
+      resolveAttach(true)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('private draft in B')
   })
 })

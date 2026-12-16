@@ -814,6 +814,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
 
       let startingRouteToken = getRouteToken()
+      const startingFreshDraftKey = freshDraftScope()
       let retained: PreparedSubmission | undefined
       let retainedKey: string | undefined
 
@@ -856,7 +857,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // the routed target: an already-stale ref is not evidence that the user
       // switched chats while this submit was in flight.
       let startingSelectedStoredSessionId = selectedStoredSessionId
-      const startingFreshDraftKey = freshDraftScope()
 
       const sessionDriftReason = (): string | null =>
         checkSubmitSessionDrift({
@@ -1213,6 +1213,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // Genuine new-chat draft: create the backend session it submits into.
       // Resolves to the created runtime id, or false when the submit must stop.
       const createSessionForSubmit = async (): Promise<false | string> => {
+        const preCreateDrift = sessionDriftReason()
+
+        if (preCreateDrift) {
+          console.warn('[submit-drift-abort]', preCreateDrift, { phase: 'pre-create' })
+
+          return abortForSessionSwitch(null)
+        }
+
         let createdId: null | string
 
         try {

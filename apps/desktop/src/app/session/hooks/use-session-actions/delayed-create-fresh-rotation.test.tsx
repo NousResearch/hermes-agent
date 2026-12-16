@@ -74,9 +74,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   adoptNewSessionDraft(null)
   clearSessionDraft(null)
   clearSessionDraft('stored-from-a')
+  clearSessionDraft('stored-held-a')
 
   while (createdKeys.length > 0) {
     clearSessionDraft(createdKeys.pop())
@@ -185,5 +187,95 @@ describe('delayed session.create fresh-lifecycle isolation', () => {
     expect(adoptNewSessionDraft('stored-from-a', freshKeyB)).toBe(false)
     expect(takeSessionDraft('stored-from-a').text).toBe('')
     expect(takeSessionDraft(freshKeyB).text).toBe('private draft in B')
+  })
+
+  it('cancels and blocks the 3s create retry timer after fresh B starts while A’s view is held', async () => {
+    const freshKeyA = rotateFreshDraftKey()
+    createdKeys.push(freshKeyA)
+
+    const activeSessionIdRef = { current: null as string | null }
+    const selectedStoredSessionIdRef = { current: null as string | null }
+    const busyRef = { current: false }
+    const creatingSessionRef = { current: false }
+    const runtimeIdByStoredSessionIdRef = { current: new Map<string, string>() }
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>() }
+    const navigate = vi.fn()
+
+    const requestGatewaySpy = vi.fn(async (method: string) => {
+      if (method === 'session.create') {
+        return { session_id: 'rt-held-a', stored_session_id: 'stored-held-a' }
+      }
+
+      return {}
+    })
+
+    const requestGateway = <T,>(method: string, _params?: Record<string, unknown>): Promise<T> =>
+      requestGatewaySpy(method) as Promise<T>
+
+    const updateSessionState = vi.fn(
+      (sessionId: string, updater: (state: ClientSessionState) => ClientSessionState, stored?: string | null) => {
+        const current =
+          sessionStateByRuntimeIdRef.current.get(sessionId) ?? createClientSessionState(stored ?? sessionId)
+        const next = updater(current)
+        sessionStateByRuntimeIdRef.current.set(sessionId, next)
+
+        return next
+      }
+    )
+
+    const { result } = renderHook(() =>
+      useSessionActions({
+        activeSessionId: null,
+        activeSessionIdRef,
+        busyRef,
+        creatingSessionRef,
+        ensureSessionState: (sessionId, stored) => createClientSessionState(stored ?? sessionId),
+        getRouteToken: () => '/::',
+        getRoutedStoredSessionId: () => null,
+        navigate,
+        requestGateway,
+        resetViewSync: vi.fn(),
+        routedSessionId: null,
+        runtimeIdByStoredSessionIdRef,
+        selectedStoredSessionId: null,
+        selectedStoredSessionIdRef,
+        sessionStateByRuntimeIdRef,
+        syncSessionStateToView: vi.fn(),
+        updateSessionState
+      })
+    )
+
+    let held: { abandon: () => void; publish: () => boolean } | undefined
+    vi.useFakeTimers()
+
+    await act(async () => {
+      await result.current.createBackendSessionForSend('named chat', {
+        holdViewPublish: (publish, abandon) => {
+          held = { abandon, publish }
+        }
+      })
+    })
+
+    expect(creatingSessionRef.current).toBe(true)
+    expect(held).toBeDefined()
+
+    // User starts fresh chat B before the held view settles and before the 3s retry timer fires.
+    act(() => {
+      result.current.startFreshSessionDraft()
+    })
+    const freshKeyB = freshDraftScope()
+    createdKeys.push(freshKeyB)
+    expect(freshKeyB).not.toBe(freshKeyA)
+
+    navigate.mockClear()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(creatingSessionRef.current).toBe(false)
+    expect(held!.publish()).toBe(false)
+    expect(newSessionDraftAnnouncedFor('stored-held-a')).toBe(false)
   })
 })

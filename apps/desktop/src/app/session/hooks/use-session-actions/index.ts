@@ -164,7 +164,7 @@ import {
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
-import { deliverCreatedSessionView } from './publish-created-view'
+import { deliverCreatedSessionView, retryPendingCreatedNavigation } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -297,7 +297,7 @@ export function useSessionActions({
   // `storedId`, the user leaves for another route, navigate throws, or the
   // safety timeout fires (so a stuck router can't block resumes forever).
   const armPendingCreatedSession = useCallback(
-    (storedId: string) => {
+    (storedId: string, originFreshKey = freshDraftScope()) => {
       pendingCreatedStoredSessionIdRef.current = storedId
       pendingCreatedFromRouteRef.current = routedSessionId
 
@@ -312,16 +312,7 @@ export function useSessionActions({
           return
         }
 
-        // Route never caught up. Retry navigate so ChatView can leave the
-        // route/selection mismatch loading state; then drop the guard so
-        // use-route-resume can self-heal to the URL if navigate still fails.
-        try {
-          navigate(sessionRoute(storedId), { replace: true })
-        } catch {
-          // Ignore — release below still unblocks recovery.
-        }
-
-        releaseCreatingSessionGuard()
+        retryPendingCreatedNavigation(storedId, originFreshKey, navigate, releaseCreatingSessionGuard)
       }, CREATE_GUARD_RELEASE_MS)
     },
     [navigate, releaseCreatingSessionGuard, routedSessionId]
@@ -476,6 +467,7 @@ export function useSessionActions({
 
       if (draftOptions.rotateFreshDraftKey !== false) {
         rotateFreshDraftKey()
+        releaseCreatingSessionGuard()
       }
 
       resetViewSync()
@@ -543,7 +535,15 @@ export function useSessionActions({
       // Never clear the composer here — ChatBar's per-thread draft swap owns it.
       setFreshDraftReady(true)
     },
-    [activeSessionIdRef, busyRef, navigate, onFreshDraftRouteIntent, resetViewSync, selectedStoredSessionIdRef]
+    [
+      activeSessionIdRef,
+      busyRef,
+      navigate,
+      onFreshDraftRouteIntent,
+      releaseCreatingSessionGuard,
+      resetViewSync,
+      selectedStoredSessionIdRef
+    ]
   )
 
   const createBackendSessionForSend = useCallback(
@@ -671,7 +671,7 @@ export function useSessionActions({
           // Hold creatingSessionRef until the route lands on `stored` (release
           // effect above). setTimeout(0) raced use-route-resume back onto the
           // previous session (#66057).
-          armPendingCreatedSession(stored)
+          armPendingCreatedSession(stored, startingFreshDraftKey)
         }
 
         const runtimeStartedAt = Date.now()

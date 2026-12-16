@@ -437,6 +437,7 @@ struct RuntimeState {
     web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
+    shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
     #[cfg(test)]
     ws_read_hook: Option<Arc<WsReadHook>>,
@@ -603,6 +604,7 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
 #[derive(Default)]
 pub(crate) struct TurnControls {
     active: Mutex<HashMap<SessionId, ActiveTurnSlot>>,
+    shutting_down: AtomicBool,
     next_generation: AtomicU64,
     steering: Mutex<HashMap<SessionId, Vec<String>>>,
 }
@@ -620,6 +622,11 @@ impl TurnControls {
         let mut active = self.active.lock().map_err(|_| {
             HermesError::Storage("turn cancellation registry is poisoned".to_owned())
         })?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(HermesError::Cancelled(
+                "gateway is shutting down".to_owned(),
+            ));
+        }
         if active.contains_key(&session_id) {
             return Err(HermesError::Validation(format!(
                 "session '{session_id}' already has a running turn"
@@ -659,6 +666,17 @@ impl TurnControls {
             return false;
         };
         slot.cancel.send(true).is_ok()
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.shutting_down.store(true, Ordering::Release);
+        for slot in active.values() {
+            let _ = slot.cancel.send(true);
+        }
     }
 
     fn cancel_generation(&self, session_id: &SessionId, generation: u64) -> bool {
@@ -972,7 +990,14 @@ fn emit(events: Option<&mpsc::UnboundedSender<AgentEvent>>, event: AgentEvent) {
 /// Construct all gateway routes around shared state.
 #[allow(clippy::needless_pass_by_value)]
 pub fn build_router(state: Arc<GatewayState>) -> Router {
-    let runtime = Arc::new(RuntimeState {
+    router_from_runtime(runtime_from_gateway(&state, None))
+}
+
+fn runtime_from_gateway(
+    state: &Arc<GatewayState>,
+    shutdown: Option<watch::Receiver<bool>>,
+) -> Arc<RuntimeState> {
+    Arc::new(RuntimeState {
         agent: state.agent.clone(),
         store: state.store.clone(),
         cron: state.cron.clone(),
@@ -988,11 +1013,11 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
+        shutdown,
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         #[cfg(test)]
         ws_read_hook: None,
-    });
-    router_from_runtime(runtime)
+    })
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
@@ -1148,6 +1173,9 @@ async fn chat_completions(
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers) {
         return response;
+    }
+    if shutdown_requested(state.shutdown.as_ref()) {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down");
     }
     if !state.config.enable_openai_api {
         return error_response(StatusCode::NOT_FOUND, "OpenAI API is disabled");
@@ -1567,6 +1595,9 @@ async fn websocket_upgrade(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    if shutdown_requested(state.shutdown.as_ref()) {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down");
+    }
     if !websocket_origin_allowed(&headers, &state) {
         return error_response(StatusCode::FORBIDDEN, "Forbidden WebSocket origin");
     }
@@ -1634,13 +1665,20 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
     let (mut writer, mut reader) = socket.split();
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<WsMessage>();
     let mut tasks = JoinSet::new();
+    let mut shutdown = state.shutdown.clone();
     let read_admission = Arc::new(tokio::sync::Semaphore::new(
         WS_CONCURRENT_READ_LIMIT.saturating_add(WS_WAITING_READ_LIMIT),
     ));
     let read_running = Arc::new(tokio::sync::Semaphore::new(WS_CONCURRENT_READ_LIMIT));
     let auth_deadline = tokio::time::Instant::now() + state.ws_auth_timeout;
     loop {
+        if shutdown.as_ref().is_some_and(|receiver| *receiver.borrow()) {
+            break;
+        }
         tokio::select! {
+            () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => {
+                break;
+            }
             () = tokio::time::sleep_until(auth_deadline), if !authenticated => {
                 let response = ws_rpc_error(
                     Value::Null,
@@ -1734,7 +1772,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
     }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    let _ = writer.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
 }
 
 fn is_concurrent_ws_read(value: &Value) -> bool {
@@ -2736,10 +2774,7 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 /// Returns an error if the bind address is invalid, an unauthenticated
 /// non-loopback bind is refused, the listener cannot bind, or the HTTP server
 /// fails.
-pub async fn serve(
-    state: Arc<GatewayState>,
-    mut shutdown: watch::Receiver<bool>,
-) -> HermesResult<()> {
+pub async fn serve(state: Arc<GatewayState>, shutdown: watch::Receiver<bool>) -> HermesResult<()> {
     let ip: IpAddr = state.config.bind.parse().map_err(|error| {
         HermesError::Config(format!(
             "invalid gateway bind address '{}': {error}",
@@ -2761,19 +2796,49 @@ pub async fn serve(
     let address = SocketAddr::new(ip, state.config.port);
     let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "Hermes gateway listening");
-    axum::serve(listener, build_router(state))
+    let runtime = runtime_from_gateway(&state, Some(shutdown.clone()));
+    serve_runtime(listener, runtime, shutdown).await
+}
+
+async fn serve_runtime(
+    listener: TcpListener,
+    runtime: Arc<RuntimeState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> HermesResult<()> {
+    let controls = Arc::clone(&runtime.controls);
+    axum::serve(listener, router_from_runtime(runtime))
         .with_graceful_shutdown(async move {
-            loop {
-                if *shutdown.borrow_and_update() {
-                    break;
-                }
-                if shutdown.changed().await.is_err() {
-                    break;
-                }
-            }
+            wait_for_shutdown(&mut shutdown).await;
+            controls.begin_shutdown();
         })
         .await?;
     Ok(())
+}
+
+fn shutdown_requested(shutdown: Option<&watch::Receiver<bool>>) -> bool {
+    let Some(receiver) = shutdown else {
+        return false;
+    };
+    let mut probe = receiver.clone();
+    *probe.borrow_and_update() || probe.has_changed().is_err()
+}
+
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    loop {
+        if *shutdown.borrow_and_update() {
+            break;
+        }
+        if shutdown.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn wait_for_optional_shutdown(shutdown: &mut Option<watch::Receiver<bool>>) {
+    match shutdown.as_mut() {
+        Some(receiver) => wait_for_shutdown(receiver).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]
@@ -2872,10 +2937,46 @@ pub(crate) fn build_router_for_test_with_options(
         web_dist_dir: options.web_dist_dir,
         config: options.config,
         controls: controls.clone(),
+        shutdown: None,
         ws_auth_timeout: options.ws_auth_timeout,
         ws_read_hook: options.ws_read_hook,
     });
     Ok((router_from_runtime(runtime), store, controls))
+}
+
+#[cfg(test)]
+pub(crate) async fn serve_for_test(
+    listener: TcpListener,
+    agent: Arc<dyn GatewayAgent>,
+    shutdown: watch::Receiver<bool>,
+) -> HermesResult<()> {
+    let store = Arc::new(StateStore::open_in_memory()?);
+    let cron = Arc::new(CronScheduler::new(
+        store.clone(),
+        2,
+        hermes_cron::MissedRunPolicy::RunOnce,
+    )?);
+    let runtime = Arc::new(RuntimeState {
+        agent,
+        store,
+        cron,
+        _coordinator: None,
+        pairing: Arc::new(Mutex::new(PairingGate::new(b"serve-test-pairing")?)),
+        bearer_token: None,
+        webhook_secret: None,
+        whatsapp_app_secret: None,
+        whatsapp_verify_token: None,
+        msgraph_client_state: None,
+        approval_broker: None,
+        telegram_health: None,
+        web_dist_dir: None,
+        config: GatewayConfig::default(),
+        controls: Arc::new(TurnControls::default()),
+        shutdown: Some(shutdown.clone()),
+        ws_auth_timeout: WS_AUTH_TIMEOUT,
+        ws_read_hook: None,
+    });
+    serve_runtime(listener, runtime, shutdown).await
 }
 
 #[cfg(test)]
@@ -3008,5 +3109,52 @@ mod turn_control_tests {
 
         drop(second);
         assert!(!controls.active.lock().unwrap().contains_key(&session_id));
+    }
+
+    #[test]
+    fn begin_shutdown_cancels_active_turns_rejects_new_and_handles_poison() {
+        let empty = Arc::new(TurnControls::default());
+        empty.begin_shutdown();
+        assert!(matches!(
+            empty.begin(SessionId("after-empty".to_owned())),
+            Err(HermesError::Cancelled(_))
+        ));
+
+        let controls = Arc::new(TurnControls::default());
+        let (rx_a, _active_a) = controls.begin(SessionId("sess-a".to_owned())).unwrap();
+        let (rx_b, _active_b) = controls.begin(SessionId("sess-b".to_owned())).unwrap();
+        let (rx_dropped, _active_c) = controls.begin(SessionId("sess-c".to_owned())).unwrap();
+        drop(rx_dropped);
+
+        assert!(!*rx_a.borrow());
+        assert!(!*rx_b.borrow());
+        controls.begin_shutdown();
+        assert!(*rx_a.borrow());
+        assert!(*rx_b.borrow());
+        assert!(matches!(
+            controls.begin(SessionId("sess-late".to_owned())),
+            Err(HermesError::Cancelled(_))
+        ));
+
+        // Poisoning the mutex must not cause begin_shutdown to panic.
+        let poisoned = Arc::new(TurnControls::default());
+        let (rx_p, _active_p) = poisoned.begin(SessionId("sess-p".to_owned())).unwrap();
+        let poison_ref = Arc::clone(&poisoned);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_ref.active.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        poisoned.begin_shutdown();
+        assert!(*rx_p.borrow());
+
+        // shutdown_requested reflects both explicit true and dropped sender after spurious false.
+        let (tx, rx) = watch::channel(false);
+        let opt = Some(rx);
+        assert!(!shutdown_requested(opt.as_ref()));
+        let _ = tx.send(false);
+        assert!(!shutdown_requested(opt.as_ref()));
+        drop(tx);
+        assert!(shutdown_requested(opt.as_ref()));
     }
 }

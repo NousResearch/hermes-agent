@@ -934,14 +934,77 @@ fn validated_source_root(source_dir: &Path) -> Result<PathBuf, SkillError> {
     Ok(effective_root(source_dir))
 }
 
+/// Return `true` for every ASCII and Unicode line boundary recognized by Python
+/// `str.splitlines()` (matching upstream `NousResearch/hermes-agent@19330eea492`).
+const fn is_line_break(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{0085}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
 /// One-line, length-capped description for the compact catalog index.
+///
+/// Matches upstream `19330eea492` (`str.splitlines()` space-join convention,
+/// because no caller or test relies on dropping subsequent lines): every ASCII
+/// or Unicode line break (`\n`, `\r`, `\x0b`, `\x0c`, `\x1c`, `\x1d`, `\x1e`,
+/// `\u{0085}`, `\u{2028}`, `\u{2029}`, treating `\r\n` as a single break) is
+/// replaced with a single ASCII space so no description can inject phantom
+/// lines or bullets into the catalog index. Interior non-break whitespace such
+/// as `\t` and `\u{00a0}` is preserved, outer whitespace is trimmed, and the
+/// output is capped at [`INDEX_DESC_MAX_CHARS`] Unicode scalar values plus
+/// `"..."` when longer.
 fn compact_description(description: &str) -> String {
-    let first = description.lines().next().unwrap_or("").trim();
-    let mut compact: String = first.chars().take(INDEX_DESC_MAX_CHARS).collect();
-    if first.chars().count() > INDEX_DESC_MAX_CHARS {
-        compact.push_str("...");
+    let mut out = String::with_capacity(INDEX_DESC_MAX_CHARS + 3);
+    let mut out_chars = 0_usize;
+    let mut pending_ws = String::new();
+    let mut pending_ws_chars = 0_usize;
+    let mut pending_ws_overflowed = false;
+    let mut chars = description.chars().peekable();
+    while let Some(raw) = chars.next() {
+        let ch = if raw == '\r' {
+            let _ = chars.next_if_eq(&'\n');
+            ' '
+        } else if is_line_break(raw) {
+            ' '
+        } else {
+            raw
+        };
+        if ch.is_whitespace() {
+            if out_chars == 0 {
+                continue;
+            }
+            let remaining = INDEX_DESC_MAX_CHARS.saturating_sub(out_chars);
+            if pending_ws_chars < remaining {
+                pending_ws.push(ch);
+                pending_ws_chars += 1;
+            } else {
+                pending_ws_overflowed = true;
+            }
+        } else {
+            if !pending_ws.is_empty() {
+                out.push_str(&pending_ws);
+                out_chars += pending_ws_chars;
+                pending_ws.clear();
+                pending_ws_chars = 0;
+            }
+            if pending_ws_overflowed || out_chars >= INDEX_DESC_MAX_CHARS {
+                out.push_str("...");
+                return out;
+            }
+            out.push(ch);
+            out_chars += 1;
+        }
     }
-    compact
+    out
 }
 
 #[cfg(test)]
@@ -1167,5 +1230,48 @@ mod tests {
         let second = manager.discover().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(second[0].tags, vec!["original"]);
         assert_eq!(second[0].description, "shared");
+    }
+
+    #[test]
+    fn compact_description_neutralizes_all_line_breaks_and_preserves_inline_whitespace() {
+        let breaks = [
+            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{0085}', '\u{2028}', '\u{2029}',
+        ];
+        for br in breaks {
+            let input = format!("first{br}- injected: bullet");
+            let rendered = compact_description(&input);
+            assert_eq!(rendered, "first - injected: bullet", "break {br:?}");
+            assert!(
+                !rendered.chars().any(is_line_break),
+                "line break {br:?} leaked into {rendered:?}"
+            );
+        }
+
+        // CRLF collapses to a single space; reversed LF+CR and CR+CR count as two breaks.
+        assert_eq!(compact_description("first\r\nsecond"), "first second");
+        assert_eq!(compact_description("first\n\rsecond"), "first  second");
+        assert_eq!(compact_description("first\r\rsecond"), "first  second");
+
+        // Leading/trailing breaks (including FS/GS/RS) are trimmed cleanly.
+        assert_eq!(
+            compact_description("\x1c\u{2028}  hello\r\nworld  \u{2029}\x1e"),
+            "hello world"
+        );
+        assert_eq!(
+            compact_description("\n\r\x0b\x0c\x1c\x1d\x1e\u{0085}\u{2028}\u{2029}"),
+            ""
+        );
+
+        // Interior tab and NBSP are preserved verbatim.
+        assert_eq!(
+            compact_description("col1\tcol2\u{00a0}unit"),
+            "col1\tcol2\u{00a0}unit"
+        );
+
+        // Truncation operates on normalized Unicode scalar values at INDEX_DESC_MAX_CHARS.
+        let exact = "é".repeat(INDEX_DESC_MAX_CHARS);
+        assert_eq!(compact_description(&format!("  {exact}\r\n")), exact);
+        let over = "é".repeat(INDEX_DESC_MAX_CHARS + 5);
+        assert_eq!(compact_description(&over), format!("{exact}..."));
     }
 }

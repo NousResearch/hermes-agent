@@ -2791,4 +2791,101 @@ mod tests {
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn serve_shutdown_cancels_active_turns_and_closes_idle_websocket() {
+        struct BlockingShutdownAgent {
+            started: Arc<tokio::sync::Notify>,
+            cancelled: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        #[async_trait]
+        impl GatewayAgent for BlockingShutdownAgent {
+            async fn execute_turn(
+                &self,
+                _session_id: &SessionId,
+                _prompt: &str,
+                _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+                mut cancel: watch::Receiver<bool>,
+            ) -> HermesResult<TurnOutput> {
+                self.started.notify_one();
+                loop {
+                    if *cancel.borrow_and_update() {
+                        self.cancelled.store(true, Ordering::SeqCst);
+                        return Err(HermesError::Cancelled("shutdown".to_owned()));
+                    }
+                    if cancel.changed().await.is_err() {
+                        return Err(HermesError::Cancelled("channel closed".to_owned()));
+                    }
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let agent: Arc<dyn GatewayAgent> = Arc::new(BlockingShutdownAgent {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server_task = tokio::spawn(crate::server::serve_for_test(listener, agent, shutdown_rx));
+
+        // Keep an idle WebSocket client open (never closed by the client).
+        let mut idle_ws = WsClient::connect(address).await;
+
+        // Start a parked HTTP turn that only returns once cancelled.
+        let http_task = tokio::spawn(openai_http_request(address, "sess-shutdown", "hold", false));
+        timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+
+        // A false update must not trigger shutdown or cancel the active turn.
+        let _ = shutdown_tx.send(false);
+        sleep(Duration::from_millis(20)).await;
+        assert!(!cancelled.load(Ordering::SeqCst));
+        assert!(!server_task.is_finished());
+
+        // Triggering shutdown must cancel the active turn, close the idle WS,
+        // and let `serve` return Ok(()) promptly without hanging.
+        let _ = shutdown_tx.send(true);
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+
+        // The idle WebSocket must be closed by the server (Close frame or EOF).
+        let mut buffer = [0_u8; 64];
+        let mut closed = false;
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match idle_ws.stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        // RFC 6455 close frame opcode is 0x8.
+                        if (buffer[0] & 0x0f) == 0x08 || n == 0 {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(closed);
+
+        let response = timeout(Duration::from_secs(2), http_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    }
 }

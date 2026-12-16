@@ -918,28 +918,165 @@ pub(crate) async fn serve_gateway(
             ))?;
         }
     }
-    let server = hermes_gateway::serve(state, shutdown_rx);
-    tokio::pin!(server);
-    let result = tokio::select! {
-        result = &mut server => result,
-        signal = tokio::signal::ctrl_c() => {
-            signal?;
-            let _ = shutdown_tx.send(true);
-            server.await
+    let server_task = tokio::spawn(hermes_gateway::serve(state, shutdown_rx));
+    run_gateway_supervised(
+        server_task,
+        cron_task,
+        telegram_task,
+        shutdown_tx,
+        tokio::signal::ctrl_c(),
+        GATEWAY_SHUTDOWN_GRACE,
+    )
+    .await
+}
+
+/// Shared grace period allowed for gateway tasks to drain once shutdown starts.
+const GATEWAY_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Bounded grace period spent awaiting aborted tasks after `GATEWAY_SHUTDOWN_GRACE`.
+const GATEWAY_ABORT_GRACE: Duration = Duration::from_millis(500);
+
+type GatewayTaskHandle = tokio::task::JoinHandle<HermesResult<()>>;
+type GatewayTaskOutcome = Result<HermesResult<()>, tokio::task::JoinError>;
+
+async fn run_gateway_supervised<F>(
+    server_task: GatewayTaskHandle,
+    cron_task: GatewayTaskHandle,
+    mut telegram_task: Option<GatewayTaskHandle>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    signal: F,
+    grace: Duration,
+) -> HermesResult<()>
+where
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
+    let mut server_task = Some(server_task);
+    let mut cron_task = Some(cron_task);
+    let mut first_error = None;
+
+    tokio::select! {
+        biased;
+        signal_result = signal => {
+            if let Err(error) = signal_result {
+                record_gateway_error(&mut first_error, Some(HermesError::from(error)));
+            }
         }
-    };
-    let _ = shutdown_tx.send(true);
-    let cron_result = cron_task
-        .await
-        .map_err(|error| HermesError::Protocol(format!("cron scheduler task failed: {error}")))?;
-    result?;
-    cron_result?;
-    if let Some(task) = telegram_task {
-        task.await.map_err(|error| {
-            HermesError::Protocol(format!("Telegram poller task failed: {error}"))
-        })??;
+        outcome = join_optional_task(&mut server_task) => {
+            let shutdown_requested = *shutdown_tx.borrow();
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit("gateway server", outcome, shutdown_requested),
+            );
+        }
+        outcome = join_optional_task(&mut cron_task) => {
+            let shutdown_requested = *shutdown_tx.borrow();
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit("cron scheduler", outcome, shutdown_requested),
+            );
+        }
+        outcome = join_optional_task(&mut telegram_task) => {
+            let shutdown_requested = *shutdown_tx.borrow();
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit("Telegram poller", outcome, shutdown_requested),
+            );
+        }
     }
-    Ok(())
+
+    let _ = shutdown_tx.send(true);
+    let deadline = tokio::time::Instant::now().checked_add(grace);
+    let mut aborted = Vec::new();
+    for (name, task) in [
+        ("gateway server", server_task),
+        ("cron scheduler", cron_task),
+        ("Telegram poller", telegram_task),
+    ] {
+        let Some(mut handle) = task else {
+            continue;
+        };
+        if handle.is_finished() {
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit(name, handle.await, true),
+            );
+            continue;
+        }
+        let waited = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, &mut handle).await.ok(),
+            None => Some((&mut handle).await),
+        };
+        if let Some(outcome) = waited {
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit(name, outcome, true),
+            );
+        } else {
+            handle.abort();
+            aborted.push(handle);
+            record_gateway_error(
+                &mut first_error,
+                Some(HermesError::Protocol(format!(
+                    "{name} task did not exit within {}ms shutdown grace period",
+                    grace.as_millis()
+                ))),
+            );
+        }
+    }
+
+    if !aborted.is_empty() {
+        let abort_deadline = tokio::time::Instant::now().checked_add(GATEWAY_ABORT_GRACE);
+        for handle in aborted {
+            if let Some(abort_deadline) = abort_deadline {
+                let _ = tokio::time::timeout_at(abort_deadline, handle).await;
+            } else {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+async fn join_optional_task(task: &mut Option<GatewayTaskHandle>) -> GatewayTaskOutcome {
+    match task.as_mut() {
+        Some(handle) => {
+            let outcome = handle.await;
+            *task = None;
+            outcome
+        }
+        None => std::future::pending().await,
+    }
+}
+
+fn classify_gateway_task_exit(
+    name: &str,
+    outcome: GatewayTaskOutcome,
+    shutdown_requested: bool,
+) -> Option<HermesError> {
+    match outcome {
+        Ok(Ok(())) if shutdown_requested => None,
+        Ok(Ok(())) => Some(HermesError::Protocol(format!(
+            "{name} task exited unexpectedly"
+        ))),
+        Ok(Err(error)) => Some(error),
+        Err(error) => Some(HermesError::Protocol(format!(
+            "{name} task failed: {error}"
+        ))),
+    }
+}
+
+fn record_gateway_error(slot: &mut Option<HermesError>, error: Option<HermesError>) {
+    if let Some(error) = error {
+        if slot.is_some() {
+            tracing::warn!(%error, "additional gateway shutdown error");
+        } else {
+            *slot = Some(error);
+        }
+    }
 }
 
 fn config_port_is_valid(port: u16) -> HermesResult<()> {
@@ -1267,4 +1404,220 @@ fn mutation_result(printer: &mut Printer<'_>, action: &str, id: &str) -> HermesR
 
 fn format_time(time: chrono::DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod gateway_supervision_tests {
+    use std::future::pending;
+
+    use tokio::sync::{oneshot, watch};
+    use tokio::time::{Instant, sleep, timeout};
+
+    use super::*;
+
+    fn spawn_cooperative(
+        mut shutdown: watch::Receiver<bool>,
+        delay: Duration,
+    ) -> GatewayTaskHandle {
+        tokio::spawn(async move {
+            loop {
+                if *shutdown.borrow_and_update() {
+                    break;
+                }
+                if shutdown.changed().await.is_err() {
+                    break;
+                }
+            }
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn clean_shutdown_signal_with_cooperative_tasks_returns_ok() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::from_millis(10));
+        let cron = spawn_cooperative(shutdown_rx.clone(), Duration::from_millis(10));
+        let telegram = Some(spawn_cooperative(shutdown_rx, Duration::from_millis(10)));
+        let (sig_tx, sig_rx) = oneshot::channel::<()>();
+
+        let run = tokio::spawn(run_gateway_supervised(
+            server,
+            cron,
+            telegram,
+            shutdown_tx,
+            async move {
+                let _ = sig_rx.await;
+                Ok(())
+            },
+            Duration::from_millis(500),
+        ));
+        sig_tx.send(()).unwrap();
+        timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unexpected_cron_error_and_ok_exit_trigger_shutdown_and_return_err() {
+        // Case 1: cron returns Err before shutdown.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let cron = tokio::spawn(async { Err(HermesError::Protocol("cron boom".to_owned())) });
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(
+                server,
+                cron,
+                None,
+                shutdown_tx,
+                pending(),
+                Duration::from_millis(500),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(err.to_string().contains("cron boom"), "{err}");
+        assert!(*shutdown_rx.borrow());
+
+        // Case 2: cron unexpectedly returns Ok(()) before shutdown.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let cron = tokio::spawn(async { Ok(()) });
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(
+                server,
+                cron,
+                None,
+                shutdown_tx,
+                pending(),
+                Duration::from_millis(500),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("cron scheduler task exited unexpectedly"),
+            "{err}"
+        );
+        assert!(*shutdown_rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn unexpected_telegram_error_and_panic_trigger_shutdown_and_return_err() {
+        // Case 1: telegram returns Err before shutdown.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let cron = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let telegram = Some(tokio::spawn(async {
+            Err(HermesError::Protocol("telegram boom".to_owned()))
+        }));
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(
+                server,
+                cron,
+                telegram,
+                shutdown_tx,
+                pending(),
+                Duration::from_millis(500),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(err.to_string().contains("telegram boom"), "{err}");
+        assert!(*shutdown_rx.borrow());
+
+        // Case 2: telegram panics before shutdown.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let cron = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let telegram = Some(tokio::spawn(async {
+            panic!("telegram panic");
+        }));
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(
+                server,
+                cron,
+                telegram,
+                shutdown_tx,
+                pending(),
+                Duration::from_millis(500),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Telegram poller task failed"),
+            "{err}"
+        );
+        assert!(*shutdown_rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn wedged_server_or_cron_is_aborted_after_grace_and_returns_timeout_err() {
+        struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let grace = Duration::from_millis(80);
+
+        // Wedged server task must be aborted on expiry.
+        let server_aborted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_flag = Arc::clone(&server_aborted);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = tokio::spawn(async move {
+            let _guard = DropFlag(server_flag);
+            pending::<HermesResult<()>>().await
+        });
+        let cron = spawn_cooperative(shutdown_rx, Duration::ZERO);
+        let started = Instant::now();
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(server, cron, None, shutdown_tx, async { Ok(()) }, grace),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(server_aborted.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(
+            err.to_string().contains("gateway server task did not exit"),
+            "{err}"
+        );
+
+        // Wedged cron task + wedged telegram task share the single grace deadline.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx, Duration::ZERO);
+        let cron = tokio::spawn(async { pending::<HermesResult<()>>().await });
+        let telegram = Some(tokio::spawn(async { pending::<HermesResult<()>>().await }));
+        let started = Instant::now();
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(server, cron, telegram, shutdown_tx, async { Ok(()) }, grace),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(
+            err.to_string().contains("cron scheduler task did not exit"),
+            "{err}"
+        );
+    }
 }

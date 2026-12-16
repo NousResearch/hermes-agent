@@ -236,7 +236,9 @@ async def test_rewritten_relay_stop_keeps_its_read_order(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_relay_stop_only_cancels_rows_read_before_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize('command', ['/stop', '/new'])
+async def test_relay_stop_only_cancels_rows_read_before_it(tmp_path, monkeypatch, command):
+    from gateway.relay.ws_transport import _event_from_wire
     from gateway.run import GatewayRunner
     from tests.waiting import async_wait_until
 
@@ -250,15 +252,44 @@ async def test_relay_stop_only_cancels_rows_read_before_it(tmp_path, monkeypatch
 
     monkeypatch.setattr(GatewayRunner, "_hm_stop_owner_turn", hold_stop)
     async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
-        for mid, text in (("old", "first"), ("command", "/stop"), ("fresh", "next")):
+        monkeypatch.setattr(authority.runner, '_read_user_config', lambda: {'approvals': {'destructive_slash_confirm': False}})
+        for mid, text in (("old", "first"), ("command", command), ("fresh", "next")):
             event = _inbound(mid, chat_id="queued-stop", text=text)
             await ws.send(json.dumps({"type": "inbound", "event": event, "bufferId": mid}) + "\n")
             if mid == "old":
                 await async_wait_until(lambda: "old" in _acked(outgoing), timeout=10, what="existing session")
         await asyncio.wait_for(stopped.wait(), 15)
+        await async_wait_until(lambda: any(f.get('action', {}).get('reply_to') == 'command' for f in outgoing),
+                               timeout=15, what='command reply')
+        key = authority.runner._session_key_for_source(_event_from_wire(event).source)
         rows = raw_holder(authority.persistence)._read_all(
-            "SELECT request_id FROM session_admissions WHERE status = 'queued'")
-        assert [row["request_id"] for row in rows] == ["fresh"]
+            "SELECT request_id, target_session_id FROM session_admissions WHERE status = 'queued'")
+        assert [(row['request_id'], row['target_session_id']) for row in rows] == [
+            ('fresh', authority.runner.session_store.peek_session_id(key))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('phase', ['_cleanup_old_agent_for_reset', '_fire_session_reset_hooks'])
+async def test_first_relay_reset_keeps_message_admitted_during_hooks(tmp_path, monkeypatch, phase):
+    from gateway.relay.ws_transport import _event_from_wire
+    from tests.waiting import async_wait_until
+
+    async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
+        runner = authority.runner
+        monkeypatch.setattr(runner, '_read_user_config', lambda: {'approvals': {'destructive_slash_confirm': False}})
+
+        async def during_reset(*_args):
+            event = _inbound('later', 'new-chat', text='Weather?')
+            await ws.send(json.dumps({'type': 'inbound', 'event': event, 'bufferId': 'later'}) + '\n')
+            await async_wait_until(lambda: 'later' in _acked(outgoing), timeout=10)
+
+        monkeypatch.setattr(runner, phase, during_reset)
+        command = _inbound('new', 'new-chat', text='/new')
+        await ws.send(json.dumps({'type': 'inbound', 'event': command, 'bufferId': 'new'}) + '\n')
+        await async_wait_until(lambda: any(f.get('action', {}).get('reply_to') == 'new' for f in outgoing), timeout=15)
+        key = runner._session_key_for_source(_event_from_wire(command).source)
+        rows = authority.persistence.admissions.list(session_id=runner.session_store.peek_session_id(key))
+        assert [(row.request_id, row.status) for row in rows] == [('later', 'queued')]
 
 
 @pytest.mark.asyncio

@@ -367,9 +367,8 @@ class GatewaySessionCommandsMixin:
         _reset_process_scoped_tool_state()
 
         _old_sid = old_entry.session_id if old_entry else None
-        from gateway.session_automation import move_route_wakes, route_owner_lock
-        async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
+        from gateway.session_automation import move_route_wakes, reset_chat_route
+        async with reset_chat_route(self, session_key, _old_sid, event) as new_entry:
             await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
             paused_count = await paused_followers(self, _old_sid)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
@@ -380,11 +379,9 @@ class GatewaySessionCommandsMixin:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
             session_info = ""
-        if new_entry:
-            default_header = t("gateway.reset.header_default")
-        else:  # no existing session: create one
+        if not new_entry:
             new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
-            default_header = t("gateway.reset.header_new")
+        default_header = t("gateway.reset.header_default") if _old_sid else t("gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:

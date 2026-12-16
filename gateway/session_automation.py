@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -771,15 +772,30 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
 _ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})
 
 
-def route_owner_lock(runner, session_id):
-    """*session_id*'s live owner's ``mutation_lock`` (a no-op without one). Held across a route
-    rotation and ``move_route_wakes``: its drain refuses a wake on the rotated route, so it must not
-    claim one the move has not taken yet."""
-    import contextlib
+@asynccontextmanager
+async def reset_chat_route(runner, session_key, session_id, event):
+    """Hold the old owner's drain across rotation and the caller's move of parked wakes."""
     from gateway.session_authorities import active_authority
+    relay = getattr(event, '_relay_arrival', None) is not None
+    if relay and not session_id:
+        # No route at the fence. A session opened during cleanup belongs to a later
+        # message. Share its single-flight creation rather than resetting it again.
+        yield await runner.async_session_store.get_or_create_session(event.source)
+        return
     authority = active_authority(runner)
-    live = authority.sessions.get(authority.logical_owner(session_id)) if authority and session_id else None
-    return live.mutation_lock if live is not None else contextlib.nullcontext()
+    old = SessionRef(authority.profile_id, authority.logical_owner(session_id)) if authority and session_id else None
+    live = authority.sessions.get(old.session_id) if old else None
+    async with live.mutation_lock if live is not None else nullcontext():
+        if not relay or live is None or live.source.platform == Platform.LOCAL:
+            yield await runner.async_session_store.reset_session(session_key)
+            return
+        # Stop already cancelled earlier input. Later relay messages can have committed
+        # against the old route while /new was being accepted. Don't strand them there.
+        entry, release = await _rotate_and_move_messages(runner, session_key, authority, old, live)
+        try:
+            yield entry
+        finally:
+            release()
 
 
 async def move_route_wakes(runner, session_key, old_session_id):
@@ -867,7 +883,7 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     """The compression-exhaustion auto-reset: rotate the route to a fresh session and move the old
     owner's still-queued native ``messaging:*`` rows onto it, same order and request ids. Left
     behind they pause the old FIFO (``admission_conflict``) and never run, while a later message
-    runs ahead of them. /new and /stop cancel these rows instead (the user asked for a clean break);
+    runs ahead of them. Unlike /new and /stop this doesn't cancel any earlier messages;
     the exhausted turn itself is started, so it is never moved.
 
     The rotation (sessions.json) and the move (one SQLite transaction) run in one worker step
@@ -887,6 +903,12 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
         return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local), lambda: None
     if live is None:
         return await runner.async_session_store.reset_session(session_key), lambda: None
+    async with live.mutation_lock:
+        return await _rotate_and_move_messages(runner, session_key, authority, old, live)
+
+
+async def _rotate_and_move_messages(runner, session_key, authority, old, live):
+    """Rotate under the old mutation lock. Caller releases the new claim gate after cleanup."""
     import asyncio
     from gateway.session_authority import LiveSession
     from gateway.session_runtime_workers import tracked_write
@@ -920,19 +942,18 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
         await fresh.claim_gate.acquire()
         return result, fresh
 
-    async with live.mutation_lock:
-        write = asyncio.ensure_future(tracked_write(authority, rotate_and_move, fence, ordered=True))
-        try:
-            (entry, new, moved), fresh = await asyncio.shield(write)
-        except asyncio.CancelledError:
-            # The rotation still commits and takes the fence: lift it, or the fresh FIFO never runs.
-            def lift(done):
-                gate = None if done.cancelled() or done.exception() else done.result()[1]
-                if gate is not None:
-                    gate.claim_gate.release()
-                    authority._schedule(done.result()[0][1])
-            write.add_done_callback(lift)
-            raise
+    write = asyncio.ensure_future(tracked_write(authority, rotate_and_move, fence, ordered=True))
+    try:
+        (entry, new, moved), fresh = await asyncio.shield(write)
+    except asyncio.CancelledError:
+        # The rotation still commits and takes the fence: lift it, or the fresh FIFO never runs.
+        def lift(done):
+            gate = None if done.cancelled() or done.exception() else done.result()[1]
+            if gate is not None:
+                gate.claim_gate.release()
+                authority._schedule(done.result()[0][1])
+        write.add_done_callback(lift)
+        raise
     if fresh is None:
         return entry, lambda: None
     if moved:

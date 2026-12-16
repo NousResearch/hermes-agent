@@ -106,6 +106,8 @@ _JSON_ENVELOPE_TOOLS = frozenset({"terminal", "execute_code"})
 # Head and tail kept from an unread tool result that the pressure pass must still demote. Large enough to
 # carry the shape of the output (headers, the first rows, the final error), small enough to fit the tail share.
 _UNREAD_STUB_EXCERPT_CHARS = 600
+# Opens the note an excerpt stub appends after its one-line summary; the generated summary ends here.
+_UNREAD_NOTE_SEP = " — the full output was demoted unread"
 
 
 def tool_output_text(tool_name: str, content: str) -> str:
@@ -140,24 +142,30 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
     head = output_text[:_UNREAD_STUB_EXCERPT_CHARS]
     tail = output_text[-_UNREAD_STUB_EXCERPT_CHARS:]
     return (
-        f"{summary} — the full output was demoted unread; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
+        f"{summary}{_UNREAD_NOTE_SEP}; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
         f"{_UNREAD_STUB_EXCERPT_CHARS:,} chars follow. Re-read the rest from the source (or page it with a "
         f"narrower command) rather than re-running this call."
         f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
 
 
-def fallback_tool_action(tool_name: str, tool_args: str, content: Any, text: str) -> str:
-    """Static-fallback Completed-Actions line for one dropped tool result, summarized from the whole
+def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], text: str) -> str:
+    """Static-fallback Completed-Actions line for one dropped tool row, summarized from the whole
     (redacted) result: eliding a JSON envelope first broke it, so terminal's ``executed: false`` refusal
-    marker was lost and a refused call read as one that ran. A prune stub naming its archived original
-    already IS that summary; re-summarizing it turned "did not run" into "ran ... -> exit ?". Stubs open
-    with ``[``, so a JSON envelope whose output merely quotes a pointer is still parsed."""
+    marker was lost and a refused call read as one that ran. A row the prune already shortened (marked
+    unread excerpt, or a ``[``-led stub naming its archived original; a JSON envelope merely quoting a
+    pointer is still parsed) keeps its own generated summary: re-summarizing it turned "did not run" into
+    "ran ... -> exit ?". Only that summary line is kept, never the excerpt of output after it."""
     cc = _cc()
-    if isinstance(content, str) and content.startswith("[") and has_archive_pointer(content):
-        return cc._compact_fallback_turn(content.partition(ARCHIVE_POINTER_SEP)[0])
+    content = msg.get("content")
+    if isinstance(content, str) and (
+        is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
+    ):
+        summary = content.split("\n", 1)[0].partition(_UNREAD_NOTE_SEP)[0].partition(ARCHIVE_POINTER_SEP)[0]
+        return cc._compact_fallback_turn(summary)
     raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
     return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))
+
 
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""

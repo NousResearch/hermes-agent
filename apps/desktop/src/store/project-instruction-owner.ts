@@ -21,6 +21,9 @@ import { gatewayState } from './gateway-registry-state'
 import { $profileRemoteOverrides, $profileRouteFacts, profileHasOwnOverride } from './profile-remote-override'
 import { REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION, remoteOverrideInstructionsConnection } from './project-instruction-drafts'
 
+/** True while *profile*'s last route read failed (refreshProfileRemoteOverrides). */
+const routeUnknown = (profile: string) => Boolean($profileRouteFacts.get().unknown?.[profile])
+
 /** The storage identity of the window's primary route: this machine, or the remote primary. The
  *  primary's own route wins; the ambient mode follows whichever gateway is in front, so it is only
  *  the fallback before the primary has reported. */
@@ -47,6 +50,11 @@ export function concreteInstructionsConnection(
 
   const key = profile?.trim() || 'default'
 
+  // A failed route read: an override saved meanwhile would route it anywhere.
+  if (routeUnknown(key)) {
+    return null
+  }
+
   if (profileHasOwnOverride(key)) {
     return remoteOverrideInstructionsConnection(key)
   }
@@ -62,6 +70,21 @@ export function concreteInstructionsConnection(
   const primary = primaryInstructionsConnection()
 
   return primary === 'local' ? primary : legacyRouteUnderRemotePrimary(key)
+}
+
+/** Where an explicit `'local'` request without a route profile lands: Electron dispatches a
+ *  registry profile DELETE so (profile-delete-routing), and resolveRegistryLocalRoute then judges
+ *  `default`: force-localed under a global remote unless `default` has an override of its own,
+ *  else delegated to the primary's route, whatever the deleted profile's own route is. */
+export function unprofiledLocalTokenConnection(): null | string {
+  // Unread, `default` may carry an override, and the global mode is then only the last read's.
+  if (routeUnknown('default')) {
+    return null
+  }
+
+  return $profileRouteFacts.get().globalRemote && !profileHasOwnOverride('default')
+    ? 'local'
+    : primaryInstructionsConnection()
 }
 
 /** True while Electron hands an explicit `'local'` (no override of its own) to the legacy route:
@@ -81,17 +104,27 @@ const primaryProfileKey = () => gatewayState().primaryProfile?.trim() || 'defaul
 
 /** Where a delegated explicit `'local'` lands: the legacy route, which leaves this machine only
  *  for the primary profile's own override (a global remote would have force-localed it). */
-function localTokenUnderPrimary(profile: string): string {
-  return profileHasOwnOverride(primaryProfileKey()) ? legacyRouteUnderRemotePrimary(profile) : 'local'
+function localTokenUnderPrimary(profile: string): null | string {
+  const primaryProfile = primaryProfileKey()
+
+  if (routeUnknown(primaryProfile)) {
+    return null
+  }
+
+  return profileHasOwnOverride(primaryProfile) ? legacyRouteUnderRemotePrimary(profile) : 'local'
 }
 
 /** Where the legacy route takes *profile* (no override of its own) while the window's primary is
  *  remote, as resolveProfileBackendRoute's cases 1, 3 and 4 order it. */
-function legacyRouteUnderRemotePrimary(profile: string): string {
+function legacyRouteUnderRemotePrimary(profile: string): null | string {
   const primaryProfile = primaryProfileKey()
 
   if (profile === primaryProfile) {
     return REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
+  }
+
+  if (routeUnknown(primaryProfile)) {
+    return null
   }
 
   const facts = $profileRouteFacts.get()

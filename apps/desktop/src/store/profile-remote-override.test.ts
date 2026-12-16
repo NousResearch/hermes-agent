@@ -111,6 +111,37 @@ describe('refreshProfileRemoteOverrides', () => {
     }
   })
 
+  it("a failed route read leaves the agent's drafts owner unknown, keeping this machine's text for later", async () => {
+    const slot = () => instructionDraftSlot(projectInstructionsOwner('local', 'ops'), 'p', '/x')
+    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+
+    try {
+      await refreshProfileRemoteOverrides(['default', 'ops'])
+      keepInstructionDraft(slot(), { base: { content: '', revision: 'r1' }, content: 'this machine' })
+
+      // Settings gave `ops` an override (Electron now routes it there), but this read failed.
+      getConnectionConfig.mockImplementation(async (profile: string) => {
+        if (profile === 'ops') {
+          throw new Error('IPC hiccup')
+        }
+
+        return { mode: 'local', remoteUrl: '' }
+      })
+      await refreshProfileRemoteOverrides(['default', 'ops'])
+
+      expect(projectInstructionsOwner('local', 'ops').connectionId).toBeNull()
+      expect(projectInstructionsOwner(null, 'ops').connectionId).toBeNull()
+      expect(readInstructionDraft(slot())).toBeUndefined()
+
+      getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+      await refreshProfileRemoteOverrides(['default', 'ops'])
+      expect(readInstructionDraft(slot())?.content).toBe('this machine')
+    } finally {
+      forgetInstructionDrafts('local')
+      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+    }
+  })
+
   it('every window re-reads the overrides when a route moves, not only the one that applied it', async () => {
     const pushes: Record<string, () => void> = {}
     const listen = (name: string) => (callback: () => void) => {

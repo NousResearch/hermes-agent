@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { gatewayState } from '@/store/gateway-registry-state'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $profileRemoteOverrides } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides, $profileRouteFacts } from '@/store/profile-remote-override'
 import {
   forgetInstructionDrafts,
   instructionDraftSlot,
@@ -266,6 +268,46 @@ describe('profile lifecycle and unsaved project instructions', () => {
       $apiRequestScope.setKey('profile', null)
       forgetInstructionDrafts('@override:work')
       $profileRemoteOverrides.set({})
+    }
+  })
+
+  // A "This device" delete reaches Electron's registry path, which dispatches it with no route
+  // profile (profile-delete-routing): resolveRegistryLocalRoute judges `default`, so the DELETE
+  // lands on the primary's route, not on wherever `work` itself would be routed.
+  const localDeletes: {
+    ends: string
+    keeps: string
+    localEntries: Record<string, true>
+    override: string
+    primary: 'local' | 'remote'
+    setup: string
+  }[] = [
+    { setup: 'own override, local primary', override: 'work', localEntries: {}, primary: 'local', ends: 'local', keeps: '@override:work' },
+    { setup: 'stored local entry, remote primary override', override: 'default', localEntries: { work: true }, primary: 'remote', ends: '@remote', keeps: 'local' }
+  ]
+
+  it.each(localDeletes)("an explicit 'local' delete ends the drafts where Electron sends it: $setup", async ({ override, localEntries, primary, ends, keeps }) => {
+    window.hermesDesktop = { api: async () => ({ ok: true }) } as unknown as Window['hermesDesktop']
+    setApiRequestLocalMode(primary === 'local')
+    $primaryGatewayRoute.set({ connectionId: null, mode: primary })
+    gatewayState().primaryProfile = 'default'
+    $profileRemoteOverrides.set({ [override]: { host: 'box', url: 'https://box.example' } })
+    $profileRouteFacts.set({ globalRemote: false, localEntries, sshOverrides: {} })
+    try {
+      keepInstructionDraft(slot(ends, 'work'), { ...draft, content: 'deleted' })
+      keepInstructionDraft(slot(keeps, 'work'), { ...draft, content: 'kept' })
+
+      await deleteProfile('work', { connectionId: 'local', profile: 'work' })
+
+      expect(readInstructionDraft(slot(ends, 'work'))).toBeUndefined()
+      expect(readInstructionDraft(slot(keeps, 'work'))?.content).toBe('kept')
+    } finally {
+      setApiRequestLocalMode(false)
+      $primaryGatewayRoute.set({ connectionId: null, mode: null })
+      $profileRemoteOverrides.set({})
+      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+      forgetInstructionDrafts(ends)
+      forgetInstructionDrafts(keeps)
     }
   })
 

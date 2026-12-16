@@ -35,6 +35,8 @@ export interface ProfileRouteFacts {
   globalRemote: boolean
   localEntries: Record<string, true>
   sshOverrides: Record<string, true>
+  /** Profiles whose last read failed: Electron may route them anywhere, so nothing above holds. */
+  unknown?: Record<string, true>
 }
 
 export const $profileRouteFacts = atom<ProfileRouteFacts>({ globalRemote: false, localEntries: {}, sshOverrides: {} })
@@ -94,6 +96,7 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
   const next: Record<string, ProfileRemoteOverride> = {}
   const localEntries: Record<string, true> = {}
   const sshOverrides: Record<string, true> = {}
+  const unread: Record<string, true> = {}
   let globalRemote: boolean | undefined
 
   await Promise.all(
@@ -125,7 +128,9 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
           }
         }
       } catch {
-        // Backend bridge hiccup — leave this profile unbadged until the next refresh.
+        // Backend bridge hiccup: leave this profile unbadged until the next refresh, and its route
+        // unknown rather than local (an override saved meanwhile would be missed).
+        unread[key] = true
       }
     })
   )
@@ -138,7 +143,8 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
   $profileRouteFacts.set({
     globalRemote: globalRemote ?? $profileRouteFacts.get().globalRemote,
     localEntries,
-    sshOverrides
+    sshOverrides,
+    ...(Object.keys(unread).length ? { unknown: unread } : {})
   })
 }
 

@@ -1,6 +1,10 @@
 import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
 import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
-import { concreteInstructionsConnection, primaryInstructionsConnection } from '@/store/project-instruction-owner'
+import {
+  concreteInstructionsConnection,
+  primaryInstructionsConnection,
+  unprofiledLocalTokenConnection
+} from '@/store/project-instruction-owner'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -129,8 +133,13 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   const owner = deviceAgent(normalized, scope)
   // Electron tears down the named backend first and sends untagged deletes to the primary, so they
   // forget the primary's drafts ('local' or the remote primary's), never the target's override.
-  // Registry-pinned requests instead go straight to dispatchRegistryApiRequest.
-  const drafts = owner.connectionId ? draftOwner(owner, scope) : primaryInstructionsConnection()
+  // Registry-pinned requests go to dispatchRegistryApiRequest with no route profile either, so an
+  // explicit 'local' lands where that unprofiled token does, not on the target profile's own route.
+  const drafts = !owner.connectionId
+    ? primaryInstructionsConnection()
+    : owner.connectionId === 'local'
+      ? unprofiledLocalTokenConnection()
+      : draftOwner(owner, scope)
   const transfer = transferOwner(owner)
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),

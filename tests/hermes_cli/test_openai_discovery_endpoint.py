@@ -144,6 +144,15 @@ class TestRegionalCatalogFiltering:
         assert "text-embedding-ada-002" not in ids
         assert curated in ids
 
+    @pytest.mark.parametrize("base", ["https://api.openai.com/v1", "https://us.api.openai.com/v1"])
+    def test_account_discovered_astra_survives_agentic_filter_without_inventing_aliases(self, monkeypatch, base):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("OPENAI_BASE_URL", base)
+        with mock_patch.object(models_mod, "fetch_api_models", return_value=["gpt-6.3-astra", "whisper-1"]):
+            assert models_mod.provider_model_ids("openai-api", force_refresh=True) == ["gpt-6.3-astra"]
+        with mock_patch.object(models_mod, "fetch_api_models", return_value=["gpt-6-sol"]):
+            assert "gpt-6.3-astra" not in models_mod.provider_model_ids("openai-api", force_refresh=True)
+
     def test_custom_proxy_keeps_live_list_verbatim(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.corp.test/v1")

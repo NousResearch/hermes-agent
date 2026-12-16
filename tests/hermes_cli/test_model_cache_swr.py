@@ -163,10 +163,10 @@ class TestProviderModelsSWR:
         spawn.assert_called_once_with("openai-codex")
 
     @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
-    def test_codex_gpt62_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
+    def test_codex_account_gated_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
         from hermes_cli import models as mod
 
-        gated = ["gpt-6.2-sol", "openai/gpt-6.2-astra"]
+        gated = ["gpt-6.2-sol", "openai/gpt-6.2-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra-900k"]
         row = {**self._cache_entry([*gated, "gpt-6-sol"], age), "fallback": fallback}
         monkeypatch.setattr(mod, "_load_provider_models_cache", lambda: {"openai-codex": row})
         monkeypatch.setattr(mod, "_credential_fingerprint", lambda _: "fp")

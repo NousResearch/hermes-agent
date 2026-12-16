@@ -342,6 +342,18 @@ for _slug, (_inp, _out, _read, _write) in {
     )
 del _slug, _inp, _out, _read, _write
 
+# GPT-6.3 Astra has the same whole-request threshold, but no Ultrafast tier.
+_OFFICIAL_DOCS_PRICING[("openai", "gpt-6.3-astra")] = _snap(
+    "8.00", "40.00", "0.40", "10.00",
+    url="https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    version="openai-gpt-6.3-astra-2026-12-11", tier_threshold_tokens=272_000,
+    input_cost_per_million_above=Decimal("16.00"),
+    output_cost_per_million_above=Decimal("60.00"),
+    cache_read_cost_per_million_above=Decimal("0.80"),
+    cache_write_cost_per_million_above=Decimal("20.00"),
+)
+_OPENAI_PRIORITY_PRICING_MODELS = GPT62_MODEL_IDS | {"gpt-6.3-astra"}
+
 # OpenAI Ultrafast (``service_tier: "ultrafast"``): 6x Standard on every bucket, same 272K
 # whole-request tier. Selected by the tier the response reports it was SERVED at (a request asking
 # for Ultrafast can be served at ``default``, and is then billed at Standard).
@@ -545,7 +557,7 @@ def _served_openai_tier(usage: CanonicalUsage) -> Optional[str]:
 
 def _openai_served_tier_entry(model: str, tier: Optional[str]) -> Optional[PricingEntry]:
     """GPT-6.2's launch Ultrafast discount expires March 1, 2027, Pacific time; older tiers stay fixed."""
-    if model not in GPT62_MODEL_IDS:
+    if model not in (_OPENAI_PRIORITY_PRICING_MODELS if tier == "priority" else GPT62_MODEL_IDS):
         return _OPENAI_ULTRAFAST_PRICING.get(model) if tier == "ultrafast" else None
     entry = _OFFICIAL_DOCS_PRICING[("openai", model)]
     multiplier = 2 if tier == "priority" else (
@@ -820,7 +832,7 @@ def estimate_usage_cost(
         if not entry:
             return _unknown_cost("official_docs_snapshot", "fast-mode pricing unavailable for model")
     served_tier = _served_openai_tier(usage)
-    if served_tier == "fast" and route.model in GPT62_MODEL_IDS:
+    if served_tier == "fast" and route.model in _OPENAI_PRIORITY_PRICING_MODELS:
         served_tier = "priority"
     if route.provider == "openai" and served_tier in {"ultrafast", "priority"}:
         served_entry = _openai_served_tier_entry(route.model, served_tier)

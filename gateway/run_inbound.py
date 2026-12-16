@@ -1067,6 +1067,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)

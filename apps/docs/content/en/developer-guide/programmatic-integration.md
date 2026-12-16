@@ -118,7 +118,7 @@ Within one authenticated gateway, resuming or activating a live session attaches
 
 ### Slash commands typed into `prompt.submit`
 
-A local session runs most slash commands a client submits as text (`/undo`, `/compress`, `/retry`, skills, plugin commands) as an ordinary turn. `/new` (`/reset`) and `/branch` (`/fork`) move the conversation to another session, which cannot happen from inside one of its own turns, so they are refused before anything runs with `unsupported_command`; `error.data.detail` names the `session.mutate` operation to call instead (`reset` or `branch`). A destructive command that asks for confirmation (`/undo` under `approvals.destructive_slash_confirm`) is answered by the client's next submit: `/approve`, `/always` or `/cancel`, or the same words without the slash.
+A local session runs most slash commands a client submits as text (`/undo`, `/compress`, `/retry`, skills, plugin commands) as an ordinary turn. `/new` (`/reset`) and `/branch` (`/fork`), in any form that resolves to them (an alias, a `quick_commands` alias), move the conversation to another session, which cannot happen from inside one of its own turns: the turn answers with the `session.mutate` operation to call instead (`reset` or `branch`) and changes nothing. A destructive command that asks for confirmation (`/undo` under `approvals.destructive_slash_confirm`) is answered by the client's next submit: `/approve`, `/always` or `/cancel`, or the same words without the slash.
 
 ### Rewinding history on `prompt.submit`
 

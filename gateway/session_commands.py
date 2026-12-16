@@ -137,36 +137,22 @@ REFUSAL_HINTS = {
     'branch': 'Branch the conversation with `session.mutate` (operation `branch`).',
 }
 
-# Commands that move a local conversation onto another session row. Sent as a turn
-# (``prompt.submit``) they would run inside their own admission, and the move refuses a session
-# with a running admission (``require_not_executing``) only after the handler has already
-# stopped the agent and its background work. Refused before admission instead, like ``slash.exec``.
-_ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
+# Commands that move a local conversation onto another session row. Typed as a turn
+# (``prompt.submit``) they run inside their own admission, and the move refuses a session with a
+# running admission (``require_not_executing``) only after the handler has already stopped the
+# agent and its background work.
+ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
 
 
-async def refuse_route_moving_turn(authority, ref, text):
-    """Raise ``unsupported_command`` (with the ``session.mutate`` operation to use) when *text*
-    typed into a LOCAL session is a command that moves the conversation to another session."""
-    live = authority.sessions.get(ref.session_id)
-    source = getattr(live, 'source', None)
-    if not isinstance(text, str) or not text.lstrip().startswith('/') or source is None:
-        return
+def local_admission_refusal(canonical, source):
+    """What to use instead when *canonical* (as the turn resolved it) is a route-moving command
+    running inside a LOCAL session's own admission, else None."""
     from gateway.config import Platform
-    if source.platform != Platform.LOCAL:
-        return
-    parts = text.strip().lstrip('/').split(None, 1)
-    if not parts:
-        return
-    from gateway.run import _profile_runtime_scope
-    from hermes_cli.commands import resolve_command
-
-    def resolve():
-        with _profile_runtime_scope(Path(authority.profile_id)):
-            return _resolve_alias(parts[0], parts[1] if len(parts) > 1 else '')
-    name, _arg = await asyncio.to_thread(resolve)
-    definition = resolve_command(name)
-    if definition is not None and definition.name in _ROUTE_MOVING_COMMANDS:
-        raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS[definition.name])
+    from gateway.session_ingress import executing_admission
+    if (canonical in ROUTE_MOVING_COMMANDS and executing_admission.get()
+            and getattr(source, 'platform', None) == Platform.LOCAL):
+        return REFUSAL_HINTS[canonical]
+    return None
 
 
 def refusal_hint(canonical, definition):

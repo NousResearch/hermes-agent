@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { keyedTimeouts } from '@/lib/keyed-timeouts'
 import { stableRecord } from '@/lib/stable-array'
+import { readJson, writeJson } from '@/lib/storage'
 import { parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
 
 import { $sessions, lineageAliases } from './session'
@@ -70,6 +71,53 @@ export function todosForHydration(todos: readonly TodoItem[] | null): TodoItem[]
 // lingers just long enough to see the last checkmark land, then the group
 // drops out of the stack on its own.
 const FINISHED_LINGER_MS = 4_000
+
+// A retained checklist is a reviewable snapshot, but dismissed snapshots should
+// stay dismissed when session history rehydrates them. Store only the durable
+// session/lineage ids and revision (never task text); a newer revision re-arms it.
+const RETAINED_TODO_DISMISSALS_KEY = 'hermes.desktop.retainedTodoDismissals.v1'
+const MAX_RETAINED_TODO_DISMISSALS = 256
+const MAX_RETAINED_TODO_SESSION_ID_LENGTH = 4096
+
+type RetainedTodoDismissals = Record<string, number>
+
+function readRetainedTodoDismissals(): RetainedTodoDismissals {
+  const raw = readJson<unknown>(RETAINED_TODO_DISMISSALS_KEY)
+
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return Object.create(null) as RetainedTodoDismissals
+  }
+
+  const valid = Object.entries(raw).filter(
+    (entry): entry is [string, number] =>
+      entry[0].length > 0 &&
+      entry[0].length <= MAX_RETAINED_TODO_SESSION_ID_LENGTH &&
+      typeof entry[1] === 'number' &&
+      Number.isSafeInteger(entry[1]) &&
+      entry[1] >= 0
+  )
+
+  return Object.assign(
+    Object.create(null),
+    Object.fromEntries(valid.slice(-MAX_RETAINED_TODO_DISMISSALS))
+  ) as RetainedTodoDismissals
+}
+
+function retainedTodoScopeIds(sid: string): string[] {
+  const storedId = $storedIdByRuntime.get()[sid] ?? sid
+
+  return lineageAliases(storedId, $sessions.get())
+}
+
+function retainedTodoDismissedAt(sid: string): number | undefined {
+  const dismissals = readRetainedTodoDismissals()
+
+  return retainedTodoScopeIds(sid).reduce<number | undefined>(
+    (latest, id) => (dismissals[id] == null ? latest : Math.max(latest ?? 0, dismissals[id])),
+    undefined
+  )
+}
+
 const clearTimers = keyedTimeouts()
 
 const hasSessionTodos = (map: Record<string, TodoItem[]>, sid: string): boolean => Object.hasOwn(map, sid)
@@ -102,11 +150,50 @@ function retainSessionTodos(sid: string, todos: TodoItem[]) {
   const current = $retainedTodosBySession.get()
 
   if (todos.length) {
+    const revision = $todoRevisionsBySession.get()[sid]
+    const dismissedAt = retainedTodoDismissedAt(sid)
+
+    if (revision != null && dismissedAt != null && revision <= dismissedAt) {
+      if (sid in current) {
+        const { [sid]: _drop, ...rest } = current
+        $retainedTodosBySession.set(rest)
+      }
+
+      return
+    }
+
     $retainedTodosBySession.set({ ...current, [sid]: todos })
   } else if (sid in current) {
     const { [sid]: _drop, ...rest } = current
     $retainedTodosBySession.set(rest)
   }
+}
+
+/** Permanently dismiss this retained snapshot until a newer todo revision arrives. */
+export function dismissRetainedTodos(sid: string): void {
+  const retained = $retainedTodosBySession.get()[sid]
+  const revision = $todoRevisionsBySession.get()[sid]
+
+  if (!retained || revision == null) {
+    return
+  }
+
+  const dismissals = readRetainedTodoDismissals()
+
+  for (const id of retainedTodoScopeIds(sid)) {
+    if (id.length === 0 || id.length > MAX_RETAINED_TODO_SESSION_ID_LENGTH) {
+      continue
+    }
+
+    const previous = dismissals[id]
+    delete dismissals[id]
+    dismissals[id] = Math.max(previous ?? -1, revision)
+  }
+
+  const boundedEntries = Object.entries(dismissals).slice(-MAX_RETAINED_TODO_DISMISSALS)
+
+  writeJson(RETAINED_TODO_DISMISSALS_KEY, Object.fromEntries(boundedEntries))
+  retainSessionTodos(sid, [])
 }
 
 export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number) {

@@ -13,6 +13,7 @@ from contextlib import suppress
 from typing import Any, Callable, List, Optional, Tuple
 
 from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.stream_diag import finish_turn_stages
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
@@ -816,6 +817,7 @@ def finalize_turn(
         agent._session_messages = messages
 
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
+    finish_turn_stages(agent)
 
     # Response transforms apply only to real, uninterrupted responses.
     if final_response and not interrupted:

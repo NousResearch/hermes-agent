@@ -29,6 +29,7 @@ from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
+from agent.stream_diag import note_turn_delivery
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _should_bypass_proxy
@@ -4079,8 +4080,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
         Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
         (an ephemeral delete must go to the same transport)."""
-        return await send_ledgered_final(self, event, session_key, text_content, metadata,
-                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+        started = time.monotonic()
+        try:
+            return await send_ledgered_final(self, event, session_key, text_content, metadata,
+                                             reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+        finally:
+            note_turn_delivery(time.monotonic() - started)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:

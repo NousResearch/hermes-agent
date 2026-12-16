@@ -1970,6 +1970,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING
         "max_size_mb": 5,      # max size per log file before rotation
         "backup_count": 3,     # rotated backups to keep
+        # Opt-in per-turn stage line in agent.log ("Turn stages: model_load=… first_token=… tools=…
+        # delivery=… longest=…"): durations only, never message text; unmeasured stages read "unknown".
+        "turn_stages": False,
     },
     # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
     # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a

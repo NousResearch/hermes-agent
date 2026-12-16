@@ -14,6 +14,7 @@ import urllib.request
 from typing import Optional
 from urllib.parse import urlparse, urlsplit
 
+from agent.stream_diag import note_model_loading
 from utils import env_int
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ def _managed_local_load_notice(agent, api_kwargs: dict) -> Optional[str]:
         model = str(api_kwargs.get("model", ""))
         progress = get_loading_progress().get(model)
         if progress is not None:
+            note_model_loading(agent)
             return (f"⏳ loading {model} into memory — {progress['percent']}% "
                 "(responses start once the model is loaded)")
         prefill = get_prefill_progress(model)

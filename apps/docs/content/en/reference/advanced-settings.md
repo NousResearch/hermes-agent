@@ -144,6 +144,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `logging.level` | `"INFO"` | Minimum severity for `agent.log`. |
 | `logging.max_size_mb` | `5` | Size per log file before rotation, in MiB. |
 | `logging.backup_count` | `3` | Number of rotated log files kept. |
+| `logging.turn_stages` | `false` | Writes one `Turn stages:` line per turn to `agent.log` naming where the wait went: `model_load` (managed local engine loading the model), `first_token` (waiting for the model's first visible output), `tools` (summed tool run time) and `delivery` (sending the final reply to a messaging channel), plus `longest=`. Durations only, never message text, nothing leaves the machine. A stage that was not measured on this route shows `unknown`, not `0`. |
 | `monitoring.gateway_health_export.metrics_enabled` | `true` | Include metrics when gateway health export is configured. |
 | `monitoring.gateway_health_export.diagnostic_events_enabled` | `true` | Include diagnostic events in configured exports. |
 | `monitoring.gateway_health_export.warning_error_events_enabled` | `true` | Include warning and error events in configured exports. |

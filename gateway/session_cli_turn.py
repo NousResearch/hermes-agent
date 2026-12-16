@@ -297,10 +297,10 @@ def note_budgeted_admission(authority, ref, live, subscription, admission_id, ce
 def _profile_home(authority):
     """The profile directory of *authority*'s store (one gateway serves every profile), None to use the
     active home."""
+    from gateway.session_persistence import authority_persistence
     try:
-        from gateway.session_persistence import authority_persistence
         return authority_persistence(authority).scope.profile_dir
-    except Exception:
+    except AttributeError:  # an authority built without a store
         return None
 
 

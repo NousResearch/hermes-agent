@@ -286,7 +286,7 @@ def _durable_path(home=None):
 def _durable_read(home=None) -> dict:
     import json
     try:
-        data = json.loads(_durable_path(home).read_text(encoding="utf-8"))
+        data = json.loads(_durable_path(home).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = None
     data = data if isinstance(data, dict) else {}

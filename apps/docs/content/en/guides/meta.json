@@ -25,6 +25,7 @@
     "webhook-github-pr-review",
     "migrate-from-openclaw",
     "aws-bedrock",
+    "deploy-on-railway",
     "google-gemini",
     "google-vertex",
     "azure-foundry",

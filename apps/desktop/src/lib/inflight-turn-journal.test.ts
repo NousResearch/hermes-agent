@@ -5,6 +5,7 @@ import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
+  journalFallbackAnchors,
   mergeInFlightMessages,
   ownerPendingTurns,
   persistInFlightTurnState,
@@ -787,6 +788,40 @@ describe('recoverInFlightTurnJournal', () => {
   // running, or lost in a crash) under the client's submission id.
 
   const SUBMISSION = '5e0c1a2b-7d3f-4c8e-9a1b-2c3d4e5f6a7b'
+
+  it('does not retire a new send against a legacy answer behind a different submission', () => {
+    const base = [
+      { ...user('legacy', 'again'), rowId: 1 },
+      assistant('old-answer', 'done', { rowId: 2 }),
+      { ...user('db-u', 'again'), rowId: 3, submissionId: 'a1ae35d2-1d86-4cf4-87c2-f1cda3461b23' },
+      assistantWithTool('db-a', 'checking', { rowId: 4, durableComplete: false })
+    ]
+    journalEntry([
+      user(`user-${SUBMISSION}`, 'again'),
+      assistant('assistant-stream-1', 'new progress', { pending: true })
+    ])
+
+    const anchors = journalFallbackAnchors('stored-1', base)
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.streamId).toBe('assistant-stream-1')
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
+    expect([...anchors.submissionIds]).toEqual([SUBMISSION])
+  })
+
+  it('prefers the completed submission over a later text-only repeat', () => {
+    const base = [
+      { ...user('db-u', 'again'), rowId: 1, submissionId: SUBMISSION },
+      assistant('db-a', 'done', { rowId: 2 }),
+      { ...user('repeat', 'again'), rowId: 3 }
+    ]
+    journalEntry([user(`user-${SUBMISSION}`, 'again'), assistant('assistant-stream-1', 'checking', { pending: true })])
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.messages).toEqual(base)
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
+  })
 
   it('keeps the stored image when a live preview and the saved prompt share a submission', () => {
     const stored = {

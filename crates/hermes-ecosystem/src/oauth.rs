@@ -35,6 +35,18 @@ const DEFAULT_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
 /// RFC 8628 `slow_down` increment in seconds.
 const DEVICE_SLOW_DOWN_INCREMENT_SECS: u64 = 5;
 
+/// Maximum accepted token lifetime.
+const MAX_TOKEN_EXPIRES_IN_SECS: i64 = 365 * 24 * 3600;
+
+/// Maximum accepted device-flow lifetime used for the polling deadline.
+const MAX_DEVICE_FLOW_EXPIRES_IN_SECS: u64 = 3_600;
+
+/// Maximum delay between device-flow token requests.
+const MAX_DEVICE_POLL_INTERVAL_SECS: u64 = 60;
+
+/// Maximum characters in device verification URLs.
+const MAX_VERIFICATION_URI_CHARS: usize = 2_048;
+
 /// Maximum characters preserved in sanitized OAuth error descriptions.
 const MAX_OAUTH_ERROR_DESC_CHARS: usize = 240;
 
@@ -241,7 +253,11 @@ impl OAuthTokenSet {
         let Some(expires_at) = self.expires_at else {
             return false;
         };
-        let threshold = now + chrono::Duration::seconds(leeway_secs.max(0));
+        let Some(threshold) = chrono::TimeDelta::try_seconds(leeway_secs.max(0))
+            .and_then(|delta| now.checked_add_signed(delta))
+        else {
+            return true;
+        };
         expires_at <= threshold
     }
 }
@@ -393,7 +409,7 @@ impl OAuthClient {
         }
 
         let (status, body) = self.post_form(&self.config.token_url, &form).await?;
-        parse_token_response(status, &body, None)
+        parse_token_response(status, &body, None, &[code, pkce.verifier()])
     }
 
     /// Initiate an RFC 8628 Device Authorization flow and return the user/device code bundle.
@@ -413,7 +429,7 @@ impl OAuthClient {
 
         let (status, body) = self.post_form(device_url, &form).await?;
         if !status.is_success() {
-            return Err(parse_oauth_error(status, &body));
+            return Err(parse_oauth_error(status, &body, &[]));
         }
         let wire: WireDeviceCodeResponse = serde_json::from_slice(&body)?;
         if wire.device_code.is_empty() || wire.user_code.is_empty() {
@@ -421,13 +437,25 @@ impl OAuthClient {
                 "device authorization response missing device_code or user_code".to_owned(),
             ));
         }
+        let verification_uri = validate_verification_uri(
+            &wire.verification_uri,
+            "verification_uri",
+            self.allow_private,
+        )?;
+        let verification_uri_complete = wire
+            .verification_uri_complete
+            .as_deref()
+            .map(|raw| {
+                validate_verification_uri(raw, "verification_uri_complete", self.allow_private)
+            })
+            .transpose()?;
         Ok(DeviceCodeResponse {
             device_code: Zeroizing::new(wire.device_code),
             user_code: wire.user_code,
-            verification_uri: wire.verification_uri,
-            verification_uri_complete: wire.verification_uri_complete,
+            verification_uri,
+            verification_uri_complete,
             expires_in: wire.expires_in,
-            interval: wire.interval.max(1),
+            interval: wire.interval.clamp(1, MAX_DEVICE_POLL_INTERVAL_SECS),
         })
     }
 
@@ -463,13 +491,22 @@ impl OAuthClient {
             ));
         }
 
-        let mut interval =
-            poll_interval_override.unwrap_or_else(|| Duration::from_secs(device.interval.max(1)));
+        let max_poll_interval = Duration::from_secs(MAX_DEVICE_POLL_INTERVAL_SECS);
+        let mut interval = poll_interval_override
+            .unwrap_or_else(|| Duration::from_secs(device.interval.max(1)))
+            .min(max_poll_interval);
         let slow_down_step = poll_interval_override.map_or_else(
             || Duration::from_secs(DEVICE_SLOW_DOWN_INCREMENT_SECS),
             |base| base.max(Duration::from_millis(1)),
         );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(device.expires_in.max(1));
+        let device_lifetime =
+            Duration::from_secs(device.expires_in.clamp(1, MAX_DEVICE_FLOW_EXPIRES_IN_SECS));
+        let deadline = tokio::time::Instant::now()
+            .checked_add(device_lifetime)
+            .ok_or_else(|| {
+                HermesError::Protocol("OAuth device flow expiry is out of range".to_owned())
+            })?;
+        let explicit_secrets = [device.device_code.as_str()];
 
         let form: [(&str, &str); 3] = [
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -492,29 +529,23 @@ impl OAuthClient {
             .await??;
             ensure_oauth_not_cancelled(cancel.as_ref())?;
             if status.is_success() {
-                return parse_token_response(status, &body, None);
+                return parse_token_response(status, &body, None, &explicit_secrets);
             }
 
             if let Ok(err_payload) = serde_json::from_slice::<WireOAuthError>(&body) {
                 match err_payload.error.as_str() {
                     "authorization_pending" => {
                         if attempt + 1 < max_attempts {
-                            await_with_oauth_cancellation(
-                                &mut cancel,
-                                tokio::time::sleep(interval),
-                            )
-                            .await?;
+                            wait_for_device_poll(&mut cancel, deadline, interval).await?;
                         }
                         continue;
                     }
                     "slow_down" => {
-                        interval = interval.saturating_add(slow_down_step);
+                        interval = interval
+                            .saturating_add(slow_down_step)
+                            .min(max_poll_interval);
                         if attempt + 1 < max_attempts {
-                            await_with_oauth_cancellation(
-                                &mut cancel,
-                                tokio::time::sleep(interval),
-                            )
-                            .await?;
+                            wait_for_device_poll(&mut cancel, deadline, interval).await?;
                         }
                         continue;
                     }
@@ -529,11 +560,14 @@ impl OAuthClient {
                         ));
                     }
                     other => {
-                        let code = sanitize_oauth_error_text(other);
-                        let desc = err_payload
-                            .error_description
-                            .as_deref()
-                            .map_or_default(sanitize_oauth_error_text);
+                        let code = sanitize_oauth_error_text(other, &explicit_secrets);
+                        let desc =
+                            err_payload
+                                .error_description
+                                .as_deref()
+                                .map_or_default(|text| {
+                                    sanitize_oauth_error_text(text, &explicit_secrets)
+                                });
                         return Err(HermesError::Protocol(format!(
                             "OAuth device token error '{code}': {desc}"
                         )));
@@ -579,7 +613,12 @@ impl OAuthClient {
         }
 
         let (status, body) = self.post_form(&self.config.token_url, &form).await?;
-        parse_token_response(status, &body, current.refresh_token.clone())
+        parse_token_response(
+            status,
+            &body,
+            current.refresh_token.clone(),
+            &[refresh.as_str()],
+        )
     }
 
     /// Persist `tokens` for this client's provider into a profile-scoped [`SecretScope`].
@@ -602,6 +641,16 @@ impl OAuthClient {
         raw_url: &str,
         form: &[(&str, &str)],
     ) -> HermesResult<(reqwest::StatusCode, Vec<u8>)> {
+        let explicit_secrets: Vec<&str> = form
+            .iter()
+            .filter(|(key, value)| {
+                matches!(
+                    *key,
+                    "code" | "code_verifier" | "client_secret" | "device_code" | "refresh_token"
+                ) && !value.trim().is_empty()
+            })
+            .map(|(_, value)| *value)
+            .collect();
         let (url, client) =
             resolve_and_build_client(raw_url, self.allow_private, self.timeout_secs).await?;
         let response = client
@@ -611,7 +660,7 @@ impl OAuthClient {
             .send()
             .await
             .map_err(|err| {
-                let detail = Redactor::redact_text(&err.without_url().to_string(), None);
+                let detail = redact_oauth_text(&err.without_url().to_string(), &explicit_secrets);
                 HermesError::Protocol(format!("OAuth HTTP POST failed: {detail}"))
             })?;
         reject_redirect(&response)?;
@@ -658,6 +707,20 @@ async fn await_with_oauth_cancellation<T>(
             result = &mut future => return Ok(result),
         }
     }
+}
+
+async fn wait_for_device_poll(
+    cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    deadline: tokio::time::Instant,
+    interval: Duration,
+) -> HermesResult<()> {
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(HermesError::Timeout(
+            "OAuth device authorization code expired before completion".to_owned(),
+        ));
+    }
+    await_with_oauth_cancellation(cancel, tokio::time::sleep(interval.min(remaining))).await
 }
 
 /// Persist an [`OAuthTokenSet`] under provider-namespaced keys inside [`SecretScope`].
@@ -743,9 +806,10 @@ fn parse_token_response(
     status: reqwest::StatusCode,
     body: &[u8],
     fallback_refresh: Option<Zeroizing<String>>,
+    explicit_secrets: &[&str],
 ) -> HermesResult<OAuthTokenSet> {
     if !status.is_success() {
-        return Err(parse_oauth_error(status, body));
+        return Err(parse_oauth_error(status, body, explicit_secrets));
     }
     let wire: WireTokenResponse = serde_json::from_slice(body)?;
     if wire.access_token.trim().is_empty() {
@@ -753,10 +817,7 @@ fn parse_token_response(
             "OAuth token response contained an empty access_token".to_owned(),
         ));
     }
-    let expires_at = wire
-        .expires_in
-        .filter(|secs| *secs >= 0)
-        .map(|secs| Utc::now() + chrono::Duration::seconds(secs));
+    let expires_at = wire.expires_in.map(token_expiry).transpose()?;
     let refresh_token = wire
         .refresh_token
         .filter(|tok| !tok.is_empty())
@@ -772,21 +833,89 @@ fn parse_token_response(
     })
 }
 
-fn sanitize_oauth_error_text(raw: &str) -> String {
-    let redacted = Redactor::redact_text(raw, None);
+fn token_expiry(secs: i64) -> HermesResult<DateTime<Utc>> {
+    if !(1..=MAX_TOKEN_EXPIRES_IN_SECS).contains(&secs) {
+        return Err(HermesError::Protocol(format!(
+            "OAuth token response expires_in must be 1..={MAX_TOKEN_EXPIRES_IN_SECS} seconds"
+        )));
+    }
+    chrono::TimeDelta::try_seconds(secs)
+        .and_then(|delta| Utc::now().checked_add_signed(delta))
+        .ok_or_else(|| {
+            HermesError::Protocol("OAuth token response expiry is out of range".to_owned())
+        })
+}
+
+fn redact_oauth_text(raw: &str, explicit_secrets: &[&str]) -> String {
+    let mut scrubbed = raw.to_owned();
+    for &secret in explicit_secrets {
+        if !secret.trim().is_empty() {
+            scrubbed = scrubbed.replace(secret, "[REDACTED]");
+        }
+    }
+    Redactor::redact_text(&scrubbed, None)
+}
+
+fn sanitize_oauth_error_text(raw: &str, explicit_secrets: &[&str]) -> String {
+    let redacted = redact_oauth_text(raw, explicit_secrets);
     truncate_head_tail(&redacted, MAX_OAUTH_ERROR_DESC_CHARS)
 }
 
-fn parse_oauth_error(status: reqwest::StatusCode, body: &[u8]) -> HermesError {
+fn parse_oauth_error(
+    status: reqwest::StatusCode,
+    body: &[u8],
+    explicit_secrets: &[&str],
+) -> HermesError {
     if let Ok(err) = serde_json::from_slice::<WireOAuthError>(body) {
-        let code = sanitize_oauth_error_text(&err.error);
+        let code = sanitize_oauth_error_text(&err.error, explicit_secrets);
         let desc = err
             .error_description
             .as_deref()
-            .map_or_default(sanitize_oauth_error_text);
+            .map_or_default(|text| sanitize_oauth_error_text(text, explicit_secrets));
         return HermesError::Protocol(format!("OAuth endpoint error ({status}) '{code}': {desc}"));
     }
     HermesError::Protocol(format!("OAuth endpoint returned HTTP {status}"))
+}
+
+fn validate_verification_uri(raw: &str, field: &str, allow_private: bool) -> HermesResult<String> {
+    if raw.is_empty() {
+        return Err(HermesError::Protocol(format!(
+            "OAuth {field} must not be empty"
+        )));
+    }
+    if raw.chars().count() > MAX_VERIFICATION_URI_CHARS {
+        return Err(HermesError::Protocol(format!(
+            "OAuth {field} exceeds {MAX_VERIFICATION_URI_CHARS} characters"
+        )));
+    }
+    if raw
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(HermesError::Protocol(format!(
+            "OAuth {field} must not contain whitespace or control characters"
+        )));
+    }
+    let url = Url::parse(raw)
+        .map_err(|err| HermesError::Protocol(format!("OAuth {field} is invalid: {err}")))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HermesError::Protocol(format!(
+            "OAuth {field} must not embed credentials"
+        )));
+    }
+    let loopback = url.host().is_some_and(|host| match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    });
+    let valid_scheme =
+        url.scheme() == "https" || (allow_private && loopback && url.scheme() == "http");
+    if !valid_scheme || url.host().is_none() {
+        return Err(HermesError::Protocol(format!(
+            "OAuth {field} must use HTTPS (or loopback HTTP when explicitly allowed)"
+        )));
+    }
+    Ok(url.to_string())
 }
 
 fn generate_csrf_state() -> String {
@@ -825,4 +954,184 @@ fn provider_env_prefix(provider: &str) -> HermesResult<String> {
         })
         .collect();
     Ok(format!("HERMES_OAUTH_{normalized}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn token_response_rejects_invalid_and_extreme_expirations() {
+        for expires_in in [
+            i128::from(i64::MAX),
+            i128::from(u64::MAX),
+            i128::from(MAX_TOKEN_EXPIRES_IN_SECS) + 1,
+            0,
+            -1,
+        ] {
+            let body = format!(r#"{{"access_token":"token","expires_in":{expires_in}}}"#);
+            assert!(
+                parse_token_response(reqwest::StatusCode::OK, body.as_bytes(), None, &[]).is_err(),
+                "expires_in={expires_in} should be rejected"
+            );
+        }
+        assert!(
+            parse_token_response(
+                reqwest::StatusCode::OK,
+                br#"{"access_token":"token","expires_in":3600}"#,
+                None,
+                &[],
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn expiry_leeway_overflow_fails_closed() {
+        let tokens = OAuthTokenSet {
+            access_token: Zeroizing::new("token".to_owned()),
+            refresh_token: None,
+            token_type: default_token_type(),
+            scope: None,
+            expires_at: Some(Utc::now()),
+        };
+        assert!(tokens.is_expired_at(Utc::now(), i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn device_poll_caps_a_malicious_interval_at_the_deadline() {
+        async fn pending() -> impl IntoResponse {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "authorization_pending"})),
+            )
+        }
+
+        let app = Router::new().route("/token", post(pending));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let config = OAuthConfig {
+            provider: "interval-cap".to_owned(),
+            authorize_url: format!("{base}/authorize"),
+            token_url: format!("{base}/token"),
+            device_authorization_url: Some(format!("{base}/device")),
+            client_id: "hermes-test".to_owned(),
+            scopes: Vec::new(),
+            redirect_uri: None,
+        };
+        let client = OAuthClient::new_with_allow_private(config, true).unwrap();
+        let device = DeviceCodeResponse {
+            device_code: Zeroizing::new("device-secret".to_owned()),
+            user_code: "ABCD-1234".to_owned(),
+            verification_uri: "https://verify.example/device".to_owned(),
+            verification_uri_complete: None,
+            expires_in: 1,
+            interval: u64::MAX,
+        };
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.poll_device_token(&device, 3, None),
+        )
+        .await
+        .expect("device polling did not expire promptly");
+        let error = result.unwrap_err();
+        assert!(matches!(error, HermesError::Timeout(_)), "{error:?}");
+    }
+
+    #[test]
+    fn verification_uris_reject_insecure_schemes_and_control_characters() {
+        let invalid = [
+            "javascript:alert(1)",
+            "http://evil.example/device",
+            "https://verify.example/device\nnext",
+            "https://verify.example/device\rnext",
+            "https://verify.example/device\x1bnext",
+        ];
+        for field in ["verification_uri", "verification_uri_complete"] {
+            for allow_private in [false, true] {
+                for raw in invalid {
+                    assert!(
+                        validate_verification_uri(raw, field, allow_private).is_err(),
+                        "{raw:?} passed for {field} with allow_private={allow_private}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verification_uris_allow_only_explicit_loopback_http() {
+        assert_eq!(
+            validate_verification_uri("https://verify.example/device", "verification_uri", false)
+                .unwrap(),
+            "https://verify.example/device"
+        );
+        assert!(
+            validate_verification_uri("http://127.0.0.1:4123/device", "verification_uri", true,)
+                .is_ok()
+        );
+        assert!(
+            validate_verification_uri("http://127.0.0.1:4123/device", "verification_uri", false,)
+                .is_err()
+        );
+        assert!(
+            validate_verification_uri("http://192.168.1.2/device", "verification_uri", true)
+                .is_err()
+        );
+        assert!(
+            validate_verification_uri(
+                "https://user:pass@verify.example/device",
+                "verification_uri",
+                false,
+            )
+            .is_err()
+        );
+        let oversized = format!("https://verify.example/{}", "a".repeat(2_048));
+        assert!(validate_verification_uri(&oversized, "verification_uri", false).is_err());
+    }
+
+    #[test]
+    fn oauth_error_scrubs_explicit_secrets_before_truncation() {
+        let refresh = "opaque-refresh-secret-123";
+        let device = "opaque-device-secret-456";
+        let verifier = "opaque-verifier-secret-789";
+        let description = format!(
+            "{refresh} {} {device} {} {verifier}",
+            "A".repeat(160),
+            "B".repeat(160)
+        );
+        let body = serde_json::to_vec(&json!({
+            "error": "invalid_grant",
+            "error_description": description,
+        }))
+        .unwrap();
+        let message = parse_oauth_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            &body,
+            &[refresh, device, verifier, "", " \t"],
+        )
+        .to_string();
+        for secret in [refresh, device, verifier] {
+            assert!(!message.contains(secret), "secret leaked: {message}");
+        }
+        assert!(message.contains("[REDACTED]"), "{message}");
+
+        let blank_body = br#"{"error":"invalid_grant","error_description":"plain message"}"#;
+        let blank_message =
+            parse_oauth_error(reqwest::StatusCode::BAD_REQUEST, blank_body, &["", " \t"])
+                .to_string();
+        assert!(blank_message.contains("plain message"), "{blank_message}");
+    }
 }

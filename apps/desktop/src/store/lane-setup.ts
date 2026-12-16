@@ -72,7 +72,8 @@ export function laneSetupReason(report: LaneSetupReport): string {
         ? `${copy('error')}: ${bad.error}`
         : copy(bad.status)
 
-  return `${bad.command}: ${why}`
+  // The script by its file name: a full path wraps the card's detail box past its retry line.
+  return `${bad.command.split(/[\\/]/).pop() || bad.command}: ${why}`
 }
 
 /** The tasks that would run in a lane cut from `repoPath` (none = hide the opt-in). Never runs anything. */

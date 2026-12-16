@@ -37,13 +37,13 @@ describe('lane setup from the New worktree dialog', () => {
       setup: {
         project_root: lane,
         status: 'failed',
-        tasks: [{ command: './prep.sh', returncode: 4, status: 'failed' }]
+        tasks: [{ command: '/home/me/tools/prep.sh', returncode: 4, status: 'failed' }]
       }
     })
     await done
 
     const state = $laneSetup.get()[lane]
-    expect(state).toMatchObject({ reason: './prep.sh: failed (exit 4)', state: 'not_ready' })
+    expect(state).toMatchObject({ reason: 'prep.sh: failed (exit 4)', state: 'not_ready' })
     expect(state).toMatchObject({ retry: "hermes hooks setup --phase worktree --project '/repo/.worktrees/my lane'" })
     // Only the setup door was called: no worktree removal, no cleanup.
     expect(calls.map(call => call.path)).toEqual(['/api/git/worktree/setup'])
@@ -57,7 +57,7 @@ describe('lane setup from the New worktree dialog', () => {
         setup: { project_root: '/l', status: 'needs_consent', tasks: [{ command: './prep.sh', status: 'changed' }] }
       })
     await runLaneSetup({ branch: 'l', lane: '/l', repoPath: '/repo' })
-    expect($laneSetup.get()['/l']).toMatchObject({ reason: './prep.sh: script changed since you approved it' })
+    expect($laneSetup.get()['/l']).toMatchObject({ reason: 'prep.sh: script changed since you approved it' })
 
     reply = () =>
       Promise.resolve({ setup: { project_root: '/k', status: 'ready', tasks: [{ command: 'a', status: 'ok' }] } })

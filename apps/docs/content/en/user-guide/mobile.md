@@ -28,7 +28,7 @@ hermes plugins list
 # If missing or disabled:
 hermes plugins install hermes-mobile-app-connector
 hermes plugins enable hermes-mobile-app-connector
-hermes gateway restart
+hermes gateway restart --detach
 ```
 
 ## 2. Make sure the gateway runs in the background
@@ -108,7 +108,7 @@ Authenticate with **Nous Portal OAuth** (strongly recommended over basic usernam
 
 - **In the Hermes Desktop app:**
   1. Open **Settings → Providers** (`Accounts` tab) and sign in to **Nous Portal** (confirm it shows **Connected**).
-  2. Open **Settings → Web access**, select **My own URL**, paste your `https://<your-hostname>` address, and click **Start**.
+  2. Open **Settings → Machines → Web access**, select **My own URL**, paste your `https://<your-hostname>` address, and click **Start**.
   3. Hermes registers the Nous OAuth client automatically and displays **Running** (*"Served through your URL."*).
 
 - **From the CLI (headless or terminal-only hosts):**
@@ -117,7 +117,7 @@ Authenticate with **Nous Portal OAuth** (strongly recommended over basic usernam
   hermes auth add nous
   hermes webapp register --public-url https://<your-hostname>
   hermes webapp --host 127.0.0.1 --port 9120 --no-open
-  hermes gateway restart   # reload public_url & OAuth registration if the Webapp was already running on 9120
+  hermes gateway restart --detach   # reload public_url & OAuth registration if the Webapp was already running on 9120
   hermes webapp --status
   ```
 
@@ -157,9 +157,9 @@ If your phone can't connect later, check these first:
 
 - **Tailscale is connected on your phone:** Open the Tailscale app, confirm the VPN toggle is on, and verify your host peer appears online.
 - **Your host computer is awake and logged in:** Keep **Run Hermes in the background at login** enabled in **Settings → System → Startup** (macOS LaunchAgents and Windows Task Scheduler tasks start at login; on Linux check `hermes gateway status` to confirm systemd linger is active).
-- **Web access still shows Running / Serving:** Confirm **Settings → Web access** shows **Running** in Hermes Desktop, or run `hermes webapp --status` on the host and verify it prints `Serving at http://127.0.0.1:9120`. If it prints `Unavailable` or `The gateway is not running`, address the printed reason and run `hermes gateway restart`.
+- **Web access still shows Running / Serving:** Confirm **Settings → Machines → Web access** shows **Running** in Hermes Desktop, or run `hermes webapp --status` on the host and verify it prints `Serving at http://127.0.0.1:9120`. If it prints `Unavailable` or `The gateway is not running`, address the printed reason and run `hermes gateway restart`.
 - **URL rejected or won't connect:** Make sure you entered `https://<your-hostname>` with **no `:9120` port** — Tailscale Serve and Cloudflare Tunnel both terminate HTTPS on standard port 443.
-- **Notification pairing fails or connector plugin is missing:** Run `hermes plugins list` on your host to confirm `hermes-mobile-app-connector` is installed and enabled. If it was skipped (`security.allow_lazy_installs: false`, previously disabled/removed, or an earlier download failure), run `hermes plugins install hermes-mobile-app-connector && hermes plugins enable hermes-mobile-app-connector && hermes gateway restart`, then retry **Set up notifications** in the mobile app.
+- **Notification pairing fails or connector plugin is missing:** Run `hermes plugins list` on your host to confirm `hermes-mobile-app-connector` is installed and enabled. If it was skipped (`security.allow_lazy_installs: false`, previously disabled/removed, or an earlier download failure), run `hermes plugins install hermes-mobile-app-connector && hermes plugins enable hermes-mobile-app-connector && hermes gateway restart --detach`, then retry **Set up notifications** in the mobile app.
 
 For other sign-in providers (such as self-hosted OIDC or deployment session tokens) and reverse-proxy details, see [Webapp Authentication](./features/webapp-auth.md). Basic username/password auth is discouraged and should only be used as an offline/isolated LAN fallback.
 

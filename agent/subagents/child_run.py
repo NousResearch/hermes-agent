@@ -13,6 +13,7 @@ from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
+from agent.interrupt_compat import note_stop_cause
 from agent.interrupt_compat import request_hard_interrupt
 from dataclasses import dataclass, field
 from tools import file_state
@@ -160,6 +161,7 @@ def _attach_child(parent_agent: Any, child: Any) -> None:
                            tool_reason=getattr(parent_agent, "_tool_interrupt_reason", None) or "parent agent interrupted")
     else:
         with _quiet("Failed to propagate interrupt to late child: %s"):
+            note_stop_cause(child, getattr(parent_agent, "_tool_interrupt_reason", None) or "parent agent interrupted")
             child.interrupt(message)
 
 def _detach_child(parent_agent: Any, child: Any) -> None:

@@ -2149,7 +2149,7 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str, accou
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs), account)
+        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs), account=account)
     return _attempt
 
 

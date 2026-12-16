@@ -40,7 +40,7 @@ minimumReleaseAgeExclude:
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
   - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m (critical) + GHSA-m6qr-m48x-3xhh fixed in 7.1.0, GHSA-w3gc-668g-rf8f in 7.1.1; 7.1.2 fixes 7.1.0's Windows batch-file regression
   - dompurify@3.5.0  # GHSA-hrxw-jjj6-2g2j (high, SAFE_FOR_TEMPLATES bypass); no 3.4.x fix will ship
-  - tar@7.5.24  # GHSA-ph3c-p786-j4rp (high, non-finite PAX size); the other tar advisories need 8.x
+  - tar@8.1.2  # GHSA-ph3c-p786-j4rp (high, non-finite PAX size) + the symlink-escape family and GHSA-7c32-79xj-j3jp, which need >= 8.0.2
   - '@nous-research/ui@0.19.2'  # 0.19.1 without the licensed font files (Collapse, Rules, Mondwest, Neuebit); same code
 
 overrides:
@@ -58,7 +58,7 @@ overrides:
   undici@^7: 7.30.1
   postcss: 8.5.29
   postcss-selector-parser: 7.1.6
-  tar: 7.5.24
+  tar: 8.1.2
   source-map-js: 1.2.2
   yaml: 2.9.1
   vitest: 4.1.12

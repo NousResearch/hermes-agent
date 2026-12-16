@@ -29,12 +29,13 @@ async def test_rich_refusal_recounts_before_legacy_flood():
     assert sends <= 8
 
 @pytest.mark.asyncio
-async def test_discord_tool_long_reply_uses_file(monkeypatch):
+@pytest.mark.parametrize('forum', [False, True])
+@pytest.mark.parametrize('attached', [True, False])
+async def test_discord_tool_long_reply_uses_file(monkeypatch, forum, attached):
     import json
     import aiohttp
     from gateway.config import Platform
     from gateway.outbound.send import _send_to_platform
-    from plugins.platforms.discord import adapter as dc
     from tests.gateway.outbound.test_send_message_tool import _StreamingAiohttpResponse, _discord_entry
     calls = []
     class Session:
@@ -42,13 +43,25 @@ async def test_discord_tool_long_reply_uses_file(monkeypatch):
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         def post(self, url, **kwargs):
-            calls.append(kwargs)
-            return _StreamingAiohttpResponse(200, json.dumps({'id':str(len(calls))}).encode())
+            calls.append(dict(kwargs, url=url))
+            msg = {'id': str(len(calls)), 'attachments': [{'id': '42'}] if attached else []}
+            data = {'id': '1111', 'message': msg} if url.endswith('/threads') else msg
+            return _StreamingAiohttpResponse(200, json.dumps(data).encode())
     _discord_entry()
     monkeypatch.setattr(aiohttp, 'ClientSession', Session)
-    monkeypatch.setattr(dc, '_standalone_is_forum', AsyncMock(return_value=False))
-    await _send_to_platform(Platform.DISCORD, PlatformConfig(enabled=True, token='fake'), '111', _body(60000))
-    assert any('data' in c for c in calls)
+    monkeypatch.setattr('gateway.channel_directory.lookup_channel_type', lambda *_: 'forum' if forum else 'text')
+    text = _body(60000)
+    await _send_to_platform(Platform.DISCORD, PlatformConfig(enabled=True, token='fake'), '111', text)
+    assert 'data' in calls[0]
+    assert calls[0]['url'].endswith('/111/threads' if forum else '/111/messages')
+    if attached:
+        assert len(calls) == 1
+    else:
+        target = '/1111/messages' if forum else '/111/messages'
+        assert all(c['url'].endswith(target) for c in calls[1:])
+        messages = [c['json'] for c in calls[1:]]
+        words = [word for msg in messages for word in msg['content'].split() if word.startswith('w')]
+        assert words == text.split()
 
 @pytest.mark.asyncio
 async def test_file_segment_remains_known_as_delivered():

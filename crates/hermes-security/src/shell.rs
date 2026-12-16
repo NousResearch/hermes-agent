@@ -11,7 +11,10 @@ enum Quote {
 }
 
 pub(crate) fn strip_comments(command: &str) -> String {
-    let marker_text = command.replace("\\\r\n", "").replace("\\\n", "");
+    if command.contains('\r') {
+        return command.to_owned();
+    }
+    let marker_text = command.replace("\\\n", "");
     if AMBIGUOUS_MARKERS
         .iter()
         .any(|marker| marker_text.contains(marker))
@@ -65,25 +68,19 @@ fn comment_spans(command: &str) -> Vec<(usize, usize)> {
 }
 
 fn next_comment(command: &str, start: usize) -> Option<(usize, usize)> {
-    let mut chars = command.get(start..)?.char_indices().peekable();
+    let mut chars = command.get(start..)?.char_indices();
     let mut quote = None;
     let mut word_start = true;
     let mut padding = None;
     while let Some((offset, ch)) = chars.next() {
         let index = start + offset;
         if ch == '\\' && quote != Some(Quote::Single) {
-            match chars.next() {
-                Some((_, '\n')) => continue,
-                Some((_, '\r')) if matches!(chars.peek(), Some((_, '\n'))) => {
-                    chars.next();
-                    continue;
-                }
-                _ => {
-                    padding = None;
-                    word_start = false;
-                    continue;
-                }
+            if matches!(chars.next(), Some((_, '\n'))) {
+                continue;
             }
+            padding = None;
+            word_start = false;
+            continue;
         }
         match quote {
             Some(Quote::Single) => {
@@ -148,22 +145,16 @@ fn has_heredoc(command: &str, comments: &[(usize, usize)]) -> bool {
 }
 
 fn segment_has_heredoc(segment: &str) -> bool {
-    let mut chars = segment.char_indices().peekable();
+    let mut chars = segment.char_indices();
     let mut quote = None;
     let mut after_less_than = false;
     while let Some((index, ch)) = chars.next() {
         if ch == '\\' && quote != Some(Quote::Single) {
-            match chars.next() {
-                Some((_, '\n')) => continue,
-                Some((_, '\r')) if matches!(chars.peek(), Some((_, '\n'))) => {
-                    chars.next();
-                    continue;
-                }
-                _ => {
-                    after_less_than = false;
-                    continue;
-                }
+            if matches!(chars.next(), Some((_, '\n'))) {
+                continue;
             }
+            after_less_than = false;
+            continue;
         }
         match quote {
             Some(Quote::Single) => {
@@ -205,6 +196,9 @@ fn segment_has_heredoc(segment: &str) -> bool {
 }
 
 pub(crate) fn analysis_text(command: &str) -> String {
+    if command.contains('\r') {
+        return command.to_owned();
+    }
     strip_comments(&blank_literal_heredoc_bodies(command))
 }
 
@@ -356,12 +350,8 @@ impl<'a> HeredocScanner<'a> {
     fn step_double_quote(&mut self, ch: char) -> bool {
         if ch == '\\' {
             self.pos += 1;
-            if let Some(tail) = self.current_tail() {
-                if tail.starts_with("\r\n") {
-                    self.pos += 2;
-                } else if let Some(escaped) = tail.chars().next() {
-                    self.pos += escaped.len_utf8();
-                }
+            if let Some(escaped) = self.current_char() {
+                self.pos += escaped.len_utf8();
             }
             self.word_start = false;
             return true;
@@ -489,8 +479,8 @@ impl<'a> HeredocScanner<'a> {
             self.word_start = false;
             return;
         };
-        if tail.starts_with("\r\n") || tail.starts_with('\n') {
-            self.pos = next_pos + if tail.starts_with("\r\n") { 2 } else { 1 };
+        if tail.starts_with('\n') {
+            self.pos = next_pos + 1;
             if !self.pending_heredocs.is_empty() {
                 self.header_continuations = self.header_continuations.saturating_add(1);
                 if self.header_continuations > MAX_HEADER_CONTINUATIONS {
@@ -620,10 +610,16 @@ impl<'a> HeredocScanner<'a> {
 }
 
 fn literal_heredoc_bodies(command: &str) -> Vec<(usize, usize)> {
+    if command.contains('\r') {
+        return Vec::new();
+    }
     HeredocScanner::new(command).scan()
 }
 
 fn is_literal_heredoc_reader(cmd_word: &str) -> bool {
+    if !crate::approval::is_trusted_binary_path(cmd_word) {
+        return false;
+    }
     let reader = cmd_word
         .rsplit(['/', '\\'])
         .next()
@@ -640,11 +636,10 @@ fn is_delimiter_boundary(command: &str, pos: usize) -> bool {
     let Some(tail) = command.get(pos..) else {
         return false;
     };
-    match tail.as_bytes().first().copied() {
-        None | Some(b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>') => true,
-        Some(b'\r') => tail.starts_with("\r\n"),
-        Some(_) => false,
-    }
+    matches!(
+        tail.as_bytes().first().copied(),
+        None | Some(b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>')
+    )
 }
 
 fn parse_heredoc_delimiter(command: &str, start: usize) -> Option<ParsedDelimiter> {
@@ -712,7 +707,6 @@ fn find_closing_delimiter(
             .map_or(remaining.len(), |offset| offset + 1);
         let line = remaining.get(..line_len)?;
         let content = line.strip_suffix('\n').unwrap_or(line);
-        let content = content.strip_suffix('\r').unwrap_or(content);
         let candidate = if strip_tabs {
             content.trim_start_matches('\t')
         } else {
@@ -727,6 +721,9 @@ fn find_closing_delimiter(
 }
 
 fn blank_literal_heredoc_bodies(command: &str) -> String {
+    if command.contains('\r') {
+        return command.to_owned();
+    }
     let mut masked = command.to_owned();
     for (start, body_end) in literal_heredoc_bodies(command).into_iter().rev() {
         let mask_end = command.get(body_end..).map_or(body_end, |closing| {
@@ -749,7 +746,9 @@ fn blank_literal_heredoc_bodies(command: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{blank_literal_heredoc_bodies, literal_heredoc_bodies, strip_comments};
+    use super::{
+        analysis_text, blank_literal_heredoc_bodies, literal_heredoc_bodies, strip_comments,
+    };
 
     #[test]
     fn line_continuation_preserves_word_start_state() {
@@ -773,14 +772,10 @@ mod tests {
             strip_comments("echo \\\n\\\n# comment\nprintf hi"),
             "echo\nprintf hi"
         );
-        assert_eq!(
-            strip_comments("echo \\\r\n# \"\r\nprintf \" a # b\"; printf SECOND"),
-            "echo\nprintf \" a # b\"; printf SECOND"
-        );
-        assert_eq!(
-            strip_comments("echo \\\r\n # comment\r\nprintf hi"),
-            "echo\nprintf hi"
-        );
+        let crlf_quote = "echo \\\r\n# \"\r\nprintf \" a # b\"; printf SECOND";
+        assert_eq!(strip_comments(crlf_quote), crlf_quote);
+        let crlf_comment = "echo \\\r\n # comment\r\nprintf hi";
+        assert_eq!(strip_comments(crlf_comment), crlf_comment);
         assert_eq!(strip_comments("echo $(\\\r\nid)"), "echo $(\\\r\nid)");
     }
 
@@ -863,29 +858,20 @@ mod tests {
 
     #[test]
     fn heredoc_scanner_handles_crlf_and_stacked_heredocs() {
-        let crlf = "cat <<'EOF'\r\nx\r\nEOF\r\nrm -rf /";
-        let bodies = literal_heredoc_bodies(crlf)
-            .into_iter()
-            .filter_map(|(start, end)| crlf.get(start..end))
-            .collect::<Vec<_>>();
-        assert_eq!(bodies, vec!["x\r\n"]);
-        assert!(blank_literal_heredoc_bodies(crlf).contains("rm -rf /"));
-
-        let crlf_dash = "cat <<-'EOF'\r\nx\r\n\tEOF\r\nrm -rf /";
-        let bodies = literal_heredoc_bodies(crlf_dash)
-            .into_iter()
-            .filter_map(|(start, end)| crlf_dash.get(start..end))
-            .collect::<Vec<_>>();
-        assert_eq!(bodies, vec!["x\r\n"]);
-        assert!(blank_literal_heredoc_bodies(crlf_dash).contains("rm -rf /"));
-
-        let crlf_cont = "cat <<'EOF' \\\r\n  >/tmp/out\r\nx\r\nEOF\r\nrm -rf /";
-        let bodies = literal_heredoc_bodies(crlf_cont)
-            .into_iter()
-            .filter_map(|(start, end)| crlf_cont.get(start..end))
-            .collect::<Vec<_>>();
-        assert_eq!(bodies, vec!["x\r\n"]);
-        assert!(blank_literal_heredoc_bodies(crlf_cont).contains("rm -rf /"));
+        for crlf in [
+            "cat <<'EOF'\r\nx\r\nEOF\r\nrm -rf /",
+            "cat <<-'EOF'\r\nx\r\n\tEOF\r\nrm -rf /",
+            "cat <<'EOF' \\\r\n  >/tmp/out\r\nx\r\nEOF\r\nrm -rf /",
+            "cat <<'true' \\\r\ntrue\necho PWNED_BY_CRLF\ntrue\n",
+            "cat <<'true' \\\r\ntrue\nrm -rf /\ntrue\n",
+        ] {
+            assert!(
+                literal_heredoc_bodies(crlf).is_empty(),
+                "CRLF input must not blank heredoc bodies: {crlf:?}"
+            );
+            assert_eq!(blank_literal_heredoc_bodies(crlf), crlf);
+            assert_eq!(analysis_text(crlf), crlf);
+        }
 
         let stacked = "cat <<'A' <<'B'\nfirst\nA\nsecond\nB\nrm -rf /";
         let bodies = literal_heredoc_bodies(stacked)
@@ -921,6 +907,36 @@ mod tests {
             "cat <<'EOF'\n# literal\nEOF\n# comment",
         ] {
             assert_eq!(strip_comments(command), command);
+        }
+    }
+
+    #[test]
+    fn heredoc_blanking_requires_trusted_reader_binary_path() {
+        for untrusted in [
+            "./cat <<'EOF'\nrm -rf /\nEOF\n",
+            "/tmp/cat <<'EOF'\nrm -rf /\nEOF\n",
+            "/bin/../tmp/cat <<'EOF'\nrm -rf /\nEOF\n",
+            "./tee /dev/null <<'EOF'\nrm -rf /\nEOF\n",
+            "/cat <<'EOF'\nrm -rf /\nEOF\n",
+        ] {
+            assert!(
+                literal_heredoc_bodies(untrusted).is_empty(),
+                "untrusted reader must not blank heredoc: {untrusted:?}"
+            );
+            assert!(analysis_text(untrusted).contains("rm -rf /"));
+        }
+        for trusted in [
+            "cat <<'EOF'\nrm -rf /\nEOF\n",
+            "/bin/cat <<'EOF'\nrm -rf /\nEOF\n",
+            "/usr/bin/cat <<'EOF'\nrm -rf /\nEOF\n",
+            "/usr/bin/tee /dev/null <<'EOF'\nrm -rf /\nEOF\n",
+        ] {
+            assert_eq!(
+                literal_heredoc_bodies(trusted).len(),
+                1,
+                "trusted reader should blank literal heredoc: {trusted:?}"
+            );
+            assert!(!analysis_text(trusted).contains("rm -rf /"));
         }
     }
 }

@@ -101,7 +101,10 @@ export async function renameProfile(
   })
 
   if (renamed.ok) {
-    forgetInstructionDrafts(drafts, owner.profile)
+    // Changing the default agent's display name does not change its canonical profile.
+    if ((renamed.name || newName) !== owner.profile) {
+      forgetInstructionDrafts(drafts, owner.profile)
+    }
     updateTransferOwner(transfer, renamed.name || newName)
     await forgetUserDeviceAgent(owner, renamed.name || newName)
   }

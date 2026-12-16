@@ -6,7 +6,12 @@ import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRemoteOverrides } from '@/store/profile-remote-override'
-import { instructionDraftSlot, keepInstructionDraft, readInstructionDraft } from '@/store/project-instruction-drafts'
+import {
+  forgetInstructionDrafts,
+  instructionDraftSlot,
+  keepInstructionDraft,
+  readInstructionDraft
+} from '@/store/project-instruction-drafts'
 import { activeProjectInstructionsOwner } from '@/store/project-instructions'
 
 import { $apiRequestScope, setApiRequestConnection, setApiRequestLocalMode } from './client'
@@ -23,7 +28,9 @@ vi.mock('@/lib/agent-transfer', async importOriginal => ({
 describe('profile transfer ownership', () => {
   const original = window.hermesDesktop
   const source = { connectionId: 'one', profile: 'work' }
-  const connections = { list: async () => ({ connections: [{ id: 'one', kind: 'remote', url: 'https://source.example' }] }) }
+  const connections = {
+    list: async () => ({ connections: [{ id: 'one', kind: 'remote', url: 'https://source.example' }] })
+  }
   beforeEach(() => {
     window.hermesDesktop = { connections } as unknown as Window['hermesDesktop']
   })
@@ -43,7 +50,10 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete', 'unqualified remote'])('matches explicit local ownership on %s', async action => {
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     const local = { connectionId: 'local', profile: 'work' }
     const ambient = { connectionId: null, profile: 'work' }
     setApiRequestLocalMode(action !== 'unqualified remote')
@@ -68,7 +78,10 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete'])('keeps the target reserved during Undo across %s', async action => {
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     vi.mocked(transferAgent).mockResolvedValueOnce(result)
     startTransfer(source, agent)
     await vi.waitFor(() => expect($agentTransfers.get()[transferKey(source)].status.kind).toBe('done'))
@@ -99,7 +112,10 @@ describe('profile transfer ownership', () => {
         action === 'pending rename' ? 'working' : 'done'
       )
     )
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     setApiRequestConnection(action === 'other connection' ? 'two' : 'one')
     const change = action === 'delete' ? deleteProfile('work') : renameProfile('work', 'renamed')
     setApiRequestConnection('two')
@@ -152,10 +168,21 @@ describe('createProfile request timeout', () => {
 describe('profile lifecycle and unsaved project instructions', () => {
   const original = window.hermesDesktop
   const draft = { base: { content: 'disk', revision: 'r1' }, content: 'unsaved' }
-  const slot = (connectionId: null | string, profile: string) => instructionDraftSlot({ connectionId, profile }, 'p', '/f')
+  const slot = (connectionId: null | string, profile: string) =>
+    instructionDraftSlot({ connectionId, profile }, 'p', '/f')
 
   afterEach(() => {
+    for (const connection of [null, 'local', 'box', 'one', 'two']) {
+      forgetInstructionDrafts(connection)
+    }
     window.hermesDesktop = original
+  })
+
+  it('preserves drafts when only the default agent display name changes', async () => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'default' }) } as unknown as Window['hermesDesktop']
+    keepInstructionDraft(slot('box', 'default'), draft)
+    await renameProfile('default', 'Personal', { connectionId: 'box', profile: 'default' })
+    expect(readInstructionDraft(slot('box', 'default'))).toEqual(draft)
   })
 
   it('clears drafts on the machine where creation started even if the window switches', async () => {
@@ -217,7 +244,9 @@ describe('profile lifecycle and unsaved project instructions', () => {
   })
 
   it.each(['delete', 'create', 'rename'])('%s forgets only that agent drafts', async action => {
-    window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      api: async () => ({ ok: true, name: action === 'rename' ? 'renamed' : 'work' })
+    } as unknown as Window['hermesDesktop']
     keepInstructionDraft(slot('box', 'work'), draft)
     keepInstructionDraft(slot('box', 'home'), draft)
     keepInstructionDraft(slot('local', 'work'), draft)
@@ -233,6 +262,6 @@ describe('profile lifecycle and unsaved project instructions', () => {
 
     expect(readInstructionDraft(slot('box', 'work'))).toBeUndefined()
     expect(readInstructionDraft(slot('box', 'home'))).toEqual(draft)
-    expect(readInstructionDraft(slot(null, 'work'))).toEqual(draft)
+    expect(readInstructionDraft(slot('local', 'work'))).toEqual(draft)
   })
 })

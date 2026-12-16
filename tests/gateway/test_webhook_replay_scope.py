@@ -79,8 +79,11 @@ async def _cron_runs(family, requests):
     """POST each ``(body, headers)`` to a signed cron_job route through the real handler; the runs fired."""
     a = _adapter({"r": {"secret": _secret(family), "prompt": "x", "cron_job": "job1"}})
     fired = []
-    a._handle_cron_trigger = lambda *args, **kw: (fired.append(args[4]),
-                                                 web.json_response({"status": "accepted"}, status=202))[1]
+
+    async def _fire(*args, **kw):
+        fired.append(args[4])
+        return web.json_response({"status": "accepted"}, status=202)
+    a._handle_cron_trigger = _fire
     app = web.Application()
     app.router.add_post("/webhooks/{route_name}", a._handle_webhook)
     async with TestClient(TestServer(app)) as c:

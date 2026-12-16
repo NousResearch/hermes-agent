@@ -1321,15 +1321,17 @@ def _plugin_skips_skill_review(
 
 
 def _capture_review_memory_view(agent: Any) -> Optional[dict[str, list[str]]]:
-    """Snapshot the memory files the review is about to judge. Its patch/remove ops bind to these
-    entries, so a correction another session writes while the review runs is never consolidated
-    away (LIFE-054). None (no store, or the read failed) leaves memory ops unbound as before."""
+    """Snapshot the memory files the review is about to judge, limited to entries the fork is shown
+    (the parent's cached prompt it inherits, restored verbatim on resume) or this session wrote.
+    Its patch/remove ops bind to these entries, so a correction another session wrote before or
+    during the review is never consolidated away (LIFE-054). None (no store, or the read failed)
+    leaves memory ops unbound as before."""
     store = getattr(agent, "_memory_store", None)
     if store is None:
         return None
     try:
         from tools.memory_tool import capture_review_view
-        return capture_review_view(store)
+        return capture_review_view(store, getattr(agent, "_cached_system_prompt", None))
     except Exception:
         logger.debug("Could not snapshot memory for the background review", exc_info=True)
         return None

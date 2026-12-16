@@ -27,10 +27,18 @@ CORRECTED = "Deploy target is prod-west (corrected from Desktop)"
 UNRELATED = "Prefers short status updates"
 
 
-def _drive_review(store, other, *, explicit):
-    """Spawn a review over ``store``, correct ORIGINAL from ``other`` mid-review, then let the fork
-    patch the stale fact and an unrelated one through the real inline memory executor."""
-    parent = SimpleNamespace(_memory_store=store, model="m", provider="p", session_id="s1", platform="cli")
+def _correct(other):
+    assert other.patch("memory", "staging-east", "prod-west (corrected from Desktop)")["success"]
+
+
+def _drive_review(store, other, *, explicit, correct="during", prompt=None):
+    """Spawn a review over ``store``, correct ORIGINAL from ``other`` mid-review (or, with
+    *correct* ``"before"``, before the spawn; ``"done"``: already corrected), then let the fork patch the stale fact and an unrelated
+    one through the real inline memory executor. *prompt* is the parent's cached system prompt."""
+    parent = SimpleNamespace(_memory_store=store, model="m", provider="p", session_id="s1", platform="cli",
+                             _cached_system_prompt=prompt)
+    if correct == "before":
+        _correct(other)
     run = bg._BackgroundReviewRun()
     bg.spawn_background_review_thread(parent, [], review_memory=True, review_run=run, explicit=explicit)
     fork = SimpleNamespace(model="m", provider="p", _memory_store=store, _memory_manager=None,
@@ -41,7 +49,8 @@ def _drive_review(store, other, *, explicit):
         # turn_context binds these per tool loop from the fork's attributes.
         origin, attended = set_current_write_origin("background_review"), set_review_attended(explicit)
         try:
-            assert other.patch("memory", "staging-east", "prod-west (corrected from Desktop)")["success"]
+            if correct == "during":
+                _correct(other)
             # A consolidation that folds the deploy fact (selected by a span the correction kept)
             # into a merged entry, then an edit to an entry nobody touched.
             for ops in ([{"action": "remove", "old_text": "Deploy target"},
@@ -85,4 +94,39 @@ def test_correction_written_during_review_survives_every_apply_path(tmp_path, mo
     assert entries == [CORRECTED, "Prefers short, bulleted status updates"]
     # The fold of the corrected fact was refused outright: nothing written, nothing staged.
     assert stale["success"] is False and "after this review started" in stale["error"]
+    assert unrelated["success"] is True and bool(unrelated.get("staged")) is not explicit
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["unattended-stages", "refine-applies"])
+@pytest.mark.parametrize("resumed", [False, True], ids=["fresh-session", "resumed-session"])
+def test_correction_written_before_the_review_forked_survives(tmp_path, monkeypatch, explicit, resumed):
+    """The fork judges the parent's frozen memory block, not the live file: a correction another
+    session wrote after that block froze (but before the review spawned) is one the review never
+    saw, so it may not fold it away. A resumed session restores its stored prompt verbatim, so the
+    block it shows can predate even this process's own load of the store."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path / "memories")
+    seed, other = MemoryStore(), MemoryStore()
+    seed.load_from_disk()
+    other.load_from_disk()
+    assert seed.apply_batch("memory", [{"action": "add", "content": ORIGINAL},
+                                       {"action": "add", "content": UNRELATED}])["success"]
+    store, prompt = MemoryStore(), None
+    store.load_from_disk()  # the parent's session starts: its prompt shows ORIGINAL
+    if resumed:  # the stored prompt froze ORIGINAL; this process loads after the correction
+        prompt = f"You are Hermes.\n\n{store.format_for_system_prompt('memory')}\n\nTimezone: UTC"
+        _correct(other)
+        store = MemoryStore()
+        store.load_from_disk()
+    from approval.write_approval import MEMORY, list_pending
+    from tools.memory_tool import apply_memory_pending
+
+    stale, unrelated = _drive_review(store, other, explicit=explicit, correct="done" if resumed else "before",
+                                     prompt=prompt)
+
+    for record in list_pending(MEMORY):
+        apply_memory_pending(record["payload"], other)
+    entries = MemoryStore._read_file(tmp_path / "memories" / "MEMORY.md")
+    assert entries == [CORRECTED, "Prefers short, bulleted status updates"]
+    assert stale["success"] is False and not stale.get("staged")
     assert unrelated["success"] is True and bool(unrelated.get("staged")) is not explicit

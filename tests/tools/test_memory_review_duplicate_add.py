@@ -73,3 +73,23 @@ def test_foreground_duplicate_add_then_patch_still_edits_the_existing_entry(stor
     result = json.loads(memory_tool(target="memory", store=review, operations=BATCH))
     assert result["success"] is True
     assert MemoryStore._read_file(memory_md) == ["Deploy target is staging-east (review)", UNRELATED]
+
+
+@pytest.mark.parametrize("written_first", [False, True], ids=["review-created-it", "other-session-wrote-it"])
+def test_review_keeps_its_own_entry_after_a_repeated_add(stores, written_first):
+    """``add X, add X`` creates X once and skips the repeat: X is still the review's own, so a
+    later edit of it applies. When another session wrote X first, both adds are skipped and the
+    edit is refused, leaving that session's entry untouched."""
+    review, other, memory_md = stores
+    view = capture_review_view(review)
+    if written_first:
+        assert other.add("memory", MANUAL)["success"]
+    twice = [{"action": "add", "content": MANUAL}, {"action": "add", "content": MANUAL}]
+    assert _review_call(review, view, explicit=True, operations=twice)["success"]
+
+    result = _review_call(review, view, explicit=True,
+                          operations=[{"action": "patch", "old_text": "(manual)", "content": "(review)"}])
+
+    assert result["success"] is not written_first
+    expected = MANUAL if written_first else "Deploy target is prod-west (review)"
+    assert MemoryStore._read_file(memory_md) == [ORIGINAL, UNRELATED, expected]

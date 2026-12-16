@@ -226,17 +226,24 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             "batch); 'add' is still available.", success=False)
 
 
-def capture_review_view(store: Optional[MemoryStore]) -> Optional[dict[str, list[str]]]:
-    """The entries on disk when a background review starts: the only versions its patch/remove
-    ops may target (see ``_bind_to_review_view``). A target whose file can't be read is left
-    out, so its destructive ops are refused rather than resolved against later text."""
+def capture_review_view(store: Optional[MemoryStore],
+                        prompt: Optional[str] = None) -> Optional[dict[str, list[str]]]:
+    """The entries on disk when a background review starts that the review was also shown: in the
+    memory block of the system prompt its fork sends (*prompt*: the parent's cached prompt, which a
+    resumed session restores verbatim; default the store's frozen snapshot), or written by this
+    session itself. Only these may be patched/removed (see ``_bind_to_review_view``), so a
+    correction another session wrote before the fork, not just during it, is never folded away.
+    A target whose file can't be read is left out, so its destructive ops are refused."""
     if store is None:
         return None
+    if not isinstance(prompt, str):  # no cached prompt yet: the fork renders the frozen snapshot
+        prompt = "\n\n".join(store.format_for_system_prompt(t) or "" for t in ("memory", "user"))
     view = {}
     for target in ("memory", "user"):
         raw, read_ok = store._read_raw_checked(store._path_for(target))
         if read_ok:
-            view[target] = list(dict.fromkeys(store._parse_entries(raw)))
+            shown = set(MemoryStore.prompt_entries(target, prompt)) | store._session_written[target]
+            view[target] = [e for e in dict.fromkeys(store._parse_entries(raw)) if e in shown]
     return view
 
 
@@ -244,16 +251,18 @@ _REVIEW_STALE = ("Another session changed this entry after this review started, 
                  "not applied and nothing was staged; the newer text is kept. Leave it as it is.")
 
 
-def _bind_to_review_view(view: dict[str, list[str]], target: str,
-                         ops: list[dict[str, Any]]) -> tuple[Optional[str], list[dict[str, Any]], list[str]]:
-    """``(error, ops, view_after)``: pin each patch/remove to the FULL entry its old_text selects in
-    the review's start snapshot (plus the review's own applied writes), never the live file. A
-    session that corrected that entry meanwhile then makes the op stale on every path (stage,
-    approve, direct apply), so its correction is kept; untouched entries and targets proceed."""
+def _bind_to_review_view(view: dict[str, list[str]], target: str, ops: list[dict[str, Any]],
+                         ) -> tuple[Optional[str], list[dict[str, Any]], tuple[list[str], dict[str, int]]]:
+    """``(error, ops, (view_after, created_by))``: pin each patch/remove to the FULL entry its
+    old_text selects in the review's start snapshot (plus the review's own applied writes), never
+    the live file. A session that corrected that entry meanwhile then makes the op stale on every
+    path (stage, approve, direct apply), so its correction is kept; untouched entries and targets
+    proceed. ``created_by`` maps each entry of ``view_after`` that a plain add of this batch first
+    creates to that add's 1-based position (``_commit_to_review_view`` checks it really did)."""
     if target not in view:
         FAILURE_CLASS.set("read_failed")
         return tool_error(f"Memory '{target}' could not be read when this review started; nothing was "
-                          "written or staged.", success=False), ops, []
+                          "written or staged.", success=False), ops, ([], {})
     working, bound = list(view[target]), []
     created_by = {}  # entry text -> index of the add in this batch that creates it (or its ancestor)
     for i, op in enumerate(ops):
@@ -267,9 +276,9 @@ def _bind_to_review_view(view: dict[str, list[str]], target: str,
             working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})")
         if msg:
             FAILURE_CLASS.set(failure_class)
-            return tool_error(f"{msg} This review may only change entries as they were when it started; "
-                              "text another session wrote since is kept. Nothing was written or staged.",
-                              success=False), ops, []
+            return tool_error(f"{msg} This review may only change entries as this session saw them; "
+                              "text another session wrote is kept. Nothing was written or staged.",
+                              success=False), ops, ([], {})
         if creates:
             created_by[content] = i
         elif act in _BG_DELETE_ACTIONS and previous in created_by:
@@ -281,7 +290,9 @@ def _bind_to_review_view(view: dict[str, list[str]], target: str,
             if produced is not None:
                 created_by[produced] = source
         bound.append({**op, "matched_entry": previous} if act in _BG_DELETE_ACTIONS else op)
-    return None, bound, working
+    # An entry this batch also edited is guarded by must_create; only plain creations need the check.
+    plain = {c: i + 1 for c, i in created_by.items() if c in working and not bound[i].get("must_create")}
+    return None, bound, (working, plain)
 
 
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
@@ -317,23 +328,18 @@ def _invalid(message: str) -> tuple[str, str]:
     return "rejected", tool_error(message, success=False)
 
 
-def _commit_to_review_view(view, target, after, outcome_result: tuple[str, str],
-                           adds: list[Optional[str]]) -> tuple[str, str]:
+def _commit_to_review_view(view, target, after, outcome_result: tuple[str, str]) -> tuple[str, str]:
     """A review's own applied write becomes part of what it may edit next; staged ones do not.
-    An add that found its text already present created nothing, so that entry (another
-    session's) stays outside the view. *adds* holds each op's add content (None for others)."""
+    An entry whose creating add (the first in the batch to add it) found its text already present
+    is another session's, so it stays outside the view; a later duplicate add of an entry this
+    batch did create leaves it the review's own."""
     if view is None or outcome_result[0] != "success":
         return outcome_result
     result = json.loads(outcome_result[1])
     skipped = {1} if result.get("duplicate") else set(result.get("skipped_duplicate_adds") or ())
-    foreign = {c for i, c in enumerate(adds, 1) if i in skipped and c} - set(view[target])
-    view[target] = [entry for entry in after if entry not in foreign]
+    entries, created_by = after
+    view[target] = [entry for entry in entries if created_by.get(entry) not in skipped]
     return outcome_result
-
-
-def _add_contents(ops: list[dict[str, Any]]) -> list[Optional[str]]:
-    return [((op.get("content") or op.get("new_text") or "").strip() if op.get("action") == "add" else None)
-            for op in (o or {} for o in ops)]
 
 
 def _memory_tool(action, target, content, old_text, new_text, operations, store,
@@ -362,8 +368,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store,
         gate_result = _apply_write_gate(store, "batch", target, None, None, operations)
         if gate_result is not None:
             return "rejected", gate_result
-        return _commit_to_review_view(review_view, target, after, _applied(store.apply_batch(target, operations)),
-                                      _add_contents(operations))
+        return _commit_to_review_view(review_view, target, after, _applied(store.apply_batch(target, operations)))
     # Reject calls with neither operations[] nor the legacy top-level action.
     # Without this guard the dispatch falls through to the generic
     # "Unknown action 'None'" error, which gives the model no signal about
@@ -391,8 +396,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store,
     if invalid is not None:
         return "rejected", invalid
     return _commit_to_review_view(review_view, target, after,
-                                  _applied(_STORE_ACTIONS[action][0](store, target, content, old_text, entry)),
-                                  _add_contents([{"action": action, "content": content}]))
+                                  _applied(_STORE_ACTIONS[action][0](store, target, content, old_text, entry)))
 
 
 def get_builtin_memory_config(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:

@@ -23,6 +23,7 @@ MEMORY_BLOCK_HEADERS = {
     "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}
 
 ENTRY_DELIMITER = "\n§\n"
+_BLOCK_SEP = "═" * 46
 
 
 def _scan_memory_content(content: str) -> Optional[str]:
@@ -197,6 +198,8 @@ class MemoryStore:
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
+        # Entries this instance's own writes created (its session saw them in its transcript).
+        self._session_written: dict[str, set[str]] = {"memory": set(), "user": set()}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
 
     # Per-turn counter of failed at-capacity consolidation attempts; reset at each turn boundary by
@@ -406,6 +409,7 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            self._session_written[target].update(set(result[0]) - set(before))
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -690,11 +694,23 @@ class MemoryStore:
                 **extra,
                 "note": "Write saved. This update is complete — do not repeat it."}
 
+    @staticmethod
+    def prompt_entries(target: str, prompt: str) -> list[str]:
+        """The entries *prompt*'s rendered ``target`` block shows ([] if it has none). The header's
+        char count bounds the content exactly, so an entry followed by other prompt text never
+        reads as a longer or shorter entry."""
+        head = re.compile(re.escape(f"{_BLOCK_SEP}\n{MEMORY_BLOCK_HEADERS[target]} [")
+                          + r"\d+% — ([\d,]+)/[\d,]+ chars\]\n" + re.escape(f"{_BLOCK_SEP}\n"))
+        if not prompt or not (m := head.search(prompt)):
+            return []
+        content = prompt[m.end():m.end() + int(m.group(1).replace(",", ""))]
+        return content.split(ENTRY_DELIMITER) if content else []
+
     def _render_block(self, target: str, entries: list[str]) -> str:
         """System prompt block: header + usage indicator + entries ("" when empty)."""
         if not entries:
             return ""
-        content, sep = ENTRY_DELIMITER.join(entries), "═" * 46
+        content, sep = ENTRY_DELIMITER.join(entries), _BLOCK_SEP
         title = MEMORY_BLOCK_HEADERS["user" if target == "user" else "memory"]
         return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{content}"
 

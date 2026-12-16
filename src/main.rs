@@ -18,7 +18,6 @@ use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use hermes_core::{ApprovalMode, HermesError, SecretScope, ThemeName};
-use hermes_security::Redactor;
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
@@ -755,14 +754,23 @@ fn init_tracing(no_color: bool) {
 
 /// Print a redacted terminal error in text or JSON form.
 fn report_error(cli: &Cli, error: &HermesError) {
-    let scope = HermesHomeForError::resolve(cli)
-        .and_then(|home| SecretScope::load(&home.env_file(), false).ok());
-    let message = Redactor::redact_text(&error.to_string(), scope.as_ref());
+    let message = format_error_message(cli, error);
     if cli.json {
         eprintln!("{}", json!({ "error": message }));
     } else {
         eprintln!("hermes: {message}");
     }
+}
+
+/// Redact a fatal error's text with the profile's secret scope for display.
+fn format_error_message(cli: &Cli, error: &HermesError) -> String {
+    let scope = HermesHomeForError::resolve(cli)
+        .and_then(|home| {
+            let allow_env = home.profile() == hermes_core::DEFAULT_PROFILE;
+            SecretScope::load(&home.env_file(), allow_env).ok()
+        })
+        .unwrap_or_else(SecretScope::in_memory);
+    output::redact_display_text(&error.to_string(), &scope)
 }
 
 /// Small error-path helper that avoids exposing home-resolution failures.

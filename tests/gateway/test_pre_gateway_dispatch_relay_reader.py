@@ -184,6 +184,66 @@ async def test_stop_fences_relay_input_in_preparation_and_waiting_in_the_lane(tm
 
 
 @pytest.mark.asyncio
+async def test_relay_message_read_after_stop_survives_fence_during_prepare(tmp_path, monkeypatch):
+    from gateway import session_envelope
+    from gateway.run import GatewayRunner
+    from tests.waiting import async_wait_until
+
+    preparing, fenced = asyncio.Event(), asyncio.Event()
+    stop, prepare = GatewayRunner._hm_stop_owner_turn, session_envelope.prepare_native
+
+    async def hold_stop(self, key, **kwargs):
+        await asyncio.wait_for(preparing.wait(), 10)
+        await stop(self, key, **kwargs)
+        fenced.set()
+
+    async def hold_prepare(runner, event):
+        preparing.set()
+        await asyncio.wait_for(fenced.wait(), 10)
+        return await prepare(runner, event)
+
+    monkeypatch.setattr(GatewayRunner, "_hm_stop_owner_turn", hold_stop)
+    monkeypatch.setattr(session_envelope, "prepare_native", hold_prepare)
+    async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
+        for mid, text in (("command", "/stop"), ("after", "fresh")):
+            event = _inbound(mid, chat_id="after-stop", text=text)
+            await ws.send(json.dumps({"type": "inbound", "event": event, "bufferId": mid}) + "\n")
+        await async_wait_until(lambda: "after" in _acked(outgoing), timeout=15, what="fresh input acknowledged")
+        assert fenced.is_set() and authority._route_epochs
+        rows = raw_holder(authority.persistence)._read_all("SELECT request_id, status FROM session_admissions")
+        assert [(row["request_id"], row["status"]) for row in rows] == [("after", "queued")]
+
+
+@pytest.mark.asyncio
+async def test_passthrough_read_before_stop_but_decoded_after_is_fenced(tmp_path, monkeypatch):
+    from gateway.relay.ws_transport import WebSocketRelayTransport, _event_from_wire
+    from gateway.session_ingress_context import relay_passthrough_event
+
+    async with _relay(tmp_path, monkeypatch) as (adapter, _, _, authority, _tasks):
+        transport = adapter._transport
+        assert isinstance(transport, WebSocketRelayTransport)
+        read, decode = asyncio.Event(), asyncio.Event()
+        wire = _inbound("delayed")
+
+        async def delayed(forward, _buffer_id):
+            read.set()
+            await decode.wait()
+            event = _event_from_wire(wire)
+            with relay_passthrough_event(transport, forward, event):
+                task = await adapter._on_inbound(event)
+                assert task is not None
+                await task
+
+        transport.set_passthrough_handler(delayed)
+        handling = asyncio.create_task(transport._on_passthrough_forward({"forward": {}}))
+        await asyncio.wait_for(read.wait(), 5)
+        authority.fence_route(authority.runner._session_key_for_source(_event_from_wire(wire).source))
+        decode.set()
+        await asyncio.wait_for(handling, 10)
+        assert not raw_holder(authority.persistence)._read_all("SELECT 1 FROM session_admissions")
+
+
+@pytest.mark.asyncio
 async def test_a_hook_that_sends_a_reply_gets_its_outbound_result_and_the_ack_follows_the_commit(
         tmp_path, monkeypatch):
     from tests.waiting import async_wait_until

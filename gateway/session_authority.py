@@ -789,9 +789,12 @@ class SessionAuthority:
             yield None
             return
         arrived = self.route_epoch(key)
+        relay_arrival = getattr(event, '_relay_arrival', None)
 
         def fence(_conn=None):
-            if self.route_epoch(key) != arrived:
+            if relay_arrival is not None:
+                self.check_relay_arrival(key, relay_arrival)
+            elif self.route_epoch(key) != arrived:
                 raise AuthorityRefusal('stale_generation', field='route',
                                        detail='a /stop or /new of this chat came after this message')
 
@@ -812,10 +815,14 @@ class SessionAuthority:
             raise AuthorityRefusal('stale_generation', field='route',
                                    detail='a /stop or /new of this chat came after this message')
 
-    def fence_route(self, route):
+    def fence_route(self, route, arrival=None):
         """/stop and /new: the route's messaging input still capturing or waiting, and a slash command's
         turn read before it (``_stop_epoch``), never commit."""
-        self._route_epochs[route] = (self.route_epoch(route) + 1, next(route_order))
+        # A relay command may be accepted after the reader has seen later input.
+        # An older command finishing late must not move the cutoff backwards.
+        epoch, cutoff = self._route_epochs.get(route, (0, 0))
+        stop = next(route_order) if arrival is None else arrival
+        self._route_epochs[route] = (epoch + 1, max(cutoff, stop))
 
     async def _admit_native(self, event, fence=None, after_prepare=None):
         import json

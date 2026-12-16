@@ -243,6 +243,7 @@ async def _admit_native(authority, event, *, original=None, after_prepare=None):
         return await authority.admit_native(event)
     # Bridge the lane and plugin waits to the authority's in-transaction messaging fence.
     from gateway.session_authority import messaging_admission
+    event._relay_arrival = original._relay_arrival  # a hook may have rebuilt the event
     _check_arrival(authority, original)
     token = messaging_admission.set(True)
     try:

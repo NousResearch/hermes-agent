@@ -15,8 +15,11 @@ _relay_callback: ContextVar[tuple | None] = ContextVar('relay_ingress_callback',
 
 
 @contextmanager
-def relay_callback(transport, event):
+def relay_callback(transport, event, *, arrival=None):
     # Only the authenticated WS reader installs this; wire fields cannot mint it.
+    # Order both inbound events and raw forwards before any adapter await.
+    from gateway.session_authority import route_order
+    event._relay_arrival = next(route_order) if arrival is None else arrival
     token = _relay_callback.set((transport, event))
     try:
         yield
@@ -32,7 +35,7 @@ def relay_passthrough_event(transport, forward, event):
     if bound is None or bound[0] is not transport or bound[1] is not forward:
         yield
         return
-    with relay_callback(transport, event):
+    with relay_callback(transport, event, arrival=forward._relay_arrival):
         yield
 
 

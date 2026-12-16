@@ -6,6 +6,7 @@ Which user rows are human turns (compaction carriers split into their handoff sc
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import re
@@ -586,6 +587,50 @@ def _content_text_for_contains(content: Any) -> str:
     return "" if content is None else content if isinstance(content, str) else str(content)
 
 
+def summary_carrier_segments(content: Any) -> list[list[Any]]:
+    """Lossless split of summary-bearing content into ordered ``[part_index, kind, text]`` segments.
+
+    kind: ``prior`` (tail kept before a merge's delimiter), ``delimiter``, ``handoff``, ``end`` (end marker),
+    ``after``. A non-text part is one segment with text None, tagged with its region. Joining a part's
+    segment texts reproduces it exactly. Merged: ``[header] prior, delimiter, handoff, end[, restated ask]``;
+    user-leading: ``handoff, end, live ask``. The FIRST delimiter opens the handoff and the LAST end marker
+    closes it: a summary folded onto an older carrier keeps that carrier's marker inside the newer handoff."""
+    texts = [_part_text(part) for part in (content if isinstance(content, list) else [content])]
+    last = max((i for i, t in enumerate(texts) if isinstance(t, str) and _SUMMARY_END_MARKER in t), default=-1)
+    region = "prior" if any(isinstance(t, str) and _MERGED_SUMMARY_DELIMITER in t for t in texts) else "handoff"
+    segments: list[list[Any]] = []
+    for i, text in enumerate(texts):
+        if not isinstance(text, str):
+            segments.append([i, region, None])
+            continue
+        start = len(segments)
+        if region == "prior":
+            before, delimiter, text = text.partition(_MERGED_SUMMARY_DELIMITER)
+            segments.append([i, "prior", before])
+            if delimiter:
+                segments.append([i, "delimiter", delimiter])
+                region = "handoff"
+        if region == "handoff" and i == last and _SUMMARY_END_MARKER in text:
+            handoff, end, text = text.rpartition(_SUMMARY_END_MARKER)
+            segments += [[i, "handoff", handoff], [i, "end", end]]
+            region = "after"
+        if text or len(segments) == start:
+            segments.append([i, region, text])
+    return segments
+
+
+def join_summary_segments(content: Any, segments: list[list[Any]], kinds: Optional[set] = None) -> Any:
+    """Rebuild *content* from (edited) segments; *kinds* keeps only those regions and non-empty text parts."""
+    joined: dict[int, Optional[str]] = {}
+    for index, kind, text in segments:
+        if kinds is None or kind in kinds:
+            joined[index] = None if text is None else (joined.get(index) or "") + text
+    if not isinstance(content, list):
+        return joined.get(0) or ""
+    return [(content[i].copy() if isinstance(content[i], dict) else content[i]) if t is None
+            else _with_part_text(content[i], t) for i, t in joined.items() if t is None or t or kinds is None]
+
+
 def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
     """Return True if *text* begins with any known handoff prefix, or (when
     *paraphrased*) with the bracketed compaction marker followed by compaction
@@ -716,57 +761,32 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     if not _is_context_summary_message(message):
         return message.copy()
     content = message.get("content")
-
-    def _unwrapped(new_content: Any) -> dict[str, Any]:
-        unwrapped = {**message, "content": new_content}
-        unwrapped.pop(COMPRESSED_SUMMARY_METADATA_KEY, None)
-        return unwrapped
-
-    if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
-            if prior.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
-                prior = prior[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
-        elif _SUMMARY_END_MARKER in content:
-            prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
-        else:
-            prior = ""
-        return _unwrapped(prior) if prior else None
-    if isinstance(content, list):
-        prior_blocks: list[Any] = []
-        found_delimiter = False
-        for item in content:
-            text = _part_text(item)
-            if isinstance(text, str) and _MERGED_SUMMARY_DELIMITER in text:
-                before = text.split(_MERGED_SUMMARY_DELIMITER, 1)[0]
-                if before.strip():
-                    prior_blocks.append(_with_part_text(item, before))
-                found_delimiter = True
-                break
-            prior_blocks.append(item.copy() if isinstance(item, dict) else item)
-        if not found_delimiter:
-            # Legacy end-marker form: live content follows the marker inside/after one part.
-            for index, item in enumerate(content):
-                text = _part_text(item)
-                if isinstance(text, str) and _SUMMARY_END_MARKER in text:
-                    remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
-                    legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
-                    legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
-                    return _unwrapped(legacy_blocks) if legacy_blocks else None
-            return None
-
-        # Strip the PRIOR CONTEXT header from the first block that carries it.
-        for index, item in enumerate(prior_blocks):
-            text = _part_text(item)
-            if isinstance(text, str) and text.lstrip().startswith(_MERGED_PRIOR_CONTEXT_HEADER):
-                leading = text.lstrip()[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
-                if leading:
-                    prior_blocks[index] = _with_part_text(item, leading)
-                else:
-                    prior_blocks.pop(index)
-                break
-        return _unwrapped(prior_blocks) if prior_blocks else None
-    return None
+    if not isinstance(content, (str, list)):
+        return None
+    # Merged: the tail kept before the delimiter (its restated ask is the model's copy). User-leading: the
+    # live ask after the end marker.
+    segments = summary_carrier_segments(content)
+    kinds = [kind for _, kind, _ in segments]
+    region = "prior" if "delimiter" in kinds else "after" if "end" in kinds else None
+    if region is None:
+        return None
+    if region == "after":
+        end = kinds.index("end")
+        if end + 1 < len(segments) and segments[end + 1][0] == segments[end][0]:
+            segments[end + 1][2] = segments[end + 1][2].lstrip()
+    else:
+        edge = segments[kinds.index("delimiter") - 1]
+        edge[2] = edge[2] if edge[2].strip() else ""  # blank layout before the delimiter
+        head = next((s for s in segments if s[1] == "prior" and s[2] and s[2].strip()), None)
+        if head and head[2].lstrip().startswith(_MERGED_PRIOR_CONTEXT_HEADER):
+            head[2] = head[2].lstrip()[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
+    live = join_summary_segments(content, segments, {region})
+    live = live.strip() if isinstance(live, str) and region == "prior" else live
+    if not live:
+        return None
+    unwrapped = {**message, "content": live}
+    unwrapped.pop(COMPRESSED_SUMMARY_METADATA_KEY, None)
+    return unwrapped
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
@@ -793,36 +813,14 @@ SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions",)
 
 def _handoff_only_content(content: Any) -> Any:
     """Project summary-bearing content to the synthetic handoff alone; never keeps live media."""
-    def _through_end_marker(text: str) -> str:
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        return text[: marker_idx + len(_SUMMARY_END_MARKER)] if marker_idx >= 0 else text
-
-    if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            content = content.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return _through_end_marker(content)
-    if not isinstance(content, list):
+    if not isinstance(content, (str, list)):
         return content
-    # Ordinary merge: summary suffix starts in the delimiter part; later parts may carry live media
-    # — never retain.
-    for item in content:
-        text = _part_text(item)
-        if not isinstance(text, str) or _MERGED_SUMMARY_DELIMITER not in text:
-            continue
-        suffix = _through_end_marker(text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip())
-        return [_with_part_text(item, suffix)] if suffix else []
-
-    # Force-user-leading: keep parts through the end marker, truncated before the live ask.
-    projected: list[Any] = []
-    for item in content:
-        text = _part_text(item)
-        if not isinstance(text, str):
-            continue
-        if _SUMMARY_END_MARKER in text:
-            projected.append(_with_part_text(item, text.split(_SUMMARY_END_MARKER, 1)[0] + _SUMMARY_END_MARKER))
-            return projected
-        projected.append(item.copy() if isinstance(item, dict) else item)
-    return projected
+    segments = [seg for seg in summary_carrier_segments(content) if seg[2] is not None]
+    for previous, segment in itertools.pairwise(segments):
+        if previous[1] == "delimiter":
+            segment[2] = segment[2].lstrip()
+            break
+    return join_summary_segments(content, segments, {"handoff", "end"})
 
 
 def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:

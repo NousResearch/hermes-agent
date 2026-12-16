@@ -18,8 +18,8 @@ from tools.results import tool_may_have_side_effect
 from agent.message_metadata import mark_redacted, typed_ask_text
 from session_rules.confirmations import DANGEROUS_CONFIRMATION_PATTERNS, is_dangerous_confirmation
 from session_rules.turns import (
-    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, _content_text_for_contains,
-    _part_text, _with_part_text, drop_stale_api_content, drop_typed_ask, is_compaction_summary_message,
+    _MERGED_PRIOR_CONTEXT_HEADER, _content_text_for_contains, _part_text, _with_part_text, drop_stale_api_content,
+    drop_typed_ask, is_compaction_summary_message, join_summary_segments, summary_carrier_segments,
 )
 from hermes_cli.timefmt import coerce_epoch
 
@@ -217,41 +217,6 @@ def _expired_copy(msg: dict[str, Any], content: Any, *, drop_ask: bool = True) -
     return redacted
 
 
-def _carrier_chunks(content: Any) -> list[Optional[list[list[str]]]]:
-    """Per content part, ``[kind, text]`` chunks (kind: ``handoff``/``live``/``marker``), None for non-text parts.
-
-    A merged carrier is ``[header] live tail, delimiter, handoff, end marker[, restated live ask]``; a
-    user-leading one is ``handoff, end marker, live ask``. The handoff runs to the LAST end marker."""
-    parts = content if isinstance(content, list) else [content]
-    texts = [_part_text(p) for p in parts]
-    last = max((i for i, t in enumerate(texts) if isinstance(t, str) and _SUMMARY_END_MARKER in t), default=None)
-    # The delimiter, not the summary prefix, marks a merge: a flagged carrier may hold a legacy prefix.
-    state = "prior" if _MERGED_SUMMARY_DELIMITER in _content_text_for_contains(content) else "handoff"
-    out: list[Optional[list[list[str]]]] = []
-    for i, text in enumerate(texts):
-        if not isinstance(text, str):
-            out.append(None)
-            continue
-        chunks: list[list[str]] = []
-        if state == "prior":
-            before, sep, text = text.partition(_MERGED_SUMMARY_DELIMITER)
-            chunks.append(["live", before])
-            if sep:
-                chunks.append(["marker", sep])
-                state = "handoff"
-        if state == "handoff" and text:
-            if i == last:
-                handoff, sep, rest = text.rpartition(_SUMMARY_END_MARKER)
-                chunks += [["handoff", handoff], ["marker", sep], ["live", rest]]
-                state = "after"
-            else:
-                chunks.append(["handoff", text])
-        elif state == "after" and text:
-            chunks.append(["live", text])
-        out.append(chunks)
-    return out
-
-
 def _live_body(chunk: str) -> tuple[str, str, str]:
     """Split a live chunk into (structural prefix, human text, trailing whitespace)."""
     stripped = chunk.lstrip()
@@ -272,27 +237,23 @@ def _expire_summary_carrier(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
     handling: a user's own stale confirmation there becomes the expiry sentinel; assistant text and an
     unrelated user ask (and its ``typed_ask`` stamp) stay as they are."""
     content = msg.get("content")
-    chunked = _carrier_chunks(content)
+    segments = summary_carrier_segments(content)
     expired_live = False
     kept_live = False
-    for chunks in chunked:
-        for chunk in chunks or ():
-            if chunk[0] == "handoff":
-                chunk[1] = _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, chunk[1])
-            elif chunk[0] == "live" and msg.get("role") == "user":
-                lead, body, tail = _live_body(chunk[1])
-                if is_dangerous_confirmation(body):
-                    chunk[1] = lead + _EXPIRED_CONFIRMATION_SENTINEL + tail
-                    expired_live = True
-                elif body:
-                    kept_live = True
-    if isinstance(content, list):
-        new_content = [
-            part if chunks is None else _with_part_text(part, "".join(c[1] for c in chunks))
-            for part, chunks in zip(content, chunked)
-        ]
-    else:
-        new_content = "".join(c[1] for c in chunked[0] or ())
+    for segment in segments:
+        kind, text = segment[1], segment[2]
+        if text is None:
+            continue
+        if kind == "handoff":
+            segment[2] = _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, text)
+        elif kind in ("prior", "after") and msg.get("role") == "user":
+            lead, body, tail = _live_body(text)
+            if is_dangerous_confirmation(body):
+                segment[2] = lead + _EXPIRED_CONFIRMATION_SENTINEL + tail
+                expired_live = True
+            elif body:
+                kept_live = True
+    new_content = join_summary_segments(content, segments)
     if new_content == content:
         return None
     logger.debug("Redacting stale dangerous-confirmation text in a compaction summary carrier")

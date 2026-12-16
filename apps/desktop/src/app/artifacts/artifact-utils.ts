@@ -1,7 +1,8 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { userTurnAttachmentRefs } from '@/lib/chat-messages/hydration'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { hostHas } from '@/lib/host-capabilities'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
@@ -1092,8 +1093,17 @@ export async function openArtifactRecord(
     // URL. Fetch the bytes over the authenticated fs bridge instead.
     // Tilde/relative hrefs have no file URL form. Keep them gateway-owned:
     // expanding them on the client would target the wrong home or cwd.
-    if (isRemoteGateway() && isArtifactFilePath(artifact.value)) {
-      await downloadGatewayMediaFile(artifact.value, origin)
+    const connectionId = origin.owner?.connectionId ?? artifact.connectionId
+    const remote = connectionId
+      ? connectionId !== LOCAL_CONNECTION_ID || !hostHas('nativeHostFiles')
+      : isRemoteGateway()
+    if (remote && isArtifactFilePath(artifact.value)) {
+      await downloadGatewayMediaFile(
+        artifact.value,
+        connectionId
+          ? { ...origin, owner: { ...origin.owner, connectionId, profile: origin.owner?.profile ?? origin.profile } }
+          : origin
+      )
 
       return
     }

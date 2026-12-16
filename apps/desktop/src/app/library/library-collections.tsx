@@ -32,14 +32,13 @@ export function itemTypeTag(item: ArtifactRecord): string {
 /** The image's displayable source, resolved on the machine that owns its chat. */
 export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefined): { failed: boolean; src: string } {
   const [state, setState] = useState({ failed: false, src: '' })
-  const connectionId = itemOwner(chat)?.connectionId
-  const profile = chat?.profile ?? item.profile
+  const { connectionId, profile } = itemOwner(item, chat)
 
   useEffect(() => {
     let live = true
 
     setState({ failed: false, src: '' })
-    resolveMediaDisplaySrc(item.value, connectionId ? { connectionId, profile } : undefined).then(
+    resolveMediaDisplaySrc(item.value, connectionId || profile ? { connectionId, profile } : undefined).then(
       src => live && setState({ failed: !src, src }),
       () => live && setState({ failed: true, src: '' })
     )

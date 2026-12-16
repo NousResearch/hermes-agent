@@ -9,6 +9,14 @@ def _summary(name, args, body):
     return _summarize_tool_result(name, json.dumps(args), body)
 
 
+def test_search_page_preserves_lower_bound():
+    args = {"pattern": "needle", "path": "src"}
+    result = {"total_count": 2, "matches": [{"content": "needle"}]}
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> 2 matches")
+    result.update(truncated=True, total_count_is_lower_bound=True)
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> at least 2 matches (truncated)")
+
+
 def test_failing_terminal_uses_decoded_lines_and_last_nonempty_line():
     last = "FAILED tests/test_example.py::test_x - AssertionError"
     output = "\n".join([f"progress {i}" for i in range(37)] + [last]) + "\n"

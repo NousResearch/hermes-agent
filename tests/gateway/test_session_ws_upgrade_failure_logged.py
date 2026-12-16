@@ -115,9 +115,11 @@ def test_a_failed_session_upgrade_is_logged_with_its_cause(tmp_path):
 async def test_the_log_line_names_the_status_the_dialer_got(caplog, refused_first):
     """Uvicorn answers 500 only when the handler raised before sending anything; a handler that had
     already closed the upgrade got its own refusal (403) out, so the line must not claim a 500."""
+    from types import SimpleNamespace
+
     from gateway.run_api import GatewayRuntimeAPI
 
-    api = GatewayRuntimeAPI(None, None, None)
+    api = GatewayRuntimeAPI(None, SimpleNamespace(), None)  # the runner counts the open socket
 
     async def fail(scope, receive, send):
         if refused_first:

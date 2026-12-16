@@ -14,7 +14,6 @@ from __future__ import annotations
 import fcntl
 import os
 import re
-import shutil
 import signal
 import sqlite3
 import struct
@@ -28,7 +27,7 @@ from typing import Callable
 
 from tests.e2e.core.terminal._vt import Screen
 from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
-from tests.fixtures.child_env import hermes_child_env
+from tests.fixtures.child_env import hermes_child_env, prebuilt_tui_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -151,10 +150,7 @@ class PtyHermes:
             # store, so it rebuilds from source and lazily downloads python/node/pnpm before the UI
             # can take the terminal (on CI that download stalled past wait_ready's 120s).
             from tests.e2e.core.tui_pty._helpers import private_tui_dir
-            env["HERMES_TUI_DIR"] = str(private_tui_dir(root))
-            node = shutil.which("node")
-            if node:  # the runner's node, so the launcher never lazily installs one into the sandbox
-                env["HERMES_NODE"] = node
+            env.update(prebuilt_tui_env(private_tui_dir(root)))
         master, slave = os.openpty()
         self._set_winsize(master, rows, cols)
         self.master = master

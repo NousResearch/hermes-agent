@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 import re
 import tomllib
+import zipfile
 
 
 def native_manifest_file(plugin_dir: Path) -> Path | None:
@@ -209,7 +211,7 @@ class CoreBaseClosure:
 
     versions: Mapping[str, frozenset[str]]
     extras: frozenset[tuple[str, str]]
-    extra_targets: Mapping[tuple[str, str], frozenset[str]] = ()  # type: ignore[assignment]
+    extra_targets: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
 
 _CORE_LOCK_CLOSURE_CACHE: dict[tuple, CoreBaseClosure | None] = {}
@@ -459,22 +461,55 @@ def _parse_core_base_closure(
     )
 
 
+@lru_cache(maxsize=128)
+def _packed_versions(path: Path, mtime_ns: int, size: int) -> tuple[tuple[str, str], ...]:
+    """Cache only metadata. importlib.metadata caches the open ZIP and pins the app on Windows."""
+    from email.parser import BytesHeaderParser
+
+    versions = []
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            if name.count("/") == 1 and name.endswith(".dist-info/METADATA"):
+                headers = BytesHeaderParser().parsebytes(archive.read(name))
+                versions.append((headers.get("Name", ""), headers.get("Version", "")))
+    return tuple(versions)
+
+
+def _site_versions(search_paths: list[str]) -> Iterable[tuple[str, str]]:
+    import importlib.metadata
+
+    loose = []
+    for entry in search_paths:
+        path = Path(entry)
+        if path.suffix == ".hpkg" and path.is_file():
+            stat = path.stat()
+            yield from _packed_versions(path, stat.st_mtime_ns, stat.st_size)
+        else:
+            loose.append(entry)
+    for dist in importlib.metadata.distributions(path=loose):
+        if dist.metadata is not None:
+            yield dist.metadata.get("Name", ""), dist.version
+
+
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
-    """Read installed distribution versions from a single ``site-packages`` directory.
+    """Read installed distribution versions from a ``site-packages`` directory and the paths its
+    ``.pth`` files add (what the environment's interpreter imports from).
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
     """
-    import importlib.metadata
+    import importlib
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
+
+    # v0.23.6 processes cache pm.environments at boot before site_import_paths existed.
+    site_import_paths = getattr(importlib.import_module("pm.environments"), "site_import_paths", None)
 
     try:
         if not site_dir.is_dir():
             return None
         found: dict[str, set[str]] = {}
-        for dist in importlib.metadata.distributions(path=[str(site_dir)]):
-            raw_name = dist.metadata.get("Name") if dist.metadata is not None else None
-            raw_version = dist.version
+        search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
+        for raw_name, raw_version in _site_versions(search_paths):
             if not raw_name or not raw_version:
                 continue
             try:
@@ -482,7 +517,7 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
             except InvalidVersion:
                 continue
             found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
-    except OSError:
+    except (OSError, UnicodeDecodeError, zipfile.BadZipFile):
         return None
     return {name: frozenset(vers) for name, vers in found.items()}
 

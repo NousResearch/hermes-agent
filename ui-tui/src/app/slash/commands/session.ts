@@ -24,8 +24,9 @@ import { canonicalReasoning, canonicalUsage } from '../canonicalSessionCommands.
 import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
+import { renderVoiceReply, runCanonicalVoice } from '../voiceCommand.js'
 
-import { densityCommand, detailsCommand, focusCommand, indicatorCommand } from './display.js'
+import { densityCommand, detailsCommand, focusCommand } from './display.js'
 
 // `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own handlers.
 const VERBOSE_DETAIL_MODES: Record<string, SlashCommand> = {
@@ -172,7 +173,7 @@ export const sessionCommands: SlashCommand[] = [
         return patchOverlayState({ modelPicker: true })
       }
 
-      // `/model --runtime [auto|codex_app_server]` is /codex-runtime: the backend's /model handler runs it.
+      // `/model --runtime [auto|codex_app_server]`: the backend's /model handler runs it.
       if (/^--runtime(\s|$)/i.test(arg.trim())) {
         return void ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
@@ -236,9 +237,8 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['switch', 'session', 'resume'],
     help: 'browse, switch, or resume sessions',
-    name: 'sessions',
+    name: 'resume',
     run: (arg, ctx) => {
       const trimmed = arg.trim()
 
@@ -249,7 +249,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.newLiveSession()
       }
 
-      // `/resume <id|title>` (and `/sessions <id>`) load a cold session and
+      // `/resume <id|title>` loads a cold session and
       // CLOSE the current one, so guard it while a turn is in-flight to avoid
       // corrupting streaming/busy state. Bare opens the overlay to browse.
       if (trimmed) {
@@ -265,7 +265,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    help: 'attach an image',
+    help: 'attach an image, audio file or video',
     name: 'image',
     run: (arg, ctx) => ctx.composer.attachImagePath(arg)
   },
@@ -411,45 +411,8 @@ export const sessionCommands: SlashCommand[] = [
           ? normalized
           : 'status'
 
-      // Read-aloud ran in the sidecar's own turn; a shared-gateway turn runs on the owner, which
-      // never speaks a TUI reply, so the toggle would say "on" and stay silent.
-      if (action === 'tts' && ctx.gateway.gw?.isCanonical) {
-        return ctx.transcript.sys(t('canonical.controls.notAvailable', 'voice tts'))
-      }
-
-      // T9: the shared owner holds a session's voice mode (its /voice handler, per session). The
-      // sidecar's voice.toggle flipped the owner's process-global HERMES_VOICE for every chat; run
-      // the owner's handler instead and mirror the mode it reports back.
       if (ctx.gateway.gw?.isCanonical && ctx.sid) {
-        const sid = ctx.sid
-        const command = normalized === 'on' || normalized === 'off' ? `voice ${normalized}` : 'voice status'
-
-        return void ctx.gateway.gw
-          .request<SlashExecResponse>('slash.exec', { command, session_id: sid })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
-
-            const text = r?.output?.trim()
-
-            if (text) {
-              ctx.transcript.sys(text)
-            }
-
-            return ctx.gateway.rpc<ConfigGetValueResponse>('config.get', { key: 'voice', session_id: sid })
-          })
-          .then(r => {
-            if (!r || ctx.stale()) {
-              return
-            }
-
-            // Local sessions refuse `/voice tts` (the owner never speaks a TUI reply), so speech
-            // output stays off; the mic mode follows the gateway's per-session state.
-            ctx.voice.setVoiceEnabled(r.value === 'voice_only' || r.value === 'all')
-            ctx.voice.setVoiceTts(false)
-          })
-          .catch(ctx.guardedErr)
+        return runCanonicalVoice(action, ctx, ctx.sid)
       }
 
       ctx.gateway.rpc<VoiceToggleResponse>('voice.toggle', { action }).then(
@@ -479,59 +442,13 @@ export const sessionCommands: SlashCommand[] = [
             ctx.voice.setVoiceRecordKey(parsed)
           }
 
-          const recordKeyLabel = formatVoiceRecordKey(parsed ?? parseVoiceRecordKey('ctrl+b'))
-
-          // Match CLI's _show_voice_status / _enable_voice_mode /
-          // _toggle_voice_tts output shape so users don't have to learn
-          // two vocabularies.
-          if (action === 'status') {
-            const mode = r.enabled ? t('slashCmd.session.voice.on') : t('slashCmd.session.voice.off')
-            const tts = r.tts ? t('slashCmd.session.voice.on') : t('slashCmd.session.voice.off')
-            ctx.transcript.sys(t('slashCmd.session.voice.statusTitle'))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusMode', mode))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusTts', tts))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusRecordKey', recordKeyLabel))
-
-            // CLI's "Requirements:" block — surfaces STT/audio setup issues
-            // so the user sees "STT provider: MISSING ..." instead of
-            // silently failing on every record-key press.
-            if (r.details) {
-              ctx.transcript.sys('')
-              ctx.transcript.sys(t('slashCmd.session.voice.requirements'))
-
-              for (const line of r.details.split('\n')) {
-                if (line.trim()) {
-                  ctx.transcript.sys(`    ${line}`)
-                }
-              }
-            }
-
-            return
-          }
-
-          if (action === 'tts') {
-            ctx.transcript.sys(r.tts ? t('slashCmd.session.voice.ttsEnabled') : t('slashCmd.session.voice.ttsDisabled'))
-
-            return
-          }
-
-          // on/off — mirror cli.py:_enable_voice_mode's 3-line output
-          if (r.enabled) {
-            ctx.transcript.sys(r.tts ? t('slashCmd.session.voice.enabledWithTts') : t('slashCmd.session.voice.enabled'))
-            ctx.transcript.sys(t('slashCmd.session.voice.recordHint', recordKeyLabel))
-
-            // Spoken-stop hint — backend-sourced from voice.stop_phrases so a
-            // custom phrase renders correctly; absent/empty means the feature
-            // is disabled (stop_phrases: []) and no hint is shown.
-            if (r.stop_hint) {
-              ctx.transcript.sys(`  ${r.stop_hint}`)
-            }
-
-            ctx.transcript.sys(t('slashCmd.session.voice.ttsHint'))
-            ctx.transcript.sys(t('slashCmd.session.voice.offHint'))
-          } else {
-            ctx.transcript.sys(t('slashCmd.session.voice.disabled'))
-          }
+          renderVoiceReply(ctx.transcript.sys, action, {
+            details: r.details,
+            enabled: !!r.enabled,
+            recordKeyLabel: formatVoiceRecordKey(parsed ?? parseVoiceRecordKey('ctrl+b')),
+            stop_hint: r.stop_hint,
+            tts: !!r.tts
+          })
         })
       )
     }
@@ -540,6 +457,7 @@ export const sessionCommands: SlashCommand[] = [
   {
     forwardsBare: true,
     help: 'toggle / adopt / resize an animated pet',
+    localArgs: ['list'],
     name: 'pet',
     usage: '/pet [toggle | list | scale <n> | <slug>]',
     run: (arg, ctx, cmd) => {
@@ -584,7 +502,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.session.theme.usage'))
       }
 
-      // Apply only after the write is confirmed (mirrors /indicator): a
+      // Apply only after the write is confirmed (mirrors /statusbar indicator): a
       // failed config.set must not leave the session showing a theme that
       // reverts on restart. A few ms later than an optimistic flip, but the
       // env/theme state and config.yaml never disagree.
@@ -627,8 +545,6 @@ export const sessionCommands: SlashCommand[] = [
         )
     }
   },
-
-  indicatorCommand,
 
   {
     help: 'toggle yolo mode (per-session approvals)',
@@ -894,7 +810,7 @@ export const sessionCommands: SlashCommand[] = [
           }
         }
 
-        // The /topup CTA belongs to a Nous route only (an older backend sends no flag).
+        // The /billing topup CTA belongs to a Nous route only (an older backend sends no flag).
         const cta = () => r?.nous_route !== false && sys(t('slashCmd.session.usage.cta'))
 
         if (!r?.calls) {

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { persistentAtom } from '../persisted'
@@ -57,6 +58,7 @@ function memoryStore(initial: null | Record<string, string>) {
 const DENSITY = 'hermes.desktop.sessionListDensity'
 const MODE = 'hermes-desktop-mode-v1'
 const DRAFT = 'hermes.desktop.composerQueue.v1'
+const EDGE_HOVER = 'hermes.desktop.edgeHoverReveal.v1'
 
 describe('machine UI preferences sync', () => {
   let stop: () => void = () => undefined
@@ -116,6 +118,28 @@ describe('machine UI preferences sync', () => {
 
     expect($density.get()).toBe('comfortable')
     expect(store.writes).toHaveLength(1)
+  })
+
+  it('shares the edge-hover reveal switch with every open window', async () => {
+    const store = memoryStore(null)
+
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // Loaded here, not statically: the store persists its default as its module
+    // evaluates, which must happen after this test's storage is set up.
+    const { $edgeHoverReveal, setEdgeHoverReveal } = await import('@/store/edge-hover-reveal')
+
+    setEdgeHoverReveal(false)
+    await vi.runAllTimersAsync()
+    expect(store.snapshot().values).toEqual({ [EDGE_HOVER]: 'false' })
+    expect(window.localStorage.getItem(EDGE_HOVER)).toBe('false')
+
+    // Another window turns it back on: this one follows without a reload.
+    store.external({ [EDGE_HOVER]: 'true' })
+    await vi.runAllTimersAsync()
+    expect($edgeHoverReveal.get()).toBe(true)
+    expect(window.localStorage.getItem(EDGE_HOVER)).toBe('true')
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {
@@ -189,5 +213,28 @@ describe('machine UI preferences sync', () => {
 
     expect(store.snapshot().values).toEqual({ [DENSITY]: 'detailed' })
     expect(window.localStorage.getItem(MODE)).toBe('x'.repeat(10))
+  })
+
+  it('reads the store before the first write made on a host snapshot, retrying while it is unreachable', async () => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    window.localStorage.setItem('hermes:ui-preferences:generation', 'g1')
+    window.localStorage.setItem(DENSITY, 'compact')
+    const read = vi.fn(store.bridge.read).mockRejectedValueOnce(new Error('offline'))
+
+    stop = startUiPreferencesSync({ ...store.bridge, read, snapshot: store.snapshot() })
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).not.toHaveBeenCalled()
+
+    writeKey(DENSITY, 'detailed')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(store.writes).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.writes).toEqual([{ values: { [DENSITY]: 'detailed' } }])
   })
 })

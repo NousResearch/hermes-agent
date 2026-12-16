@@ -2,8 +2,10 @@ import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
 import {
+  cachedDeclaredEffortLevels,
   catalogProviderMatches,
   customDefaultSupersedesPick,
   moaPickRemoved,
@@ -61,6 +63,24 @@ describe('requestModelOptions', () => {
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
+  })
+
+  it('never borrows a profile allowance when REST recovers a session catalog', async () => {
+    const row = { models: ['m'], name: 'OpenRouter', slug: 'openrouter' }
+    const usage = { windows: [{ label: 'quota', used_percent: 92 }] }
+    const profile = { model: 'm', provider: 'openrouter', providers: [{ ...row, usage }] }
+    const gateway = { request: vi.fn(() => Promise.reject(new Error('offline'))) }
+
+    vi.mocked(getGlobalModelOptions)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+    await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'resumed' })).resolves.toEqual({
+      ...profile,
+      providers: [row]
+    })
+    await expect(requestModelOptions({ sessionId: 'resumed' })).resolves.toEqual({ ...profile, providers: [row] })
+    await expect(requestModelOptions({})).resolves.toEqual(profile)
   })
 
   it('recovers through profile-scoped REST when the gateway catalog request fails', async () => {
@@ -212,6 +232,25 @@ describe('modelOptionsQueryKey', () => {
 
     expect(queryClient.getQueryData(sourceAKey)).toMatchObject({ providers: [{ models: ['a/model'] }] })
     expect(queryClient.getQueryData(sourceBKey)).toMatchObject({ providers: [{ models: ['b/model'] }] })
+  })
+})
+
+describe('cachedDeclaredEffortLevels', () => {
+  const catalog = (levels: string[]) => ({
+    providers: [{ capabilities: { m: { reasoning_efforts: levels } }, models: ['m'], name: 'Local', slug: 'local' }]
+  })
+
+  afterEach(() => queryClient.clear())
+
+  it("reads only the owner's own catalog (#164122), never another profile's", () => {
+    queryClient.setQueryData(modelOptionsQueryKey('other', null), catalog(['low', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', null), catalog(['medium', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['medium', 'high'])
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', 's1'), catalog(['xhigh']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['xhigh'])
   })
 })
 

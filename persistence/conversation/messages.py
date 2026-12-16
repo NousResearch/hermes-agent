@@ -7,6 +7,9 @@ Wire shapes stay the store's: ``TranscriptRow.as_wire_row()`` is the stored row 
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
@@ -22,7 +25,10 @@ __all__ = [
     "CONTENT_REFUSED_METADATA_KEY",
     "CONTENT_REFUSED_NOTICE",
     "DB_PERSISTED_MARKER_KEY",
+    "GENERIC_LARGE_TEXT_TOOL_NAMES",
     "QUEUED_PROMPT_METADATA_KEY",
+    "TOOL_PREVIEW_ENVELOPE_FAMILIES",
+    "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
     "AnchoredWindow",
     "BatchAppendProgress",
@@ -63,6 +69,8 @@ __all__ = [
     "SessionTimeline",
     "TimelineEntry",
     "ToolCallUids",
+    "TranscriptCursor",
+    "TranscriptPage",
     "TranscriptRead",
     "TranscriptRow",
     "TranscriptView",
@@ -72,6 +80,59 @@ __all__ = [
     "batch_progress",
     "stamp_live",
 ]
+
+#: Tool names whose results are consumed whole by structured Desktop cards and renderers
+#: (diffs, clarify answers, todos, generated images, delegate fan-outs, connectors, MCP setup,
+#: catalog installs, theme picker, onboarding setup steps, deferred tool-call bridge, agent
+#: delivery, screenshots/vision, TTS/media, and web search result cards). Never truncated by
+#: ``TranscriptRead.tool_preview_chars``.
+WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
+    "edit_file",
+    "patch",
+    "write_file",
+    "clarify",
+    "todo",
+    "todo_list",
+    "image_generate",
+    "delegate_task",
+    "manage_connections",
+    "setup_mcp",
+    "manage_catalog",
+    "set_theme",
+    "setup_beat",
+    "tool_call",
+    "message_agent",
+    "text_to_speech",
+    "browser_take_screenshot",
+    "vision_analyze",
+    "web_search",
+})
+
+#: Tools whose long results are generic text or logs. A result from any other tool is kept whole when an
+#: assistant ``MEDIA:`` reply follows it in its turn, so plugin media renderers still find the producing call.
+GENERIC_LARGE_TEXT_TOOL_NAMES: tuple[str, ...] = (
+    "terminal",
+    "execute_code",
+    "read_file",
+    "search_files",
+    "list_files",
+    "web_extract",
+    "browser_exec",
+    "browser_snapshot",
+    "skill_view",
+    "session_search",
+)
+
+#: The JSON tool envelopes a preview slices in place, as (tool names, text body keys, scalar keys): the bodies
+#: are cut to the preview length while ``error`` and the scalars (exit codes, line counts, targets) survive, so
+#: Desktop's status badges stay accurate. Every other tool output is cut as raw text. Every backend's preview
+#: is built from this one table.
+TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (("terminal", "execute_code"), ("output", "stdout", "stderr"),
+     ("exit_code", "success", "ok", "status", "duration_s", "duration_seconds")),
+    (("read_file",), ("content",), ("total_lines", "file_size", "path", "truncated", "next_offset", "is_binary")),
+    (("search_files", "browser_snapshot"), ("matches_text", "snapshot"), ("total_count", "count", "truncated", "url", "title")),
+)
 
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
@@ -251,13 +312,22 @@ class RowOutcome:
 
     def as_row_annotation(self) -> dict[str, JsonValue]:
         """The keys the store stamps on a written batch dict, ``None`` meaning the key is absent."""
+        tool_call_uids: dict[str, JsonValue] | None = None
+        if self.tool_call_uids is not None:
+            tool_call_uids = {}
+            for key, value in self.tool_call_uids.items():
+                if isinstance(value, list):
+                    uids_list: list[JsonValue] = list(value)
+                    tool_call_uids[key] = uids_list
+                else:
+                    tool_call_uids[key] = value
         return {
             "_row_id": int(self.id),
             "timestamp": self.timestamp,
             "_db_row_snapshot": self.db_row_snapshot,
             "_canonical_row": self.canonical_row,
             "message_uid": self.message_uid,
-            "_tool_call_uids": None if self.tool_call_uids is None else dict(self.tool_call_uids),
+            "_tool_call_uids": tool_call_uids,
             "_tool_call_uid": self.tool_call_uid,
         }
 
@@ -803,11 +873,120 @@ class UserTurnRewind:
     turns_undone: int
 
 
+_CURSOR_VERSION = "m1"
+_CURSOR_MAX_CHARS = 512
+_CURSOR_MAX_INT = 2**63
+_CURSOR_LINEAGE_TAG_LEN = 32
+_HEX_LOWER = frozenset("0123456789abcdef")
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptCursor:
+    """Opaque backward keyset cursor pointing to the oldest row of a previously returned page.
+
+    ``position`` is the page's monotonic ordering key (``display_order`` for single-segment
+    ``DISPLAY`` reads, logical first visible row id for multi-segment lineage reads, or row
+    ``id`` for plain reads). ``durable_id`` is the message's first durable row id (a removed
+    original's included), which survives in-place compaction and multi-segment rotation.
+    ``lineage_tag`` is a fixed-size SHA-256 tag of the lineage root so arbitrarily long session
+    IDs stay well below ``_CURSOR_MAX_CHARS`` while still rejecting cross-session cursors.
+    """
+
+    position: int
+    durable_id: MessageId
+    lineage_tag: str
+    view: TranscriptView = TranscriptView.DISPLAY
+
+    @staticmethod
+    def lineage_tag_for(session_id: str | SessionId) -> str:
+        return hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:_CURSOR_LINEAGE_TAG_LEN]
+
+    @classmethod
+    def for_lineage(
+        cls,
+        *,
+        position: int,
+        durable_id: MessageId,
+        view: TranscriptView,
+        lineage_root: SessionId | str,
+    ) -> TranscriptCursor:
+        return cls(
+            position=position,
+            durable_id=durable_id,
+            view=view,
+            lineage_tag=cls.lineage_tag_for(lineage_root),
+        )
+
+    def matches_lineage(self, session_ids: Sequence[str | SessionId]) -> bool:
+        return any(self.lineage_tag == self.lineage_tag_for(sid) for sid in session_ids)
+
+    def __post_init__(self) -> None:
+        if type(self.position) is not int or not (1 <= self.position < _CURSOR_MAX_INT):
+            raise ValueError("TranscriptCursor.position must be a positive int")
+        if type(int(self.durable_id)) is not int or not (1 <= int(self.durable_id) < _CURSOR_MAX_INT):
+            raise ValueError("TranscriptCursor.durable_id must be a positive int")
+        if not isinstance(self.view, TranscriptView):
+            raise ValueError("TranscriptCursor.view must be a TranscriptView")
+        if (
+            not isinstance(self.lineage_tag, str)
+            or len(self.lineage_tag) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in self.lineage_tag)
+        ):
+            raise ValueError("TranscriptCursor.lineage_tag must be a 32-char lowercase hex tag")
+
+    def encode(self) -> str:
+        payload = [
+            _CURSOR_VERSION,
+            self.position,
+            int(self.durable_id),
+            self.view.value,
+            self.lineage_tag,
+        ]
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @classmethod
+    def decode(cls, token: str) -> TranscriptCursor:
+        if not isinstance(token, str) or not token or len(token) > _CURSOR_MAX_CHARS:
+            raise ValueError("invalid transcript cursor")
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        except (ValueError, UnicodeError, binascii.Error):
+            raise ValueError("invalid transcript cursor") from None
+        if not isinstance(payload, list) or len(payload) != 5 or payload[0] != _CURSOR_VERSION:
+            raise ValueError("invalid transcript cursor")
+        _, position, durable_id, view_raw, tag_raw = payload
+        if type(position) is not int or type(durable_id) is not int:
+            raise ValueError("invalid transcript cursor")
+        if not isinstance(view_raw, str):
+            raise ValueError("invalid transcript cursor")
+        try:
+            view = TranscriptView(view_raw)
+        except ValueError:
+            raise ValueError("invalid transcript cursor") from None
+        if (
+            not isinstance(tag_raw, str)
+            or len(tag_raw) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in tag_raw)
+        ):
+            raise ValueError("invalid transcript cursor")
+        return cls(
+            position=position,
+            durable_id=MessageId(durable_id),
+            view=view,
+            lineage_tag=tag_raw,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class TranscriptRead:
-    """What ``read_transcript`` reads: the ``view``, a page (``limit`` ``None`` reads to the end, ``offset`` skips, ``latest`` pages back from the newest end and still returns chronological order), keyset paging after ``after_id``, and ``include_lineage`` to read the compression lineage root to tip.
+    """What ``read_transcript`` / ``read_transcript_page`` reads: the ``view``, a page (``limit`` ``None`` reads to the end, ``offset`` skips, ``latest`` pages back from the newest end and still returns chronological order), keyset paging after ``after_id`` or backward before ``before_cursor``, and ``include_lineage`` to read the compression lineage root to tip.
 
     ``after_id`` combines with neither ``latest`` or ``offset``, nor the ``DISPLAY`` view, nor ``include_lineage``.
+    ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
+    ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
+    structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -815,7 +994,10 @@ class TranscriptRead:
     offset: int = 0
     latest: bool = False
     after_id: Optional[MessageId] = None
+    before_cursor: Optional[TranscriptCursor] = None
     include_lineage: bool = False
+    tool_preview_chars: Optional[int] = None
+    extra_whole_tool_names: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -824,6 +1006,19 @@ class TranscriptRead:
             raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
         if self.after_id is not None and self.include_lineage:
             raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
+        if self.before_cursor is not None:
+            if not isinstance(self.before_cursor, TranscriptCursor):
+                raise ValueError("before_cursor must be a TranscriptCursor or None")
+            if self.offset:
+                raise ValueError("before_cursor is incompatible with offset paging")
+            if self.after_id is not None:
+                raise ValueError("before_cursor is incompatible with after_id paging")
+            if not self.latest:
+                raise ValueError("before_cursor requires latest=True")
+            if self.before_cursor.view is not self.view:
+                raise ValueError("before_cursor view does not match TranscriptRead.view")
+        if self.tool_preview_chars is not None and (type(self.tool_preview_chars) is not int or self.tool_preview_chars <= 0):
+            raise ValueError("tool_preview_chars must be a positive int or None")
 
 
 # The stored row dict's key order (the ``messages`` columns minus the two display-index columns); ``_compressed_summary`` follows last and only when true.
@@ -870,6 +1065,9 @@ class TranscriptRow:
     absorbed_message_uids: Optional[str] = None
     tool_call_uids: Optional[str] = None
     tool_call_uid: Optional[str] = None
+    content_truncated: bool = False
+    content_bytes: Optional[int] = None
+    content_chars: Optional[int] = None
 
     def as_wire_row(self) -> dict[str, JsonValue]:
         active, compacted = {
@@ -887,7 +1085,22 @@ class TranscriptRow:
         out: dict[str, JsonValue] = {key: derived[key] if key in derived else getattr(self, key) for key in _WIRE_ROW_KEYS}
         if self.compressed_summary:
             out["_compressed_summary"] = True
+        if self.content_truncated:
+            out["content_truncated"] = True
+            if self.content_bytes is not None:
+                out["content_bytes"] = self.content_bytes
+            if self.content_chars is not None:
+                out["content_chars"] = self.content_chars
         return out
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptPage:
+    """One bounded chronological page of stored transcript rows with backward keyset cursor metadata."""
+
+    rows: tuple[TranscriptRow, ...]
+    has_more: bool
+    next_cursor: Optional[TranscriptCursor] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1058,6 +1271,10 @@ class MessageRepository(Protocol):
         """The stored rows ``request`` selects, chronological; ``DISPLAY`` pages logical messages (one per display identity, the live row preferred, then the newest)."""
         ...
 
+    def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
+        """One chronological page selected by ``request``, plus ``has_more`` and (for ``latest`` reads with older rows remaining) a backward ``next_cursor``."""
+        ...
+
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         """The session's active row ids in order."""
         ...
@@ -1110,8 +1327,26 @@ class MessageRepository(Protocol):
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
         ...
 
-    def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
+    def read_prompt_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
         """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        ...
+
+    def read_display_message(
+        self,
+        session_id: SessionId,
+        message_id: MessageId,
+        *,
+        include_lineage: bool = True,
+    ) -> Optional[TranscriptRow]:
+        """One display-visible stored row of ``session_id`` (or its resume lineage when ``include_lineage``) with its full, untruncated content; ``None`` when absent, rewound, model-only, or owned by another session."""
         ...
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
@@ -1154,6 +1389,10 @@ class MessageRepository(Protocol):
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
         ...
 
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        """The id of the newest unobserved active ``user`` row of the session carrying ``display_metadata.gateway_input_owner == owner``, or ``None``."""
+        ...
+
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:
         """The peer's conversation generation (reset boundaries crossed by its sessions), or ``None`` when never reset or a peer component is empty."""
         ...
@@ -1166,12 +1405,12 @@ class MessageRepository(Protocol):
         """The stored cooldown columns without expiry filtering; an absent session reads an absent snapshot."""
         ...
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
-        """The stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
+        """``(session_id, tool_calls)``: the stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, with the row's session, streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
         ...
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
-        """``(tool_call_id, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
+        """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
     def has_any_message(self) -> bool:

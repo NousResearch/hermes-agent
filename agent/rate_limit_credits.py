@@ -3,6 +3,7 @@
 Parses provider response headers into ``_rate_limit_state`` / ``_credits_state`` and emits sticky notices.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import copy
 import logging
 import os
 from typing import Any
@@ -54,13 +55,16 @@ class RateLimitCreditsMixin:
     def _capture_nous_model_switch(self, http_response: Any) -> None:
         """Record the Nous gateway's ``x-nous-model-switch`` header (a named account asked for the
         free tier's model; the gateway served its backing model and named it). Applied between
-        calls by ``hermes_cli.anon_auth.apply_model_switch``. Fail-open."""
+        calls by ``hermes_cli.anon_auth.apply_model_switch``. Also the free tier's message
+        countdown, on the Nous provider only (a fallback's replies must not clear it). Fail-open."""
         headers = _response_headers(http_response)
         if not headers:
             return
         try:
-            from hermes_cli.anon_auth import note_model_switch
+            from hermes_cli.anon_auth import note_free_messages, note_model_switch
             note_model_switch(self, headers)
+            if getattr(self, "provider", "") == "nous":
+                note_free_messages(self, headers)
         except Exception:
             pass  # Never let header parsing break the agent loop
 
@@ -155,7 +159,7 @@ class RateLimitCreditsMixin:
         try:
             from agent.credits_tracker import (
                 _remember_shown_band,
-                evaluate_credits_notices, is_free_tier_model, new_credits_latch, rewarm_pricing_before_depleted_notice,
+                evaluate_credits_notices, notice_clear_scopes, is_free_tier_model, new_credits_latch, rewarm_pricing_before_depleted_notice,
             )
             latch = getattr(self, "_credits_latch", None)
             if latch is None:
@@ -167,26 +171,24 @@ class RateLimitCreditsMixin:
             blocking = state.depleted or state.window_exhausted or state.top_tier_exhausted
             if blocking and not model_is_free and rewarm_pricing_before_depleted_notice(self):
                 return  # a cold catalog cannot say the model is billed elsewhere; the warm's re-run decides
-            model_is_top_tier = False
-            if state.is_usage_window and not model_is_free:
-                # The top-tier approach warning only matters while on a top-tier model (gateway mark).
-                from agent.plan_limits import cached_pricing, is_top_tier
-                model_is_top_tier = is_top_tier(getattr(self, "model", "") or "",
-                                                cached_pricing(getattr(self, "base_url", "") or ""))
             session_id = getattr(self, "session_id", None)
             if state.is_usage_window:
                 from agent.credits_tracker import restore_window_notices
                 restore_window_notices(session_id, latch)
+            latch_before = copy.deepcopy(latch)
             to_show, to_clear = evaluate_credits_notices(
-                state, latch, model_is_free=model_is_free, model_is_top_tier=model_is_top_tier)
+                state, latch, model_is_free=model_is_free)
+            scopes = notice_clear_scopes(state, latch_before, to_clear)
             if state.is_usage_window:
                 from agent.credits_tracker import remember_window_notices
                 remember_window_notices(session_id, latch)
             elif session_id:
                 from agent.credits_tracker import forget_window_notices
                 forget_window_notices(session_id)
+            replaced = {n.key for n in to_show}
             for key in to_clear:
-                self._emit_notice_clear(key)
+                if key not in replaced:  # a replacement show (usage band change) updates in place: no claim ends
+                    self._emit_notice_clear(key, scope=scopes[key])
             for notice in to_show:
                 self._emit_notice(notice)
             # Record the band this session last showed so a desktop reap/resume rebuild
@@ -210,6 +212,8 @@ class RateLimitCreditsMixin:
                 self._emit_credits_notices()
                 return
             from agent.credits_tracker import clear_off_route_notices, new_credits_latch
+            from hermes_cli.anon_auth import note_free_messages
+            note_free_messages(self, {})  # the free-message countdown leaves with the route too
             latch = getattr(self, "_credits_latch", None)
             shown = set(latch.get("active", ())) if isinstance(latch, dict) else set()
             self._credits_latch = new_credits_latch()

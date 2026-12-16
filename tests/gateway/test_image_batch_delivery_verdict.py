@@ -16,7 +16,7 @@ from plugins.platforms.slack.adapter import SlackAdapter
 @pytest.mark.parametrize("platform", ["slack", "mattermost"])
 @pytest.mark.parametrize("with_image", [False, True])
 async def test_batch_success_requires_image_delivery(platform, with_image, monkeypatch, tmp_path):
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.setattr(url_safety, "is_safe_url", lambda _url: False)
     config = PlatformConfig(enabled=True, token="test-token")

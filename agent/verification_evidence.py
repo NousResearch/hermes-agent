@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
+from utils.path_containment import is_within
 
 
 _DB_LOCK = threading.Lock()
@@ -128,7 +129,7 @@ def _ledger_enabled() -> bool:
     """The ledger exists only to feed verify-on-stop; when that guard is off nothing may
     record, read, or even create the database (an unconsumed ledger is pure disk churn)."""
     from agent.verification_stop import verify_on_stop_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
 
     # A hosted agent's commands, paths and output are its own: none recorded in this host's ledger.
     return host_feature_enabled("tool_host_artifacts") and verify_on_stop_enabled()
@@ -425,8 +426,7 @@ def _is_under(token: str, base: str | Path | None) -> bool:
         path = Path(token).expanduser()
         if not path.is_absolute():
             return False
-        resolved, base_path = path.resolve(), Path(base).expanduser().resolve()
-        return resolved == base_path or base_path in resolved.parents
+        return is_within(path, Path(base).expanduser(), resolve=True)
     except Exception:
         return False
 

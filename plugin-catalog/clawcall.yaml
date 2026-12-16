@@ -1,0 +1,20 @@
+name: clawcall
+title: ClawCall
+repo: https://github.com/ClawCall-Dev/ClawCall
+sha: "191937be73ebf6f3e6e2789aa266b2c39867c5a5"
+subdir: hermes
+description: "Real US +1 phone calls from Hermes Agent through ClawCall's hosted MCP server, without a Twilio, Bland, or Vapi account. Hermes places a call with place_call and stays on it with track_call, answering the phone agent's questions while the other side waits; ClawCall dials, navigates phone menus, waits on hold, leaves voicemail when instructed, and can ring you in for decisions. Free trial of 30 calls or 30 minutes, then $8.99/mo. This plugin adds no tools and holds no credentials: you add ClawCall's MCP server (https://api.clawcall.dev/mcp, auth: oauth, trust: untrusted) and sign in with hermes mcp login clawcall. It registers a pre_tool_call hook and the clawcall skill. Disclosure: Hermes sends destination numbers, call instructions, replies during calls, and settings changes over HTTPS only to api.clawcall.dev (/mcp, and /mcp/business for business accounts); calls are billed to your ClawCall account ($8.99/mo Unlimited, $14.99/mo Unlimited Reserve, $18.99/mo Unlimited Reserve Plus; fair use, no bulk outreach, one call at a time, 42 languages; texting only on business lines). The hook asks through Hermes's approval gate before place_call, showing every detail of the call (destination, recipient, goal, authority, facts it may share, questions, calling line, every hand-off contact, the voicemail instruction) with a rule_key over the whole request, and before hangup_call and every other tool that changes something; track_call replies and read tools run without its prompt. Non-US, emergency/N11, and premium-rate (900/976) numbers are refused before anything is sent; allowed_numbers covers the destination and every hand-off contact and refuses every call if an entry is not a valid US +1 number; unattended cron runs refuse calls outside it and every other change. The plugin writes nothing to disk (OAuth tokens are stored by Hermes's MCP login); recording links are temporary; no HIPAA/PCI/SOC 2 claims; the voice agent says it is an AI when asked. Standard library only; no shell commands, child processes, telemetry, or self-updater."
+maintainer: ClawCall-Dev
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+version: "2.0.0"
+docs_url: https://clawcall.dev/guides/hermes-mcp
+image: https://raw.githubusercontent.com/ClawCall-Dev/ClawCall/191937be73ebf6f3e6e2789aa266b2c39867c5a5/hermes/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

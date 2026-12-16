@@ -34,4 +34,11 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
+  /** On a tool row whose call ran on the user's computer (`device: "user"`). */
+  device: UserDeviceBadgeCopy
+}
+
+export interface UserDeviceBadgeCopy {
+  badge: string
+  badgeHint: string
 }

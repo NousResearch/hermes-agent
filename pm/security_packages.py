@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from pm import paths
 from pm.filesystem import native
 from pm.lock import Lockfile
-from pm.package import InstallError
+from pm.package import InstallError, _absent_reason
 from pm.packages import BinaryPackage, _RUST_TRIPLE, stage_python_vcruntime
 from pm.registry import register
 from pm.store import MUSL_TARGETS, flatten_single_dir
@@ -49,8 +49,8 @@ class Bws(BinaryPackage):
 
     def verify(self, entry: Path, target: str) -> str:
         # Ahead of the probe: without the DLL, bws.exe --version sits on the missing-DLL dialog until its timeout.
-        if target.startswith("win32") and not (entry / "vcruntime140.dll").is_file():
-            return "vcruntime140.dll is missing beside bws.exe"
+        if target.startswith("win32") and not (dll := entry / "vcruntime140.dll").is_file():
+            return _absent_reason(dll, entry, "vcruntime140.dll is missing beside bws.exe")
         return super().verify(entry, target)
 
 

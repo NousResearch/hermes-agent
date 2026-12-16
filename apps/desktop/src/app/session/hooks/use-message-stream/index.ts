@@ -22,7 +22,8 @@ import {
   renderMediaTags,
   sealOpenToolParts,
   toolEventOwnerMessageId,
-  upsertToolPart
+  upsertToolPart,
+  withStringText
 } from '@/lib/chat-messages'
 import type { ErrorSurface } from '@/lib/error-surface'
 import {
@@ -38,6 +39,9 @@ import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
 import { upsertSubagent } from '@/store/subagents'
@@ -48,6 +52,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
+import { retireStop } from '../use-prompt-actions/stop-turn'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -540,7 +545,7 @@ export function useMessageStream({
   // Page Visibility does not report every Windows/Linux focus transition.
   // Flush queued deltas on both signals so returning to a chat cannot leave a
   // completed chunk waiting for the next throttled timer.
-  // eslint-disable-next-line no-restricted-syntax -- timer-handle clear inside effect, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- timer-handle clear inside effect, not an atom mirror
   useEffect(() => {
     const flushPendingDeltas = () => {
       if (flushHandleRef.current !== null) {
@@ -727,7 +732,9 @@ export function useMessageStream({
 
         const streamId = state.streamId
 
-        const replaceTextPart = (parts: ChatMessagePart[]) => {
+        const replaceTextPart = (shown: ChatMessagePart[]) => {
+          // The row being sealed may have been put in the store by something other than this stream.
+          const parts = withStringText(shown)
           const visibleText = stripGeneratedImageEchoes(authoritativeText, generatedImageEchoSources(parts)).trim()
 
           // A later response can share this bubble after a suppressed interim.
@@ -834,6 +841,9 @@ export function useMessageStream({
     ) => {
       let shouldHydrate = false
 
+      // The turn settled: a Stop still waiting on the gateway may no longer read it running again.
+      retireStop(sessionId)
+
       const completedState = updateSessionState(sessionId, state => {
         // A cancelled turn or a provider safety-filter refusal collapses the
         // turn into a fully-formed terminal state instead of the dedupe/merge
@@ -870,7 +880,9 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const replaceTextPart = (parts: ChatMessagePart[], interim: boolean) => {
+        const replaceTextPart = (shown: ChatMessagePart[], interim: boolean) => {
+          const parts = withStringText(shown)
+
           // The backend says every word of this final is already on screen; a
           // merge bounded at the last tool row would paint it twice. A bubble
           // that missed those deltas (reconnect) still merges.
@@ -1136,7 +1148,7 @@ export function useMessageStream({
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
         nextMessages = nextMessages.map(message =>
-          message.pending && message.interim ? { ...message, pending: false } : message
+          message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
@@ -1207,8 +1219,14 @@ export function useMessageStream({
       scheduleSessionsRefresh()
 
       if (completedState.storedSessionId) {
+        const owner = runtimeSessionOwner(sessionId)
+        const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+        const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+
         broadcastTranscriptChanged({
+          connectionId: ownerConnectionId ?? $connection.get()?.connectionId ?? null,
           messageCount: completedState.messages.length,
+          profile: ownerProfile ?? $activeGatewayProfile.get(),
           sessionId: completedState.storedSessionId
         })
       }
@@ -1264,35 +1282,21 @@ export function useMessageStream({
 
         const targetId = repeatedCard?.id ?? streamId
 
-        const nextMessages = prev.some(m => m.id === targetId)
-          ? prev.map(message =>
-              message.id === targetId
-                ? {
-                    ...message,
-                    completedAt: occurredAt,
-                    error,
-                    ...errorSurface,
-                    parts: completeOpenTimelineParts(message.parts, occurredAt),
-                    pending: false,
-                    ...(durationS !== undefined ? { durationS } : {})
-                  }
-                : message
-            )
-          : [
-              ...prev,
-              {
-                id: streamId,
-                role: 'assistant' as const,
-                parts: [],
-                timestamp: occurredAt,
-                completedAt: occurredAt,
-                error,
-                ...errorSurface,
-                pending: false,
-                branchGroupId: groupId,
-                ...(durationS !== undefined ? { durationS } : {})
-              }
-            ]
+        const failedCard = (message?: ChatMessage): ChatMessage => ({
+          ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
+          completedAt: occurredAt,
+          error,
+          ...errorSurface,
+          parts: message ? completeOpenTimelineParts(message.parts, occurredAt) : [],
+          pending: false,
+          ...(durationS !== undefined ? { durationS } : {})
+        })
+
+        const updated = prev.map(message =>
+          message.id === targetId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
+        )
+
+        const nextMessages = sealOpenToolParts(prev.some(m => m.id === targetId) ? updated : [...updated, failedCard()])
 
         return {
           ...state,

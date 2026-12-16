@@ -1,0 +1,19 @@
+name: lenz
+repo: https://github.com/cygnostik/hermes-lenz
+sha: d16b005b77e9ddbe137c01a905a9cf152ea97b36
+title: Lenz for Hermes
+description: "Verify facts, citations, math, logic, and drafts with Lenz's unified API — autonomous-ready, token-lean, and guided by verification posture (light, moderate, normal, heavy, critical-only). Disclosure — sends statements, URLs or drafts the agent selects to https://lenz.io/api/v1 with your own LENZ_API_KEY and spends your Lenz checks without asking before each send, in scheduled and delegated runs too; the `mode` setting caps how many items one call may check, and there is no monthly cap in the plugin. Results are private and webhooks are disabled. No telemetry."
+maintainer: cygnostik
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+version: "2.0.0"
+image: https://raw.githubusercontent.com/cygnostik/hermes-lenz/d16b005b77e9ddbe137c01a905a9cf152ea97b36/docs/media/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/cygnostik/hermes-lenz/d16b005b77e9ddbe137c01a905a9cf152ea97b36/docs/media/desktop-settings.png
+readme: true
+capabilities:
+  provides_tools: [lenz_check, lenz_review, lenz_extract, lenz_status, lenz_usage]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [LENZ_API_KEY]

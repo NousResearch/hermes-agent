@@ -41,15 +41,25 @@ def test_run_backup_prunes_older_default_named_zips_but_not_others(tmp_path, mon
     assert (tmp_path / "my-archive.zip").exists()
 
 
-def test_import_restores_the_session_store_with_its_message_uids(tmp_path, monkeypatch):
+@pytest.fixture
+def hermes_home(tmp_path):
+    from persistence_assembly import close_stores_under
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    try:
+        yield home
+    finally:
+        close_stores_under(home)
+
+
+def test_import_restores_the_session_store_with_its_message_uids(tmp_path, monkeypatch, hermes_home):
     """A backup ships state.db as a SQLite snapshot and an import puts it back byte-for-byte: the durable
     message ids come back with the rows."""
-    from persistence_assembly import open_persistence, profile_scope
+    from persistence_assembly import close_stores_under, open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    hermes_home = tmp_path / ".hermes"
-    hermes_home.mkdir()
     _make_hermes_tree(hermes_home)
     with open_persistence(profile_scope(home=hermes_home)) as store:
         seed_session(store, "s", "cli", model="m")
@@ -63,6 +73,8 @@ def test_import_restores_the_session_store_with_its_message_uids(tmp_path, monke
 
     out_zip = tmp_path / "backup.zip"
     run_backup(Namespace(output=str(out_zip)))
+    # Closing the store leaves its POSIX header probe cached until profile teardown.
+    close_stores_under(hermes_home)
     for name in ("state.db", "state.db-wal", "state.db-shm"):
         (hermes_home / name).unlink(missing_ok=True)
     assert run_import(Namespace(zipfile=str(out_zip), force=True)) is None

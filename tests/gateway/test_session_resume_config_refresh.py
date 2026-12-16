@@ -613,7 +613,7 @@ async def test_a_second_resume_during_terminal_cleanup_waits_for_the_refresh(tmp
     generation, each environment torn down once."""
     import logging
     import threading
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     home = _home(monkeypatch)
     store, authority = await _owner_authority(home)
     entered, release, cleaned = threading.Event(), threading.Event(), []

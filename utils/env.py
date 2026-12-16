@@ -45,10 +45,16 @@ _NO_PROXY_ENV_KEYS = ("NO_PROXY", "no_proxy")
 
 
 def normalize_proxy_url(proxy_url: str | None) -> str | None:
-    """Normalize proxy URLs for httpx/aiohttp: WSL/Clash export ``socks://``, httpx needs ``socks5://``."""
+    """Normalize proxy URLs for httpx/aiohttp: WSL/Clash export ``socks://``, httpx needs ``socks5://``.
+
+    A bare ``host:port`` (``HTTPS_PROXY=proxy.corp:3128``) means ``http://host:port``, as curl,
+    requests and httpx's own env reader take it; an explicit ``proxy=`` refuses it as an unknown
+    scheme."""
     candidate = str(proxy_url or "").strip()
     if candidate.lower().startswith("socks://"):
         return f"socks5://{candidate[len('socks://'):]}"
+    if candidate and "://" not in candidate:
+        return f"http://{candidate}"
     return candidate or None
 
 

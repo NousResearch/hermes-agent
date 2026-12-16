@@ -9,6 +9,7 @@ import threading
 import time
 
 from hermes_cli.gateway_client import DISCONNECTED, NOT_SENT, GatewayClientError, GatewayRPCError, GatewayUnavailableError
+from hermes_cli.gateway_connection import hold_wait, release_wait
 
 # In-band owner refusals that leave the request intact: a draining owner admits nothing new, and a
 # retired authority's successor holds the admission the next connection reads.
@@ -133,7 +134,7 @@ def through_owner_restart(cli, store, open_):
     """``open_()`` (a session create/resume/branch on *store*), waiting out an owner restart: one plain
     line, then retried on the successor. ``store.retry`` holds one dict kept across every attempt, so
     a retry re-sends the first attempt's exact request (its ``request_id``) and the owner answers with
-    what that attempt committed. Ctrl+C (the CLI's ``_gateway_command_wait`` closer, or a
+    what that attempt committed. Ctrl+C (the CLI's held-wait closer, ``stop_newest_wait``, or a
     KeyboardInterrupt at startup) stops the wait: the dial runs in short slices and every answer wait
     polls it, so nothing is opened or switched to after it."""
     from agent.i18n import t
@@ -151,7 +152,7 @@ def through_owner_restart(cli, store, open_):
 
     def announce():
         announced.append(True)
-        cli._gateway_command_wait = wake  # Ctrl+C in the running app sets it (cli_tui_mixin)
+        hold_wait(cli, wake)  # Ctrl+C in the running app sets it (cli_tui_mixin)
         _announce(t("cli.gateway_restart.waiting"))
     store.retry = (prepared, wake.is_set)
     try:
@@ -163,7 +164,7 @@ def through_owner_restart(cli, store, open_):
     finally:
         store.retry = None
         if announced:
-            cli._gateway_command_wait = None
+            release_wait(cli, wake)
 
 
 def exit_on_stopped_wait(cli, exc) -> None:

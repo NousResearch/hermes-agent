@@ -374,17 +374,14 @@ DEFAULT_CONTEXT_LENGTHS = {
     "mimo-v2-pro": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2.5": 1048576, "mimo-v2-omni": 262144, "mimo-v2-flash": 262144,
     "zai-org/GLM-5": 202752,
 }
-# xAI Grok models that ACCEPT `reasoning.effort` (verified live against
-# /v1/responses). Unlisted Grok models still reason natively but 400 on the
-# parameter, so callers must send no `reasoning` key rather than a default `medium`.
-# grok-4.5/4.6 accept low/medium/high (default high) but REJECT "none", unlike grok-4.3.
+# Unlisted Grok models reason natively but reject reasoning.effort (HTTP 400).
 _GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6")
 
 
-def grok_supports_reasoning_effort(model: str) -> bool:
-    """Allowlist check (aggregator prefixes like ``x-ai/`` stripped); unknown Grok models get no effort dial."""
+def grok_supports_reasoning_effort(model: str, *, explicit: bool = True) -> bool:
+    # Keep 4.7 on xAI's default high unless configured. Older families still get Hermes' implicit medium.
     name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(name) and any(name.startswith(prefix) for prefix in _GROK_EFFORT_CAPABLE_PREFIXES)
+    return name.startswith(_GROK_EFFORT_CAPABLE_PREFIXES) or (explicit and grok_family_in(model, "grok-4.7"))
 
 
 # OpenAI chat-era families served on api.openai.com that 400 on ANY ``reasoning`` field
@@ -402,10 +399,13 @@ def openai_model_rejects_reasoning(model: str) -> bool:
     return bool(_OPENAI_NON_REASONING_RE.match(name))
 
 
-def is_grok_46_family(model: str) -> bool:
-    """Whether *model* is a Grok 4.6 family identifier."""
+def grok_family_in(model: str, *families: str) -> bool:
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
-    return name == "grok-4.6" or name.startswith("grok-4.6-")
+    return any(name == fam or name.startswith(fam + "-") for fam in families)
+
+
+def is_grok_priority_family(model: str) -> bool:
+    return grok_family_in(model, "grok-4.5", "grok-4.6", "grok-4.7")
 
 
 # Claude models that accept ``speed: "fast"`` (https://platform.claude.com/docs/en/build-with-claude/fast-mode).

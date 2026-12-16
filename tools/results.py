@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
@@ -1124,21 +1125,6 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
 # --- Classification ---
 
 FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
-
-
-# Tools whose interrupted/dangling execution is safe to discard because they
-# cannot mutate either external state or Hermes session state. Unknown/plugin/
-# MCP tools stay effect-capable by default.
-NO_EFFECT_TOOL_NAMES = frozenset({
-    "read_file", "search_files", "session_search", "skill_view", "skills_list",
-    "web_extract", "web_search", "vision_analyze", "browser_snapshot",
-    "browser_get_images", "browser_console", "read_terminal", "read_window_below",
-    "kanban_show", "kanban_list", "kanban_attachments",
-})
-
-
-def tool_may_have_side_effect(tool_name: str) -> bool:
-    return tool_name not in NO_EFFECT_TOOL_NAMES
 
 
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical

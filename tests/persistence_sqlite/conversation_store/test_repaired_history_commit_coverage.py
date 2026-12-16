@@ -32,6 +32,11 @@ def _call(call_id):
 # suffix with gateway timestamps, rows written after the snapshot, the active rows expected after commit,
 # how many held dicts the compaction carries verbatim)
 CASES = {
+    "partial_batch_notice_does_not_claim_unseen_rows": (
+        UNSEEN, [("user", "U2", {}),
+                 ("assistant", "batch", {"tool_calls": _call("a")["tool_calls"] + _call("b")["tool_calls"]}),
+                 ("tool", "result a", {"tool_call_id": "a"}), ("user", "U3", {})], False, [],
+        [SUMMARY, "UNSEEN_USER", "UNSEEN_REPLY"], 0),
     "timestamp_rendered_merged_user_names_its_run": (
         UNSEEN, [("user", "U2", {}), ("user", "U3", {}), ("assistant", "A3", {})], True, [],
         [SUMMARY, "UNSEEN_USER", "UNSEEN_REPLY"], 0),

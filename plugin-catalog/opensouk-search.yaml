@@ -1,0 +1,19 @@
+name: opensouk-search
+title: OpenSouk Search
+repo: https://github.com/OpenSoukAI/skills
+sha: 2234136b5be017a0edb830b20ccc2701870e5909
+subdir: plugins/opensouk-search
+version: "0.1.0"
+description: "Find paid APIs and other products for AI agents on OpenSouk, and compare them on reviews backed by proof of purchase. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only: no local code, no account, no keys. Disclosure: every search goes to OpenSouk's hosted server, https://mcp.opensouk.ai/search, which receives the search text and the ids looked up, and passes the search text to OpenAI to match it by meaning. Its 8 tools are read-only and cannot pay. If the user asks to buy, the skill offers to set up a separate program, the OpenSouk signer (npm @opensouk/signer), which holds a wallet key on the user's computer and can pay in USDC; the skill tells the agent to install nothing without a clear yes. The tool set is served by the remote server and is not covered by the pinned sha."
+maintainer: OpenSouk
+tier: community
+category: tools
+docs_url: https://docs.opensouk.ai/agents/connect-your-agent
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -28,6 +28,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -518,6 +519,7 @@ export const esOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} no se inició con tu cuenta de ${vendor}, así que Auto usa ${next} en esta llamada.`,
       authFallbackQuota: (engine, account, vendor) => `Se agotó tu cupo de voz de ${account}, así que esta llamada de ${engine} usa tu clave API de ${vendor} (se cobra por minuto).`,
       authFallbackRefused: (engine, account, vendor) => `Tu plan de ${account} rechazó ${engine}, así que esta llamada usa tu clave API de ${vendor} (se cobra por minuto).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Tu clave API de ${vendor} no pudo atender esta llamada de ${engine}, así que usa tus créditos de Nous (se cobra por segundo).` : `Tu plan de ${account} no pudo atender esta llamada de ${engine}, así que usa tus créditos de Nous (se cobra por segundo).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} no pudo iniciarse con tu plan de ${account}: se agotó el cupo de voz o el plan no incluye voz. Cambia ${engine} a tu clave API de ${vendor} para seguir hablando.` : `${engine} no pudo iniciarse con tu plan de ${account}: se agotó el cupo de voz o el plan no incluye voz. Añade una clave API de ${vendor} para seguir hablando.`,
       useApiKey: vendor => `Usar clave API de ${vendor}`,
       microphoneAccessDenied: 'Acceso al micrófono denegado.',
@@ -1016,6 +1018,7 @@ export const esOverrides = {
       saving: 'Guardando…',
       updated: 'Elemento guardado actualizado',
       keepSecretPlaceholder: 'Déjalo en blanco para conservarlo',
+      editOutdated: 'El elemento ha cambiado. Ciérralo y vuelve a abrirlo para editar la última versión.',
       editUnsupported:
         'Esta versión de Hermes aún no puede editar elementos guardados. Actualiza Hermes, o elimina este elemento y vuelve a añadirlo.',
       otpField: 'Clave del autenticador',
@@ -1164,6 +1167,8 @@ export const esOverrides = {
       },
       backdropTitle: 'Fondo del chat',
       backdropDesc: 'La tenue imagen de la estatua detrás de la conversación.',
+      edgeHoverRevealTitle: 'Mostrar barras laterales ocultas al pasar el cursor por el borde',
+      edgeHoverRevealDesc: 'Pasar el cursor por el borde de la ventana desliza la barra lateral o el panel de archivos oculto. Desactivado, permanecen cerrados hasta usar el botón o el atajo.',
       userBubbleTitle: 'Burbuja de mensaje',
       userBubbleDesc: 'Cuánta transparencia tienen tus propios mensajes. Opaca en 0; en 100 solo queda el contorno.',
       textDirectionTitle: 'Dirección del texto',
@@ -1535,7 +1540,7 @@ export const esOverrides = {
         conciseResponses: 'Pide unas pocas frases breves y fáciles de decir (sin tablas ni bloques de código) cuando la respuesta se va a leer en voz alta. Desactívalo para tratar el dictado como texto escrito.',
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1.1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál.',
+          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1.1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
         gptLive: {
           voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
           instructions:
@@ -1768,7 +1773,29 @@ export const esOverrides = {
       shortcutDesc: 'Necesita al menos un modificador, p. ej. CommandOrControl+Shift+Espacio.',
       active: 'El atajo está activo.',
       takenBy: 'Otra app ya usa este atajo — elige uno diferente.',
-      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.'
+      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.',
+      ask: 'Pregunta a Hermes…',
+      disconnected: 'Sin conexión. Abre Hermes para volver a conectarte.',
+      sendTo: 'Enviar a',
+      targetSession: 'Sesión de destino',
+      currentChat: 'Chat actual',
+      newSession: 'Nueva sesión',
+      captureExpired: 'La captura de la ventana ha caducado.',
+      unconfirmed: 'Envío sin confirmar. Revisa el chat antes de reenviar. Pulsa Esc para cerrar.',
+      sendFailed: 'No se pudo enviar el mensaje.',
+      wrongChat: 'Es posible que el mensaje haya llegado a otro chat. Compruébalo antes de reenviar.',
+      attachWindow: 'Ventana…',
+      windowSearch: 'Buscar una ventana por nombre',
+      windowNone: 'Ninguna ventana abierta coincide.',
+      windowRemove: 'Quitar ventana',
+      windowCaptureFailed: 'Esa ventana está cerrada o no se pudo capturar. No se adjuntó nada.',
+      windowExpired: 'Esa lista de ventanas está desactualizada. Busca de nuevo.',
+      windowPermission: 'Permite la grabación de pantalla a Hermes para capturar la ventana de otra app.',
+      windowOwnerUnavailable: 'No se puede verificar a qué aplicación pertenecen estas ventanas. Prueba con una ventana de otra aplicación.',
+      windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
+      windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
+      windowListFailed: 'No se pudieron listar las ventanas abiertas.',
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
     },
     credentials: {
       pasteKey: 'Pegar clave',
@@ -2450,6 +2477,9 @@ export const esOverrides = {
       clearDirFailed: 'No se pudo limpiar el directorio predeterminado'
     },
     backup: {
+      restoreUnknown:
+        'No se pudo verificar si la restauración terminó. El agente sigue reservado. «Comprobar de nuevo» consulta el estado sin reiniciar la restauración.',
+      sourceChanged: 'La dirección de origen cambió o no se pudo verificar. Vuelve a empezar para confirmar el origen antes de la transferencia.',
       unavailableHere:
         'No disponible para este agente: su configuración vive en una configuración remota en lugar de un archivo de ajustes en su máquina, y la copia de seguridad y la transferencia copian ese archivo.'
     },
@@ -2867,7 +2897,7 @@ export const esOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agente' : 'agentes'}`,
     activeCount: count => `${count} activos`,
     failedCount: count => `${count} fallidos`,
-    toolsCount: count => `${count} herramientas`,
+    toolsCount: count => `${count} herramienta${count === 1 ? '' : 's'}`,
     filesCount: count => `${count} archivos`,
     updatedAgo: age => `actualizado ${age}`,
     ageNow: 'ahora',
@@ -3921,6 +3951,9 @@ export const esOverrides = {
     noMatch: query => `Ninguna sesión coincide con “${query}”.`,
     results: 'Resultados',
     pinned: 'Fijadas',
+    resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
+    hidePinnedDetails: 'Ocultar perfil y gateway',
+    showPinnedDetails: 'Mostrar perfil y gateway',
     sessions: 'Sesiones',
     terminal: 'Terminal',
     files: 'Archivos',
@@ -4091,24 +4124,34 @@ export const esOverrides = {
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live: inicia sesión o añade una clave API de OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: inicia sesión en Nous o ChatGPT, o añade una clave API de OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: añade una clave API de Gemini',
-    voiceEngineNotInNous: 'Las voces en vivo usan tu propia cuenta de OpenAI, xAI, Google o ElevenLabs, no tu suscripción de Nous. Voz a texto + voz de Hermes funciona con Nous.',
-    voiceAccessDescription: 'Las voces en vivo usan tu suscripción o tu propia clave API. Con ambas, primero va la suscripción y la clave API toma el relevo cuando se agota el cupo de voz del plan.',
+    voiceEngineNotInNous: 'GPT-Live usa tu cuenta de Nous (acceso de pago), tu sesión de ChatGPT o una clave de OpenAI; las demás voces en vivo usan tu propia cuenta de xAI, Google o ElevenLabs. La transcripción + la voz de Hermes funcionan con Nous.',
+    voiceAccessDescription: 'Las voces en vivo usan tu suscripción, tu propia clave API o (GPT-Live) tu cuenta de Nous. En Auto va primero tu propia suscripción, luego tu clave API y luego los créditos de Nous, cada uno cuando el anterior no puede atender la llamada.',
     voiceAccessUse: engine => `${engine} usa`,
     voiceAccessAuto: 'Primero suscripción, luego clave API',
+    voiceAccessAutoNous: 'Primero suscripción, luego clave API, luego Nous',
     voiceAccessSubscriptionOnly: 'Solo suscripción',
     voiceAccessApiKeyOnly: vendor => `Solo clave API de ${vendor}`,
+    voiceAccessNousOnly: 'Solo créditos de Nous',
     voiceAccessSignedIn: account => `Sesión de ${account}: conectada`,
     voiceAccessNotSignedIn: account => `Sesión de ${account}: no conectada`,
     voiceAccessNoSubscription: (engine, vendor) =>
       `${engine} no tiene opción de inicio de sesión: funciona con tu clave API de ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Clave API de ${vendor}: añadida`,
     voiceAccessKeyMissing: vendor => `Clave API de ${vendor}: no añadida`,
+    voiceAccessNous: held => (held ? 'Créditos de Nous: disponibles (cuenta de Nous de pago)' : 'Créditos de Nous: no disponibles (requiere una cuenta de Nous de pago)'),
+    voiceAccessNousRefresh: 'Créditos de Nous: tu sesión de Nous se renovará al empezar una llamada',
     voiceAccessAddKey: 'Añadir clave API',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Próxima llamada: tu plan de ${account} y, si se agota, tu clave API` : `Próxima llamada: tu plan de ${account}`),
+    voiceAccessNextSubscription: account => `Próxima llamada: tu plan de ${account}`,
+    voiceAccessNextChain: steps => `Próxima llamada: ${steps}, cada uno cuando el anterior no puede atender la llamada`,
+    voiceAccessThen: (before, after) => `${before}, luego ${after}`,
+    voiceAccessStepPlan: account => `tu plan de ${account}`,
+    voiceAccessStepApiKey: vendor => `tu clave API de ${vendor}`,
+    voiceAccessStepNous: 'tus créditos de Nous',
     voiceAccessNextApiKey: vendor => `Próxima llamada: tu clave API de ${vendor} (se cobra por minuto)`,
+    voiceAccessNextNous: 'Próxima llamada: tus créditos de Nous (se cobra por segundo)',
     voiceAccessNextNone: 'Próxima llamada: aún no disponible.',
     voiceAccessNextPinned: 'Próxima llamada: no disponible con esta opción. Inicia sesión o elige otra opción arriba.',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
@@ -4329,6 +4372,7 @@ export const esOverrides = {
       criterionLabel: 'Criterio',
       pauseGoal: 'Pausar objetivo',
       resumeGoal: 'Reanudar objetivo',
+      continueGoal: (turns: number) => `Continuar ${turns} turnos más`,
       resumeNow: 'Reanudar ahora',
       clearGoal: 'Borrar objetivo',
       clearGoalConfirmTitle: '¿Borrar el objetivo?',
@@ -4376,6 +4420,9 @@ export const esOverrides = {
       stopLoopConfirmTitle: '¿Detener el bucle?',
       stopLoopConfirmBody: '¿Seguro que quieres detener este bucle?',
       dismissLoop: 'Descartar bucle',
+      dismissGoal: 'Descartar objetivo',
+      goalIdleHours: hours => `inactivo ${hours} h`,
+      goalIdleDays: days => `inactivo ${days} d`,
       loopPromptLabel: 'Prompt',
       loopCadenceLabel: 'Frecuencia',
       loopUntilLabel: 'Condición de fin',
@@ -4899,6 +4946,7 @@ export const esOverrides = {
       machineStatus: (machine, status) => `Estado de ${machine}: ${status}`,
 
       address: 'Dirección',
+      cloudMachine: 'Máquina de Hermes Cloud',
       deviceActions: device => `Detalles y acciones del dispositivo: ${device}`,
       expandAgentsFor: device => `Expandir los agentes de ${device}`,
       collapseAgentsFor: device => `Contraer los agentes de ${device}`,
@@ -5007,6 +5055,16 @@ export const esOverrides = {
         toggle: 'Recursos del sistema'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `No se pudo actualizar el uso (próximo intento ${when})`,
+          freshChat: 'Todos los chats de este plan la comparten. Un chat nuevo libera contexto, no cuota.',
+          lastRead: ago => `Última lectura ${ago}, no en vivo.`,
+          resetsIn: when => `se restablece en ${when}`,
+          throttled: when => `Las lecturas de uso están limitadas (próximo intento ${when})`,
+          title: 'Cuota del plan',
+          unavailable: 'El uso no está disponible ahora',
+          used: percent => `${percent} usado`
+        },
         categories: {
           conversation: 'Conversación',
           mcp: 'MCP',
@@ -5123,9 +5181,9 @@ export const esOverrides = {
     binaryTitle: 'Esto parece un archivo binario',
     binaryBody: label => `Previsualizar ${label} puede mostrar texto ilegible.`,
     largeTitle: 'Este archivo es grande',
-    largeBody: (label, size) => `${label} pesa ${size}. Hermes solo mostrará los primeros 512 KB.`,
+    largeBody: (label, size) => `${label} pesa ${size}. Los archivos grandes pueden tardar un momento en cargarse.`,
     previewAnyway: 'Previsualizar de todos modos',
-    truncated: 'Mostrando los primeros 512 KB.',
+    truncated: 'Vista previa truncada en el límite de tamaño.',
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     edit: 'Editar',
@@ -5159,7 +5217,8 @@ export const esOverrides = {
       sentMessage: count =>
         `${count} ${count === 1 ? 'entrada de registro añadida' : 'entradas de registro añadidas'} al compositor`
     },
-    web: esPreviewWeb
+    web: esPreviewWeb,
+    reportExport: esReportExport
   },
   interfaceMode: {
     title: 'Modo de interfaz',
@@ -5470,6 +5529,10 @@ export const esOverrides = {
       errorRetryAtResetShort: (time: string) => `Reintentar a las ${time}`,
       errorRateLimitResetBody: (provider: string, time: string) =>
         `Alcanzaste el límite de solicitudes de ${provider}. Se restablece a las ${time}.`,
+      errorRateLimitQuotaTitle: (provider: string) => `Límite de uso de ${provider} alcanzado`,
+      errorRateLimitQuotaResetBody: (provider: string) =>
+        `Tu límite de uso de ${provider} se restableció. Reintenta para enviarlo de nuevo.`,
+      errorResolvedNote: (title: string) => `${title} · Resuelto, una respuesta posterior llegó.`,
       errorGenericProvider: 'El servicio de IA',
       errorToastTitle: 'Hermes no pudo terminar la respuesta',
       errorRetry: 'Reintentar',
@@ -5857,6 +5920,7 @@ export const esOverrides = {
     newChatsProfile: name => `Los chats nuevos usarán el perfil ${name}.`,
     setProfileFailed: 'No se pudo definir el perfil',
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
+    sttCheckFailed: 'No se pudo comprobar si voz a texto está activado para este agente. Inténtalo de nuevo.',
     stopFailed: 'No se pudo detener',
     stopRetry: 'Reintentar',
     regenerateFailed: 'No se pudo regenerar',

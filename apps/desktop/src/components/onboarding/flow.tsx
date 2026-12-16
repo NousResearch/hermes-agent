@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
@@ -569,7 +570,13 @@ function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
 export function DocsLink({ children, href }: { children: React.ReactNode; href: string }) {
   return (
     <Button asChild size="xs" variant="text">
-      <a href={href} rel="noreferrer" target="_blank">
+      <a
+        href={href}
+        onAuxClick={event => handleExternalAnchorAuxClick(event, href)}
+        onClick={event => handleExternalAnchorClick(event, href)}
+        rel="noreferrer"
+        target="_blank"
+      >
         <ExternalLink className="size-3" />
         {children}
       </a>

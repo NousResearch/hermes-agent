@@ -164,7 +164,7 @@ icons:
 docs-install:
     npm ci --prefix apps/docs
 
-# Build the docs app (Next static export, both locales)
+# Build the Next.js docs server for both locales
 [group('docs')]
 docs-build:
     npm run build --prefix apps/docs

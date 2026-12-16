@@ -39,6 +39,17 @@
   overflow-y: clip;
 }
 
+/* A custom skin leaves the picker in place, disabled: keep its heading on the same card edge as the
+   strip, whether or not the shared discovery sheet supplies its welcome inset. */
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-heading {
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-heading > .discovery-welcome-lead-title {
+  color: var(--portal-settings-section-ink);
+  line-height: var(--portal-settings-section-line);
+}
+
 /* Advanced groups (829:2712): a quiet group label over hairline-divided rows. */
 .appearance-advanced-groups {
   display: grid;

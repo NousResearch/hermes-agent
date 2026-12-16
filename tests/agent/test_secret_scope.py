@@ -395,11 +395,8 @@ class TestEnvFileParsing:
         from hermes_cli import env_loader
 
         home_key = hermes_home_key(tmp_path)
-        monkeypatch.setitem(
-            env_loader._SECRET_SOURCE_VALUES_BY_HOME,
-            home_key,
-            {"XIAOMI_API_KEY": "sk-from-bitwarden"},
-        )
+        for snapshot in ("_SECRET_SOURCE_VALUES_BY_HOME", "_SECRET_SOURCE_RESTORE_BY_HOME"):  # override_existing
+            monkeypatch.setitem(getattr(env_loader, snapshot), home_key, {"XIAOMI_API_KEY": "sk-from-bitwarden"})
 
         assert ss.build_profile_secret_scope(tmp_path) == {
             "XIAOMI_API_KEY": "sk-from-bitwarden"

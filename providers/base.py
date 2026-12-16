@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -307,6 +307,10 @@ class ProviderProfile:
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
     login_dir_env_var: str = field(default="", kw_only=True)
+    # CLI logins this provider serves itself, by credential-source id (``"claude_code"``). While it is
+    # registered, built-in providers stop borrowing that login, so it neither shows them as signed in
+    # nor bills a second route through it (agent.credential_sources.cli_login_served_by).
+    serves_cli_logins: tuple = field(default=(), kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.
@@ -383,6 +387,10 @@ class ProviderProfile:
     setup_reasoning_efforts: Callable[[str], Any] | None = None
 
     # ── Hooks (override in subclass for complex providers) ───
+
+    # String-only hooks must not coerce a command-backed key or fall back to
+    # another login. Only hooks accepting the callable itself may opt in.
+    supports_callable_usage_key: ClassVar[bool] = False
 
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None

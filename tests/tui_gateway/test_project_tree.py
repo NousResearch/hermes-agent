@@ -875,3 +875,13 @@ def test_rows_sharing_a_placement_key_are_placed_once_per_pass(monkeypatch):
     # Three rows per unresolvable cwd; the auto-bucket pass and that bucket's lane pass each
     # walk it once, instead of once per row.
     assert sorted(probes) == ["/home/me/notes-v2"] * 2 + ["/www/app-old-sub/deep"] * 2
+
+
+def test_tree_reuses_cwd_lookups_only_within_one_build():
+    sessions = [_session("/work/folder") for _ in range(10)]
+    probes = []
+
+    for _ in range(2):
+        tree = pt.build_tree([], sessions, [], probes.append)
+        assert tree["projects"][0]["sessionCount"] == len(sessions)
+    assert probes == ["/work/folder", "/work/folder"]

@@ -2124,7 +2124,18 @@ mod tests {
 
     #[tokio::test]
     async fn whatsapp_webhook_verify_validates_token_and_rejects_xss_or_oversized_challenge() {
-        let router = fixture(None, Some("whatsapp-verify-token")).router;
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"whatsapp-verify-pairing").unwrap(),
+        ));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(MockAgent::new("unused")),
+            pairing,
+            TestRouterOptions {
+                whatsapp_verify_token: Some(Zeroizing::new("whatsapp-verify-token".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
 
         let ok = request(
             router.clone(),

@@ -13,9 +13,10 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -83,6 +84,19 @@ const SSE_OUTPUT_CHANNEL_CAPACITY: usize = 256;
 const WS_OUTGOING_CHANNEL_CAPACITY: usize = 256;
 /// Maximum time a WebSocket or SSE producer waits on a full outgoing queue before aborting.
 const STREAM_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Maximum WebSocket message size accepted by the upgrade handler (2 MiB).
+const WS_MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum single WebSocket frame size accepted by the upgrade handler (1 MiB).
+const WS_MAX_FRAME_BYTES: usize = 1024 * 1024;
+/// Maximum text frame payload size accepted before first-frame WebSocket authentication (4 KiB).
+const WS_PREAUTH_MAX_FRAME_BYTES: usize = 4 * 1024;
+/// Maximum total concurrent WebSocket connections across the gateway.
+const MAX_WS_CONNECTIONS_TOTAL: usize = 256;
+/// Maximum concurrent unauthenticated WebSocket connections awaiting first-frame `auth`.
+const MAX_WS_CONNECTIONS_PREAUTH: usize = 64;
+/// Maximum byte length accepted for a JSON-RPC string `id`.
+const MAX_JSON_RPC_ID_BYTES: usize = 256;
 
 /// Explicit safety cap on simultaneous active-turn entries inside `TurnControls`.
 const MAX_ACTIVE_TURNS_TRACKED: usize = 256;
@@ -237,13 +251,28 @@ impl GatewayApprovalBroker {
     pub fn associate_call_id(&self, call_id: impl Into<String>, key: impl Into<String>) {
         let call_id = call_id.into();
         let key = key.into();
-        if call_id.is_empty() || key.is_empty() {
+        if call_id.is_empty()
+            || key.is_empty()
+            || call_id.eq_ignore_ascii_case("current")
+            || key.eq_ignore_ascii_case("current")
+        {
             return;
         }
         let mut inner = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        inner.prune_closed_pending();
+        if let Some(existing) = inner.aliases.get(&call_id)
+            && existing != &key
+        {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                approval_id = sanitize_audit_identifier(&call_id),
+                "refusing to overwrite approval call_id alias bound to another session"
+            );
+            return;
+        }
         if !inner.aliases.contains_key(&call_id) && inner.aliases.len() >= MAX_APPROVAL_ALIASES {
             inner.prune_closed_pending();
             if inner.aliases.len() >= MAX_APPROVAL_ALIASES {
@@ -350,7 +379,8 @@ impl GatewayApprovalBroker {
         let safe_approval = sanitize_audit_identifier(approval_id);
         if session_id.is_empty()
             || approval_id.is_empty()
-            || approval_id == "current"
+            || session_id.eq_ignore_ascii_case("current")
+            || approval_id.eq_ignore_ascii_case("current")
             || safe_session == "[invalid]"
             || safe_approval == "[invalid]"
         {
@@ -412,9 +442,7 @@ impl GatewayApprovalBroker {
                 Err(poisoned) => poisoned.into_inner(),
             };
             let removed = inner.pending.remove(session_id);
-            if removed.is_some() {
-                inner.aliases.retain(|_, target| target != session_id);
-            }
+            inner.aliases.retain(|_, target| target != session_id);
             removed.map(|(_, sender)| sender)
         };
         sender.is_some_and(|tx| tx.send(ApprovalChoice::Deny).is_ok())
@@ -501,7 +529,7 @@ pub struct GatewayState {
     pub pairing: Arc<Mutex<PairingGate>>,
     /// Optional bearer credential for HTTP and WebSocket clients.
     pub bearer_token: Option<Zeroizing<String>>,
-    /// Optional shared secret for `x-hermes-signature` and fallback webhook verification.
+    /// Optional shared secret for `x-hermes-signature` webhook verification.
     pub webhook_secret: Option<Zeroizing<String>>,
     /// Optional Meta WhatsApp Cloud API app secret for `X-Hub-Signature-256`.
     pub whatsapp_app_secret: Option<Zeroizing<String>>,
@@ -545,6 +573,8 @@ struct RuntimeState {
     turn_permits: Arc<tokio::sync::Semaphore>,
     read_permits: Arc<tokio::sync::Semaphore>,
     readyz_probes: Arc<tokio::sync::Semaphore>,
+    ws_conn_permits: Arc<tokio::sync::Semaphore>,
+    ws_preauth_permits: Arc<tokio::sync::Semaphore>,
     shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
     max_concurrent_turns_per_conn: usize,
@@ -557,21 +587,15 @@ struct RuntimeState {
 
 impl RuntimeState {
     fn whatsapp_app_secret(&self) -> Option<Zeroizing<String>> {
-        self.whatsapp_app_secret
-            .clone()
-            .or_else(|| self.webhook_secret.clone())
+        self.whatsapp_app_secret.clone()
     }
 
     fn whatsapp_verify_token(&self) -> Option<Zeroizing<String>> {
-        self.whatsapp_verify_token
-            .clone()
-            .or_else(|| self.webhook_secret.clone())
+        self.whatsapp_verify_token.clone()
     }
 
     fn msgraph_client_state(&self) -> Option<Zeroizing<String>> {
-        self.msgraph_client_state
-            .clone()
-            .or_else(|| self.webhook_secret.clone())
+        self.msgraph_client_state.clone()
     }
 }
 
@@ -719,10 +743,18 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
     };
     match command.to_ascii_lowercase().as_str() {
         "/stop" | "/cancel" => ControlAction::Stop,
-        "/approve" => match words.next().map(str::to_ascii_lowercase).as_deref() {
-            Some("deny" | "no" | "reject") => ControlAction::Approve(ApprovalChoice::Deny),
-            Some("session" | "always") => ControlAction::Approve(ApprovalChoice::ApproveSession),
-            _ => ControlAction::Approve(ApprovalChoice::ApproveOnce),
+        "/approve" => match (
+            words.next().map(str::to_ascii_lowercase).as_deref(),
+            words.next(),
+        ) {
+            (None | Some("once" | "1"), None) => {
+                ControlAction::Approve(ApprovalChoice::ApproveOnce)
+            }
+            (Some("deny" | "no" | "reject"), None) => ControlAction::Approve(ApprovalChoice::Deny),
+            (Some("session" | "always"), None) => {
+                ControlAction::Approve(ApprovalChoice::ApproveSession)
+            }
+            _ => ControlAction::None,
         },
         "/deny" | "/reject" => ControlAction::Approve(ApprovalChoice::Deny),
         "/pair" => words.next().map_or(ControlAction::None, |code| {
@@ -1031,10 +1063,9 @@ async fn run_controlled_turn_traced(
             ));
         }
         ControlAction::Approve(choice) => {
-            let resolved = approval_broker
-                .as_ref()
-                .is_some_and(|broker| broker.respond(session_id.as_str(), choice))
-                || agent.respond_approval(session_id.as_str(), choice);
+            let resolved = approval_broker.as_ref().is_some_and(|broker| {
+                broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
+            }) || agent.respond_approval(session_id.as_str(), choice);
             let content = if resolved {
                 "Approval decision recorded.".to_owned()
             } else {
@@ -1230,6 +1261,8 @@ fn runtime_from_gateway(
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
+        ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_TOTAL)),
+        ws_preauth_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_PREAUTH)),
         shutdown,
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
@@ -1248,11 +1281,17 @@ pub(crate) fn runtime_controls_for_gateway(state: &Arc<GatewayState>) -> Arc<Tur
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
     let web_dist_dir = state.web_dist_dir.clone();
+    let v1_routes = Router::new()
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            v1_request_guard,
+        ));
     let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/v1/models", get(models))
-        .route("/v1/chat/completions", post(chat_completions))
+        .merge(v1_routes)
         .route("/ws", get(websocket_upgrade))
         .route("/api/ws", get(websocket_upgrade))
         .route(
@@ -1416,10 +1455,56 @@ fn require_auth(state: &RuntimeState, headers: &HeaderMap) -> Result<(), Respons
     }
 }
 
-async fn models(State(state): State<Arc<RuntimeState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_auth(&state, &headers) {
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(CONTENT_TYPE).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Ok(raw) = value.to_str() else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(essence) = parts.next() else {
+        return false;
+    };
+    if !essence.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    parts.all(|param| {
+        let param = param.trim();
+        if param.is_empty() {
+            return true;
+        }
+        match param.split_once('=') {
+            Some((name, value)) if name.trim().eq_ignore_ascii_case("charset") => {
+                value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+            }
+            _ => true,
+        }
+    })
+}
+
+async fn v1_request_guard(
+    State(state): State<Arc<RuntimeState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Err(response) = require_auth(&state, request.headers()) {
         return response;
     }
+    if !request_origin_allowed(request.headers(), &state) {
+        return error_response(StatusCode::FORBIDDEN, "Forbidden origin");
+    }
+    if request.method() == Method::POST && !has_json_content_type(request.headers()) {
+        return error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        );
+    }
+    next.run(request).await
+}
+
+async fn models() -> Response {
     (
         StatusCode::OK,
         axum::Json(json!({
@@ -1440,9 +1525,6 @@ async fn chat_completions(
     headers: HeaderMap,
     payload: Bytes,
 ) -> Response {
-    if let Err(response) = require_auth(&state, &headers) {
-        return response;
-    }
     if shutdown_requested(state.shutdown.as_ref()) {
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down");
     }
@@ -1855,10 +1937,18 @@ fn openai_response_value(id: &str, model: &str, output: &TurnOutput) -> Value {
     })
 }
 
-fn websocket_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
-    if state.bearer_token.is_some() {
-        return true;
-    }
+fn is_loopback_host(host: &str) -> bool {
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || unbracketed
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn request_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
     let mut origins = headers.get_all(axum::http::header::ORIGIN).iter();
     let Some(origin) = origins.next() else {
         return true;
@@ -1897,24 +1987,40 @@ fn websocket_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
     {
         return false;
     }
-    let bind_is_loopback = state.config.bind.eq_ignore_ascii_case("localhost")
-        || state
+    if state.bearer_token.is_none() {
+        if is_loopback_host(&state.config.bind) {
+            return is_loopback_host(authority.host());
+        }
+        if is_loopback_host(authority.host()) {
+            return true;
+        }
+        return state
             .config
             .bind
             .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    if bind_is_loopback {
-        let hostname = authority.host();
-        let unbracketed = hostname
-            .strip_prefix('[')
-            .and_then(|inner| inner.strip_suffix(']'))
-            .unwrap_or(hostname);
-        return hostname.eq_ignore_ascii_case("localhost")
-            || unbracketed
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
+            .ok()
+            .filter(|ip| !ip.is_unspecified())
+            .is_some_and(|bound_ip| {
+                let unbracketed = authority
+                    .host()
+                    .strip_prefix('[')
+                    .and_then(|inner| inner.strip_suffix(']'))
+                    .unwrap_or_else(|| authority.host());
+                unbracketed.parse::<IpAddr>().ok() == Some(bound_ip)
+            });
     }
     true
+}
+
+fn is_valid_json_rpc_id(id: &Value) -> bool {
+    match id {
+        Value::Null => true,
+        Value::Number(number) => {
+            number.is_i64() || number.is_u64() || number.as_f64().is_some_and(f64::is_finite)
+        }
+        Value::String(text) => text.len() <= MAX_JSON_RPC_ID_BYTES,
+        Value::Bool(_) | Value::Array(_) | Value::Object(_) => false,
+    }
 }
 
 async fn websocket_upgrade(
@@ -1925,7 +2031,7 @@ async fn websocket_upgrade(
     if shutdown_requested(state.shutdown.as_ref()) {
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down");
     }
-    if !websocket_origin_allowed(&headers, &state) {
+    if !request_origin_allowed(&headers, &state) {
         return error_response(StatusCode::FORBIDDEN, "Forbidden WebSocket origin");
     }
     let authenticated = if let Some(expected) = state.bearer_token.as_ref() {
@@ -1943,8 +2049,31 @@ async fn websocket_upgrade(
     } else {
         true
     };
+    let Ok(conn_permit) = Arc::clone(&state.ws_conn_permits).try_acquire_owned() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too many WebSocket connections",
+        );
+    };
+    let preauth_permit = if authenticated {
+        None
+    } else {
+        match Arc::clone(&state.ws_preauth_permits).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Too many unauthenticated WebSocket connections",
+                );
+            }
+        }
+    };
     upgrade
-        .on_upgrade(move |socket| serve_websocket(state, socket, authenticated))
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| {
+            serve_websocket(state, socket, authenticated, conn_permit, preauth_permit)
+        })
         .into_response()
 }
 
@@ -1989,7 +2118,13 @@ fn handle_ws_auth_frame(value: &Value, state: &RuntimeState) -> (bool, Value) {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authenticated: bool) {
+async fn serve_websocket(
+    state: Arc<RuntimeState>,
+    socket: WebSocket,
+    mut authenticated: bool,
+    _conn_permit: tokio::sync::OwnedSemaphorePermit,
+    mut preauth_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) {
     let (mut writer, mut reader) = socket.split();
     let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<WsMessage>(state.ws_outgoing_capacity);
     let (writer_closed_tx, mut writer_closed_rx) = oneshot::channel::<()>();
@@ -2056,6 +2191,16 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
             incoming = reader.next() => {
                 match incoming {
                     Some(Ok(WsMessage::Text(text))) => {
+                        if !authenticated && text.len() > WS_PREAUTH_MAX_FRAME_BYTES {
+                            let response = ws_rpc_error(
+                                Value::Null,
+                                -32600,
+                                "Invalid Request: pre-auth frame exceeds size limit",
+                                None,
+                            );
+                            let _ = outgoing_tx.try_send(ws_text(&response));
+                            break;
+                        }
                         let value = match serde_json::from_str::<Value>(text.as_str()) {
                             Ok(value) => value,
                             Err(error) => {
@@ -2071,12 +2216,25 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                                 continue;
                             }
                         };
+                        if value.get("id").is_some_and(|id| !is_valid_json_rpc_id(id)) {
+                            let response = ws_rpc_error(
+                                Value::Null,
+                                -32600,
+                                "Invalid Request: id must be null, a finite number, or a string of at most 256 bytes",
+                                None,
+                            );
+                            if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
+                                break;
+                            }
+                            continue;
+                        }
                         if !authenticated {
                             let (ok, response) = handle_ws_auth_frame(&value, &state);
                             if outgoing_tx.try_send(ws_text(&response)).is_err() || !ok {
                                 break;
                             }
                             authenticated = true;
+                            drop(preauth_permit.take());
                             continue;
                         }
                         if dispatch_ws_read(
@@ -2367,32 +2525,7 @@ async fn handle_ws_request(
             },
             Err(error) => Err(error),
         },
-        "approval.respond" => {
-            let approval_id = params
-                .get("approval_id")
-                .or_else(|| params.get("approvalId"))
-                .and_then(Value::as_str)
-                .unwrap_or("current");
-            match params
-                .get("choice")
-                .or_else(|| params.get("decision"))
-                .and_then(Value::as_str)
-                .and_then(parse_approval_choice)
-            {
-                Some(choice) => {
-                    let accepted = state
-                        .approval_broker
-                        .as_ref()
-                        .is_some_and(|broker| broker.respond(approval_id, choice))
-                        || state.agent.respond_approval(approval_id, choice);
-                    Ok(json!({ "approval_id": approval_id, "accepted": accepted }))
-                }
-                None => Err((
-                    -32602,
-                    "choice must be approve_once, approve_session, or deny".to_owned(),
-                )),
-            }
-        }
+        "approval.respond" => handle_ws_approval_respond(&params, state),
         _ => Err((-32601, "Method not found".to_owned())),
     };
     let response = match result {
@@ -2400,6 +2533,77 @@ async fn handle_ws_request(
         Err((code, message)) => ws_rpc_error(response_id, code, &message, None),
     };
     Some(response)
+}
+
+fn handle_ws_approval_respond(
+    params: &Value,
+    state: &RuntimeState,
+) -> Result<Value, (i64, String)> {
+    let has_session_param = params
+        .get("session_id")
+        .or_else(|| params.get("sessionId"))
+        .is_some();
+    let session_id = optional_session(params);
+    if has_session_param && session_id.is_none() {
+        return Err((-32602, "session_id is invalid".to_owned()));
+    }
+    let approval_param = params
+        .get("approval_id")
+        .or_else(|| params.get("approvalId"));
+    let raw_approval_id = match approval_param {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| (-32602, "approval_id must be a string".to_owned()))?,
+        ),
+    };
+    let choice = params
+        .get("choice")
+        .or_else(|| params.get("decision"))
+        .and_then(Value::as_str)
+        .and_then(parse_approval_choice)
+        .ok_or_else(|| {
+            (
+                -32602,
+                "choice must be approve_once, approve_session, or deny".to_owned(),
+            )
+        })?;
+    if raw_approval_id == Some("") {
+        return Err((-32602, "approval_id must not be empty".to_owned()));
+    }
+    let is_current = raw_approval_id.is_none_or(|id| id.eq_ignore_ascii_case("current"));
+    if is_current {
+        let Some(session) = session_id else {
+            let message = if raw_approval_id.is_some() {
+                "approval_id 'current' requires session_id"
+            } else {
+                "approval_id or session_id is required"
+            };
+            return Err((-32602, message.to_owned()));
+        };
+        let accepted = state.approval_broker.as_ref().is_some_and(|broker| {
+            broker.respond_for_session(session.as_str(), session.as_str(), choice)
+        }) || state.agent.respond_approval(session.as_str(), choice);
+        return Ok(json!({ "approval_id": session.as_str(), "accepted": accepted }));
+    }
+    let Some(approval_id) = raw_approval_id else {
+        return Err((-32602, "approval_id is required".to_owned()));
+    };
+    let accepted =
+        if let Some(session) = session_id {
+            state.approval_broker.as_ref().is_some_and(|broker| {
+                broker.respond_for_session(session.as_str(), approval_id, choice)
+            }) || (approval_id == session.as_str()
+                && state.agent.respond_approval(session.as_str(), choice))
+        } else {
+            state
+                .approval_broker
+                .as_ref()
+                .is_some_and(|broker| broker.respond(approval_id, choice))
+                || state.agent.respond_approval(approval_id, choice)
+        };
+    Ok(json!({ "approval_id": approval_id, "accepted": accepted }))
 }
 
 struct WsTurnGuard {
@@ -2638,6 +2842,11 @@ fn ws_text(value: &Value) -> WsMessage {
 }
 
 fn ws_rpc_result(id: Value, result: Value) -> Value {
+    let id = if is_valid_json_rpc_id(&id) {
+        id
+    } else {
+        Value::Null
+    };
     let mut map = serde_json::Map::with_capacity(4);
     map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
     map.insert("id".to_owned(), id);
@@ -2664,6 +2873,11 @@ pub(crate) fn redact_json_value(value: Value) -> Value {
 }
 
 fn ws_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
+    let id = if is_valid_json_rpc_id(&id) {
+        id
+    } else {
+        Value::Null
+    };
     let message = Redactor::redact_text(message, None);
     let mut error = json!({ "code": code, "message": message });
     if let Some(data) = data {
@@ -3292,11 +3506,9 @@ async fn dispatch_webhook_message(
             ));
         }
         ControlAction::Approve(choice) => {
-            let resolved = state
-                .approval_broker
-                .as_ref()
-                .is_some_and(|broker| broker.respond(session_id.as_str(), choice))
-                || state.agent.respond_approval(session_id.as_str(), choice);
+            let resolved = state.approval_broker.as_ref().is_some_and(|broker| {
+                broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
+            }) || state.agent.respond_approval(session_id.as_str(), choice);
             if let Err(error) = finish_webhook_attempt(
                 &state.store,
                 platform,
@@ -3653,6 +3865,7 @@ fn webhook_session(platform: &str, sender_id: &str) -> SessionId {
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
+        && !id.eq_ignore_ascii_case("current")
         && id.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
         })
@@ -3818,6 +4031,8 @@ pub(crate) struct TestRouterOptions {
     pub(crate) ws_auth_timeout: Duration,
     pub(crate) max_concurrent_turns_global: usize,
     pub(crate) max_concurrent_turns_per_conn: usize,
+    pub(crate) max_ws_connections_total: usize,
+    pub(crate) max_ws_connections_preauth: usize,
     pub(crate) ws_outgoing_capacity: usize,
     pub(crate) sse_output_capacity: usize,
     pub(crate) stream_send_timeout: Duration,
@@ -3842,6 +4057,8 @@ impl Default for TestRouterOptions {
             ws_auth_timeout: WS_AUTH_TIMEOUT,
             max_concurrent_turns_global: MAX_CONCURRENT_TURNS_GLOBAL,
             max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+            max_ws_connections_total: MAX_WS_CONNECTIONS_TOTAL,
+            max_ws_connections_preauth: MAX_WS_CONNECTIONS_PREAUTH,
             ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
             sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
             stream_send_timeout: STREAM_SEND_TIMEOUT,
@@ -3921,6 +4138,12 @@ pub(crate) fn build_router_for_test_with_options(
         )),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
+        ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(
+            options.max_ws_connections_total,
+        )),
+        ws_preauth_permits: Arc::new(tokio::sync::Semaphore::new(
+            options.max_ws_connections_preauth,
+        )),
         shutdown: options.shutdown,
         ws_auth_timeout: options.ws_auth_timeout,
         max_concurrent_turns_per_conn: options.max_concurrent_turns_per_conn,
@@ -3963,6 +4186,8 @@ pub(crate) async fn serve_for_test(
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
+        ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_TOTAL)),
+        ws_preauth_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_PREAUTH)),
         shutdown: Some(shutdown.clone()),
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
@@ -4338,5 +4563,505 @@ mod turn_control_tests {
             admitted.blocking_recv().unwrap(),
             ApprovalChoice::ApproveOnce
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod security_hardening_tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::*;
+
+    struct NoopAgent;
+
+    #[async_trait]
+    impl GatewayAgent for NoopAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: format!("echo:{prompt}"),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    async fn spawn_test_router(
+        options: TestRouterOptions,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"hs-test-pairing").unwrap()));
+        let (router, _store, _controls) =
+            build_router_for_test_with_options(Arc::new(NoopAgent), pairing, options).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, handle)
+    }
+
+    async fn raw_http(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    async fn raw_http_head(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = [0_u8; 1024];
+        let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        String::from_utf8_lossy(&buf[..read]).into_owned()
+    }
+
+    async fn ws_handshake(
+        addr: SocketAddr,
+        host: &str,
+        extra_headers: &str,
+    ) -> (TcpStream, String, Vec<u8>) {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode(Uuid::new_v4().as_bytes());
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(read > 0, "ws handshake closed early");
+            buf.extend_from_slice(&chunk[..read]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..pos + 4]).into_owned();
+                let rest = buf[pos + 4..].to_vec();
+                return (stream, head, rest);
+            }
+        }
+    }
+
+    async fn ws_send_masked_text(stream: &mut TcpStream, text: &str) {
+        let payload = text.as_bytes();
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x81);
+        let len = payload.len();
+        if len < 126 {
+            frame.push(0x80 | u8::try_from(len).unwrap());
+        } else if let Ok(short_len) = u16::try_from(len) {
+            frame.push(0x80 | 0x7e);
+            frame.extend_from_slice(&short_len.to_be_bytes());
+        } else {
+            frame.push(0x80 | 0x7f);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        let mask = [0x11_u8, 0x22, 0x33, 0x44];
+        frame.extend_from_slice(&mask);
+        for (idx, byte) in payload.iter().enumerate() {
+            frame.push(byte ^ mask[idx & 3]);
+        }
+        stream.write_all(&frame).await.unwrap();
+    }
+
+    async fn ws_read_text(stream: &mut TcpStream, pending: &mut Vec<u8>) -> Option<String> {
+        loop {
+            if pending.len() >= 2 {
+                let opcode = pending[0] & 0x0f;
+                let len_byte = pending[1] & 0x7f;
+                let (header_len, payload_len) = if len_byte < 126 {
+                    (2, usize::from(len_byte))
+                } else if len_byte == 126 && pending.len() >= 4 {
+                    (4, usize::from(u16::from_be_bytes([pending[2], pending[3]])))
+                } else if len_byte == 127 && pending.len() >= 10 {
+                    let raw = u64::from_be_bytes(pending[2..10].try_into().unwrap());
+                    (10, usize::try_from(raw).unwrap())
+                } else {
+                    (usize::MAX, 0)
+                };
+                if header_len != usize::MAX && pending.len() >= header_len + payload_len {
+                    let body = pending[header_len..header_len + payload_len].to_vec();
+                    pending.drain(..header_len + payload_len);
+                    if opcode == 0x8 {
+                        return None;
+                    }
+                    if opcode == 0x1 {
+                        return Some(String::from_utf8(body).unwrap());
+                    }
+                    continue;
+                }
+            }
+            let mut chunk = [0_u8; 1024];
+            let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            if read == 0 {
+                return None;
+            }
+            pending.extend_from_slice(&chunk[..read]);
+        }
+    }
+
+    #[tokio::test]
+    async fn hs01_v1_rejects_csrf_content_type_origin_and_unauth_before_body() {
+        let (addr, server) = spawn_test_router(TestRouterOptions::default()).await;
+        let body = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+
+        for bad_ct in [
+            "",
+            "Content-Type: text/plain\r\n",
+            "Content-Type: application/x-www-form-urlencoded\r\n",
+            "Content-Type: application/json; charset=iso-8859-1\r\n",
+            "Content-Type: application/json\r\nContent-Type: text/plain\r\n",
+        ] {
+            let req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\n{bad_ct}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let resp = raw_http(addr, &req).await;
+            assert!(resp.starts_with("HTTP/1.1 415"), "ct={bad_ct:?}: {resp}");
+        }
+
+        // Cross-origin and DNS-rebound Origin rejected with 403.
+        for (host, origin) in [
+            (addr.to_string(), "https://attacker.example".to_owned()),
+            (
+                "attacker.example".to_owned(),
+                "http://attacker.example".to_owned(),
+            ),
+        ] {
+            let req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let resp = raw_http(addr, &req).await;
+            assert!(resp.starts_with("HTTP/1.1 403"), "{origin}: {resp}");
+        }
+
+        // Same-origin application/json; charset=utf-8 succeeds.
+        let ok_req = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let ok_resp = raw_http(addr, &ok_req).await;
+        assert!(ok_resp.starts_with("HTTP/1.1 200"), "{ok_resp}");
+        server.abort();
+
+        // Unauthenticated POST with huge declared Content-Length and 0 sent body bytes returns 401 immediately.
+        let (auth_addr, auth_server) = spawn_test_router(TestRouterOptions {
+            bearer_token: Some(Zeroizing::new("secret".to_owned())),
+            ..TestRouterOptions::default()
+        })
+        .await;
+        let head = raw_http_head(
+            auth_addr,
+            &format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: {auth_addr}\r\nContent-Type: application/json\r\nContent-Length: 10485760\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        auth_server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs02_ws_enforces_origin_with_bearer_conn_caps_preauth_size_and_id_bounds() {
+        // Cross-origin rejected even when bearer_token is configured; same-origin works on 0.0.0.0.
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            bearer_token: Some(Zeroizing::new("ws-secret".to_owned())),
+            config: GatewayConfig {
+                bind: "0.0.0.0".to_owned(),
+                ..GatewayConfig::default()
+            },
+            max_ws_connections_total: 2,
+            max_ws_connections_preauth: 1,
+            ws_auth_timeout: Duration::from_secs(5),
+            ..TestRouterOptions::default()
+        })
+        .await;
+
+        let (_s, bad_origin_head, _) =
+            ws_handshake(addr, "hermes.example", "Origin: https://evil.example\r\n").await;
+        assert!(
+            bad_origin_head.starts_with("HTTP/1.1 403"),
+            "{bad_origin_head}"
+        );
+
+        // 1st unauthenticated browser WS succeeds with matching Origin == Host.
+        let (mut ws1, head1, mut pend1) =
+            ws_handshake(addr, "hermes.example", "Origin: https://hermes.example\r\n").await;
+        assert!(head1.starts_with("HTTP/1.1 101"), "{head1}");
+
+        // 2nd unauthenticated WS exceeds pre-auth cap (1) -> 503.
+        let (_s, preauth_full, _) =
+            ws_handshake(addr, "hermes.example", "Origin: https://hermes.example\r\n").await;
+        assert!(preauth_full.starts_with("HTTP/1.1 503"), "{preauth_full}");
+
+        // Authenticating ws1 releases the pre-auth slot while retaining 1 of 2 total slots.
+        ws_send_masked_text(
+            &mut ws1,
+            r#"{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"ws-secret"}}"#,
+        )
+        .await;
+        let auth_reply: Value =
+            serde_json::from_str(&ws_read_text(&mut ws1, &mut pend1).await.unwrap()).unwrap();
+        assert_eq!(auth_reply["result"]["authenticated"], true);
+
+        // Oversized string id and non-scalar ids return -32600 with id: null (no echo).
+        let huge_id = "x".repeat(MAX_JSON_RPC_ID_BYTES + 1);
+        for bad_id in [json!(huge_id), json!(true), json!([1, 2]), json!({"a": 1})] {
+            let msg = json!({"jsonrpc": "2.0", "id": bad_id, "method": "health"}).to_string();
+            ws_send_masked_text(&mut ws1, &msg).await;
+            let reply_text = ws_read_text(&mut ws1, &mut pend1).await.unwrap();
+            assert!(!reply_text.contains(&huge_id), "giant id was echoed");
+            let reply: Value = serde_json::from_str(&reply_text).unwrap();
+            assert_eq!(reply["id"], Value::Null);
+            assert_eq!(reply["error"]["code"], -32600);
+        }
+
+        // Now a 2nd unauthenticated WS is admitted (total 2/2, pre-auth 1/1).
+        let (mut ws2, head2, mut pend2) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head2.starts_with("HTTP/1.1 101"), "{head2}");
+
+        // 3rd WS (even with Authorization header) exceeds total cap (2) -> 503.
+        let (_s, total_full, _) = ws_handshake(
+            addr,
+            &addr.to_string(),
+            "Authorization: Bearer ws-secret\r\n",
+        )
+        .await;
+        assert!(total_full.starts_with("HTTP/1.1 503"), "{total_full}");
+
+        // Sending a > 4 KiB frame on pre-auth ws2 gets -32600 with id: null and closes socket.
+        let oversized_preauth = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"auth","params":{{"token":"{}"}}}}"#,
+            "a".repeat(WS_PREAUTH_MAX_FRAME_BYTES)
+        );
+        ws_send_masked_text(&mut ws2, &oversized_preauth).await;
+        let err_reply: Value =
+            serde_json::from_str(&ws_read_text(&mut ws2, &mut pend2).await.unwrap()).unwrap();
+        assert_eq!(err_reply["id"], Value::Null);
+        assert_eq!(err_reply["error"]["code"], -32600);
+        assert!(ws_read_text(&mut ws2, &mut pend2).await.is_none());
+
+        drop(ws2);
+        drop(ws1);
+        server.abort();
+
+        // Unauthenticated non-loopback bind rejects DNS-rebound Origin == Host.
+        let (unauth_addr, unauth_server) = spawn_test_router(TestRouterOptions {
+            config: GatewayConfig {
+                bind: "0.0.0.0".to_owned(),
+                ..GatewayConfig::default()
+            },
+            ..TestRouterOptions::default()
+        })
+        .await;
+        let (_s, rebind_head, _) = ws_handshake(
+            unauth_addr,
+            "evil.example",
+            "Origin: http://evil.example\r\n",
+        )
+        .await;
+        assert!(rebind_head.starts_with("HTTP/1.1 403"), "{rebind_head}");
+        unauth_server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs03_webhook_secret_alone_returns_503_for_whatsapp_and_msgraph() {
+        let secret = "shared-hmac-secret";
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            webhook_secret: Some(Zeroizing::new(secret.to_owned())),
+            ..TestRouterOptions::default()
+        })
+        .await;
+
+        let wa_get = raw_http(
+            addr,
+            &format!(
+                "GET /webhooks/whatsapp?hub.mode=subscribe&hub.verify_token={secret}&hub.challenge=ok HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(wa_get.starts_with("HTTP/1.1 503"), "{wa_get}");
+
+        let body = r#"{"object":"whatsapp_business_account","entry":[]}"#;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        let sig = hex::encode(mac.finalize().into_bytes());
+        let wa_post = raw_http(
+            addr,
+            &format!(
+                "POST /webhooks/whatsapp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nX-Hub-Signature-256: sha256={sig}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(wa_post.starts_with("HTTP/1.1 503"), "{wa_post}");
+
+        let graph_body = format!(r#"{{"value":[{{"clientState":"{secret}"}}]}}"#);
+        let graph_post = raw_http(
+            addr,
+            &format!(
+                "POST /webhooks/msgraph HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{graph_body}",
+                graph_body.len()
+            ),
+        )
+        .await;
+        assert!(graph_post.starts_with("HTTP/1.1 503"), "{graph_post}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs06_and_hs16_approval_isolation_and_strict_control_action() {
+        assert!(!valid_session_id("current"));
+        assert!(!valid_session_id("CURRENT"));
+        assert!(!valid_session_id("Current"));
+        assert!(valid_session_id("sess-1"));
+
+        // HS-16: unrecognized /approve tokens fail closed to ControlAction::None.
+        assert_eq!(
+            control_action("/approve"),
+            ControlAction::Approve(ApprovalChoice::ApproveOnce)
+        );
+        assert_eq!(
+            control_action("/approve once"),
+            ControlAction::Approve(ApprovalChoice::ApproveOnce)
+        );
+        assert_eq!(
+            control_action("/approve 1"),
+            ControlAction::Approve(ApprovalChoice::ApproveOnce)
+        );
+        assert_eq!(
+            control_action("/approve deny"),
+            ControlAction::Approve(ApprovalChoice::Deny)
+        );
+        assert_eq!(
+            control_action("/approve no"),
+            ControlAction::Approve(ApprovalChoice::Deny)
+        );
+        assert_eq!(
+            control_action("/approve reject"),
+            ControlAction::Approve(ApprovalChoice::Deny)
+        );
+        assert_eq!(
+            control_action("/approve session"),
+            ControlAction::Approve(ApprovalChoice::ApproveSession)
+        );
+        assert_eq!(
+            control_action("/approve always"),
+            ControlAction::Approve(ApprovalChoice::ApproveSession)
+        );
+        for unknown in [
+            "/approve cancel",
+            "/approve stop",
+            "/approve not-now",
+            "/approve once extra",
+        ] {
+            assert_eq!(control_action(unknown), ControlAction::None, "{unknown}");
+        }
+
+        // HS-06: alias overwrite across distinct sessions refused; cross-session /approve blocked.
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let mut victim_rx = broker.register("victim-session");
+        broker.associate_call_id("shared-call", "victim-session");
+        broker.associate_call_id("shared-call", "attacker-session");
+        assert!(!broker.respond_for_session(
+            "attacker-session",
+            "shared-call",
+            ApprovalChoice::ApproveOnce
+        ));
+        assert!(!broker.respond_for_session("current", "current", ApprovalChoice::ApproveOnce));
+
+        let controls = Arc::new(TurnControls::default());
+        let agent: Arc<dyn GatewayAgent> = Arc::new(NoopAgent);
+        for spoofed in ["current", "shared-call"] {
+            let out = run_controlled_turn_traced(
+                Arc::clone(&agent),
+                Arc::clone(&controls),
+                Some(Arc::clone(&broker)),
+                SessionId(spoofed.to_owned()),
+                "/approve".to_owned(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.content, "No approval prompt is pending.", "{spoofed}");
+            assert!(victim_rx.try_recv().is_err(), "{spoofed} resolved victim");
+        }
+
+        // WS approval.respond rejects missing/unscoped "current" and scopes "current" to session_id.
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            approval_broker: Some(Arc::clone(&broker)),
+            ..TestRouterOptions::default()
+        })
+        .await;
+        let (mut ws, head, mut pend) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        for (id, params) in [
+            (1, json!({"choice": "approve_once"})),
+            (
+                2,
+                json!({"approval_id": "current", "choice": "approve_once"}),
+            ),
+            (
+                3,
+                json!({"approval_id": "shared-call", "session_id": "current", "choice": "approve_once"}),
+            ),
+            (4, json!({"approval_id": 123, "choice": "approve_once"})),
+        ] {
+            let msg =
+                json!({"jsonrpc": "2.0", "id": id, "method": "approval.respond", "params": params})
+                    .to_string();
+            ws_send_masked_text(&mut ws, &msg).await;
+            let reply: Value =
+                serde_json::from_str(&ws_read_text(&mut ws, &mut pend).await.unwrap()).unwrap();
+            assert_eq!(reply["error"]["code"], -32602, "id={id}: {reply}");
+        }
+
+        // Scoped to attacker-session does not resolve victim-session.
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "approval.respond",
+            "params": {"approval_id": "current", "session_id": "attacker-session", "choice": "approve_once"}
+        })
+        .to_string();
+        ws_send_masked_text(&mut ws, &msg).await;
+        let reply: Value =
+            serde_json::from_str(&ws_read_text(&mut ws, &mut pend).await.unwrap()).unwrap();
+        assert_eq!(reply["result"]["accepted"], false);
+        assert!(victim_rx.try_recv().is_err());
+
+        // Scoped to victim-session resolves victim-session.
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "approval.respond",
+            "params": {"approval_id": "current", "session_id": "victim-session", "choice": "approve_once"}
+        })
+        .to_string();
+        ws_send_masked_text(&mut ws, &msg).await;
+        let reply: Value =
+            serde_json::from_str(&ws_read_text(&mut ws, &mut pend).await.unwrap()).unwrap();
+        assert_eq!(reply["result"]["accepted"], true);
+        assert_eq!(victim_rx.await.unwrap(), ApprovalChoice::ApproveOnce);
+
+        server.abort();
     }
 }

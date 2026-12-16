@@ -253,7 +253,7 @@ MAX_MASK_BYTES = 8 * 1024 * 1024
 _MAX_MASK_B64 = 4 * -(-MAX_MASK_BYTES // 3)
 REMOVE_PROMPT = ("Remove whatever is inside the masked area and fill it in so it blends naturally with the "
                  "surrounding image. Keep everything outside the masked area unchanged.")
-REMOVE_NOTICE = "The full image and mask are sent for editing. The original file is kept unchanged."
+REMOVE_NOTICE = "The full image and mask go to the model. It may change areas outside the brush. The original is kept."
 # EXIF orientation -> the transpose that makes the stored pixels upright (PIL.ImageOps.exif_transpose).
 _ORIENTATION_OPS = {2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE",
                     6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90"}
@@ -385,7 +385,7 @@ async def post_image_pin_remove(body: PinRemoval, profile: Optional[str] = None)
                                         mask_path=paths["mask.png"])
         _raise_for_result(result)
         return {"image": result.get("image"), "target": state["target"], "source": body.source.model_dump(),
-                "prompt": REMOVE_PROMPT, "approximate": False, "notice": REMOVE_NOTICE, "result": result,
+                "prompt": REMOVE_PROMPT, "approximate": True, "notice": REMOVE_NOTICE, "result": result,
                 "mask": {"format": body.mask_format, "space": body.space, "width": body.width,
                          "height": body.height, "exif_orientation": orientation}}
 

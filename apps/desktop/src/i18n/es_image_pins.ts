@@ -54,7 +54,8 @@ export const esImagePins: ImagePinsCopy = {
   brushReadFailed: 'No se pudo leer esta imagen, así que el pincel para quitar no está disponible.',
   brushTooLarge: megapixels => `Esta imagen es demasiado grande para quitar áreas (límite ${megapixels} MP).`,
   brushEmpty: 'Primero pinta sobre el área que quieres quitar.',
-  brushOriginalKept: 'La imagen original se conserva; el resultado se guarda como una imagen nueva.',
-  brushSent: 'Área quitada.',
+  brushOriginalKept:
+    'El modelo recibe la imagen completa y la máscara. Puede cambiar zonas sin pintar. Se conserva el original.',
+  brushSent: 'Edición lista. Revisa el resultado.',
   brushSourceChanged: 'El archivo de imagen cambió desde que pintaste, así que se borraron los trazos. Vuelve a pintar.'
 }

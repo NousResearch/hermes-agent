@@ -166,7 +166,7 @@ describe('lightbox removal brush', () => {
     expect(alpha(displayToOriginal({ x: 6, y: 30 }, { height: 24, width: 40 }, 6))).toBe(255)
 
     await act(async () => resolveRemoval({ image: '/home/u/.hermes/cache/images/photo-removed.png', ok: true }))
-    expect(within(dialog).getByText('Area removed.')).toBeTruthy()
+    expect(within(dialog).getByText('Edit ready. Check the result.')).toBeTruthy()
     expect(dialog.querySelector('[data-image-pin-result]')?.getAttribute('data-image-pin-result')).toBe(
       '/home/u/.hermes/cache/images/photo-removed.png'
     )

@@ -47,7 +47,7 @@ export const zhHantImagePins: ImagePinsCopy = {
   brushReadFailed: '無法讀取此圖片，因此移除筆刷無法使用。',
   brushTooLarge: megapixels => `此圖片過大，無法移除（上限 ${megapixels} MP）。`,
   brushEmpty: '請先塗抹要移除的區域。',
-  brushOriginalKept: '原始圖片會保留；結果另存為新圖片。',
-  brushSent: '已移除區域。',
+  brushOriginalKept: '模型會收到整張圖片和遮色片，也可能修改未塗抹的區域。原圖會保留。',
+  brushSent: '編輯完成，請檢查結果。',
   brushSourceChanged: '塗抹後圖片檔案已變更，因此筆畫已清除。請重新塗抹。'
 }

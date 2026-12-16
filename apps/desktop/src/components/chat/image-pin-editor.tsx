@@ -317,7 +317,7 @@ export function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; im
           </Dialog>
         </>
       )}
-      <span className="min-w-0 flex-1 truncate text-xs" title={image}>
+      <span className="min-w-0 flex-1 text-xs [overflow-wrap:anywhere]" title={image}>
         {copy.resultReady}
       </span>
       <button

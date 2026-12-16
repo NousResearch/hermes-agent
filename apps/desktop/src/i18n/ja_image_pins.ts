@@ -48,7 +48,8 @@ export const jaImagePins: ImagePinsCopy = {
   brushReadFailed: 'この画像を読み込めないため、削除ブラシは使えません。',
   brushTooLarge: megapixels => `この画像は削除するには大きすぎます（上限 ${megapixels} MP）。`,
   brushEmpty: '先に削除する範囲を塗ってください。',
-  brushOriginalKept: '元の画像はそのまま残り、結果は新しい画像として保存されます。',
-  brushSent: '範囲を削除しました。',
+  brushOriginalKept:
+    '画像全体とマスクがモデルに送られます。塗っていない部分も変わることがあります。元の画像は保持されます。',
+  brushSent: '編集が完了しました。結果を確認してください。',
   brushSourceChanged: '塗った後に画像ファイルが変わったため、ブラシの跡を消去しました。もう一度塗ってください。'
 }

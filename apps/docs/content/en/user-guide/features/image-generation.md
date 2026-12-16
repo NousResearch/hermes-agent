@@ -301,6 +301,14 @@ Two inputs drive the edit:
 - **`image_url`** — the primary source image to edit/transform (public URL or local path).
 - **`reference_image_urls`** — additional style/composition references (capped per-model).
 
+### Brush out an object in Desktop
+
+Open a generated image in chat and choose **Mark corrections → Remove area**. Paint over the object, use **Erase** to trim the selection, or undo and redo strokes. Choose **Remove**, check the provider and model, then confirm. Painting alone does not send an edit.
+
+The model receives the full image and a mask, not just the area you painted. It may change nearby details or leave some of the object behind. Open the result thumbnail to check it before saving. The original stays unchanged.
+
+**Remove area** only appears when the current model explicitly supports a removal mask. The bundled OpenAI integration enables it for `gpt-image-2.5-sunburst` tiers. Hermes does not switch models or substitute a text-only request to make the brush available.
+
 ### Which backends support editing
 
 | Backend | Image-to-image | Reference cap | How |

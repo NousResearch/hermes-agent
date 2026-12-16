@@ -51,7 +51,8 @@ export const enImagePins: ImagePinsCopy = {
   brushReadFailed: 'Could not read this image, so the removal brush is unavailable.',
   brushTooLarge: megapixels => `This image is too large for removal (limit ${megapixels} MP).`,
   brushEmpty: 'Paint over the area to remove first.',
-  brushOriginalKept: 'The original image is kept; the result is saved as a new image.',
-  brushSent: 'Area removed.',
+  brushOriginalKept:
+    'The full image and mask go to the model. It may change areas outside the brush. The original is kept.',
+  brushSent: 'Edit ready. Check the result.',
   brushSourceChanged: 'The image file changed since you painted, so the brush strokes were cleared. Paint again.'
 }

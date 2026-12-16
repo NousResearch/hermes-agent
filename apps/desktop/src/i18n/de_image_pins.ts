@@ -55,8 +55,9 @@ export const deImagePins: ImagePinsCopy = {
   brushReadFailed: 'Dieses Bild konnte nicht gelesen werden, daher ist der Entfernen-Pinsel nicht verfügbar.',
   brushTooLarge: megapixels => `Dieses Bild ist zu groß zum Entfernen (Limit ${megapixels} MP).`,
   brushEmpty: 'Übermale zuerst den Bereich, der entfernt werden soll.',
-  brushOriginalKept: 'Das Originalbild bleibt erhalten; das Ergebnis wird als neues Bild gespeichert.',
-  brushSent: 'Bereich entfernt.',
+  brushOriginalKept:
+    'Das Modell erhält das ganze Bild und die Maske. Auch unmarkierte Bereiche können sich ändern. Das Original bleibt erhalten.',
+  brushSent: 'Bearbeitung fertig. Prüfe das Ergebnis.',
   brushSourceChanged:
     'Die Bilddatei hat sich seit dem Malen geändert, daher wurden die Pinselstriche gelöscht. Male erneut.'
 }

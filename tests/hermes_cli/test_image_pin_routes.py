@@ -271,7 +271,7 @@ def test_removal_mask_changes_only_the_masked_area_and_keeps_the_original(homes)
     assert done.status_code == 200, done.text
     out = done.json()
     assert out["target"] == shown["target"] and out["result"]["mask_applied"] is True
-    assert out["mask"]["exif_orientation"] == 1 and out["approximate"] is False
+    assert out["mask"]["exif_orientation"] == 1 and out["approximate"] is True
     edited = Image.open(out["image"]).convert("RGB")
     assert edited.getpixel((16, 16)) == (255, 0, 0)  # inside the transparent box: removed
     assert edited.getpixel((40, 16)) == (255, 255, 255)  # outside: untouched

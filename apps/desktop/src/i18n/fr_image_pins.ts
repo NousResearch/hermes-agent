@@ -54,8 +54,9 @@ export const frImagePins: ImagePinsCopy = {
   brushReadFailed: 'Impossible de lire cette image, le pinceau de retrait n’est donc pas disponible.',
   brushTooLarge: megapixels => `Cette image est trop grande pour un retrait (limite ${megapixels} Mpx).`,
   brushEmpty: 'Peignez d’abord la zone à retirer.',
-  brushOriginalKept: 'L’image d’origine est conservée ; le résultat est enregistré comme nouvelle image.',
-  brushSent: 'Zone retirée.',
+  brushOriginalKept:
+    'Le modèle reçoit toute l’image et le masque. Il peut modifier des zones non peintes. L’original est conservé.',
+  brushSent: 'Retouche terminée. Vérifiez le résultat.',
   brushSourceChanged:
     'Le fichier image a changé depuis que vous avez peint, les traits ont donc été effacés. Peignez à nouveau.'
 }

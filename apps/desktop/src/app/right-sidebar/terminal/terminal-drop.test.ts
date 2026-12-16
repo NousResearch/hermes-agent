@@ -594,7 +594,7 @@ describe("terminal drop types each path as one literal word of the terminal's sh
   })
 
   it('preserves literal backslashes with tcsh backslash_quote on or off', () => {
-    for (const path of ['/work/a\\!b', '/work/a\\\\b', '/work/end\\', "/work/a\\'b"]) {
+    for (const path of ['/work/a\\!b', '/work/a\\\\b', '/work/end\\', "/work/a\\'b", '/work/a\\$b']) {
       const text = droppedText('tcsh', path)
       expect(cshWords(text)).toEqual([path])
       expect(cshWords(text, true)).toEqual([path])

@@ -1182,8 +1182,7 @@ export interface RequestWindowRow {
 }
 
 export interface RequestWindowResponse {
-  /** Whether the agent opted in to local per-request tool-result attribution; absent on older backends. */
-  attribution?: boolean
+  attribution?: boolean // the agent's local tool-result attribution opt-in; absent on older backends
   by_kind: Record<RequestWindowKind, RequestWindowBucket>
   end: number
   providers: string[]
@@ -1191,8 +1190,7 @@ export interface RequestWindowResponse {
   sources: string[]
   start: number
   total: RequestWindowBucket
-  /** Replies in the window whose session recorded no request (activity from before the ledger). */
-  unrecorded: { replies: number; sessions: number }
+  unrecorded: { replies: number; sessions: number } // replies whose session recorded no request (pre-ledger)
 }
 
 export interface AnalyticsToolEntry {

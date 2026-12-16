@@ -64,3 +64,11 @@ def test_default_process_profile_still_drops_the_cap(registry):
     )
     kwargs = _build("probe-acp-unverified", "process://probe-acp-unverified")
     assert _cap(kwargs) == {}
+
+
+def test_deepseek_profile_forwards_the_cap(registry):
+    """DeepSeek's API caps an omitted max_tokens at 8192 while /v1/models advertises 393216,
+    so a compression summary budget above 8192 is cut mid-sentence
+    (finish_reason=length) and compaction aborts. Its profile must opt in."""
+    kwargs = _build("deepseek", "https://api.deepseek.com/v1")
+    assert _cap(kwargs) == {"max_tokens": 800}

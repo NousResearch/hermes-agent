@@ -90,14 +90,18 @@ class TestSessionStatePersistence(unittest.TestCase):
             for directory in (first_dir, second_dir):  # a relative PYTHONPATH entry follows the cd
                 (directory / "lib").mkdir()
                 (directory / "lib" / "where.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
+            # A fixed entry naming the launch dir's lib (deduplicated into the relative one at
+            # startup) must stay importable after the relative entry moves away.
+            (first_dir / "lib" / "only_first.py").write_text("VALUE = 11\n", encoding="utf-8")
+            pythonpath = "lib" + os.pathsep + str(first_dir / "lib")
             try:
-                with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": "lib"}):
+                with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
                     record_session_cwd("kernel-test", str(first_dir))
                     first = _run("import os\nx = 41\nprint(os.getpid())")
                     self.assertEqual(first["status"], "success", first)
                     record_session_cwd("kernel-test", str(second_dir))
-                    imported = _run("import where\nprint(where.VALUE)")
-                    self.assertEqual(imported["output"].strip(), "second", imported)
+                    imported = _run("import where, only_first\nprint(where.VALUE, only_first.VALUE)")
+                    self.assertEqual(imported["output"].strip(), "second 11", imported)
                     for directory, expected in ((second_dir, "second"), (first_dir, "first")):
                         record_session_cwd("kernel-test", str(directory))
                         result = _run("print(x + 1, os.getpid(), open('value.txt').read())")
@@ -145,6 +149,41 @@ class TestSessionStatePersistence(unittest.TestCase):
                     self.assertFalse(moved["kernel"]["state_reset"])
             finally:
                 # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX venv layout and symlinks")
+    def test_cwd_and_relative_interpreter_resolve_where_the_kernel_launches(self):
+        """``link/..`` after a symlink is the link target's parent (as the OS resolves it), and a
+        relative VIRTUAL_ENV names each directory's own venv, so switching directories never
+        keeps running the other directory's interpreter."""
+        import venv
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir, second_dir = Path(root, "first").resolve(), Path(root, "second").resolve()
+            (second_dir / "nested").mkdir(parents=True)
+            first_dir.mkdir()
+            (first_dir / "link").symlink_to(second_dir / "nested")
+            for directory in (first_dir, second_dir):
+                (directory / "marker").write_text(directory.name, encoding="utf-8")
+                venv.EnvBuilder(with_pip=False, symlinks=True).create(directory / "venv")
+            previous = os.getcwd()
+            os.chdir(first_dir)  # the relative venv must exist where the tool checks it
+            try:
+                with _kernel_config(mode="project"):
+                    record_session_cwd("kernel-test", os.path.join(first_dir, "link", ".."))
+                    through_link = _run("print(open('marker').read())")
+                    self.assertEqual(through_link["output"].strip(), "second", through_link)
+                    shutdown_all_kernels()
+                    with patch.dict(os.environ, {"VIRTUAL_ENV": "venv"}):
+                        for directory in (first_dir, second_dir, first_dir):
+                            record_session_cwd("kernel-test", str(directory))
+                            ran = _run("import sys\nprint(sys.prefix)")
+                            self.assertEqual(ran["status"], "success", ran)
+                            self.assertEqual(ran["output"].strip(), str(directory / "venv"))
+            finally:
+                os.chdir(previous)
                 shutdown_all_kernels()
                 clear_session_cwd("kernel-test")
 

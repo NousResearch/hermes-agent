@@ -99,6 +99,8 @@ def _with_untracked_compression(authority, sid, receipt):
     from gateway.session_local_adoption import _adopt, _binding, on_owner_loop, schedule_adoption
     if not authority_persistence(authority).bindings.compression_adoptable(_binding(receipt)):
         return receipt
+    if getattr(getattr(authority, 'runner', None), '_draining', False):
+        raise _CatchUpPending('runtime_draining')
     if on_owner_loop():
         schedule_adoption(authority, sid, receipt)
         raise _CatchUpPending('storage_unavailable')

@@ -256,7 +256,7 @@ class SessionAuthority:
         self._inventory_cache = collections.OrderedDict()
         self._inventory_inflight = {}
 
-    def authorize(self, actor, ref, capability):
+    def authorize(self, actor, ref, capability, *, live_only=False):
         """Every handler calls this first, so a later ``self.sessions[ref.session_id]`` is
         safe: a deleted/evicted live entry surfaces here as ``not_found``, not as a KeyError
         deeper in the handler."""
@@ -266,7 +266,10 @@ class SessionAuthority:
             raise AuthorityRefusal('profile_mismatch')
         if capability not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
-        if ref.session_id not in self.sessions:
+        live = self.sessions.get(ref.session_id)
+        if live is None:
+            if live_only:
+                raise AuthorityRefusal('not_found')
             store = authority_persistence(self)
             row = store.sessions.get(ref.session_id)
             if row is None:
@@ -282,11 +285,14 @@ class SessionAuthority:
                         and not mount_history(self, actor, ref.session_id)):
                     from gateway.session_api import restore_api_session
                     restore_api_session(self, ref.session_id)
-        from gateway.session_history_mount import is_history_mount, require_history_access
-        if is_history_mount(self.sessions[ref.session_id]):
+            live = self.sessions[ref.session_id]
+        from gateway.session_history_mount import is_history_mount, read_only, require_history_access
+        if is_history_mount(live):
+            if live_only:  # verifying access to stored history requires I/O
+                raise read_only()
             require_history_access(self, actor, ref.session_id, capability)
         from gateway.config import Platform
-        source = self.sessions[ref.session_id].source
+        source = live.source
         from gateway.owner_identity import same_owner
         if (source is not None and source.platform == Platform.LOCAL
                 and not same_owner(source.user_id, actor.subject) and 'session:operator' not in actor.capabilities):

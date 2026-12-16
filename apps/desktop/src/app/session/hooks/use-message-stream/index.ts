@@ -69,6 +69,7 @@ import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentSt
 import { completionErrorText, delegateTaskPayloads, streamFlushFloor } from './utils'
 
 interface MessageStreamOptions {
+  canResumeReplayGap?: (storedSessionId: string) => boolean
   activeGatewayProfile?: string
   activeSessionIdRef: MutableRefObject<string | null>
   hydrateFromStoredSession: (
@@ -170,6 +171,7 @@ function hasHighTextOverlap(left: string, right: string): boolean {
 export function useMessageStream({
   activeGatewayProfile = 'default',
   activeSessionIdRef,
+  canResumeReplayGap,
   hydrateFromStoredSession,
   queryClient,
   refreshHermesConfig,
@@ -1318,6 +1320,7 @@ export function useMessageStream({
 
   const handleGatewayEvent = useGatewayEventHandler({
     activeGatewayProfile,
+    canResumeReplayGap,
     appendAssistantDelta,
     appendReasoningDelta,
     activeSessionIdRef,

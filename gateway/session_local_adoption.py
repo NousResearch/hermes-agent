@@ -49,20 +49,31 @@ def _adopt(authority, sid, receipt):
         epoch=authority.epoch, session_id=sid, expected=_binding(receipt))
 
 
+def _adopt_if_open(authority, sid, receipt):
+    # As with other tracked owner writes, entry to the worker-side admission gate orders this
+    # write against drain. An admitted write is joined by retirement; a queued one is not admitted.
+    if authority.gate_refusal() is not None:
+        return False
+    _adopt(authority, sid, receipt)
+    return True
+
+
 async def adopt_before_restore(authority, sid, *, tracked=True):
     """Commit *sid*'s due catch-up in a worker, so the restore that follows only reads.
 
     ``tracked=False``: an authority still being built, not yet published for retirement to join."""
+    if tracked and getattr(getattr(authority, 'runner', None), '_draining', False):
+        return False
     receipt = await asyncio.to_thread(_due, authority, sid)
     if receipt is None:
         return True
-    write = partial(_adopt, authority, sid, receipt)
+    if tracked and getattr(getattr(authority, 'runner', None), '_draining', False):
+        return False
     try:
         if tracked:
             from gateway.session_runtime_workers import tracked_write
-            await tracked_write(authority, write)
-        else:
-            await asyncio.to_thread(write)
+            return await tracked_write(authority, partial(_adopt_if_open, authority, sid, receipt))
+        await asyncio.to_thread(_adopt, authority, sid, receipt)
     except AuthorityRefusal as exc:  # the restore that follows refuses the receipt and logs it
         logger.warning('Local session %s compression catch-up failed: %s', sid, exc.reason)
         return False
@@ -74,6 +85,20 @@ async def adopt_local_compressions(authority, *, tracked=False):
     from gateway.session_local_recovery import local_receipt_ids
     for sid in await asyncio.to_thread(local_receipt_ids, authority):
         await adopt_before_restore(authority, sid, tracked=tracked)
+
+
+async def prepare_event_replay(authority, ref):
+    """Both replay entry points defer cold authorization (which can restore) during drain."""
+    sid = ref.session_id
+    if ref.profile_id != authority.profile_id or not isinstance(sid, str) or not sid or sid in authority.sessions:
+        return
+    runner = getattr(authority, 'runner', None)
+    if getattr(runner, '_draining', False):
+        raise AuthorityRefusal('runtime_draining')
+    if not getattr(authority, 'retiring', False):
+        await adopt_before_restore(authority, sid)
+    if sid not in authority.sessions and getattr(runner, '_draining', False):
+        raise AuthorityRefusal('runtime_draining')
 
 
 def schedule_adoption(authority, sid, receipt):
@@ -88,9 +113,12 @@ def schedule_adoption(authority, sid, receipt):
     logger.info('Local session %s: committing its compression catch-up off the owner loop', sid)
 
     async def adopt_then_publish():
+        runner = getattr(authority, 'runner', None)
+        if getattr(runner, '_draining', False):
+            return  # The loop may start this task after the runner entered drain.
         try:
-            await asyncio.to_thread(_adopt, authority, sid, receipt)
-            if not getattr(authority, 'retiring', False):
+            adopted = await asyncio.to_thread(_adopt_if_open, authority, sid, receipt)
+            if adopted and not getattr(runner, '_draining', False) and not getattr(authority, 'retiring', False):
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(authority, sid)
         except AuthorityRefusal as exc:

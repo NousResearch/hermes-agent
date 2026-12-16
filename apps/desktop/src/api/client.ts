@@ -1,5 +1,7 @@
 import {
+  batchIdentity,
   BROWSER_NATIVE_DIAL,
+  CanonicalBatchAdapter,
   type CanonicalClientIdentity,
   type ConnectionState,
   type GatewayClientOptions,
@@ -15,6 +17,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
+import { type ReplayGapEvent, replayGapRecovery } from '@/lib/replay-gap-owner'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
@@ -65,6 +68,7 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 }
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
+const MAX_UNROUTED_BATCH_FRAMES = 256
 
 // Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
 // permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
@@ -138,6 +142,10 @@ export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launche
 export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
 
 export class HermesGateway extends JsonRpcGatewayClient {
+  protected override selectCanonicalClarifyProjection(): boolean {
+    return true
+  }
+
   private canonical = false
   private desktopLocal = false
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
@@ -157,6 +165,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
+  private readonly batchOwnerIds = new Map<string, string>()
+  private pendingBatchFrames: GatewayEvent[] = []
+  // Only locally-created withdrawal payloads carry this provenance. Never trust a wire profile hint.
+  private readonly batchWithdrawals = new WeakMap<object, string>()
+  private readonly batches = new CanonicalBatchAdapter({
+    deliver: (request, profile) => this.showPrompt(request, profile),
+    withdraw: (id, owner) => {
+      const payload = { id, method: 'clarify', reason: 'resolved' }
+      this.batchWithdrawals.set(payload, owner.profile)
+      this.dispatchEvent({ type: 'request.cancel', session_id: owner.sessionId, payload })
+    },
+    rpc: <T>(method: string, params: Record<string, unknown>) => super.request<T>(method, params),
+    recover: owner => this.request('session.resume', { session_id: owner.sessionId, profile: owner.profile })
+  })
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -240,13 +262,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
     }
 
-    recordCanonicalOwner(request, this.displayProfiles.get(canonicalSessionKey(sid, profile)) ?? profile)
+    this.showPrompt(request, profile)
+  }
+
+  private showPrompt(request: ServerRequest, profile: string): void {
+    recordCanonicalOwner(request, this.displayProfiles.get(canonicalSessionKey(request.params.session_id, profile)) ?? profile)
 
     for (const handler of this.promptHandlers) {
       if (handler(request) !== false) {
         return
       }
     }
+    request.decline?.('No batch renderer')
   }
 
   private async recoverCanonicalPrompt(
@@ -270,8 +297,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  private resetBatches(): void {
+    this.batches.reset()
+    this.batchOwnerIds.clear()
+    this.pendingBatchFrames = []
+  }
+
   override close(): void {
     this.readiness.fail()
+    this.resetBatches()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
@@ -308,6 +342,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private deliverNormalized(event: GatewayEvent, handler: (event: GatewayEvent) => void): void {
+    const gap = (event as ReplayGapEvent)[replayGapRecovery]
+    if (gap) {
+      // A synthetic gap belongs to the previous cursor's owner, not the new
+      // epoch in its payload or whichever profile happens to be active now.
+      event.profile = gap.profile
+      recordCanonicalOwner(event, gap.profile)
+      handler(event)
+      return
+    }
     const key = JSON.stringify([event.session_id, event.replay_epoch])
     // While an owner probe for this (session, epoch) runs, its frames wait and deliver in order.
     const parked = this.canonical && event.session_id ? this.parkedFrames.get(key) : undefined
@@ -356,6 +399,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (typeof snapshot.info?.profile_id === 'string') {
       this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
+      this.batchOwnerIds.set(canonicalSessionKey(sid, profile), snapshot.info.profile_id)
     }
 
     const profiles = this.sessionProfiles.get(sid)
@@ -367,6 +411,94 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return profile === previous ? params : { ...params, profile }
   }
 
+  private batchReplayCursor(epoch: unknown, sequence: unknown, minimum: 0 | 1) {
+    return typeof epoch === 'string' &&
+      epoch.length > 0 &&
+      typeof sequence === 'number' &&
+      Number.isSafeInteger(sequence) &&
+      sequence >= minimum
+      ? { epoch, sequence }
+      : undefined
+  }
+
+
+  private matchesBatchGeneration(event: GatewayEvent, identity: { execution_generation: number; authority_epoch: number }) {
+    return event.execution_generation === identity.execution_generation &&
+      (event.authority_epoch === undefined || event.authority_epoch === identity.authority_epoch)
+  }
+
+  protected override dispatchEvent(event: GatewayEvent): void {
+    const sid = event.session_id
+    const opening = event.type === 'clarify.batch.request'
+    const identity = (event.payload as { identity?: unknown } | undefined)?.identity
+
+    if (this.canonical && sid && batchIdentity(identity) && (opening || event.type === 'request.cancel')) {
+      const profile = this.resolveSessionProfile(sid, identity.profile_id)
+      const known = this.batchOwnerIds.get(canonicalSessionKey(sid, profile)) === identity.profile_id
+      const replayOwner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
+      if (!known && !opening && !this.canonicalClarifyProjection) {
+        super.dispatchEvent(event)
+        return
+      }
+
+      if (!known || (opening && !this.canonicalClarifyProjection)) {
+        // The subscription can enqueue frames before attach (or a reconnect read)
+        // finishes. The identity is only a lookup key until its route is confirmed.
+        if (this.pendingBatchFrames.length >= MAX_UNROUTED_BATCH_FRAMES) {
+          this.pendingBatchFrames.shift()
+        }
+        this.pendingBatchFrames.push(event)
+        return
+      }
+      if (replayOwner && (replayOwner.sessionId !== sid || replayOwner.profile !== profile)) {
+        return
+      }
+
+      this.eventRoutes.set(event, profile)
+      const batchOwner = { sessionId: sid, profile, profileId: identity.profile_id }
+      if (opening) {
+        if (!this.matchesBatchGeneration(event, identity)) {
+          return
+        }
+
+        const cursor = this.batchReplayCursor(event.replay_epoch, event.seq, 1)
+        this.batches.open(batchOwner, event.payload, event.replayed === true, cursor)
+      } else {
+        const payload = event.payload as Record<string, unknown>
+        // Remember the exact terminal identity even if no projected card exists.
+        // Only an actual projected card needs its renderer ID substituted.
+        const id = this.batches.cancel(batchOwner, payload.id, identity)
+        if (id !== null) {
+          event.payload = { ...payload, id } as typeof event.payload
+        }
+      }
+    }
+
+    super.dispatchEvent(event)
+  }
+
+  private flushBatchFrames(sessionId: string, profileId: string, cancellationsOnly = false): void {
+    const generation = this.connectionGeneration
+    const queued = this.pendingBatchFrames
+    this.pendingBatchFrames = []
+    for (const frame of queued) {
+      if (generation !== this.connectionGeneration || SOCKET_DOWN.has(super.connectionState)) {
+        return
+      }
+
+      const identity = (frame.payload as { identity?: { profile_id?: string } } | undefined)?.identity
+      if (
+        frame.session_id === sessionId &&
+        identity?.profile_id === profileId &&
+        (!cancellationsOnly || frame.type === 'request.cancel')
+      ) {
+        this.dispatchEvent(frame)
+      } else {
+        this.pendingBatchFrames.push(frame)
+      }
+    }
+  }
+
   private normalizeCanonicalEvent(event: GatewayEvent): boolean {
     if (!event.session_id) {
       return true
@@ -375,11 +507,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
     const profiles = this.sessionProfiles.get(event.session_id)
 
+    const localBatchOwner =
+      event.payload && typeof event.payload === 'object' ? this.batchWithdrawals.get(event.payload) : undefined
     let profile =
-      owner?.sessionId === event.session_id
-        ? owner.profile
-        : (this.eventRoutes.get(event) ??
-          (profiles?.size === 1 ? profiles.values().next().value : profiles?.size ? undefined : 'default'))
+      localBatchOwner ??
+      (owner?.sessionId === event.session_id ? owner.profile : this.eventRoutes.get(event)) ??
+      (profiles?.size === 1 ? profiles.values().next().value : profiles?.size ? undefined : 'default')
 
     if (profile === undefined) {
       this.reconcileAmbiguousEvent(event.session_id, event.replay_epoch)
@@ -483,6 +616,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return this.readiness.promise
     }
 
+    this.resetBatches()
     const generation = ++this.connectionGeneration
     const dial = new URL(wsUrl).searchParams.get('native_dial')
     this.nativeDial = dial !== null
@@ -557,6 +691,45 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
+  protected override dispatchReplayGap(
+    event: GatewayEvent,
+    requestedEpoch: string | undefined,
+    claim: () => void
+  ): void {
+    const owner = requestedEpoch ? this.replayProfiles.get(requestedEpoch) : undefined
+    const gap: ReplayGapEvent =
+      this.canonical && owner && requestedEpoch && owner.sessionId === event.session_id
+        ? {
+            ...event,
+            [replayGapRecovery]: {
+              profile: owner.profile,
+              claim,
+              recoverAttachment: () => this.recoverReplayAttachment(owner.sessionId, requestedEpoch)
+            }
+          }
+        : event
+    this.dispatchEvent(gap)
+  }
+
+  protected override recoverReplayAttachment(sessionId: string, requestedEpoch: string): void {
+    const owner = this.replayProfiles.get(requestedEpoch)
+    if (
+      !this.canonicalClarifyProjection ||
+      owner?.sessionId !== sessionId ||
+      this.isAttached(sessionId, owner.profile) ||
+      this.tileRebindOwnsReplay(sessionId, owner.profile)
+    ) {
+      return
+    }
+    // Only the scoped resume can recover the registry on this unattached socket.
+    void this.request('session.resume', {
+      session_id: sessionId,
+      profile: owner.profile,
+      defer_history: true,
+      omit_messages: true
+    }).catch(() => undefined)
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -618,6 +791,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     signal?: AbortSignal
   ): Promise<T> {
     const generation = this.connectionGeneration
+    const batchCheckpoint = this.batches.checkpoint()
     const deadline = requestDeadline(timeoutMs)
 
     // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
@@ -632,6 +806,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
     }
 
+    // Every submit already requires attachment. Gate the registry reads, not subsequent
+    // turns: an extra await on an attached submit would let an interrupt overtake it.
+    const attaching = ['session.resume', 'session.create', 'session.activate'].includes(method)
+    const readsRegistry = attaching || method === 'session.events.since'
+    if (readsRegistry) {
+      await this.waitForCapabilities(remainingRequestBudget(deadline, signal), signal)
+      this.requireConnectionGeneration(generation)
+    }
     const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
 
     if (redirected) {
@@ -687,8 +869,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       this.requireConnectionGeneration(generation)
 
-      if (['session.resume', 'session.create', 'session.activate'].includes(method)) {
+      if (attaching) {
         prepared = this.snapshotRoute(prepared, result)
+      }
+
+      if (readsRegistry && this.canonicalClarifyProjection) {
+        this.reconcileBatchSnapshot(prepared, result, batchCheckpoint)
       }
 
       // A settle follow-up (compress -> resume) inherits the caller's deadline and cancellation.
@@ -711,7 +897,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.rememberResumedOwner(params, settled as { session_id?: unknown })
       }
 
-      if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
+      if (attaching) {
         this.adoptAttachedSnapshot(
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
           prepared.profile
@@ -725,6 +911,53 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  private reconcileBatchSnapshot(
+    prepared: Record<string, unknown>,
+    result: unknown,
+    batchCheckpoint: number
+  ): void {
+    const raw = result as
+      | {
+          session_id?: string
+          clarify_batches?: unknown
+          replay_epoch?: unknown
+          last_sequence?: unknown
+          clarify_batch_watermark?: { replay_epoch?: unknown; last_sequence?: unknown }
+        }
+      | undefined
+      | null
+    if (raw?.clarify_batches == null) {
+      return
+    }
+
+    const sid = raw.session_id ?? prepared.session_id
+    if (typeof sid !== 'string') {
+      return
+    }
+
+    // routeCanonicalParams already resolved the replay epoch's owner; never trust a card's route.
+    const profile = canonicalProfile(prepared.profile)
+    const profileId = this.batchOwnerIds.get(canonicalSessionKey(sid, profile))
+    if (!profileId) {
+      return
+    }
+    // New producers stamp the registry read itself. Older producers expose
+    // only the earlier attach cursor, still a safe (possibly lower) fence.
+    const stamp = raw.clarify_batch_watermark ?? raw
+    const watermark = this.batchReplayCursor(stamp.replay_epoch, stamp.last_sequence, 0)
+    const generation = this.connectionGeneration
+    // A cancellation queued before the attach reply can already supersede this
+    // registry read. Apply tombstones now; openings still wait for the watermark.
+    this.flushBatchFrames(sid, profileId, true)
+    if (
+      generation === this.connectionGeneration &&
+      this.batches.snapshot({ sessionId: sid, profile, profileId }, raw.clarify_batches, batchCheckpoint, watermark) &&
+      generation === this.connectionGeneration
+    ) {
+      this.flushBatchFrames(sid, profileId)
+    }
+  }
+
   // Requests the canonical wire answers as other requests: a truncating submit (edit / regenerate /
   // restore) is the owner's rewind, then the submit; a clarify lock is the prompt owner's respond.
   private canonicalRedirect<T>(
@@ -734,6 +967,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     deadline: number,
     signal?: AbortSignal
   ): Promise<T> | null {
+    if (method === 'clarify.lock' && this.batches.owns(params.request_id)) {
+      return this.batches.lock(params.request_id, params.question_id, params.answer) as Promise<T>
+    }
     const rewind = method === 'prompt.submit' ? splitRewindSubmit(params) : null
 
     if (rewind) {
@@ -880,10 +1116,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  private readonly tileRebindOwnsReplay: (sessionId: string, profile: string) => boolean
+
   constructor({
     dialTarget = () => null,
+    tileRebindOwnsReplay = () => false,
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
+  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+    dialTarget?: () => GatewayDialTarget | null
+    tileRebindOwnsReplay?: (sessionId: string, profile: string) => boolean
+  } = {}) {
     super({
       ...options,
       replySurface: 'desktop',
@@ -928,9 +1170,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
           : undefined
 
       this.readiness.trackTransport(state, detail)
+
+      if (state === 'closed' || state === 'error') {
+        this.resetBatches()
+      }
     })
     this.dialTarget = dialTarget
+    this.tileRebindOwnsReplay = tileRebindOwnsReplay
     registerDeviceDeclarer(this)
+
     this.onEvent(event => {
       if (!this.canonical) {
         return

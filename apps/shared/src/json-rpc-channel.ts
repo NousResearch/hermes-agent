@@ -200,6 +200,8 @@ export interface JsonRpcRequestChannelOptions {
    * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
   userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
+  /** Select canonical clarification batches only after the backend offers them on this connection. */
+  canonicalClarifyProjection?: () => boolean
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
@@ -232,9 +234,19 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  deferOpenRequests: boolean
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
+}
+
+function frameArrival(): { received: Promise<void>; resolve: () => void } {
+  let resolve = () => {}
+  const received = new Promise<void>(done => {
+    resolve = done
+  })
+
+  return { received, resolve }
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
@@ -306,6 +318,10 @@ export class JsonRpcRequestChannel {
   private backendReplySurface = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
+  private projectionSelected = false
+  private usedUnnegotiatedProjection = false
+  private firstFrame: ReturnType<typeof frameArrival> | null = null
+
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
@@ -360,6 +376,7 @@ export class JsonRpcRequestChannel {
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
+      canonicalClarifyProjection: options.canonicalClarifyProjection ?? (() => false),
       helloHandshake: options.helloHandshake,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
@@ -376,6 +393,10 @@ export class JsonRpcRequestChannel {
 
   get defaultRequestTimeoutMs(): number {
     return this.options.requestTimeoutMs
+  }
+
+  get canonicalClarifyProjection(): boolean {
+    return this.projectionSelected
   }
 
   /** Whether the bound generation's canonical owner admits `clarify_batch` on `prompt.submit`. */
@@ -399,11 +420,6 @@ export class JsonRpcRequestChannel {
     return this.backendProjectSessionsPaging
   }
 
-  /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
-  waitForCapabilities(): Promise<void> {
-    return this.capabilitiesReady ?? Promise.resolve()
-  }
-
   get connected(): boolean {
     return this.transport !== null
   }
@@ -425,6 +441,10 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = false
     this.backendReplySurface = false
     this.backendClarifyBatch = false
+    this.projectionSelected = false
+    this.usedUnnegotiatedProjection = false
+    this.firstFrame?.resolve()
+    this.firstFrame = this.options.canonicalClarifyProjection() ? frameArrival() : null
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
@@ -441,11 +461,48 @@ export class JsonRpcRequestChannel {
     }
   }
 
+  /** Wait for capability negotiation, including a supported representation selection. A recovery
+   * caller may bound the wait by its own request budget and abandon a replaced connection. */
+  async waitForCapabilities(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+    if (timeoutMs === undefined && !signal) {
+      return this.capabilitiesReady ?? Promise.resolve()
+    }
+
+    const transport = this.transport
+    // Native Desktop can issue a request at transport-open, before protocol-ready. A peer that
+    // actually talks without a ready frame stays in the legacy representation until the next dial.
+    signal?.throwIfAborted()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let abort: () => void
+    const stopped = new Promise<never>((_, reject) => {
+      abort = () => reject(signal?.reason)
+      signal?.addEventListener('abort', abort, { once: true })
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => reject(new Error('Capability negotiation timed out')), timeoutMs)
+      }
+    })
+    try {
+      if (this.firstFrame && !this.capabilitiesReady) {
+        await Promise.race([this.firstFrame.received, stopped])
+        if (this.transport !== transport) { throw new Error('Capability connection changed') }
+        if (!this.capabilitiesReady) { this.usedUnnegotiatedProjection = true }
+      }
+      await Promise.race([this.capabilitiesReady, stopped])
+      if (this.transport !== transport) { throw new Error('Capability connection changed') }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort!)
+    }
+  }
+
   /** Drop the transport and fail every in-flight call with `error`. */
   detach(error: Error): void {
     this.stopHeartbeat()
     this.transport = null
+    this.firstFrame?.resolve()
+    this.firstFrame = null
     // Nothing is known about the next backend until its own `client.capabilities` answer.
+    this.projectionSelected = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
@@ -478,7 +535,8 @@ export class JsonRpcRequestChannel {
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal,
-    notConnectedError: () => Error = () => new Error('gateway not connected')
+    notConnectedError: () => Error = () => new Error('gateway not connected'),
+    deferOpenRequests = false
   ): Promise<T> {
     const transport = this.transport
 
@@ -502,6 +560,7 @@ export class JsonRpcRequestChannel {
       }
 
       const pending: PendingCall = {
+        deferOpenRequests,
         resolve: value => {
           detachAbort()
           resolve(value as T)
@@ -715,7 +774,9 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    if (!call.deferOpenRequests) {
+      this.deliverOpenRequests(frame.result)
+    }
     call.resolve(frame.result)
   }
 
@@ -739,6 +800,8 @@ export class JsonRpcRequestChannel {
     if (!frame || typeof frame !== 'object') {
       return null
     }
+
+    this.firstFrame?.resolve()
 
     if (this.options.heartbeatLiveness === 'any-inbound') {
       this.recordLiveness()
@@ -787,6 +850,10 @@ export class JsonRpcRequestChannel {
     const transport = this.transport
     const hello = this.options.helloHandshake
 
+    if (this.options.canonicalClarifyProjection() && this.capabilitiesReady) {
+      return
+    }
+
     if (!hello || ready.payload?.resumed_handshake !== true) {
       this.capabilitiesReady = this.probeCapabilities(transport)
       this.announceClient(transport)
@@ -794,11 +861,48 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    this.capabilitiesReady = this.request<HelloHandshakeResult | null>('client.hello', hello.params(), hello.timeoutMs)
+    const params = hello.params()
+    const selectsProjection = this.options.canonicalClarifyProjection()
+
+    const fold = () => this.request<HelloHandshakeResult | null>(
+      'client.hello', params, hello.timeoutMs, undefined, undefined, selectsProjection
+    )
+    this.capabilitiesReady = fold()
       .then(
-        result => {
+        async result => {
+          if (this.transport !== transport) {
+            return
+          }
+
+          this.adoptCapabilities(result?.capabilities_result)
+
+          if (selectsProjection) {
+            await this.selectClarifyProjection(transport, result?.capabilities_result)
+
+            if (this.transport !== transport) {
+              return
+            }
+
+            if (this.projectionSelected && Object.keys(params.watermarks ?? {}).length > 0) {
+              // Before selection the fold has neither the canonical registry nor its watermark,
+              // even if no raw clarification handle was visible. Re-read on the selected socket
+              // and never deliver pre-selection handles.
+              try {
+                result = await fold()
+              } catch {
+                if (this.transport === transport) {
+                  hello.onUnsupported()
+                }
+
+                return
+              }
+            }
+            if (this.transport === transport) {
+              this.deliverOpenRequests(result)
+            }
+          }
+
           if (this.transport === transport) {
-            this.adoptCapabilities(result?.capabilities_result)
             hello.onResult(result ?? {})
           }
         },
@@ -831,9 +935,45 @@ export class JsonRpcRequestChannel {
       .then(result => {
         if (this.transport === transport) {
           this.adoptCapabilities(result)
+
+          return this.selectClarifyProjection(transport, result)
         }
       })
       .catch(() => undefined)
+  }
+
+  private async selectClarifyProjection(
+    transport: JsonRpcTransport | null,
+    result?: Partial<ClientCapabilitiesResult> | null
+  ): Promise<void> {
+    if (
+      !transport ||
+      result?.canonical_clarify_projection_v1 !== true ||
+      this.usedUnnegotiatedProjection ||
+      !this.options.canonicalClarifyProjection()
+    ) {
+      return
+    }
+
+    const selected = await this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', {
+      canonical_clarify_projection_v1: true
+    }).catch(() => null)
+
+    if (this.transport !== transport) {
+      return
+    }
+    if (selected?.canonical_clarify_projection_v1 === true) {
+      this.projectionSelected = true
+      return
+    }
+
+    // The peer may have switched before its ACK was lost. Only a fresh socket
+    // can safely start in legacy mode. Never invalidate a replacement dial.
+    const error = new Error('Clarification delivery selection was not confirmed')
+    this.failHeartbeat(error)
+    if (this.transport === transport) {
+      this.detach(error)
+    }
   }
 
   /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */

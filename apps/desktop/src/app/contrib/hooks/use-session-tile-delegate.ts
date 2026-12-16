@@ -22,6 +22,7 @@ import {
 } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { $tileRebinds } from '@/store/gateway-tile-reconnect'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
@@ -550,7 +551,10 @@ export function useSessionTileDelegate({
         const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
         const resumeRequestBaselineMessages = cached?.messages ?? []
         const refreshTranscript = options?.refreshTranscript === true
-        const authoritativeSnapshot = options?.authoritativeSnapshot === true
+        let authoritativeSnapshot = options?.authoritativeSnapshot === true
+        // Replay can warm the cache without attaching the new socket.
+        const rebind = authoritativeSnapshot ? undefined : $tileRebinds.get().get(storedSessionId)
+        const warm = !rebind && existing && isWarmTileState(cached, storedSessionId) && !authoritativeSnapshot
 
         // Warm path: reuse a live binding — but only when it still carries a
         // transcript (or is mid-turn, where messages legitimately stream in).
@@ -563,7 +567,7 @@ export function useSessionTileDelegate({
         // warm snapshot is whatever the tile last painted, and cron bot-chat
         // deliveries that landed while the panel's WS was down never arrive
         // as realtime events (#96183).
-        if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot) {
+        if (warm && !refreshTranscript) {
           publishSessionState(existing, cached)
 
           return existing
@@ -582,7 +586,7 @@ export function useSessionTileDelegate({
           ? Promise.resolve(null)
           : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
 
-        if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
+        if (warm) {
           const prefetch = await prefetchPromise
 
           // A long turn can push every rendered row off the newest page; read
@@ -624,6 +628,10 @@ export function useSessionTileDelegate({
           () => {
             assertSessionOwnerResolved(owner, { method: 'session.resume', sessionId: storedSessionId })
 
+            if (rebind) {
+              return rebind.resume()
+            }
+
             return singleFlightSessionResume(
               storedSessionId,
               () =>
@@ -650,7 +658,8 @@ export function useSessionTileDelegate({
           }
         )
 
-        const prefetch = await prefetchPromise
+        authoritativeSnapshot ||= rebind?.snapshot === true
+        const prefetch = authoritativeSnapshot ? null : await prefetchPromise
 
         if (outcome.mode === 'read-only') {
           const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
@@ -692,6 +701,7 @@ export function useSessionTileDelegate({
           restScope
         )
 
+        rebind?.assertCurrent()
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
 
         // Another resume/rebind won while this request was in flight. Do not

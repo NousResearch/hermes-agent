@@ -8,7 +8,12 @@ import {
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
-import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
+import {
+  eventSourceMatchesOwner,
+  gatewayEventSource,
+  type ReplayGapEvent,
+  replayGapRecovery
+} from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
@@ -325,6 +330,14 @@ function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
   const storedSessionId = runtimeId ? deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId : null
 
   const source = gatewayEventSource(event)
+  const recovery = (event as ReplayGapEvent)[replayGapRecovery]
+
+  // This exact secondary already cleared the mounted tile's binding. Hand
+  // the gap to its rebind on this socket, not to a cached runtime lookup.
+  if (recovery?.claimTileRebind?.()) {
+    recovery.claim()
+    return true
+  }
 
   const ownerForStoredSession = (id: string): SessionOwnerScope =>
     getSessionOwnerHint(id, source) ?? knownSessionOwner(ownerLookupSessionRows(), id)
@@ -333,9 +346,12 @@ function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
     const ownerRoute = ownerForStoredSession(storedSessionId)
 
     if (eventSourceMatchesOwner(source, ownerRoute)) {
-      requestSessionResume(storedSessionId, ownerRoute && typeof ownerRoute === 'object' ? ownerRoute : undefined, {
-        authoritativeSnapshot: true
-      })
+      const route = ownerRoute && typeof ownerRoute === 'object' ? ownerRoute : undefined
+      const queued = requestSessionResume(storedSessionId, route, { authoritativeSnapshot: true })
+
+      if (queued && deps.canResumeReplayGap?.(storedSessionId)) {
+        recovery?.claim()
+      }
 
       return true
     }
@@ -349,10 +365,10 @@ function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
     return eventSourceMatchesOwner(source, candidate.ownerRoute ?? ownerForStoredSession(candidate.storedSessionId))
   })
 
-  if (tile) {
-    void sessionTileDelegate()
-      ?.resumeTile(tile.storedSessionId, { authoritativeSnapshot: true })
-      .catch(() => undefined)
+  const resume = tile && sessionTileDelegate()?.resumeTile(tile.storedSessionId, { authoritativeSnapshot: true })
+  if (resume) {
+    recovery?.claim()
+    void resume.catch(() => undefined)
   }
 
   return true

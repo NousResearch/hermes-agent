@@ -76,6 +76,7 @@ import {
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { markSecondaryTileReplayGap, resetSecondaryTiles, resumeReplayedTile } from '@/store/gateway-tile-reconnect'
 import {
   cancelTurnLeaseRelease,
   releaseTurnLeasesForScope,
@@ -525,22 +526,15 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
     if (reopening) {
       try {
-        const { reconcileBusyStatesOnReconnect, resetRouteOwnedTileRuntimeBindings, resetTileRuntimeBindings } =
-          await import('@/store/session-states')
+        const states = await import('@/store/session-states')
 
-        const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
 
         // Only the window's ambient gateway carries un-owned tiles and the main
         // thread. A background route (e.g. a relay request lease that disposed
         // its socket after the last tick) can only have minted runtimes for
         // tiles that name it as their owner route.
-        if (g.activeKey === entry.scope) {
-          resetTileRuntimeBindings(scope)
-        } else {
-          resetRouteOwnedTileRuntimeBindings(scope)
-        }
-
-        reconcileBusyAfterOpen = () => reconcileBusyStatesOnReconnect(entry.scope)
+        resetSecondaryTiles(entry, states, g.activeKey === entry.scope)
+        reconcileBusyAfterOpen = () => states.reconcileBusyStatesOnReconnect(entry.scope)
       } catch {
         // Best effort for partial test/HMR graphs. Production always loads the
         // real store; a failed import must not make the transport unrecoverable.
@@ -792,7 +786,8 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     dialTarget: () => secondaryDialTarget(entry),
-    workingSessionCount: () => secondaryWorkCount(entry)
+    workingSessionCount: () => secondaryWorkCount(entry),
+    tileRebindOwnsReplay: (cursorId, ownerProfile) => resumeReplayedTile(entry, cursorId, ownerProfile)
   })
   const scope = registryBackendScopeKey(connectionId, profile)
 
@@ -837,6 +832,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
       canonicalOwnerProfile(event) ?? profile
     )
 
+    markSecondaryTileReplayGap(entry, scopedEvent)
     g.config?.onEvent(scopedEvent)
     releaseTerminalTurnLease(entry.scope, event)
   })

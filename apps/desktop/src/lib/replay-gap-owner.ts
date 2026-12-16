@@ -2,6 +2,18 @@ import type { GatewayEvent } from '@hermes/shared'
 
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
+// Local handoff from the replay hold to a mounted viewer. The symbol survives
+// registry event spreads, but cannot be supplied by a wire event.
+export const replayGapRecovery = Symbol('replayGapRecovery')
+export type ReplayGapEvent = GatewayEvent & {
+  [replayGapRecovery]?: {
+    profile: string
+    claim: () => void
+    recoverAttachment?: () => void
+    claimTileRebind?: () => boolean
+  }
+}
+
 /** Normalized source tags of a gateway event: the registry connection whose
  *  socket delivered it ('' for the untagged local primary) and its profile. */
 export interface GatewayEventSource {

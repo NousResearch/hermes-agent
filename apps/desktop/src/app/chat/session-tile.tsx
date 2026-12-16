@@ -17,7 +17,7 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -45,6 +45,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { $tileRebinds, registerMountedSessionTile, TileReconnectSuperseded } from '@/store/gateway-tile-reconnect'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
@@ -462,11 +463,19 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const runtimeId = tile?.runtimeId ?? null
   const gatewayOpen = useStore($gatewayState) === 'open'
   const delegateRevision = useStore($sessionTileDelegateRevision)
-  const resumingRef = useRef(false)
+  const rebind = useStore($tileRebinds).get(storedSessionId)
+  const resumingRef = useRef<typeof rebind | null>(null)
   const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
   // Same quiet window as the primary thread: a warm tile resume usually lands
   // before the timer, so it never flashes the loader (HADESK-620).
   const showSessionSpinner = useDelayedLoading(!runtimeId)
+
+  useLayoutEffect(() => registerMountedSessionTile(storedSessionId), [
+    storedSessionId,
+    ownerRoute?.connectionId,
+    ownerRoute?.profile,
+    ownerRoute?.targetProfile
+  ])
 
   const storedSessionStillExists = useCallback(
     () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
@@ -527,7 +536,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       !shouldResumeSessionTile({
         gatewayOpen,
         removalPending: isSessionRemovalPending(storedSessionId),
-        resuming: resumingRef.current,
+        resuming: resumingRef.current === rebind,
         runtimeId,
         tileError: tile?.error
       })
@@ -541,16 +550,26 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       return
     }
 
-    resumingRef.current = true
+    resumingRef.current = rebind
+    const isCurrent = () => (rebind ? rebind.current() : !$tileRebinds.get().has(storedSessionId))
 
     delegate
       .resumeTile(storedSessionId)
-      .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
+      .then(id => {
+        if (isCurrent()) {
+          patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
+          rebind?.finish()
+        }
+      })
       .catch(async (err: unknown) => {
+        if (!isCurrent() || err instanceof TileReconnectSuperseded) {
+          return
+        }
         const message = err instanceof Error ? err.message : String(err)
 
         if (!/session not found|\b404\b/i.test(message)) {
           patchSessionTile(storedSessionId, { error: message })
+          rebind?.finish()
 
           return
         }
@@ -571,14 +590,17 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
           identityChanged
         )
 
-        if (error) {
+        if (error && isCurrent()) {
           patchSessionTile(storedSessionId, { error })
+          rebind?.finish()
         }
       })
       .finally(() => {
-        resumingRef.current = false
+        if (resumingRef.current === rebind) {
+          resumingRef.current = null
+        }
       })
-  }, [delegateRevision, gatewayOpen, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [delegateRevision, gatewayOpen, ownerRoute, rebind, runtimeId, storedSessionId, tile?.error])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

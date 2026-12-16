@@ -59,6 +59,24 @@ def test_checkout_member_leaves_out_what_git_ignores(tmp_path):
     assert ws.members_stamp([plugin]) != stamp
 
 
+@pytest.mark.platforms("posix")
+def test_tracked_directory_replaced_by_a_link_leaves_its_target_intact(tmp_path):
+    """The index still lists ``assets/model.bin`` after ``assets`` moves out and is linked back."""
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    plugin = _plugin(tmp_path / "plugin")
+    (plugin / "assets").mkdir()
+    (plugin / "assets" / "model.bin").write_bytes(b"model")
+    subprocess.run(["git", "init", "-q"], cwd=plugin, env=env, check=True, timeout=60)
+    subprocess.run(["git", "add", "-A"], cwd=plugin, env=env, check=True, timeout=60)
+    external = tmp_path / "external"
+    (plugin / "assets").rename(external)
+    (plugin / "assets").symlink_to(external, target_is_directory=True)
+
+    member = ws._workspace_member(plugin, tmp_path / "generation", identity=plugin)
+    assert (external / "model.bin").read_bytes() == b"model"
+    assert (member / "assets").is_symlink()
+
+
 def _device_offset(path: Path) -> int:
     """Where the first byte of *path* lies on the device (``fcntl(F_LOG2PHYS_EXT)``)."""
     import fcntl

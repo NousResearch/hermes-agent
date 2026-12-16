@@ -35,6 +35,10 @@ def member_files(plugin_dir: Path) -> list[str]:
         if any(_member_ignored(plugin_dir, [part]) for part in parts):
             continue
         path = plugin_dir / relative
+        # The index still lists files under a directory since replaced by a link; copying one
+        # would write through the recreated link onto the source and truncate it.
+        if any((plugin_dir / parent).is_symlink() for parent in Path(relative).parents[:-1]):
+            continue
         if relative and (path.is_symlink() or path.is_file()):
             files.add(Path(relative).as_posix())
         elif path.is_dir():  # git lists submodules as one directory entry

@@ -518,13 +518,20 @@ export const ruOverrides = {
       openaiTtsNeedsKey: 'Для голосовых ответов нужен ключ OpenAI. Добавьте его в разделе «Настройки → Ключи».',
       codeSkewRestartRequired: 'Hermes обновлён, но всё ещё работает старая версия. Перезапустите его, чтобы завершить обновление.',
       rpcOutOfSync: 'Версии приложения и бэкенда не совпадают. Обновите оба.',
+      gatewayNoReply: 'Hermes слишком долго не отвечает. Возможно, он занят; повторите через минуту.',
+      gatewayDisconnected: 'Соединение с Hermes потеряно. Оно восстановится само; повторите через минуту.',
+      gatewayConnectionChanged: 'Hermes переподключился во время операции. Повторите.',
+      gatewayNotConnected: 'Hermes ещё не подключён. Повторите через минуту.',
+      gatewayUnreachable: 'Hermes недоступен. Убедитесь, что он запущен, и повторите.',
+      gatewayRestarting: 'Hermes перезапускается. Повторите через минуту.',
       restartHermesFailed: 'Не удалось перезапустить Hermes'
     },
     actions: {
       restartHermes: 'Перезапустить Hermes',
       openKeys: 'Открыть раздел «Ключи»',
       openGateways: 'Открыть раздел «Шлюзы»',
-      openMaintenance: 'Открыть раздел «Обслуживание»'
+      openMaintenance: 'Открыть раздел «Обслуживание»',
+      undoArchive: 'Отменить'
     },
     voice: {
       configureSpeechToText: 'Настройте распознавание речи, чтобы использовать голосовой режим.',
@@ -698,6 +705,7 @@ export const ruOverrides = {
       'session.focusSearch': 'Поиск по сеансам',
       'session.togglePin': 'Закрепить / открепить текущий сеанс',
       'session.archive': 'Архивировать текущий сеанс',
+      'session.undoArchive': 'Отменить архивацию',
       'conversation.scrollPageUp': 'Прокрутить разговор на страницу вверх',
       'conversation.scrollPageDown': 'Прокрутить разговор на страницу вниз',
       'workspace.newWorktree': 'Новый worktree',

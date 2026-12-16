@@ -398,17 +398,44 @@ def test_auto_start_on_a_stopped_or_foreign_row(store):
 def test_settle_refusal(store, kind, expected):
     coord = store.coordination
     _auto_claimed(store)
-    coord.settle_auto_refusal(subagent_id="sa-1", kind=kind, attempts=0, note="automatic continue refused: busy", owner_pid=PID)
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=kind, attempts=0, note="automatic continue refused: busy", owner_pid=PID)
     row = coord.get_subagent(subagent_id="sa-1")
     # CONTRACT: the claim returns to resumable and the refusal's fields land; updated_at unchanged.
     assert (row.state, row.updated_at, "auto_claim" in row.document) == (S.RESUMABLE, T0 + 1, False)
     assert {k: row.document.get(k) for k in expected} == expected
 
 
+@pytest.mark.parametrize("state", [S.STOPPED, S.SUPERSEDED])
+def test_transient_refusal_after_dismissal_refunds_only_the_count(store, state):
+    coord = store.coordination
+    _auto_claimed(store)
+    assert coord.note_subagent(subagent_id="sa-1", note="dismissed", state=state, from_states=(),
+                               unstarted_claim=True, now=T0 + 2)
+    dismissed = coord.get_subagent(subagent_id="sa-1")
+    for _ in range(2):
+        coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.TRANSIENT,
+                                  attempts=0, note="pool full", owner_pid=PID)
+        row = coord.get_subagent(subagent_id="sa-1")
+        assert row.document == {**dismissed.document, "auto_attempts": 0}
+        assert (row.state, row.pinned, row.updated_at) == (state, dismissed.pinned, dismissed.updated_at)
+
+
+def test_stale_refusal_leaves_the_parents_new_manual_claim_intact(store):
+    coord = store.coordination
+    _auto_claimed(store)
+    assert coord.note_subagent(subagent_id="sa-1", note="dismissed", state=S.STOPPED, from_states=(),
+                               unstarted_claim=True, now=T0 + 2)
+    assert coord.claim_subagent(subagent_id="sa-1", expected_state=S.STOPPED, owner_pid=PID,
+                                owner_started_at=BIRTH, now=T0 + 3)
+    manual = coord.get_subagent(subagent_id="sa-1")
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=PID)
+    assert coord.get_subagent(subagent_id="sa-1") == manual
+
+
 def test_settle_refusal_leaves_another_owners_state(store):
     coord = store.coordination
     _auto_claimed(store)
-    coord.settle_auto_refusal(subagent_id="sa-1", kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=1)
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=1)
     assert coord.get_subagent(subagent_id="sa-1").state is S.CLAIMED
 
 

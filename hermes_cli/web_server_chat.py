@@ -20,7 +20,6 @@ from typing import Optional
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from pathlib import Path
 from typing import Optional
-from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP
 from hermes_cli.profile_env import is_process_home
 from hermes_cli.pty_session import PtySessionRegistry
 from hermes_constants import apply_scratch_tmp_env
@@ -530,12 +529,12 @@ def _resolve_chat_argv(
     # scope overrides HERMES_HOME before config is bridged into the env.  A chat for
     # another profile is Hermes for that profile and loads its own .env and sources:
     # it gets none of the launch profile's residue or credentials, and scratch moves to
-    # that profile's.  Terminal settings are settled below, by the launch config's ownership.
+    # that profile's.  Bridged terminal settings are settled below, by the launch config's ownership.
     from terminal_backends.local import build_subprocess_env, hermes_subprocess_env, strip_launch_profile_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
     if profile_dir is not None and not is_process_home(profile_dir):
-        terminal = {key: env[key] for key in set(TERMINAL_CONFIG_ENV_MAP.values()) if key in env}
-        env = hermes_subprocess_env(base_env={**strip_launch_profile_env(env, profile_dir, routed=True), **terminal})
+        env = hermes_subprocess_env(
+            base_env=strip_launch_profile_env(env, profile_dir, routed=True, bridged_terminal=False))
         env["HERMES_HOME"] = str(profile_dir)
         apply_scratch_tmp_env(env)
     elif profile_dir is not None:

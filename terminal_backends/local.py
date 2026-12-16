@@ -661,7 +661,8 @@ def _is_routed_home(target_home: str | Path) -> bool:
     return not is_process_home(Path(target_home))
 
 
-def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None) -> dict:
+def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None,
+                             bridged_terminal: bool = True) -> dict:
     """Drop the LAUNCH profile's residue from a child env built for another served profile.
     ``os.environ`` holds the default profile's ``.env`` and its bridged ``TERMINAL_*`` settings;
     the secret scrub removes credentials but not settings (``HERMES_MODEL``, ``TERMINAL_ENV``,
@@ -671,7 +672,9 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     launch profile. The authority test is "does this task serve a routed home", not "is the
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
     installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
-    decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
+    decided it by another rule (``served_profile_child_env``'s *own_profile*). ``bridged_terminal=False``
+    keeps a ``TERMINAL_*`` setting the launch ``.env`` and sources did not supply, for a caller that
+    drops the launch config's own bridged settings itself (the dashboard chat)."""
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
     if not target or not (_is_routed_home(target) if routed is None else routed):
@@ -698,7 +701,7 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     residue_names = {
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
-        | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
+        | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:

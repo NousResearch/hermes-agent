@@ -377,8 +377,12 @@ def _carry_child_meeting_tags(results, child_by_index, parent_agent) -> None:
     for entry in results:
         child_sid = getattr(child_by_index.get(entry.get("task_index")), "session_id", None)
         if not meeting_recall.delegation_cleared(store, parent_sid, child_sid):
-            entry.pop("tool_trace", None)  # the child's tool arguments carry the same content
-            entry["summary"] = _MEETING_CARRY_WITHHELD
+            # Errors, command tails and future result fields may also contain meeting text.
+            # Keep only host accounting and the index needed to route the refusal.
+            for key in tuple(entry):
+                if key not in {"task_index", "_child_cost_usd", "cost_usd", "duration_seconds", "api_calls"}:
+                    del entry[key]
+            entry.update(status="failed", summary=_MEETING_CARRY_WITHHELD)
 
 def _notify_memory_manager(results, task_list, child_by_index, parent_agent) -> None:
     memory = getattr(parent_agent, "_memory_manager", None) if parent_agent else None

@@ -44,8 +44,8 @@ def _parent(db, provider):
     return SimpleNamespace(session_id="parent", _session_db=db, _memory_manager=mgr)
 
 
-def _deliver(parent, child_sid, summary):
-    entry = {"task_index": 0, "status": "completed", "summary": summary}
+def _deliver(parent, child_sid, summary, **extra):
+    entry = {"task_index": 0, "status": "completed", "summary": summary, **extra}
     _finalize_child_results([entry], [{"goal": "g"}], [(0, {"goal": "g"}, SimpleNamespace(session_id=child_sid))],
                             parent)
     return entry
@@ -102,8 +102,14 @@ def test_carry_the_store_cannot_complete_withholds_the_summary_everywhere(tmp_pa
 
         parent._session_db = _ReadOnly()
         parent._memory_manager.bind_session_store(parent._session_db)
-        entry = _deliver(parent, "meet", "MEETING_DECISION")
+        entry = _deliver(
+            parent, "meet", "MEETING_DECISION", schema_errors=["MEETING_DECISION rejected"],
+            unread_completions=[{"output_tail": "MEETING_DECISION"}], error="MEETING_DECISION",
+            _child_cost_usd=0.25, cost_usd=0.25,
+        )
         assert "MEETING_DECISION" not in str(entry)
+        assert entry["status"] == "failed" and "withheld" in entry["summary"]
+        assert parent.session_estimated_cost_usd == entry["cost_usd"] == 0.25
         # A direct on_delegation call with the child id fails closed the same way.
         parent._memory_manager.on_delegation("g", "MEETING_DECISION", child_session_id="meet")
         assert provider.notes == []

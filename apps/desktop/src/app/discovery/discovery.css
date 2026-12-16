@@ -1245,6 +1245,37 @@
   margin-inline-start: auto;
 }
 
+/* A job's review under its row: what Schedule creates, read before it is confirmed. */
+:root[data-shell='portal'] .discovery-suggestion-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block-end: 0.75rem;
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .discovery-suggestion-review dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+:root[data-shell='portal'] .discovery-suggestion-review dt {
+  grid-column: 1;
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] .discovery-suggestion-review dd {
+  grid-column: 2;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+:root[data-shell='portal'] .discovery-suggestion-instructions {
+  white-space: pre-wrap;
+}
+
 /* C6: floated over the conversation just above the composer, in the column, on the stage's own
    flattened fill so the transcript under it never shows through. */
 :root[data-shell='portal'] :is(.discovery-developer-offer, .discovery-update-notice) {

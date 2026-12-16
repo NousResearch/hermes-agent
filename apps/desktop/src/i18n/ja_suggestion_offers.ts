@@ -13,5 +13,19 @@ export const jaSuggestionOffers: SuggestionOffersCopy = {
   draftReady: '下に下書きとして開きました。送信するまで何も実行されません。取り消すには消去してください。',
   scheduled: (title: string) => `「${title}」を設定しました。スケジュールどおりに実行されます。`,
   dismissFailed: 'この提案を閉じられませんでした。もう一度お試しください。',
-  acceptFailed: 'この提案を開けませんでした。もう一度お試しください。'
+  acceptFailed: 'この提案を開けませんでした。もう一度お試しください。',
+  reviewTitle: 'スケジュールする前に確認',
+  instructionsLabel: '指示',
+  noInstructions: 'なし(スクリプトまたはスキルを実行)',
+  whenLabel: '実行タイミング',
+  deliveryLabel: '結果の送信先',
+  deliveryLocal: 'このコンピューターに保存(実行履歴のみ)',
+  deliveryTo: (place: string, recipient: string) => `${place}: ${recipient}`,
+  deliveryNowhere: (deliver: string) => `送信先なし: 「${deliver}」に送信先が設定されていないため、結果は実行履歴に残ります`,
+  deliveryUnresolved: (deliver: string) => `「${deliver}」(送信先を確認できませんでした)`,
+  deliveryUnknown: '不明です。この提案を確認するには Hermes を更新してください。',
+  otherLabel: 'その他の設定',
+  confirmSchedule: 'スケジュールする',
+  cancelReview: 'キャンセル',
+  scheduleFailed: '何もスケジュールされませんでした。内容が変わった可能性があります。もう一度確認してください。'
 }

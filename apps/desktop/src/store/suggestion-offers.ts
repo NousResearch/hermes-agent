@@ -130,7 +130,8 @@ export async function dismissSuggestionOffer(
 export async function acceptSuggestionOffer(
   owner: CronOwnerScope,
   id: string,
-  api: OfferApi = defaultApi
+  api: OfferApi = defaultApi,
+  specDigest?: string
 ): Promise<CronSuggestionAccept | null> {
   const key = offerKey(offerOwnerKey(owner), id)
 
@@ -141,7 +142,7 @@ export async function acceptSuggestionOffer(
   opening.add(key)
 
   try {
-    const result = await api.accept(owner, id)
+    const result = await api.accept(owner, id, specDigest)
 
     setTombstone(key, true)
     if ($suggestionOffers.get().owner !== offerOwnerKey(owner)) {

@@ -13,5 +13,19 @@ export const arSuggestionOffers: SuggestionOffersCopy = {
   draftReady: 'فُتحت كمسودة في الأسفل. لن يُشغَّل شيء حتى ترسلها؛ امسحها للإلغاء.',
   scheduled: (title: string) => `تم إعداد «${title}». سيعمل وفق جدوله.`,
   dismissFailed: 'تعذّر تجاهل هذا الاقتراح. حاول مرة أخرى.',
-  acceptFailed: 'تعذّر فتح هذا الاقتراح. حاول مرة أخرى.'
+  acceptFailed: 'تعذّر فتح هذا الاقتراح. حاول مرة أخرى.',
+  reviewTitle: 'راجِع قبل الجدولة',
+  instructionsLabel: 'التعليمات',
+  noInstructions: 'لا شيء (يشغّل البرنامج النصي أو المهارات)',
+  whenLabel: 'يعمل',
+  deliveryLabel: 'يرسل النتائج إلى',
+  deliveryLocal: 'تبقى على هذا الكمبيوتر (في التشغيلات فقط)',
+  deliveryTo: (place: string, recipient: string) => `${place}: ${recipient}`,
+  deliveryNowhere: (deliver: string) => `لا وجهة بعد: لا توجد وجهة مُعدّة لـ «${deliver}»، لذا تبقى النتائج في التشغيلات`,
+  deliveryUnresolved: (deliver: string) => `«${deliver}» (تعذّر التحقق من الوجهة)`,
+  deliveryUnknown: 'غير معروف. حدّث Hermes لمراجعة هذا الاقتراح.',
+  otherLabel: 'إعدادات أخرى',
+  confirmSchedule: 'جدولة',
+  cancelReview: 'إلغاء',
+  scheduleFailed: 'لم تتم جدولة أي شيء. ربما تغيّر الاقتراح؛ راجعه مرة أخرى.'
 }

@@ -19,4 +19,26 @@ export interface SuggestionOffersCopy {
   scheduled: (title: string) => string
   dismissFailed: string
   acceptFailed: string
+  /** A job's review, shown on Schedule before anything is created. */
+  reviewTitle: string
+  instructionsLabel: string
+  /** When there is no prompt (a script or skill-only job). */
+  noInstructions: string
+  whenLabel: string
+  deliveryLabel: string
+  /** Results stay on this computer. */
+  deliveryLocal: string
+  /** One resolved destination with its exact recipient (chat id). */
+  deliveryTo: (place: string, recipient: string) => string
+  /** A deliver value that resolves to no destination yet. */
+  deliveryNowhere: (deliver: string) => string
+  /** A deliver value this backend could not resolve; shown verbatim. */
+  deliveryUnresolved: (deliver: string) => string
+  /** An older backend sent no review: nothing can be scheduled from here. */
+  deliveryUnknown: string
+  otherLabel: string
+  confirmSchedule: string
+  cancelReview: string
+  /** Scheduling was refused or failed; nothing was created. */
+  scheduleFailed: string
 }

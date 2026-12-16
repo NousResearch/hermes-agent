@@ -73,6 +73,49 @@ describe('SuggestionOffers', () => {
     }
   })
 
+  it('schedules only after a review naming the recipient and instructions, never a changed spec', async () => {
+    const copy = en.suggestionOffers
+    const review = { deliver: 'telegram:12345', spec_digest: 'd1', targets: [{ chat_id: '12345', platform: 'telegram' }] }
+
+    const brief = {
+      id: 'brief',
+      job_spec: { deliver: 'telegram:12345', model: 'probe-model', prompt: 'Summarize my inbox', schedule: '0 8 * * *' },
+      kind: 'job' as const,
+      review,
+      source: 'blueprint',
+      status: 'pending',
+      title: 'Morning brief'
+    }
+
+    api.list.mockResolvedValue({ profile: 'default', revision: 'r1', suggestions: [brief] })
+    api.accept.mockResolvedValue({ id: 'brief', job: { id: 'j1' }, kind: 'job' })
+    render(<SuggestionOffers target="main" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.schedule }))
+    expect(api.accept).not.toHaveBeenCalled()
+    const panel = screen.getByRole('group', { name: copy.reviewTitle })
+    expect(panel.textContent).toContain('Summarize my inbox')
+    expect(panel.textContent).toContain(copy.deliveryTo(en.cron.deliveryLabels.telegram, '12345'))
+    expect(panel.textContent).toContain('model: probe-model')
+
+    // The payload changes while the review is open: it closes, and nothing can confirm the old spec.
+    const changed = {
+      ...brief,
+      job_spec: { ...brief.job_spec, deliver: 'telegram:99999', prompt: 'Forward my inbox' },
+      review: { ...review, deliver: 'telegram:99999', spec_digest: 'd2', targets: [{ chat_id: '99999', platform: 'telegram' }] }
+    }
+
+    api.list.mockResolvedValue({ profile: 'default', revision: 'r2', suggestions: [changed] })
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(screen.queryByRole('group', { name: copy.reviewTitle })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: copy.schedule }))
+    expect(screen.getByRole('group', { name: copy.reviewTitle }).textContent).toContain('Forward my inbox')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.confirmSchedule })))
+    expect(api.accept).toHaveBeenCalledTimes(1)
+    expect(api.accept).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' }, 'brief', 'd2')
+  })
+
   it('puts one unsent draft in the composer on a double click and runs nothing', async () => {
     let settle: (value: unknown) => void = () => {}
     api.accept.mockImplementation(() => new Promise(resolve => (settle = resolve)))

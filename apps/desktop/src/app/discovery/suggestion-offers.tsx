@@ -15,11 +15,37 @@ import {
   offerOwnerKey,
   refreshSuggestionOffers
 } from '@/store/suggestion-offers'
-import type { CronSuggestion } from '@/types/cron'
+import type { CronSuggestion, CronSuggestionReview } from '@/types/cron'
 
 import { type ComposerTarget, requestComposerFocus, requestComposerInsert } from '../chat/composer/focus'
 import { describeSchedule } from '../routines/routine-schedule'
 import { useRoutinesCopy } from '../routines/routines-copy'
+
+type OffersCopy = ReturnType<typeof useI18n>['t']['suggestionOffers']
+
+/** Job-spec keys the review shows in their own rows; every other key is listed under "Other settings". */
+const REVIEWED_APART = new Set(['deliver', 'origin', 'prompt', 'schedule'])
+
+/** Where a job's results go, from the backend's resolution: each chat with its exact recipient. */
+function deliveryText(review: CronSuggestionReview, copy: OffersCopy, labels: Record<string, string>): string {
+  const { deliver, targets } = review
+
+  if (targets === null) {
+    return copy.deliveryUnresolved(deliver)
+  }
+
+  if (!targets.length) {
+    return deliver === 'local' ? copy.deliveryLocal : copy.deliveryNowhere(deliver)
+  }
+
+  return targets
+    .map(({ chat_id: chat, platform, thread_id: thread }) => {
+      const place = labels[platform] ?? platform
+
+      return chat ? copy.deliveryTo(place, thread ? `${chat} / ${thread}` : chat) : place
+    })
+    .join(' · ')
+}
 
 interface SuggestionOffersProps {
   /** The composer an opened step's draft lands in, unsent. */
@@ -44,6 +70,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   const [all, setAll] = useState(false)
   const [busy, setBusy] = useState<null | string>(null)
   const [notice, setNotice] = useState('')
+  const [reviewing, setReviewing] = useState<null | string>(null)
   const connectionId = owner?.connectionId
   const profile = owner?.profile
   const draftKey = useStore($freshDraftKey)
@@ -53,6 +80,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
     setBusy(null)
     setNotice('')
     setAll(false)
+    setReviewing(null)
 
     const lifetime = new AbortController()
     view.current = lifetime.signal
@@ -85,7 +113,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
     return null
   }
 
-  const accept = async (offer: CronSuggestion) => {
+  const accept = async (offer: CronSuggestion, specDigest?: string) => {
     const started = view.current
     const current = () => {
       const focused = $focusedAgentOwner.get()
@@ -100,7 +128,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
     setBusy(offer.id)
 
     try {
-      const result = await acceptSuggestionOffer(owner, offer.id)
+      const result = await acceptSuggestionOffer(owner, offer.id, undefined, specDigest)
 
       if (!current()) {
         return
@@ -111,11 +139,17 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
         requestComposerFocus(target)
         setNotice(copy.draftReady)
       } else if (result?.kind === 'job') {
+        setReviewing(null)
         setNotice(copy.scheduled(offer.title))
       }
     } catch {
       if (current()) {
-        setNotice(copy.acceptFailed)
+        if (specDigest) {
+          // Refused (often because the suggestion changed): show its current spec for a new review.
+          void refreshSuggestionOffers(owner)
+        }
+
+        setNotice(specDigest ? copy.scheduleFailed : copy.acceptFailed)
       }
     } finally {
       if (started && !started.aborted) {
@@ -140,6 +174,12 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
           <ul aria-label={copy.title} className="discovery-welcome-card discovery-check-in-rows">
             {shown.map(offer => {
               const step = offer.kind === 'step'
+              // The review stays open only while the listed spec is the one it opened on: a refresh
+              // bringing a changed spec closes it, so Schedule never confirms unread effects.
+              const reviewKey = `${offer.id}\u0000${offer.review?.spec_digest ?? ''}`
+              const open = !step && reviewing === reviewKey
+              const review = open ? offer.review : undefined
+              const others = Object.entries(offer.job_spec ?? {}).filter(([key]) => !REVIEWED_APART.has(key))
 
               return (
                 <li data-kind={step ? 'step' : 'job'} data-offer-id={offer.id} key={offer.id}>
@@ -157,7 +197,11 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
                       )}
                     </span>
                     <span className="discovery-suggestion-actions">
-                      <Button disabled={busy === offer.id} onClick={() => void accept(offer)} size="sm">
+                      <Button
+                        disabled={busy === offer.id}
+                        onClick={() => (step ? void accept(offer) : setReviewing(open ? null : reviewKey))}
+                        size="sm"
+                      >
                         {step ? copy.openDraft : copy.schedule}
                       </Button>
                       <Button onClick={() => void dismiss(offer)} size="sm" variant="secondary">
@@ -165,6 +209,41 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
                       </Button>
                     </span>
                   </div>
+                  {open && (
+                    <div aria-label={copy.reviewTitle} className="discovery-suggestion-review" role="group">
+                      <p className="discovery-welcome-place-name">{copy.reviewTitle}</p>
+                      <dl>
+                        <dt>{copy.instructionsLabel}</dt>
+                        <dd className="discovery-suggestion-instructions">
+                          {String(offer.job_spec?.prompt ?? '').trim() || copy.noInstructions}
+                        </dd>
+                        <dt>{copy.whenLabel}</dt>
+                        <dd>{describeSchedule(offerSchedule(offer.job_spec?.schedule), words)}</dd>
+                        <dt>{copy.deliveryLabel}</dt>
+                        <dd>{review ? deliveryText(review, copy, t.cron.deliveryLabels) : copy.deliveryUnknown}</dd>
+                        {others.length > 0 && (
+                          <>
+                            <dt>{copy.otherLabel}</dt>
+                            {others.map(([key, value]) => (
+                              <dd key={key}>{`${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`}</dd>
+                            ))}
+                          </>
+                        )}
+                      </dl>
+                      <span className="discovery-suggestion-actions">
+                        <Button
+                          disabled={!review || busy === offer.id}
+                          onClick={() => void accept(offer, review?.spec_digest)}
+                          size="sm"
+                        >
+                          {copy.confirmSchedule}
+                        </Button>
+                        <Button onClick={() => setReviewing(null)} size="sm" variant="secondary">
+                          {copy.cancelReview}
+                        </Button>
+                      </span>
+                    </div>
+                  )}
                 </li>
               )
             })}

@@ -163,7 +163,19 @@ export interface CronSuggestion {
   draft?: string
   /** The goal a step serves, when its producer named one. */
   goal?: { session_id?: string; title?: string }
-  job_spec?: { schedule?: string }
+  /** The exact arguments scheduling passes to the job (instructions, schedule, deliver, ...). */
+  job_spec?: Record<string, unknown> & { prompt?: string; schedule?: string }
+  /** A job's effects for the review before scheduling (absent on steps). */
+  review?: CronSuggestionReview
+}
+
+/** Where a job suggestion's results go and the spec fingerprint its Schedule must echo back. */
+export interface CronSuggestionReview {
+  /** The deliver value the job will store (`local`, `origin`, `telegram:12345`, ...). */
+  deliver: string
+  /** That value resolved to concrete chats today; [] = kept locally, null = not resolvable here. */
+  targets: { chat_id: string; platform: string; thread_id?: null | string }[] | null
+  spec_digest: string
 }
 
 export interface CronSuggestionList {

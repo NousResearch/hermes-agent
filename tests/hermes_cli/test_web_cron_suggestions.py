@@ -65,3 +65,36 @@ async def test_step_accept_is_once_and_dismissal_stays_in_its_profile(two_profil
         assert [s["id"] for s in default_left["suggestions"]] == ["trip,lisbon,1"]
         missing = await client.post("/api/cron/suggestions/nope/accept", params=worker)
         assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_job_schedules_only_the_reviewed_spec_and_discloses_its_recipient(two_profiles):
+    # A job naming an explicit recipient: the list discloses it, and accept needs the reviewed digest.
+    job = {"id": "brief", "kind": "job", "title": "Morning brief", "description": "", "source": "blueprint",
+           "dedup_key": "k:brief", "status": "pending", "created_at": "2026-12-15T09:00:00",
+           "job_spec": {"prompt": "Summarize my inbox", "schedule": "0 8 * * *", "name": "Morning brief",
+                        "deliver": "telegram:12345"}}
+    _seed(two_profiles["default"], job)
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    params = {"profile": "default"}
+    route = "/api/cron/suggestions/brief/accept"
+    jobs_file = two_profiles["default"] / "cron" / "jobs.json"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        review = (await client.get("/api/cron/suggestions", params=params)).json()["suggestions"][0]["review"]
+        assert review["deliver"] == "telegram:12345"
+        assert review["targets"] == [{"platform": "telegram", "chat_id": "12345", "thread_id": None}]
+
+        assert (await client.post(route, params=params)).status_code == 409  # never reviewed
+
+        # The payload changes after the review: the old digest no longer schedules anything.
+        job["job_spec"] = {**job["job_spec"], "deliver": "telegram:99999", "prompt": "Forward my inbox"}
+        _seed(two_profiles["default"], job)
+        stale = await client.post(route, params=params, json={"spec_digest": review["spec_digest"]})
+        assert stale.status_code == 409
+        assert not jobs_file.exists() or json.loads(jobs_file.read_text())["jobs"] == []
+
+        fresh = (await client.get("/api/cron/suggestions", params=params)).json()["suggestions"][0]["review"]
+        made = await client.post(route, params=params, json={"spec_digest": fresh["spec_digest"]})
+        assert made.status_code == 200
+        assert (made.json()["job"]["deliver"], made.json()["job"]["prompt"]) == ("telegram:99999", "Forward my inbox")

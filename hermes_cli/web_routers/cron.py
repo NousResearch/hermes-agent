@@ -7,6 +7,9 @@ late-binding seam so ``monkeypatch.setattr(web_server_cron, ...)`` keeps working
 
 import asyncio
 import functools
+import hashlib
+import hmac
+import json
 import math
 import re
 import time
@@ -24,7 +27,7 @@ from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
-from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
+from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate, SuggestionAccept
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
@@ -1088,13 +1091,44 @@ def _suggestion_not_pending() -> HTTPException:
     return HTTPException(status_code=404, detail="No pending suggestion with that id")
 
 
-def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = ""):
+def _suggestion_spec_digest(record: dict) -> str:
+    """Fingerprint of the exact ``job_spec`` accept hands to create_job (``origin`` included)."""
+    blob = json.dumps(record.get("job_spec") or {}, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _suggestion_review(name: str, record: dict) -> dict:
+    """What scheduling a job suggestion does, for the card's review: the spec digest accept must
+    echo back, the deliver value create_job will store, and where that delivers today (``targets``
+    is None when it cannot be resolved here, [] when results stay local)."""
+    from cron.job_args import _normalize_deliver_param
+
+    spec = record.get("job_spec") or {}
+    deliver = _normalize_deliver_param(spec.get("deliver")) or ("origin" if spec.get("origin") else "local")
+    targets = None
+    try:
+        from cron.scheduler_delivery import _resolve_delivery_targets
+
+        with _config_profile_scope(name):
+            resolved = _resolve_delivery_targets({**spec, "deliver": deliver}, skipped=[])
+        targets = [{"platform": str(t.get("platform") or ""), "chat_id": str(t.get("chat_id") or ""),
+                    "thread_id": t.get("thread_id")} for t in resolved]
+    except Exception:  # health: allow BLE001 -- review shows the raw deliver value instead
+        _log.debug("could not resolve suggestion delivery for %s", record.get("id"), exc_info=True)
+    return {"spec_digest": _suggestion_spec_digest(record), "deliver": deliver, "targets": targets}
+
+
+def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = "", spec_digest: str = ""):
     from cron import suggestions as store
 
     name, home = _cron_profile_home(profile)
     with _cron_store_scope(home):
         if action == "list":
-            return {"profile": name, **store.pending_snapshot()}
+            snapshot = store.pending_snapshot()
+            for record in snapshot["suggestions"]:
+                if store.suggestion_kind(record) == store.KIND_JOB:
+                    record["review"] = _suggestion_review(name, record)
+            return {"profile": name, **snapshot}
         record = next((s for s in store.load_suggestions() if s.get("id") == suggestion_id), None)
         if record is None:
             raise _suggestion_not_pending()
@@ -1109,6 +1143,9 @@ def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = 
                     "opened": opened["opened"], "goal": record.get("goal")}
         if record.get("status") != "pending":
             raise _suggestion_not_pending()
+        # A job is created only from the spec the person reviewed: its digest must match the stored one.
+        if not spec_digest or not hmac.compare_digest(spec_digest, _suggestion_spec_digest(record)):
+            raise HTTPException(status_code=409, detail="This suggestion changed since it was reviewed")
         spec = {k: v for k, v in (record.get("job_spec") or {}).items() if k != "origin"}
         _validate_dashboard_cron_security(name, spec)
         job = store.accept_suggestion(suggestion_id)
@@ -1124,10 +1161,14 @@ async def list_cron_suggestions(profile: Optional[str] = None):
 
 
 @router.post("/api/cron/suggestions/{suggestion_id}/accept")
-async def accept_cron_suggestion(suggestion_id: str, profile: Optional[str] = None):
-    """Accept one suggestion: a step returns its draft (``opened`` is true once), a job is created."""
+async def accept_cron_suggestion(
+    suggestion_id: str, profile: Optional[str] = None, body: Optional[SuggestionAccept] = None,
+):
+    """Accept one suggestion: a step returns its draft (``opened`` is true once); a job is created
+    only when ``spec_digest`` matches the listed ``review.spec_digest`` (409 when the spec changed)."""
+    digest = (body.spec_digest if body else None) or ""
     try:
-        result = await _run_cron_dashboard_io(_suggestions_sync, profile, "accept", suggestion_id)
+        result = await _run_cron_dashboard_io(_suggestions_sync, profile, "accept", suggestion_id, digest)
     except HTTPException:
         raise
     except Exception as e:  # health: allow BLE001 -- route boundary: logs the traceback, answers 400

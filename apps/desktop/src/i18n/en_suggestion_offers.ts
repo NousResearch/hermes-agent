@@ -13,5 +13,19 @@ export const enSuggestionOffers: SuggestionOffersCopy = {
   draftReady: 'Opened as a draft below. Nothing runs until you send it; clear it to cancel.',
   scheduled: (title: string) => `Set up “${title}”. It runs on its schedule.`,
   dismissFailed: "Couldn't dismiss that suggestion. Try again.",
-  acceptFailed: "Couldn't open that suggestion. Try again."
+  acceptFailed: "Couldn't open that suggestion. Try again.",
+  reviewTitle: 'Review before scheduling',
+  instructionsLabel: 'Instructions',
+  noInstructions: 'None (runs its script or skills)',
+  whenLabel: 'Runs',
+  deliveryLabel: 'Sends results to',
+  deliveryLocal: 'Kept on this computer (Runs only)',
+  deliveryTo: (place: string, recipient: string) => `${place}: ${recipient}`,
+  deliveryNowhere: (deliver: string) => `Nowhere yet: “${deliver}” has no destination set up, so results stay in Runs`,
+  deliveryUnresolved: (deliver: string) => `“${deliver}” (could not check where this goes)`,
+  deliveryUnknown: 'Unknown. Update Hermes to review this suggestion.',
+  otherLabel: 'Other settings',
+  confirmSchedule: 'Schedule it',
+  cancelReview: 'Cancel',
+  scheduleFailed: 'Nothing was scheduled. It may have changed; review it again.'
 }

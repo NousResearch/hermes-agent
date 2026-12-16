@@ -13,5 +13,19 @@ export const esSuggestionOffers: SuggestionOffersCopy = {
   draftReady: 'Abierto como borrador abajo. No se ejecuta nada hasta que lo envíes; bórralo para cancelar.',
   scheduled: (title: string) => `«${title}» está lista. Se ejecutará según su horario.`,
   dismissFailed: 'No se pudo descartar la sugerencia. Inténtalo de nuevo.',
-  acceptFailed: 'No se pudo abrir la sugerencia. Inténtalo de nuevo.'
+  acceptFailed: 'No se pudo abrir la sugerencia. Inténtalo de nuevo.',
+  reviewTitle: 'Revisar antes de programar',
+  instructionsLabel: 'Instrucciones',
+  noInstructions: 'Ninguna (ejecuta su script o sus skills)',
+  whenLabel: 'Se ejecuta',
+  deliveryLabel: 'Envía los resultados a',
+  deliveryLocal: 'Se queda en este equipo (solo Ejecuciones)',
+  deliveryTo: (place: string, recipient: string) => `${place}: ${recipient}`,
+  deliveryNowhere: (deliver: string) => `Aún a ningún sitio: «${deliver}» no tiene destino configurado, así que los resultados quedan en Ejecuciones`,
+  deliveryUnresolved: (deliver: string) => `«${deliver}» (no se pudo comprobar el destino)`,
+  deliveryUnknown: 'Desconocido. Actualiza Hermes para revisar esta sugerencia.',
+  otherLabel: 'Otros ajustes',
+  confirmSchedule: 'Programar',
+  cancelReview: 'Cancelar',
+  scheduleFailed: 'No se programó nada. Puede que haya cambiado; revísala de nuevo.'
 }

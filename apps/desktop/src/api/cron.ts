@@ -258,10 +258,16 @@ export function getCronSuggestions(owner: CronOwnerScope): Promise<CronSuggestio
   return hermesApi<CronSuggestionList>(suggestionRoute(owner))
 }
 
-export function acceptCronSuggestion(owner: CronOwnerScope, id: string): Promise<CronSuggestionAccept> {
+/** A job is scheduled only with the `review.spec_digest` the person reviewed (409 once it changed). */
+export function acceptCronSuggestion(
+  owner: CronOwnerScope,
+  id: string,
+  specDigest?: string
+): Promise<CronSuggestionAccept> {
   return hermesApi<CronSuggestionAccept>({
     ...suggestionRoute(owner, `/${encodeURIComponent(id)}/accept`),
-    method: 'POST'
+    method: 'POST',
+    ...(specDigest ? { body: { spec_digest: specDigest } } : {})
   })
 }
 

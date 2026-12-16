@@ -425,6 +425,10 @@ class AutomationBlueprintInstantiate(BaseModel):
     blueprint: str  # blueprint key, e.g. "morning-brief"
     values: dict[str, Any] = {}  # filled slot values from the form
 
+class SuggestionAccept(BaseModel):
+    # The listed review.spec_digest of a job suggestion; a step needs none.
+    spec_digest: Optional[str] = None
+
 class MCPServerCreate(BaseModel):
     name: str
     url: Optional[str] = None

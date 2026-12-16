@@ -7,9 +7,11 @@ import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
 import type { CustomEndpointsResponse } from '@/types/hermes'
 
+const deleteCustomEndpoint = vi.fn()
 const getCustomEndpoints = vi.fn()
 const saveCustomEndpoint = vi.fn()
 const validateCustomEndpoint = vi.fn()
+const confirmMock = vi.fn()
 const notify = vi.fn()
 const notifyError = vi.fn()
 const triggerHaptic = vi.fn()
@@ -26,13 +28,14 @@ vi.mock('@/store/profile', () => ({
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   activateCustomEndpoint: vi.fn(),
-  deleteCustomEndpoint: vi.fn(),
+  deleteCustomEndpoint: (...args: unknown[]) => deleteCustomEndpoint(...args),
   getCustomEndpoints: (...args: unknown[]) => getCustomEndpoints(...args),
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
   saveCustomEndpoint: (...args: unknown[]) => saveCustomEndpoint(...args),
   setApiRequestProfile: vi.fn(),
   validateCustomEndpoint: (...args: unknown[]) => validateCustomEndpoint(...args)
 }))
+vi.mock('@/store/confirm', () => ({ confirm: (...args: unknown[]) => confirmMock(...args) }))
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: (...args: unknown[]) => triggerHaptic(...args) }))
 vi.mock('@/store/notifications', () => ({
   notify: (...args: unknown[]) => notify(...args),
@@ -402,5 +405,40 @@ describe.each([
     expect(screen.getByDisplayValue('Profile B')).toBeTruthy()
     expect(screen.getByText('Profile B').closest('[data-selected="true"]')).toBeTruthy()
     expect(screen.getByText('Profile A').closest('[data-selected="true"]')).toBeNull()
+  })
+
+  it('keeps Use for new chats unchecked after deleting the edited endpoint while another remains', async () => {
+    confirmMock.mockResolvedValueOnce(true)
+    getCustomEndpoints.mockResolvedValue({ ...savedResponse, endpoints: [endpointA, endpointB] })
+    deleteCustomEndpoint.mockResolvedValueOnce({ ...savedResponse, endpoints: [endpointA] })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile B')
+    fireEvent.click(screen.getByText('Profile B'))
+    fireEvent.change(screen.getByPlaceholderText('axet-proxy'), { target: { value: 'profile-b-renamed' } })
+
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete endpoint' })
+    fireEvent.click(deleteButtons[1])
+
+    await waitFor(() => expect(deleteCustomEndpoint).toHaveBeenCalledWith(endpointB.id, 'default'))
+    await screen.findByText('Add Endpoint')
+    expect(screen.getByRole('checkbox', { name: 'Use for new chats' }).getAttribute('data-state')).toBe('unchecked')
+  })
+
+  it('preserves editingId on Save when Provider ID is cleared while still in Edit Endpoint mode', async () => {
+    getCustomEndpoints.mockResolvedValue({ ...savedResponse, endpoints: [endpointA] })
+    saveCustomEndpoint.mockResolvedValueOnce({ ...savedResponse, endpoints: [endpointA], id: endpointA.id, ok: true })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile A')
+    fireEvent.change(screen.getByPlaceholderText('axet-proxy'), { target: { value: '' } })
+    expect(screen.getByText('Edit Endpoint')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveCustomEndpoint).toHaveBeenCalledTimes(1))
+    expect(saveCustomEndpoint.mock.calls[0][0]).toMatchObject({ id: endpointA.id })
   })
 })

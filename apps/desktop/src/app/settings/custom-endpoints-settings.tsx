@@ -454,7 +454,8 @@ export function CustomEndpointsSettings({
   async function handleSave() {
     try {
       setSaving(true)
-      const response = await saveCustomEndpoint(toPayload(form, discoveredModels, discoveredDetails), scopeProfile)
+      const saveForm = editingId && !form.id.trim() ? { ...form, id: editingId } : form
+      const response = await saveCustomEndpoint(toPayload(saveForm, discoveredModels, discoveredDetails), scopeProfile)
 
       if (!mounted.current) {
         return
@@ -584,7 +585,7 @@ export function CustomEndpointsSettings({
 
       if (editingId === endpoint.id) {
         setEditingId(null)
-        setForm(EMPTY_FORM)
+        setForm({ ...EMPTY_FORM, makeDefault: response.endpoints.length === 0 })
         setDiscoveredModels([])
         setDiscoveredDetails([])
       }
@@ -677,7 +678,7 @@ export function CustomEndpointsSettings({
             page
             title={t.settings.customEndpoints.title}
           />
-          <div className="divide-y divide-border/40 rounded-md border border-border/50">
+          <div className="divide-y divide-border/40 overflow-hidden rounded-md border border-border/50">
             {endpoints.length ? (
               endpoints.map(endpoint => (
                 <div

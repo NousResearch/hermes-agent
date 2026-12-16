@@ -684,6 +684,19 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
 
 
 class TestInScriptToolErrors(unittest.TestCase):
+    def test_call_limit_reports_only_actual_refusals_in_the_current_cell(self):
+        code = f"from hermes_tools import read_file\nread_file({__file__!r})\n"
+        with _kernel_config(max_tool_calls=1):
+            over = _run(code * 3 + "print('done')", enabled_tools=["read_file"])
+            exact = _run(code, enabled_tools=["read_file"])
+        self.assertEqual(over["status"], "success", over)
+        self.assertEqual(over["tool_calls_made"], 1)
+        self.assertEqual(len(over["tool_errors"]), 1)
+        self.assertEqual(over["tool_errors"][0]["tool"], "read_file")
+        self.assertIn("Tool call limit reached (1)", over["tool_errors"][0]["error"])
+        self.assertEqual(exact["tool_calls_made"], 1)
+        self.assertNotIn("tool_errors", exact)
+
     def test_ignored_helper_error_is_reported_for_that_cell_only(self):
         """A script that drops a helper's {"error": ...} return must not read as a clean success."""
         def _handle(tool_name, tool_args, task_id=None):

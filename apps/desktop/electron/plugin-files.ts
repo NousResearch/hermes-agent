@@ -59,6 +59,9 @@ import {
 export const PLUGIN_DATA_FOLDER = 'data'
 
 const GRANT_ID_RE = /^[a-f0-9]{16}$/
+// The preview walks at most this much of a granted folder and says so when it stops.
+const EXCLUSION_SCAN_MAX_ENTRIES = 5000
+const EXCLUSION_SCAN_MAX_DEPTH = 8
 
 export type PluginFilesErrorCode =
   | 'binary'
@@ -94,6 +97,15 @@ export interface PluginFolderGrant {
   grantedAt: string
 }
 
+/** One item inside a granted folder that the door refuses, as the user sees it. */
+export interface PluginFolderExclusion {
+  /** Relative to the granted folder, `/`-separated. */
+  path: string
+  isDirectory: boolean
+  /** `sensitive`: keys and credentials (.env, .ssh…); `protected`: Hermes data or a kernel filesystem. */
+  reason: 'protected' | 'sensitive'
+}
+
 export type PluginFilesRequest =
   | { op: 'list'; folder: string; path: string }
   | { op: 'readDataUrl'; folder: string; path: string }
@@ -116,6 +128,11 @@ export interface PluginFiles {
   grants: (pluginId: unknown) => Promise<PluginFolderGrant[]>
   addGrant: (pluginId: unknown, picked: string) => Promise<PluginFilesResult<{ folder: PluginFolderGrant }>>
   revoke: (pluginId: unknown, folderId?: unknown) => Promise<{ ok: true; removed: number }>
+  /** What inside a granted folder the door refuses, found by the same checks every op runs. */
+  exclusions: (
+    pluginId: unknown,
+    folderId: unknown
+  ) => Promise<PluginFilesResult<{ excluded: PluginFolderExclusion[]; truncated: boolean }>>
   run: (pluginId: unknown, request: PluginFilesRequest) => Promise<PluginFilesResult>
 }
 
@@ -318,6 +335,73 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
     return { root, parts, parent, entry, target, stat }
   }
 
+  // The excluded-items preview: the same predicates `resolve` and the ops
+  // apply, run over the folder's tree. An excluded folder is listed once and
+  // not entered; links are skipped (each is judged by its target on use, and
+  // a target inside the folder is reached under its own name).
+  const scanExclusions = async (root: string, avoid: string[]) => {
+    const excluded: PluginFolderExclusion[] = []
+    let seen = 0
+    let truncated = false
+
+    const reasonFor = async (full: string, isDirectory: boolean): Promise<null | PluginFolderExclusion['reason']> => {
+      if (sensitiveReason(full)) {
+        return 'sensitive'
+      }
+
+      if (!isDirectory) {
+        return null
+      }
+
+      const held =
+        avoid.some(protectedRoot => insideLoose(full, protectedRoot)) ||
+        Boolean(secondPath(full)) ||
+        (await protectedIdentityWithin(full, root, avoid)) ||
+        (platform === 'linux' && (await onPseudoFilesystem(full)))
+
+      return held ? 'protected' : null
+    }
+
+    const walk = async (dir: string, rel: string[]): Promise<void> => {
+      const dirents = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])
+
+      for (const dirent of dirents) {
+        if (++seen > EXCLUSION_SCAN_MAX_ENTRIES) {
+          truncated = true
+
+          return
+        }
+
+        if (dirent.isSymbolicLink()) {
+          continue
+        }
+
+        const full = path.join(dir, dirent.name)
+        const parts = [...rel, dirent.name]
+        const isDirectory = dirent.isDirectory()
+        const reason = await reasonFor(full, isDirectory)
+
+        if (reason) {
+          excluded.push({ path: parts.join('/'), isDirectory, reason })
+        } else if (isDirectory) {
+          if (parts.length >= EXCLUSION_SCAN_MAX_DEPTH) {
+            truncated = true
+          } else {
+            await walk(full, parts)
+          }
+        }
+
+        if (truncated && seen > EXCLUSION_SCAN_MAX_ENTRIES) {
+          return
+        }
+      }
+    }
+
+    await walk(root, [])
+
+    return { excluded, truncated }
+  }
+
   const OPS = createPluginFileOps({ resolve, inside, segments, trashItem: deps.trashItem })
 
   const answer = async <T>(work: () => Promise<T>): Promise<PluginFilesFailure | T> => {
@@ -404,6 +488,19 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
         }
 
         return { ok: true as const, removed: rows.length - kept.length }
+      }),
+
+    exclusions: (pluginId, folderId) =>
+      answer(async () => {
+        const key = pluginKey(pluginId)
+
+        if (folderId === PLUGIN_DATA_FOLDER) {
+          return fail('invalid-op', 'The plugin data folder has no exclusions to preview.')
+        }
+
+        const { root, avoid } = await openFolder(key, folderId)
+
+        return { ok: true as const, ...(await scanExclusions(root, avoid)) }
       }),
 
     run: (pluginId, request) =>

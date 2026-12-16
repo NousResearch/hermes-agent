@@ -399,6 +399,37 @@ describe('caps and shapes', () => {
   })
 })
 
+describe('excluded items preview', () => {
+  it('lists exactly the items inside a granted folder that the door refuses', async () => {
+    const id = await grantVault()
+    fs.writeFileSync(path.join(vault, '.env'), 'TOKEN=x\n')
+    fs.mkdirSync(path.join(vault, '.ssh'))
+    fs.writeFileSync(path.join(vault, '.ssh', 'config'), 'Host x\n')
+    fs.mkdirSync(path.join(vault, 'deep', 'er'), { recursive: true })
+    fs.writeFileSync(path.join(vault, 'deep', 'er', '.npmrc'), '//r/:_authToken=x\n')
+    fs.writeFileSync(path.join(vault, 'deep', 'er', 'plan.md'), '# plan\n')
+
+    const preview = await files.exclusions('plexus', id)
+
+    expect(preview).toMatchObject({ ok: true, truncated: false })
+    const excluded = (preview as { excluded: { path: string }[] }).excluded.map(row => row.path).sort()
+    expect(excluded).toEqual(['.env', '.ssh', 'deep/er/.npmrc'])
+
+    // Preview and runtime agree: every listed item is refused, every other file reads.
+    for (const rel of ['.env', '.ssh/config', 'deep/er/.npmrc']) {
+      expect(await files.run('plexus', { op: 'readText', folder: id, path: rel })).toMatchObject({ ok: false })
+    }
+
+    for (const rel of ['notes/a.md', 'deep/er/plan.md']) {
+      expect(await files.run('plexus', { op: 'readText', folder: id, path: rel })).toMatchObject({ ok: true })
+    }
+  })
+
+  it('answers a folder the plugin was never granted as a refusal', async () => {
+    expect(await files.exclusions('plexus', 'a'.repeat(16))).toMatchObject({ ok: false, error: 'not-granted' })
+  })
+})
+
 describe('protected roots', () => {
   it('an op inside a granted folder never reaches a protected root nested under it', async () => {
     // A grant made before HERMES_HOME moved inside it must not become a door into the new home.

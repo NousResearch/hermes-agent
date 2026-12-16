@@ -360,12 +360,15 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
     # identity would insert a second, unanswered request after a lost acknowledgement.
     if not any(row["role"] == "tool" for row in rows):
         return
-    if any((row["role"] == "tool" or row["tool_calls"]) and row.get(MESSAGE_UID)
-           and not row.get(RESTORED_FROM_STORE) for row in rows):
-        return
+    staged_user = getattr(agent, "_issued_turn_user_uid", None)
+    for row in rows:
+        uid = row.get(MESSAGE_UID)
+        if uid and not row.get(RESTORED_FROM_STORE):
+            if row["role"] != "user" or staged_user != (agent.session_id, uid):
+                return
     issued = _db_flush_store_uids(agent)
     for row, msg in zip(rows, messages):
-        if not row.get(MESSAGE_UID) and "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
+        if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
             row[MESSAGE_UID] = stamp_message_uid(msg)
             issued.add(row[MESSAGE_UID])
 

@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
-from hermes_constants import get_default_hermes_root
+from hermes_constants import get_default_hermes_root, mkdir_under_hermes_home
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
@@ -43,6 +43,8 @@ from tools.skill_manager_scan import (
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+from tools.skill_provenance import BACKGROUND_REVIEW
+from approval import write_approval as _wa
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +423,86 @@ def _resolve_supporting_file(skill_dir: Path, file_path: str):
     return (None, _err(err)) if err else (target, None)
 
 
+def _tree_digest(skill_dir: Path) -> str:
+    """Digest of a whole skill tree: every entry's relative path, kind, and bytes (symlinks by
+    their target, never followed), so a delete pins supporting files as well as SKILL.md."""
+    h = hashlib.sha256()
+
+    def walk(d: Path, rel: str) -> None:
+        with os.scandir(d) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for e in entries:
+            path = f"{rel}{e.name}"
+            if e.is_symlink():
+                h.update(b"L\0" + os.fsencode(path) + b"\0" + os.fsencode(os.readlink(e.path)) + b"\0")
+            elif e.is_dir():
+                h.update(b"D\0" + os.fsencode(path) + b"\0")
+                walk(Path(e.path), path + "/")
+            else:
+                h.update(b"F\0" + os.fsencode(path) + b"\0" + hashlib.sha256(Path(e.path).read_bytes()).digest())
+
+    walk(skill_dir, "")
+    return "tree:sha256:" + h.hexdigest()
+
+
+def staged_target_version(name: str, file: str) -> str:
+    """Version of what a staged write to ``file`` of skill ``name`` touches (``""`` = the whole
+    tree), resolved through the same validated lookup the write runs, so nothing outside the skill
+    is read: ``sha256:``/``tree:sha256:`` digest, ``absent``, ``invalid`` or ``unreadable``."""
+    if _validate_name(Path(name).name):
+        return "invalid"
+    try:
+        found = _find_skill(name)
+        if not found:
+            return "absent"
+        skill_dir = Path(found["path"])
+        if not file:
+            return _tree_digest(skill_dir)
+        target, err = _resolve_supporting_file(skill_dir, file)
+        if err:
+            return "invalid"
+        try:
+            data = target.read_bytes()
+        except FileNotFoundError:
+            return "absent"
+    except (OSError, ValueError, RuntimeError):
+        return "unreadable"
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+# Target versions that never match: approving against them would be a blind overwrite.
+_UNVERIFIED_VERSIONS = frozenset({"unreadable", "invalid"})
+
+
+def skill_base_versions(payload: dict[str, Any]) -> list[dict[str, str]]:
+    """The version of every target a staged skill write touches, recorded when it is staged.
+    Structured entries, so a ``category/name`` skill or a nested file never splits wrongly."""
+    return [{"name": name, "file": file, "version": staged_target_version(name, file)}
+            for name, file in _wa.skill_write_targets(payload)]
+
+
+def stale_skill_bases(payload: dict[str, Any]) -> list[str]:
+    """Targets changed since the payload was staged, or that cannot be verified (fail closed).
+    A record staged before pinning carries no ``base_versions`` and replays as before."""
+    base = payload.get("base_versions")
+    if base is None:
+        return []
+    if not isinstance(base, list) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) for k in ("name", "file", "version"))
+            for e in base):
+        return ["base_versions (unrecognised record, cannot verify)"]
+    stale = []
+    for entry in base:
+        name, file = entry["name"], entry["file"]
+        label = f"{name}/{file}" if file else f"{name} (whole skill directory)"
+        current = staged_target_version(name, file)
+        if _UNVERIFIED_VERSIONS & {current, entry["version"]}:
+            stale.append(f"{label} (unreadable, cannot verify)")
+        elif current != entry["version"]:
+            stale.append(label)
+    return stale
+
+
 def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
     """Find the skill; a delete also runs the background-review delete guard -> ``(skill_dir, None)``
     | ``(None, error_dict)``."""
@@ -447,7 +529,6 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
     if scan_error:
         return _err(scan_error)
-    from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(target.parent)
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
@@ -501,10 +582,16 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
         return _err(err)
+    # Locked here (re-entrant under skill_manage) so a direct caller (dashboard, learning graph)
+    # serializes with an approval replay's stale check and write.
+    with _skill_mutation_lock(name):
+        return _create_skill_locked(name, content, category)
+
+
+def _create_skill_locked(name: str, content: str, category: str | None) -> dict[str, Any]:
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
-    from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(skill_dir.parent)
     try:
         skill_dir.mkdir(exist_ok=False)
@@ -542,10 +629,14 @@ def _edit_skill(name: str, content: str) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "edit")
-    # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
-    if guard := guard or _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
-        return guard
+    # Same locks as skill_manage and approval replay (re-entrant), held across lookup and write so
+    # the dashboard editor cannot land between a replay's stale check and its write.
+    with _skill_mutation_lock(name):
+        skill_dir, guard = _locate_for_write(name, "edit")
+        # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
+        if guard := guard or _guarded_write(
+                name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
+            return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",
         "path": str(skill_dir), "_change": {"description": _description_preview(content)}}
@@ -715,7 +806,7 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    payload = {**payload, "base_versions": wa.skill_base_versions(payload)}  # checked on approve
+    payload = {**payload, "base_versions": skill_base_versions(payload)}  # checked on approve
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -751,13 +842,11 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
     guards, follows it, since the approving user has not skill_view'd the target. A file edited
     since staging refuses the whole write, so approval never overwrites the newer text."""
-    from approval import write_approval as wa
-    from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        with _skill_mutation_locks(sorted({name for name, _ in wa.skill_write_targets(payload)})):
-            if stale := wa.stale_skill_bases(payload):
+        with _skill_mutation_locks(sorted({name for name, _ in _wa.skill_write_targets(payload)})):
+            if stale := stale_skill_bases(payload):
                 return tool_error(
                     f"Not applied: {', '.join(stale)} changed since this write was staged, so approving "
                     "it would overwrite the newer text. The pending record is kept; reject it, or ask "

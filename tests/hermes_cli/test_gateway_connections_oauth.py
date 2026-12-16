@@ -126,7 +126,7 @@ def test_reauthentication_stays_pending_through_exchange_and_only_marks_success_
         oauth.complete_sign_in(code="", state=state, error="denied")
     status = oauth.sign_in_status(cid)
     assert status["signedIn"] and not status["pending"]
-    assert status["completedAttemptId"] != failed["attemptId"]
+    assert failed["attemptId"] not in status["completedAttemptIds"]
 
     retry = start()
     code, state = remote.issue_code(retry["authorizeUrl"])
@@ -140,7 +140,19 @@ def test_reauthentication_stays_pending_through_exchange_and_only_marks_success_
     monkeypatch.setattr(oauth, "_store_tokens", check_pending)
     oauth.complete_sign_in(code=code, state=state)
     status = oauth.sign_in_status(cid)
-    assert not status["pending"] and status["completedAttemptId"] == retry["attemptId"]
+    assert not status["pending"] and retry["attemptId"] in status["completedAttemptIds"]
+
+
+def test_two_successes_before_the_next_poll_are_both_visible_until_expiry(remote, monkeypatch):
+    cid = _save(authMode="oauth")
+    attempts = [oauth.start_sign_in(cid, bound_host="127.0.0.1", bound_port=port) for port in (9120, 9121)]
+    for attempt in attempts:
+        code, state = remote.issue_code(attempt["authorizeUrl"])
+        oauth.complete_sign_in(code=code, state=state)
+    status = oauth.sign_in_status(cid)
+    assert status["completedAttemptIds"] == [a["attemptId"] for a in attempts]
+    monkeypatch.setattr(oauth.time, "time", lambda: attempts[-1]["expiresAt"] + 1)
+    assert oauth.sign_in_status(cid)["completedAttemptIds"] == []
 
 
 def test_the_callback_refuses_a_state_it_did_not_issue_and_a_replay(remote):

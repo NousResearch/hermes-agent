@@ -63,7 +63,7 @@ class _Flight:
 
 _flights: dict[str, _Flight] = {}  # state -> flight
 # Bounded receipts for status polls; never expose or retain the callback state as a receipt.
-_completed: dict[str, str] = {}
+_completed: dict[str, tuple[str, float]] = {}  # attempt id -> (connection id, expiry)
 _flights_lock = threading.Lock()
 _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
@@ -168,6 +168,8 @@ def _remote_status(base_url: str, headers: dict) -> dict:
 def _gc_flights_locked(now: float) -> None:
     for state in [s for s, f in _flights.items() if f.expires_at <= now]:
         _flights.pop(state, None)
+    for attempt in [a for a, (_, expiry) in _completed.items() if expiry <= now]:
+        _completed.pop(attempt, None)
 
 
 def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provider: str = "") -> dict:
@@ -240,8 +242,7 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
     finally:
         with _flights_lock:
             if _flights.pop(state, None) is flight and succeeded:
-                _completed.pop(flight.connection_id, None)
-                _completed[flight.connection_id] = flight.attempt_id
+                _completed[flight.attempt_id] = (flight.connection_id, flight.expires_at)
                 if len(_completed) > _MAX_FLIGHTS:
                     _completed.pop(next(iter(_completed)))
 
@@ -301,16 +302,16 @@ def sign_out(connection_id: str) -> None:
 
 
 def sign_in_status(connection_id: str) -> dict:
-    """``{signedIn, provider, userId, expiresAt, pending, pendingAttemptIds, completedAttemptId}``; never a token."""
+    """``{signedIn, provider, userId, expiresAt, pending, pendingAttemptIds, completedAttemptIds}``; never a token."""
     _connection(connection_id)
     with _flights_lock:
         _gc_flights_locked(time.time())
         pending = [f.attempt_id for f in _flights.values() if f.connection_id == connection_id]
-        completed = _completed.get(connection_id)
+        completed = [a for a, (cid, _) in _completed.items() if cid == connection_id]
     tokens = store.read_tokens(connection_id) or {}
     return {"signedIn": bool(tokens.get("accessToken")), "provider": tokens.get("provider") or "",
             "userId": tokens.get("userId") or "", "expiresAt": tokens.get("expiresAt") or 0,
-            "pending": bool(pending), "pendingAttemptIds": pending, "completedAttemptId": completed}
+            "pending": bool(pending), "pendingAttemptIds": pending, "completedAttemptIds": completed}
 
 
 # ── Access tokens (electron/native-access-token.ts) ──────────────────────────

@@ -85,7 +85,7 @@ async function waitForSignIn(
 ): Promise<boolean> {
   while (Date.now() / 1000 < expiresAt) {
     const status = await api<{
-      completedAttemptId?: null | string
+      completedAttemptIds?: string[]
       pendingAttemptIds?: string[]
       pending?: boolean
       signedIn?: boolean
@@ -98,7 +98,7 @@ async function waitForSignIn(
       attemptId && status?.pendingAttemptIds ? status.pendingAttemptIds.includes(attemptId) : status?.pending
 
     if (pending === false) {
-      return Boolean(status.signedIn && (!attemptId || status.completedAttemptId === attemptId))
+      return Boolean(status.signedIn && (!attemptId || status.completedAttemptIds?.includes(attemptId)))
     }
 
     await new Promise(resolve => window.setTimeout(resolve, POLL_MS))

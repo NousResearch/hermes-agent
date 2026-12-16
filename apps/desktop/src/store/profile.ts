@@ -30,6 +30,7 @@ import {
 } from '@/store/draft-url-sync'
 import {
   forgetFreshDraftsForOwner,
+  freshDraftEndpointGeneration,
   freshDraftOwnerKey,
   nextFreshDraftKey,
   parkFreshDraft,
@@ -531,22 +532,31 @@ function profilePickDraftOwnerKey(target: string): string {
 }
 
 // The destination each named profile's door resolved to on its last successful read: its own
-// remote override URL, or '' (this device). A profile's first read only records it.
-const profileDoorDestinations = new Map<string, string>()
+// remote override URL, or '' (this device), with the owner's dial generation at that read. A
+// profile's first read only records it.
+const profileDoorDestinations = new Map<string, { destination: string; generation: number }>()
 
 // A profile's own remote override was re-pointed, added or removed: its door now reaches another
 // endpoint, so a draft typed on that door must not come back there (the door twin of a registry
 // connection edit). Only two successful reads disagreeing count: a failed read or a profile the
 // refresh skipped is unknown and keeps the draft. Explicit `local::<profile>` drafts never take
-// the override and stay.
+// the override and stay. A dial that moved the door since the previous read already dropped the
+// old endpoint's drafts; what is on screen now was typed after it, so the read only records.
 $profileRemoteOverrides.listen(() => {
   for (const [name, destination] of readProfileDoorDestinations()) {
     const profile = normalizeProfileKey(name)
+    const owner = draftOwnerKey(null, profile)
     const previous = profileDoorDestinations.get(profile)
-    profileDoorDestinations.set(profile, destination)
 
-    if (previous !== undefined && previous !== destination) {
-      forgetFreshDraftsForOwner(draftOwnerKey(null, profile), newChatOwnerKey())
+    if (previous?.destination === destination) {
+      continue
+    }
+
+    const generation = freshDraftEndpointGeneration(owner)
+    profileDoorDestinations.set(profile, { destination, generation })
+
+    if (previous && previous.generation === generation) {
+      forgetFreshDraftsForOwner(owner, newChatOwnerKey())
     }
   }
 })

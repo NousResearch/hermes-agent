@@ -323,6 +323,24 @@ it('a door redial landing while Enter is mid-create stops the send before prompt
   await act(async () => door.reading)
   expect(wire.filter(entry => entry[1] === 'prompt.submit')).toEqual([])
   expect(onB().filter(carriesA)).toEqual([])
+  // The orphan lives on A, whose socket the redial dropped: no close lands on B.
+  expect(onB().filter(entry => entry[1] === 'session.close')).toEqual([])
+})
+
+it('a badge read that lands after the A→B dial keeps the draft typed for B and sends it there', async () => {
+  const door = await doorOnA()
+  await door.redial('http://b.invalid:9119')
+  expect(door.ui.text()).toBe('')
+  act(() => door.ui.type('For B now'))
+  door.release()
+  await act(async () => door.reading)
+  expect(door.ui.text()).toBe('For B now')
+  void act(() => door.ui.send())
+  await settle()
+  const submits = wire.filter(entry => entry[1] === 'prompt.submit')
+  expect(submits).toHaveLength(1)
+  expect(String(submits[0][0])).toContain('b.invalid')
+  expect(JSON.stringify(submits[0])).toContain('For B now')
 })
 
 it('a redial to the same endpoint keeps the draft and sends it there', async () => {
@@ -337,4 +355,16 @@ it('a redial to the same endpoint keeps the draft and sends it there', async () 
   expect(submits).toHaveLength(1)
   expect(String(submits[0][0])).toContain('a.invalid')
   expect(carriesA(submits[0])).toBe(true)
+})
+
+it('a primary socket redialed in place for a named door moves that door like a secondary dial', async () => {
+  const { freshDraftEndpointGeneration } = await import('./fresh-draft-owners')
+  const door = '@profile-door::research'
+  const primary = (baseUrl: string) => ({ connectionId: null, mode: 'remote' as const, profile: 'research', baseUrl })
+  setPrimaryGatewayConnection(primary('http://a.invalid:9119'), 'research')
+  setPrimaryGatewayConnection(primary('http://a.invalid:9119'), 'research')
+  expect(freshDraftEndpointGeneration(door)).toBe(0)
+  // The redial (redialPrimaryInPlace → recordPrimaryConnection) lands the primary on B.
+  setPrimaryGatewayConnection(primary('http://b.invalid:9119'))
+  expect(freshDraftEndpointGeneration(door)).toBe(1)
 })

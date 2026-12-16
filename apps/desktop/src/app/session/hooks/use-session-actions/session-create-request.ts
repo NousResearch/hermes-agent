@@ -17,6 +17,7 @@ import {
   getComposerModelSelection,
   getComposerSelectionScope
 } from '@/store/session'
+import { requestForSessionProfile } from '@/store/session-request-router'
 import type { SessionCreateResponse } from '@/types/hermes'
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -84,6 +85,26 @@ function rejectedField(params: Record<string, unknown>, error: unknown): Droppab
   }
 
   return undefined
+}
+
+/** Close a session this window just minted, on the backend that minted it: its exact route,
+ *  else the profile it was created for. A switch during the create moves the ambient socket
+ *  to another profile, which never held this runtime. */
+export function closeCreatedSession(
+  route: AgentProfileRoute | null,
+  profile: null | string | undefined,
+  requestGateway: RequestGateway,
+  sessionId: string
+): Promise<unknown> {
+  const params = { session_id: sessionId }
+
+  if (route) {
+    return requestGatewayForAgent(route.connectionId, route.profile, 'session.close', params)
+  }
+
+  return profile
+    ? requestForSessionProfile(normalizeProfileKey(profile), requestGateway, 'session.close', params)
+    : requestGateway('session.close', params)
 }
 
 /** `session.create` on the captured owner route (or the window's gateway). */

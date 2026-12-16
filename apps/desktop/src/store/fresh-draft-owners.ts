@@ -121,6 +121,15 @@ export function noteFreshDraftOwnerEndpoint(owner: string, endpoint: string): vo
   forgetFreshDraftsForOwner(owner, readCurrentOwner())
 }
 
+/** A socket dialed `profile` through its own door (no registry connection id) and reached
+ *  `endpoint`. The primary socket's record and a secondary's dial both report here, so a move
+ *  bumps the owner's generation whichever socket carried it. */
+export function noteProfileDoorDial(connectionId: null | string | undefined, profile: string, endpoint?: string): void {
+  if (!connectionId) {
+    noteFreshDraftOwnerEndpoint(freshDraftOwnerKey(PROFILE_DOOR_DRAFT_SOURCE, profile), endpoint ?? '')
+  }
+}
+
 /** Make `owner`'s parked new-chat draft the current one again. Only a draft that still holds text or
  *  files comes back: one sent or emptied since has nothing, and `refuse` vetoes one the user
  *  dismissed. The parked entry is used up either way. */

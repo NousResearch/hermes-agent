@@ -93,3 +93,24 @@ export function freshDraftSendOwnerMoved(start: FreshDraftSendOwner): boolean {
     freshDraftSendEndpointMoved(start)
   )
 }
+
+/** Stop a new-chat send before (or right after) its create: a dial moved the owner's endpoint
+ *  (final for this submission), or the owner pins moved off the draft it was typed on. */
+export function freshDraftSendRefused(start: FreshDraftSendOwner, submissionId?: string): boolean {
+  return refuseSendAfterEndpointMove(start, submissionId) || freshDraftSendOwnerMoved(start)
+}
+
+/** Why a new-chat send whose create returned nothing stopped quietly, or null for a real failure. */
+export function freshDraftRefusal(start: FreshDraftSendOwner, submissionId?: string): 'fresh-draft-owner' | null {
+  return freshDraftSendRefused(start, submissionId) ? 'fresh-draft-owner' : null
+}
+
+/** A send that created its new chat stops at dispatch when a dial moved the owner's endpoint since
+ *  Enter: its words stay off the new one. A send into an existing chat is never refused here. */
+export function refuseCreatedDraftDispatch(
+  start: FreshDraftSendOwner,
+  createdForDraft: boolean,
+  submissionId?: string
+): boolean {
+  return createdForDraft && refuseSendAfterEndpointMove(start, submissionId)
+}

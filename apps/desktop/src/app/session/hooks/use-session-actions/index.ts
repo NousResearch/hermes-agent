@@ -203,7 +203,7 @@ import {
   resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
-import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
+import { closeCreatedSession, createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
@@ -631,13 +631,13 @@ export function useSessionActions({
           // Close on the backend that minted the session: the ambient socket
           // is a different machine/profile for a routed create and would
           // 4001 while the orphan lives on (and later ws-orphan-reaps) there.
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          // A door redial already dropped the minting socket, so its backend
+          // reaps the orphan; the profile's socket now reaches the new endpoint.
+          if (!freshDraftSendEndpointMoved(startingOwner)) {
+            await closeCreatedSession(capturedRoute, capturedProfile, requestGateway, created.session_id).catch(
+              () => undefined
+            )
+          }
 
           if (stored) {
             releaseSessionOwnerHold(stored)
@@ -1006,13 +1006,9 @@ export function useSessionActions({
         }
 
         if (!stored) {
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(capturedRoute, legacyOwnerProfile, requestGateway, created.session_id).catch(
+            () => undefined
+          )
           notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
           return

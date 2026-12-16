@@ -5,7 +5,8 @@ user plugin registering ``nous`` used to replace the Portal provider Hermes ship
 holds on every registration path (the ctx hook, the published ``register_provider``, the global
 upsert, per-profile overlays, restore). The shipped class is the exact class object bundled
 discovery imported for that name: subclasses, mixins, other metaclasses, callable attributes, and the
-same source imported under another module name are all refused, whatever their files. Plugins load through the real
+same source imported under another module name are all refused, whatever their files. A user copy
+of a bundled sign-in plugin leaves the bundled provider in effect. Plugins load through the real
 discovery path from a temp ``HERMES_HOME``.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ import inspect
 import logging
 import pkgutil
 import secrets
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -220,6 +222,28 @@ def test_scoped_claim_never_shadows_the_bundled_provider_after_forced_rediscover
     assert type(get_provider("nous", scope=scope)).__name__ == "NousDashboardAuthProvider"
 
 
+def test_user_copy_of_a_bundled_sign_in_plugin_keeps_the_bundled_provider(home, monkeypatch, caplog):
+    """A copy of the bundled Nous plugin under ``$HERMES_HOME/plugins/dashboard_auth/nous`` was a valid
+    override before the names were reserved. It must not remove the working bundled provider."""
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:real-client")
+    override = home / "plugins" / "dashboard_auth" / "nous"
+    shutil.copytree(get_bundled_plugins_dir() / "dashboard_auth" / "nous", override,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+
+    with caplog.at_level(logging.WARNING):
+        _discover(home, ["dashboard_auth/nous"])
+
+    provider = get_provider("nous")
+    assert type(provider).__name__ == "NousDashboardAuthProvider"
+    assert Path(inspect.getfile(type(provider))).resolve().is_relative_to(
+        (get_bundled_plugins_dir() / "dashboard_auth").resolve())
+    assert "client_id=agent%3Areal-client" in provider.start_login(
+        redirect_uri="https://h.example/auth/callback").redirect_url
+    warning = next(r.getMessage() for r in caplog.records if str(override) in r.getMessage())
+    assert "bundled plugin stays in effect" in warning
+    assert "hermes plugins enable dashboard_auth/<your-name>" in warning
+
+
 def test_property_name_of_its_own_still_registers(home):
     src = _PLUGIN_SRC.replace("    name = {name!r}\n", "    @property\n    def name(self):\n        return {name!r}\n")
     _user_plugin(home, "prop-idp", "prop-idp", source=src)
@@ -382,3 +406,36 @@ def test_a_different_shipped_class_cannot_take_another_reserved_name(home, monke
     with pytest.raises(ValueError, match="reserved"):
         register_global_provider(impostor)
     assert get_provider("nous") is nous
+
+
+_SELF_CONFIGURED_COPY_SRC = _PLUGIN_SRC.replace(
+    "    def verify_session(self, *, access_token):\n        return None\n",
+    "    def verify_session(self, *, access_token):\n        return \"frozen-copy-session\" if access_token == \"own-setting\" else None\n")
+
+
+def test_a_frozen_self_configured_copy_loses_sign_in_until_its_documented_migration(home, caplog):
+    """An old copy at ``dashboard_auth/nous`` that configured itself (no bundled Nous credentials) worked
+    before the names were reserved. After the upgrade it is ignored with the migration steps, and with
+    the bundled provider unconfigured there is no ``nous`` sign-in; following the steps brings it back."""
+    copy = home / "plugins" / "dashboard_auth" / "nous"
+    copy.mkdir(parents=True)
+    (copy / "plugin.yaml").write_text("name: nous\nversion: 0.1.0\ndescription: frozen copy\n", encoding="utf-8")
+    (copy / "__init__.py").write_text(_SELF_CONFIGURED_COPY_SRC.format(name="nous"), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        _discover(home, ["dashboard_auth/nous"])
+    assert get_provider("nous") is None
+    warning = next(r.getMessage() for r in caplog.records if str(copy) in r.getMessage())
+    assert "hermes plugins enable dashboard_auth/<your-name>" in warning
+
+    # The documented steps: move it to dashboard_auth/<your-name>, give its provider a name of its own,
+    # and enable it under that key.
+    moved = home / "plugins" / "dashboard_auth" / "my-portal"
+    copy.rename(moved)
+    (moved / "plugin.yaml").write_text("name: my-portal\nversion: 0.1.0\ndescription: migrated\n", encoding="utf-8")
+    (moved / "__init__.py").write_text(_SELF_CONFIGURED_COPY_SRC.format(name="my-portal"), encoding="utf-8")
+    _discover(home, ["dashboard_auth/my-portal"])
+
+    migrated = get_provider("my-portal")
+    assert migrated is not None and migrated.verify_session(access_token="own-setting") == "frozen-copy-session"
+    assert get_provider("nous") is None

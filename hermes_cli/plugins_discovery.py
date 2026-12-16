@@ -215,17 +215,45 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
     return manifests
 
 
+# Bundled categories a user or project copy cannot override. A dashboard sign-in plugin registers a
+# provider name reserved for the copy Hermes ships, so an override could only ever remove a working
+# sign-in method: the bundled plugin stays in effect and the copy is reported.
+_NON_OVERRIDABLE_BUNDLED_CATEGORIES = frozenset({"dashboard_auth"})
+_REPORTED_KEPT_BUNDLED: set[str] = set()
+
+
+def _keep_bundled_over(manifest: PluginManifest, key: str) -> bool:
+    """True (and a once-per-path migration warning) when ``manifest`` would override a bundled plugin
+    in a category that cannot be overridden."""
+    category, _, leaf = key.partition("/")
+    if not leaf or category not in _NON_OVERRIDABLE_BUNDLED_CATEGORIES:
+        return False
+    if str(manifest.path) not in _REPORTED_KEPT_BUNDLED:
+        _REPORTED_KEPT_BUNDLED.add(str(manifest.path))
+        logger.warning(
+            "Ignoring %s plugin at %s: it overrides the bundled dashboard sign-in plugin '%s', whose provider "
+            "name is reserved for the copy shipped with Hermes, so the bundled plugin stays in effect. To run "
+            "your own provider, move the directory to %s/<your-name>, give its provider class a name of its "
+            "own, and enable it with `hermes plugins enable %s/<your-name>`.",
+            manifest.source, manifest.path, key, category, category,
+        )
+    return True
+
+
 def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, PluginManifest]:
     """Later sources win on key collision (project > user > bundled): a same-named copy under
     ``~/.hermes/plugins/<name>`` is the documented way to override a bundled plugin, and is logged. A flat
     user/project manifest that claims a bundled key from a *differently named* directory is an impostor, not
     an override (``impostor_dir/plugin.yaml`` with ``name: kanban``): it is skipped with a warning so
-    ``hermes plugins enable kanban`` never activates unrelated code under the bundled name."""
+    ``hermes plugins enable kanban`` never activates unrelated code under the bundled name. Bundled plugins in
+    :data:`_NON_OVERRIDABLE_BUNDLED_CATEGORIES` keep winning over a same-key copy, with a migration warning."""
     winners: dict[str, PluginManifest] = {}
     for manifest in manifests:
         key = manifest_key(manifest)
         shadowed = winners.get(key)
         if shadowed is not None and shadowed.source == "bundled" and manifest.source in {"user", "project"}:
+            if _keep_bundled_over(manifest, key):
+                continue
             own_dir = Path(manifest.path).name if manifest.path else ""
             bundled_dir = Path(shadowed.path).name if shadowed.path else ""
             if own_dir and bundled_dir and own_dir != bundled_dir:

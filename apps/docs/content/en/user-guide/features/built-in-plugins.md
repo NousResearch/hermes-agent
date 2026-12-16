@@ -323,7 +323,7 @@ Bundled plugins are written exactly like any other Hermes plugin — see [Build 
 
 - Directory lives at `<repo>/plugins/<name>/` instead of `~/.hermes/plugins/<name>/`
 - Manifest source is reported as `bundled` in `hermes plugins list`
-- User plugins with the same name override the bundled version
+- User plugins with the same name override the bundled version, except the dashboard sign-in plugins under `plugins/dashboard_auth/`, which a same-named copy cannot replace
 
 A plugin is a good candidate for bundling when:
 

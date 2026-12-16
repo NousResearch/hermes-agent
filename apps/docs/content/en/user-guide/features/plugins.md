@@ -153,7 +153,7 @@ See [Register slash commands](../../developer-guide/plugins/index.md#register-sl
 | pip | `hermes_agent.plugins` entry_points | Distributed packages |
 | Nix | `services.hermes-agent.extraPlugins` / `extraPythonPackages` | NixOS declarative installs — see [Nix Setup](../../getting-started/nix-setup.md#plugins) |
 
-Later sources override earlier ones on name collision, so a user plugin with the same name as a bundled plugin replaces it.
+Later sources override earlier ones on name collision, so a user plugin with the same name as a bundled plugin replaces it. The exception is the bundled dashboard sign-in plugins (`plugins/dashboard_auth/`): a copy under `~/.hermes/plugins/dashboard_auth/<name>/` is ignored with a warning in the log and the bundled plugin stays in effect (see [Custom providers](./webapp-auth.md#custom-providers)).
 
 ### Plugin sub-categories
 

@@ -173,7 +173,20 @@ export interface ScriptedGateway {
 
 /** The member names the room suites seat; a real gateway lists each profile
  *  it serves, and the mirror is scoped by that list (group-chat-scope.ts). */
-const SCRIPTED_GATEWAY_PROFILES = ['research', 'builder', 'reviewer', 'alpha', 'beta', 'gamma', 'impl', 'ops', 'helper', 'renamed', 'a', 'b']
+const SCRIPTED_GATEWAY_PROFILES = [
+  'research',
+  'builder',
+  'reviewer',
+  'alpha',
+  'beta',
+  'gamma',
+  'impl',
+  'ops',
+  'helper',
+  'renamed',
+  'a',
+  'b'
+]
 
 export function createGroupGateway(options: GatewayOptions = {}): ScriptedGateway {
   const { hostedProfiles = SCRIPTED_GATEWAY_PROFILES, turn = () => '(pass)' } = options

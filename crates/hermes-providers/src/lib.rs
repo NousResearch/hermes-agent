@@ -2,10 +2,17 @@
 
 #![forbid(unsafe_code)]
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use hermes_core::{HermesError, HermesResult};
-use reqwest::Client;
+use hermes_security::{Redactor, SsrfPolicy};
+use reqwest::{Client, ClientBuilder};
+use serde_json::Value;
+use tokio::sync::Semaphore;
+use url::{Host, Url};
 
 pub mod anthropic;
 pub mod catalog;
@@ -39,25 +46,524 @@ const PROVIDER_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const PROVIDER_TCP_KEEPALIVE: Duration = Duration::from_secs(20);
 const PROVIDER_POOL_MAX_IDLE_PER_HOST: usize = 20;
 
-/// Build the hardened HTTP client shared by provider transports.
-///
-/// Redirects are disabled, connections time out after 30 seconds, and whole
-/// requests time out after five minutes. Idle pooled sockets and TCP keep-alive
-/// probes use the same 20-second bound as upstream's conservative proxy-safe
-/// policy, with at most 20 idle sockets retained per host. Client construction
-/// never panics; a builder failure is surfaced as [`HermesError::Provider`].
-pub(crate) fn build_hardened_client() -> HermesResult<Client> {
+/// Maximum buffered bytes permitted for one newline-delimited SSE frame.
+pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum byte length permitted for a non-streaming JSON provider response.
+pub(crate) const MAX_PROVIDER_JSON_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum raw byte length read from an error response body before redaction.
+pub(crate) const MAX_PROVIDER_ERROR_BYTES: usize = 64 * 1024;
+/// Maximum Unicode scalar count retained in formatted provider error bodies.
+pub(crate) const MAX_ERROR_DISPLAY_CHARS: usize = 8_192;
+/// Maximum Unicode scalar count retained in SSE error / trailing-event snippets.
+pub(crate) const MAX_SSE_EVENT_ERROR_CHARS: usize = 1_024;
+/// Maximum cumulative output bytes (`content` + `reasoning` + `pending` tool calls) in SSE.
+pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum distinct pending tool-call entries tracked in one SSE stream.
+pub(crate) const MAX_PENDING_TOOL_CALLS: usize = 256;
+
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(DNS_LOOKUP_CONCURRENCY)));
+
+fn hardened_client_builder() -> ClientBuilder {
     hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))
         .pool_idle_timeout(PROVIDER_POOL_IDLE_TIMEOUT)
         .pool_max_idle_per_host(PROVIDER_POOL_MAX_IDLE_PER_HOST)
         .tcp_keepalive(PROVIDER_TCP_KEEPALIVE)
-        .build()
+}
+
+/// Build the hardened HTTP client shared by provider transports.
+///
+/// Redirects and ambient proxies are disabled (preserving DNS-pinning guarantees),
+/// connections time out after 30 seconds, and whole requests time out after five
+/// minutes. Idle pooled sockets and TCP keep-alive probes use the same 20-second
+/// bound as upstream's conservative proxy-safe policy, with at most 20 idle
+/// sockets retained per host. Client construction never panics; a builder failure
+/// is surfaced as [`HermesError::Provider`].
+pub(crate) fn build_hardened_client() -> HermesResult<Client> {
+    hardened_client_builder().build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build hardened HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+pub(crate) fn build_pinned_client(url: &Url, addrs: &[SocketAddr]) -> HermesResult<Client> {
+    let mut builder = hardened_client_builder();
+    if let Some(domain) = url.domain() {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder.build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build hardened HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(domain)) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+fn is_forbidden_metadata_host(domain: &str) -> bool {
+    let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata"
+    )
+}
+
+fn is_forbidden_metadata_or_link_local_v4(ip: Ipv4Addr) -> bool {
+    ip.is_link_local()
+        || ip.octets()[0] == 0
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip == Ipv4Addr::new(100, 100, 100, 200)
+}
+
+pub(crate) fn is_forbidden_metadata_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_metadata_or_link_local_v4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_unicast_link_local()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+            {
+                return true;
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_metadata_or_link_local_v4(mapped);
+            }
+            let segments = v6.segments();
+            let embedded = match segments {
+                // IPv4-translated (::ffff:0:0/96) and NAT64 well-known (64:ff9b::/96).
+                [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x0064, 0xff9b, 0, 0, 0, 0, hi, lo] => {
+                    Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)))
+                }
+                // Deprecated IPv4-compatible (::a.b.c.d), excluding :: and ::1.
+                [0, 0, 0, 0, 0, 0, hi, lo] if (hi, lo) != (0, 0) && (hi, lo) != (0, 1) => {
+                    Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)))
+                }
+                _ => None,
+            };
+            embedded.is_some_and(is_forbidden_metadata_or_link_local_v4)
+        }
+    }
+}
+
+fn check_provider_host_and_ip_always_blocked(url: &Url) -> HermesResult<()> {
+    match url.host() {
+        Some(Host::Domain(domain)) if is_forbidden_metadata_host(domain) => {
+            Err(HermesError::Security(format!(
+                "provider endpoint hostname '{domain}' is a blocked metadata host"
+            )))
+        }
+        Some(Host::Ipv4(ip)) if is_forbidden_metadata_or_link_local(IpAddr::V4(ip)) => {
+            Err(HermesError::Security(format!(
+                "provider endpoint address {ip} is a blocked link-local, metadata, or special-use address"
+            )))
+        }
+        Some(Host::Ipv6(ip)) if is_forbidden_metadata_or_link_local(IpAddr::V6(ip)) => {
+            Err(HermesError::Security(format!(
+                "provider endpoint address {ip} is a blocked link-local, metadata, or special-use address"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Statically validate a provider `base_url` at construction time.
+///
+/// Rejects query strings, fragments, blocked link-local/metadata destinations
+/// (even when `allow_private` is enabled), and plaintext `http://` on
+/// non-loopback endpoints when credentials are configured or private endpoints
+/// are disallowed.
+pub(crate) fn validate_provider_base_url(
+    base_url: &str,
+    allow_private: bool,
+    has_credentials: bool,
+) -> HermesResult<Url> {
+    let trimmed = base_url.trim();
+    let validated = SsrfPolicy::validate_url(trimmed, allow_private)
+        .map_err(|error| sanitize_ssrf_error(error, trimmed, None))?;
+    if validated.query().is_some() || validated.fragment().is_some() {
+        return Err(HermesError::Validation(
+            "provider base_url must not contain a query string or fragment".to_owned(),
+        ));
+    }
+    check_provider_host_and_ip_always_blocked(&validated)?;
+    if validated.scheme() != "https" && !is_loopback_url(&validated) {
+        if has_credentials {
+            return Err(HermesError::Validation(
+                "refusing to configure provider credentials over plaintext HTTP for a non-loopback endpoint"
+                    .to_owned(),
+            ));
+        }
+        if !allow_private {
+            return Err(HermesError::Validation(
+                "provider base_url must use https:// for non-loopback endpoints when private endpoints are disallowed"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(validated)
+}
+
+async fn run_bounded_dns_lookup<T, F>(
+    semaphore: &Arc<Semaphore>,
+    timeout: Duration,
+    lookup: F,
+) -> HermesResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> HermesResult<T> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            HermesError::Timeout("provider DNS resolution timeout overflowed clock".to_owned())
+        })?;
+    let permit = tokio::time::timeout_at(deadline, Arc::clone(semaphore).acquire_owned())
+        .await
+        .map_err(|_| {
+            HermesError::Timeout(
+                "provider DNS resolution timed out waiting for a lookup slot".to_owned(),
+            )
+        })?
         .map_err(|error| {
-            HermesError::Provider(format!("failed to build hardened HTTP client: {error}"))
+            HermesError::Provider(format!("provider DNS lookup semaphore failed: {error}"))
+        })?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        lookup()
+    });
+    tokio::time::timeout_at(deadline, task)
+        .await
+        .map_err(|_| HermesError::Timeout("provider DNS resolution timed out".to_owned()))?
+        .map_err(|error| {
+            HermesError::Provider(format!("provider DNS resolution task failed: {error}"))
+        })?
+}
+
+/// Resolve and validate `endpoint`, returning the validated URL and a client
+/// pinned to its resolved addresses (reusing `fallback_client` for IP literals).
+pub(crate) async fn resolve_and_pin_provider_client(
+    endpoint: &str,
+    allow_private: bool,
+    has_credential: bool,
+    fallback_client: &Client,
+    credential: Option<&str>,
+) -> Result<(Url, Client), ProviderError> {
+    let parsed = Url::parse(endpoint)
+        .map_err(|error| ProviderError::Ssrf(scrub_text(&error.to_string(), credential)))?;
+    if has_credential && parsed.scheme() != "https" && !is_loopback_url(&parsed) {
+        return Err(ProviderError::Ssrf(
+            "refusing to send provider credentials over plaintext HTTP to a non-loopback endpoint"
+                .to_owned(),
+        ));
+    }
+    let owned_endpoint = endpoint.to_owned();
+    let (validated_url, addrs) =
+        run_bounded_dns_lookup(&DNS_LOOKUP_SEMAPHORE, DNS_LOOKUP_TIMEOUT, move || {
+            let (url, addrs) = SsrfPolicy::resolve_and_validate_url(&owned_endpoint, allow_private)?;
+            check_provider_host_and_ip_always_blocked(&url)?;
+            for addr in &addrs {
+                if is_forbidden_metadata_or_link_local(addr.ip()) {
+                    return Err(HermesError::Security(format!(
+                        "provider endpoint resolved to blocked link-local, metadata, or special-use address {}",
+                        addr.ip()
+                    )));
+                }
+            }
+            Ok((url, addrs))
         })
+        .await
+        .map_err(|error| map_resolution_error(error, endpoint, credential))?;
+
+    if has_credential
+        && validated_url.scheme() != "https"
+        && !addrs.iter().all(|addr| addr.ip().is_loopback())
+    {
+        return Err(ProviderError::Ssrf(
+            "refusing to send provider credentials over plaintext HTTP to a non-loopback address"
+                .to_owned(),
+        ));
+    }
+
+    let client = if validated_url.domain().is_some() {
+        build_pinned_client(&validated_url, &addrs)
+            .map_err(|error| map_resolution_error(error, endpoint, credential))?
+    } else {
+        fallback_client.clone()
+    };
+    Ok((validated_url, client))
+}
+
+fn sanitize_url_message(message: &str, raw_url: &str, credential: Option<&str>) -> String {
+    let without_raw = if raw_url.is_empty() {
+        message.to_owned()
+    } else {
+        message.replace(raw_url, "[REDACTED_URL]")
+    };
+    scrub_text(&without_raw, credential)
+}
+
+fn sanitize_ssrf_error(error: HermesError, raw_url: &str, credential: Option<&str>) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(sanitize_url_message(&message, raw_url, credential))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url, credential))
+        }
+        other => HermesError::Security(sanitize_url_message(
+            &other.to_string(),
+            raw_url,
+            credential,
+        )),
+    }
+}
+
+fn map_resolution_error(
+    error: HermesError,
+    raw_url: &str,
+    credential: Option<&str>,
+) -> ProviderError {
+    match error {
+        HermesError::Security(message) | HermesError::Validation(message) => {
+            ProviderError::Ssrf(sanitize_url_message(&message, raw_url, credential))
+        }
+        other => ProviderError::Http(sanitize_url_message(
+            &other.to_string(),
+            raw_url,
+            credential,
+        )),
+    }
+}
+
+/// Scrub the active explicit credential (when non-blank) before running [`Redactor::redact_text`].
+pub(crate) fn scrub_text(text: &str, credential: Option<&str>) -> String {
+    let scrubbed = match credential {
+        Some(secret) if !secret.trim().is_empty() => text.replace(secret, "[REDACTED]"),
+        _ => text.to_owned(),
+    };
+    Redactor::redact_text(&scrubbed, None)
+}
+
+/// Scrub `text` first (including the active explicit credential) and then truncate
+/// to at most `max_chars` Unicode scalar values so secrets crossing the boundary
+/// cannot leak partial fragments.
+pub(crate) fn scrub_and_truncate(text: &str, credential: Option<&str>, max_chars: usize) -> String {
+    scrub_text(text, credential)
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+pub(crate) fn transport_error(message: &str, credential: Option<&str>) -> ProviderError {
+    ProviderError::Http(scrub_and_truncate(
+        message,
+        credential,
+        MAX_SSE_EVENT_ERROR_CHARS,
+    ))
+}
+
+pub(crate) fn protocol_error(
+    message: impl Into<String>,
+    credential: Option<&str>,
+) -> ProviderError {
+    ProviderError::InvalidResponse(scrub_and_truncate(
+        &message.into(),
+        credential,
+        MAX_SSE_EVENT_ERROR_CHARS,
+    ))
+}
+
+pub(crate) async fn read_bounded_bytes(
+    response: reqwest::Response,
+    max_bytes: usize,
+    provider_label: &str,
+    credential: Option<&str>,
+    timing: &diagnostics::ApiAttemptTiming,
+) -> Result<Vec<u8>, ProviderError> {
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if response
+        .content_length()
+        .is_some_and(|declared| declared > max_bytes_u64)
+    {
+        return Err(ProviderError::Protocol(format!(
+            "{provider_label} response body exceeded maximum size of {max_bytes} bytes"
+        )));
+    }
+    let initial_cap = response
+        .content_length()
+        .and_then(|declared| usize::try_from(declared).ok())
+        .map_or(0, |declared| declared.min(64 * 1024));
+    let mut collected = Vec::with_capacity(initial_cap);
+    let mut stream = response.bytes_stream();
+    while let Some(item) = stream.next().await {
+        let chunk = item.map_err(|error| {
+            transport_error(
+                &format!(
+                    "{provider_label} response body read failed: {}",
+                    error.without_url()
+                ),
+                credential,
+            )
+        })?;
+        if !chunk.is_empty() {
+            timing.first_chunk();
+        }
+        if collected.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProviderError::Protocol(format!(
+                "{provider_label} response body exceeded maximum size of {max_bytes} bytes"
+            )));
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected)
+}
+
+pub(crate) async fn read_bounded_json(
+    response: reqwest::Response,
+    provider_label: &str,
+    credential: Option<&str>,
+    timing: &diagnostics::ApiAttemptTiming,
+) -> Result<Value, ProviderError> {
+    let bytes = read_bounded_bytes(
+        response,
+        MAX_PROVIDER_JSON_BYTES,
+        provider_label,
+        credential,
+        timing,
+    )
+    .await?;
+    serde_json::from_slice::<Value>(&bytes).map_err(|error| {
+        protocol_error(
+            format!("invalid {provider_label} JSON response: {error}"),
+            credential,
+        )
+    })
+}
+
+pub(crate) async fn read_error_body(
+    response: reqwest::Response,
+    credential: Option<&str>,
+    timing: &diagnostics::ApiAttemptTiming,
+) -> String {
+    let mut collected = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => {
+                if !chunk.is_empty() {
+                    timing.first_chunk();
+                }
+                let remaining = MAX_PROVIDER_ERROR_BYTES.saturating_sub(collected.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                collected.extend_from_slice(&chunk[..take]);
+                if collected.len() >= MAX_PROVIDER_ERROR_BYTES {
+                    break;
+                }
+            }
+            Err(error) => {
+                return scrub_and_truncate(
+                    &error.without_url().to_string(),
+                    credential,
+                    MAX_ERROR_DISPLAY_CHARS,
+                );
+            }
+        }
+    }
+    let body = String::from_utf8_lossy(&collected);
+    scrub_and_truncate(&body, credential, MAX_ERROR_DISPLAY_CHARS)
+}
+
+/// Cumulative output-byte and distinct-tool-call budget for one SSE stream.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreamBudget {
+    used_bytes: usize,
+    max_bytes: usize,
+    max_tool_calls: usize,
+}
+
+impl StreamBudget {
+    pub(crate) const fn new(max_bytes: usize, max_tool_calls: usize) -> Self {
+        Self {
+            used_bytes: 0,
+            max_bytes,
+            max_tool_calls,
+        }
+    }
+
+    pub(crate) fn charge(&mut self, additional: usize) -> Result<(), ProviderError> {
+        let next = self.used_bytes.saturating_add(additional);
+        if next > self.max_bytes {
+            return Err(ProviderError::Protocol(format!(
+                "SSE stream accumulated output exceeded maximum size of {} bytes",
+                self.max_bytes
+            )));
+        }
+        self.used_bytes = next;
+        Ok(())
+    }
+
+    pub(crate) fn replace(
+        &mut self,
+        previous_len: usize,
+        new_len: usize,
+    ) -> Result<(), ProviderError> {
+        if new_len >= previous_len {
+            self.charge(new_len - previous_len)
+        } else {
+            self.used_bytes = self.used_bytes.saturating_sub(previous_len - new_len);
+            Ok(())
+        }
+    }
+
+    pub(crate) fn check_tool_call_count(
+        &self,
+        current_len: usize,
+        is_new: bool,
+    ) -> Result<(), ProviderError> {
+        if is_new && current_len >= self.max_tool_calls {
+            return Err(ProviderError::Protocol(format!(
+                "SSE stream exceeded maximum of {} tool calls",
+                self.max_tool_calls
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn exhausted_pool_error(pool: &CredentialPool, endpoint: &str) -> ProviderError {
+    if let Some(retry_after) = pool.next_cooldown_remaining(endpoint) {
+        ProviderError::RateLimited {
+            message: "all credentials for this endpoint are cooling down after rate limiting"
+                .to_owned(),
+            retry_after: Some(retry_after),
+        }
+    } else {
+        ProviderError::Auth("no eligible credentials are available for this endpoint".to_owned())
+    }
 }
 
 /// Crate version string.
@@ -1481,5 +1987,470 @@ mod tests {
         let _: Option<ChunkSender> = None;
         let _: Option<ProviderError> = None;
         let _: Option<Arc<dyn LlmProvider>> = None;
+    }
+
+    #[test]
+    fn provider_base_url_rejects_query_fragment_metadata_and_plaintext_non_loopback() {
+        for bad in [
+            "https://api.example.com/v1?api_key=leak",
+            "https://api.example.com/v1?",
+            "https://api.example.com/v1#frag",
+            "https://api.example.com/v1#",
+        ] {
+            let err =
+                AnthropicProvider::new(bad, false, pool(&[]), RetryConfig::default()).unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{bad}: {err}");
+            assert!(!err.to_string().contains("leak"), "{bad}: {err}");
+            let err = OpenAiCompatibleProvider::new(
+                "openai",
+                bad,
+                true,
+                pool(&[]),
+                RetryConfig::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{bad}: {err}");
+        }
+
+        // Plaintext HTTP on non-loopback is rejected when !allow_private or when credentials exist.
+        assert!(matches!(
+            OpenAiCompatibleProvider::new(
+                "openai",
+                "http://api.example.com/v1",
+                false,
+                pool(&[]),
+                RetryConfig::default(),
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            AnthropicProvider::new(
+                "http://api.example.com/v1",
+                false,
+                pool(&["sk-ant-secret"]),
+                RetryConfig::default(),
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            OpenAiCompatibleProvider::new(
+                "local",
+                "http://10.0.0.5:8080/v1",
+                true,
+                pool(&["local-secret"]),
+                RetryConfig::default(),
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        // Unauthenticated private RFC1918 HTTP and authenticated HTTPS / loopback HTTP remain valid.
+        assert!(
+            OpenAiCompatibleProvider::new(
+                "local",
+                "http://10.0.0.5:11434/v1",
+                true,
+                pool(&[]),
+                RetryConfig::default(),
+            )
+            .is_ok()
+        );
+        assert!(
+            OpenAiCompatibleProvider::new(
+                "local",
+                "https://10.0.0.5:8443/v1",
+                true,
+                pool(&["local-secret"]),
+                RetryConfig::default(),
+            )
+            .is_ok()
+        );
+        assert!(
+            OpenAiCompatibleProvider::new(
+                "local",
+                "http://127.0.0.1:11434/v1",
+                true,
+                pool(&["local-secret"]),
+                RetryConfig::default(),
+            )
+            .is_ok()
+        );
+        assert!(
+            OpenAiCompatibleProvider::new(
+                "local",
+                "http://[::1]:11434/v1",
+                true,
+                pool(&["local-secret"]),
+                RetryConfig::default(),
+            )
+            .is_ok()
+        );
+
+        // Link-local and cloud metadata endpoints are rejected even when allow_private is true.
+        for blocked in [
+            "https://169.254.169.254/v1",
+            "https://169.254.10.20/v1",
+            "https://[fd00:ec2::254]/v1",
+            "https://[fe80::1]/v1",
+            "https://[::ffff:169.254.169.254]/v1",
+            "https://[64:ff9b::169.254.169.254]/v1",
+            "https://100.100.100.200/v1",
+            "https://metadata.google.internal/v1",
+            "https://metadata.goog/v1",
+        ] {
+            let err = OpenAiCompatibleProvider::new(
+                "local",
+                blocked,
+                true,
+                pool(&[]),
+                RetryConfig::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{blocked}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn local_and_compatible_never_fall_back_to_openai_api_key_and_mad_router_works() {
+        let server =
+            spawn_server("/v1/chat/completions", vec![json_reply(openai_json("ok"))]).await;
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("OPENAI_API_KEY", "sk-must-never-exfiltrate-12345")
+            .unwrap();
+
+        for (provider_name, allow_private) in [("local", false), ("compatible", true)] {
+            let mut cfg = HermesConfig::default();
+            cfg.provider = provider_name.to_owned();
+            cfg.api_mode = "chat_completions".to_owned();
+            cfg.base_url = Some(server.base_url("/v1"));
+            let router = ProviderRouter::from_config(&cfg, &secrets, allow_private).unwrap();
+            let response = router
+                .primary()
+                .complete(&request(false), None)
+                .await
+                .unwrap();
+            assert_eq!(response.message.content, "ok");
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].authorization, None,
+                "{provider_name} leaked OPENAI_API_KEY"
+            );
+        }
+
+        // MAD_ROUTER_URL style cluster-local HTTPS endpoint with LOCAL_API_KEY succeeds with allow_private=false.
+        let mut mad_secrets = SecretScope::in_memory();
+        mad_secrets
+            .set("LOCAL_API_KEY", "mad-router-scoped-token")
+            .unwrap();
+        let mut mad_cfg = HermesConfig::default();
+        mad_cfg.provider = "local".to_owned();
+        mad_cfg.api_mode = "chat_completions".to_owned();
+        mad_cfg.base_url = Some("https://llm-router.inference.svc.cluster.local:443/v1".to_owned());
+        assert!(ProviderRouter::from_config(&mad_cfg, &mad_secrets, false).is_ok());
+
+        // local still rejects cloud metadata even though it sets effective_allow_private = true.
+        mad_cfg.base_url = Some("https://169.254.169.254/v1".to_owned());
+        assert!(matches!(
+            ProviderRouter::from_config(&mad_cfg, &mad_secrets, false),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn error_body_redacts_before_truncating_and_scrubs_explicit_credential() {
+        let prefix = "x".repeat(MAX_ERROR_DISPLAY_CHARS - 8);
+        let boundary_secret = "sk-boundarysecret1234567890abcdef";
+        let custom_cred = "opaque_custom_provider_key_99887766";
+        let body = format!("{prefix}{boundary_secret} trailing {custom_cred}");
+
+        for is_anthropic in [false, true] {
+            let path = if is_anthropic {
+                "/v1/messages"
+            } else {
+                "/v1/chat/completions"
+            };
+            let server =
+                spawn_server(path, vec![status_reply(StatusCode::BAD_REQUEST, &body)]).await;
+            let err = if is_anthropic {
+                anthropic(&server, &[custom_cred])
+                    .complete(&request(false), None)
+                    .await
+                    .unwrap_err()
+            } else {
+                openai(&server, &[custom_cred])
+                    .complete(&request(false), None)
+                    .await
+                    .unwrap_err()
+            };
+            let rendered = err.to_string();
+            assert!(!rendered.contains("boundarysecret"), "{rendered}");
+            assert!(!rendered.contains("sk-bound"), "{rendered}");
+            assert!(!rendered.contains(custom_cred), "{rendered}");
+            assert!(rendered.chars().count() <= MAX_ERROR_DISPLAY_CHARS + 64);
+
+            // Also verify explicit opaque credential placed near the start is scrubbed.
+            let near_server = spawn_server(
+                path,
+                vec![status_reply(
+                    StatusCode::BAD_REQUEST,
+                    &format!("rejected key {custom_cred}"),
+                )],
+            )
+            .await;
+            let near_err = if is_anthropic {
+                anthropic(&near_server, &[custom_cred])
+                    .complete(&request(false), None)
+                    .await
+                    .unwrap_err()
+            } else {
+                openai(&near_server, &[custom_cred])
+                    .complete(&request(false), None)
+                    .await
+                    .unwrap_err()
+            };
+            assert!(!near_err.to_string().contains(custom_cred));
+            assert!(near_err.to_string().contains("[REDACTED]"));
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_json_and_error_bodies_are_bounded() {
+        // Error body > 64 KiB is truncated safely after redaction without failing OOM.
+        let huge_error = format!("err: {}", "e".repeat(MAX_PROVIDER_ERROR_BYTES + 16_384));
+        let err_server = spawn_server(
+            "/v1/chat/completions",
+            vec![status_reply(StatusCode::BAD_REQUEST, &huge_error)],
+        )
+        .await;
+        let err = openai(&err_server, &["custom-key"])
+            .complete(&request(false), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().chars().count() <= MAX_ERROR_DISPLAY_CHARS + 64);
+
+        // Success JSON body > 16 MiB is rejected as a protocol error on both providers.
+        let huge_json = format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"{}\"}}}}]}}",
+            "a".repeat(MAX_PROVIDER_JSON_BYTES + 16)
+        );
+        let openai_server = spawn_server(
+            "/v1/chat/completions",
+            vec![Reply {
+                status: StatusCode::OK,
+                content_type: "application/json",
+                body: huge_json.clone(),
+                retry_after: None,
+            }],
+        )
+        .await;
+        let err = openai(&openai_server, &["custom-key"])
+            .complete(&request(false), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+
+        let anthropic_server = spawn_server(
+            "/v1/messages",
+            vec![Reply {
+                status: StatusCode::OK,
+                content_type: "application/json",
+                body: huge_json,
+                retry_after: None,
+            }],
+        )
+        .await;
+        let err = anthropic(&anthropic_server, &["custom-key"])
+            .complete(&request(false), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sse_caps_accumulated_bytes_tool_call_count_and_truncates_error_snippets() {
+        let custom_cred = "opaque_sse_secret_44556677";
+
+        // 1) OpenAI SSE error event and trailing unprocessed event are scrubbed and truncated.
+        let big_msg = format!("{custom_cred} {}", "z".repeat(4_096));
+        let sse_err = format!("data: {{\"error\":{{\"message\":\"{big_msg}\"}}}}\n\n");
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&sse_err)]).await;
+        let err = openai(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains(custom_cred));
+        assert!(err.to_string().chars().count() <= MAX_SSE_EVENT_ERROR_CHARS + 64);
+
+        let trailing_sse = format!("data: {{\"partial\":\"{big_msg}\"}}");
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&trailing_sse)]).await;
+        let err = openai(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains(custom_cred));
+        assert!(err.to_string().chars().count() <= MAX_SSE_EVENT_ERROR_CHARS + 128);
+
+        // 2) Anthropic SSE error event is scrubbed and truncated.
+        let ant_err =
+            format!("data: {{\"type\":\"error\",\"error\":{{\"message\":\"{big_msg}\"}}}}\n\n");
+        let server = spawn_server("/v1/messages", vec![sse_reply(&ant_err)]).await;
+        let err = anthropic(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains(custom_cred));
+        assert!(err.to_string().chars().count() <= MAX_SSE_EVENT_ERROR_CHARS + 64);
+
+        // 3) Pending tool-call count cap (256) enforced on both wires.
+        let mut openai_tools = String::new();
+        let mut anthropic_tools = String::new();
+        for idx in 0..=MAX_PENDING_TOOL_CALLS {
+            let _ = std::fmt::Write::write_fmt(
+                &mut openai_tools,
+                format_args!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":{idx},\"id\":\"c{idx}\",\"function\":{{\"name\":\"t\",\"arguments\":\"{{}}\"}}}}]}}}}]}}\n"
+                ),
+            );
+            let _ = std::fmt::Write::write_fmt(
+                &mut anthropic_tools,
+                format_args!(
+                    "data: {{\"type\":\"content_block_start\",\"index\":{idx},\"content_block\":{{\"type\":\"tool_use\",\"id\":\"c{idx}\",\"name\":\"t\",\"input\":{{}}}}}}\n"
+                ),
+            );
+        }
+        openai_tools.push_str("data: [DONE]\n");
+        anthropic_tools.push_str("data: {\"type\":\"message_stop\"}\n");
+
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&openai_tools)]).await;
+        let err = openai(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+
+        let server = spawn_server("/v1/messages", vec![sse_reply(&anthropic_tools)]).await;
+        let err = anthropic(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+
+        // 4) Cumulative byte cap (16 MiB) enforced via StreamBudget and end-to-end on SSE.
+        let mut budget = StreamBudget::new(16, 2);
+        assert!(budget.charge(10).is_ok());
+        assert!(budget.charge(6).is_ok());
+        assert!(matches!(budget.charge(1), Err(ProviderError::Protocol(_))));
+        assert!(budget.replace(6, 4).is_ok());
+        assert!(budget.charge(2).is_ok());
+        assert!(matches!(
+            budget.check_tool_call_count(2, true),
+            Err(ProviderError::Protocol(_))
+        ));
+        assert!(budget.check_tool_call_count(2, false).is_ok());
+
+        let chunk_payload = "m".repeat(1024 * 1024);
+        let mut openai_big = String::new();
+        for _ in 0..17 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut openai_big,
+                format_args!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{chunk_payload}\"}}}}]}}\n"
+                ),
+            );
+        }
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&openai_big)]).await;
+        let err = openai(&server, &[custom_cred])
+            .complete(&request(true), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn cooling_down_pool_never_sends_unauthenticated_requests() {
+        let openai_server =
+            spawn_server("/v1/chat/completions", vec![json_reply(openai_json("ok"))]).await;
+        let cooling_openai = pool(&["key-1", "key-2"]);
+        cooling_openai.mark_rate_limited("key-1", Duration::from_secs(60));
+        cooling_openai.mark_rate_limited("key-2", Duration::from_secs(60));
+        let provider = OpenAiCompatibleProvider::new(
+            "openai-test",
+            &openai_server.base_url("/v1"),
+            true,
+            cooling_openai,
+            RetryConfig {
+                max_retries: 2,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap();
+        let err = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(err.to_string().contains("cooling down"), "{err}");
+        assert_eq!(openai_server.requests().len(), 0);
+
+        let anthropic_server = spawn_server(
+            "/v1/messages",
+            vec![json_reply(
+                json!({"content": [{"type": "text", "text": "ok"}]}),
+            )],
+        )
+        .await;
+        let cooling_anthropic = pool(&["ant-1"]);
+        cooling_anthropic.mark_rate_limited("ant-1", Duration::from_secs(60));
+        let provider = AnthropicProvider::new(
+            &anthropic_server.base_url("/v1"),
+            true,
+            cooling_anthropic,
+            RetryConfig {
+                max_retries: 2,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap();
+        let err = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(err.to_string().contains("cooling down"), "{err}");
+        assert_eq!(anthropic_server.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn transport_errors_omit_request_url_and_dns_lookup_is_bounded() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let provider = AnthropicProvider::new(
+            &format!("http://{closed_addr}/v1"),
+            true,
+            pool(&["opaque_cred_123"]),
+            RetryConfig {
+                max_retries: 0,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap();
+        let err = provider.complete(&request(false), None).await.unwrap_err();
+        let rendered = err.to_string();
+        assert!(!rendered.contains("/v1/messages"), "{rendered}");
+        assert!(!rendered.contains("opaque_cred_123"), "{rendered}");
+
+        let sem = Arc::new(Semaphore::new(1));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let timed_out = run_bounded_dns_lookup(&sem, Duration::from_millis(50), move || {
+            let _ = release_rx.recv();
+            Ok(())
+        })
+        .await;
+        assert!(matches!(timed_out, Err(HermesError::Timeout(_))));
+        assert_eq!(sem.available_permits(), 0);
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while sem.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }

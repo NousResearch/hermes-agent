@@ -137,12 +137,8 @@ impl ProviderRouter {
                     }
                     value => value,
                 };
-                let mut credential_name = secret_name;
-                let mut pool = credential_pool(secrets, secret_name);
-                if (provider == "compatible" || provider == "local") && pool.is_empty() {
-                    pool = credential_pool(secrets, "OPENAI_API_KEY");
-                    credential_name = "OPENAI_API_KEY";
-                }
+                let credential_name = secret_name;
+                let pool = credential_pool(secrets, secret_name);
                 let mut transport = OpenAiCompatibleProvider::new(
                     provider.clone(),
                     &base_url,

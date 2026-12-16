@@ -2,16 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hermes_core::{HermesResult, Message, Role, TokenUsage, ToolCall};
-use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use crate::build_hardened_client;
 use crate::credential_reload::{
     CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
 };
@@ -23,14 +22,17 @@ use crate::pool::{
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
 };
-
-/// Maximum buffered bytes permitted for one newline-delimited SSE frame.
-const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+use crate::{
+    MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES, StreamBudget,
+    build_hardened_client, exhausted_pool_error, protocol_error, read_bounded_json,
+    read_error_body, resolve_and_pin_provider_client, transport_error, validate_provider_base_url,
+};
 
 /// A provider implementing Anthropic's `/messages` JSON and SSE protocols.
 #[derive(Debug, Clone)]
 pub struct AnthropicProvider {
     endpoint: String,
+    allow_private: bool,
     client: Client,
     pool: Arc<CredentialPool>,
     retry: RetryConfig,
@@ -45,7 +47,7 @@ impl AnthropicProvider {
         pool: CredentialPool,
         retry: RetryConfig,
     ) -> HermesResult<Self> {
-        let validated = SsrfPolicy::validate_url(base_url, allow_private)?;
+        let validated = validate_provider_base_url(base_url, allow_private, !pool.is_empty())?;
         let base = validated.as_str().trim_end_matches('/');
         let endpoint = if base.ends_with("/messages") {
             base.to_owned()
@@ -54,6 +56,7 @@ impl AnthropicProvider {
         };
         Ok(Self {
             endpoint,
+            allow_private,
             client: build_hardened_client()?,
             pool: Arc::new(pool),
             retry,
@@ -113,20 +116,28 @@ impl AnthropicProvider {
         stream_tx: Option<ChunkSender>,
         timing: &ApiAttemptTiming,
     ) -> Result<ChatResponse, ProviderError> {
-        let mut request = self
-            .client
-            .post(&self.endpoint)
+        let active_credential = credential.filter(|value| !value.is_empty());
+        let (validated_url, client) = resolve_and_pin_provider_client(
+            &self.endpoint,
+            self.allow_private,
+            active_credential.is_some(),
+            &self.client,
+            active_credential,
+        )
+        .await?;
+        let mut request = client
+            .post(validated_url)
             .header("anthropic-version", "2023-06-01")
             .json(body);
-        if let Some(credential) = credential
-            && !credential.is_empty()
-        {
+        if let Some(credential) = active_credential {
             request = request.header("x-api-key", credential);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| transport_error(&format!("Anthropic request failed: {error}")))?;
+        let response = request.send().await.map_err(|error| {
+            transport_error(
+                &format!("Anthropic request failed: {}", error.without_url()),
+                active_credential,
+            )
+        })?;
         timing.headers();
         let status = response.status();
         if !status.is_success() {
@@ -138,19 +149,13 @@ impl AnthropicProvider {
             } else {
                 None
             };
-            let err_body = read_error_body(response, timing).await;
+            let err_body = read_error_body(response, active_credential, timing).await;
             return Err(status_error(status, &err_body, retry_after));
         }
         if body.get("stream").and_then(Value::as_bool) == Some(true) {
-            parse_stream(model, response, stream_tx, timing).await
+            parse_stream(model, response, stream_tx, active_credential, timing).await
         } else {
-            let value = response.json::<Value>().await.map_err(|error| {
-                protocol_error(format!(
-                    "invalid Anthropic JSON response: {}",
-                    Redactor::redact_text(&error.to_string(), None)
-                ))
-            })?;
-            timing.first_chunk();
+            let value = read_bounded_json(response, "Anthropic", active_credential, timing).await?;
             let parsed = parse_response(model, &value);
             if let Ok(response) = &parsed {
                 timing.response_output(response);
@@ -169,11 +174,28 @@ impl AnthropicProvider {
         let mut attempt = 0_usize;
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
+        let mut slept_for_429_cooldown = false;
         loop {
             ensure_not_cancelled(cancel.as_ref())?;
-            let credential = rotated_credential
+            let mut credential = rotated_credential
                 .take()
                 .or_else(|| self.pool.next_key_for_endpoint(&self.endpoint));
+            if credential.is_none()
+                && slept_for_429_cooldown
+                && let Some(remaining) = self.pool.next_cooldown_remaining(&self.endpoint)
+                && remaining <= Duration::from_millis(5)
+            {
+                sleep_or_cancel(
+                    remaining.saturating_add(Duration::from_millis(1)),
+                    cancel.as_ref(),
+                )
+                .await?;
+                credential = self.pool.next_key_for_endpoint(&self.endpoint);
+            }
+            slept_for_429_cooldown = false;
+            if credential.is_none() && !self.pool.is_empty() {
+                return Err(exhausted_pool_error(&self.pool, &self.endpoint));
+            }
             let result = self
                 .send_once(
                     &request.model,
@@ -229,6 +251,7 @@ impl AnthropicProvider {
                     }
                 } else {
                     self.pool.mark_rate_limited(key, delay);
+                    slept_for_429_cooldown = true;
                 }
             }
             tracing::warn!(
@@ -447,7 +470,7 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
     let content = value
         .get("content")
         .and_then(Value::as_array)
-        .ok_or_else(|| protocol_error("Anthropic response has no content array"))?;
+        .ok_or_else(|| protocol_error("Anthropic response has no content array", None))?;
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
@@ -541,40 +564,50 @@ async fn parse_stream(
     default_model: &str,
     response: reqwest::Response,
     stream_tx: Option<ChunkSender>,
+    credential: Option<&str>,
     timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
     let mut bytes = response.bytes_stream();
     let mut buffer = Vec::<u8>::new();
+    let mut cursor = 0_usize;
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut pending = BTreeMap::<u64, PendingToolCall>::new();
+    let mut budget = StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS);
     let mut usage = TokenUsage::default();
     let mut stopped = false;
 
     while let Some(item) = bytes.next().await {
         let incoming = item.map_err(|error| {
-            transport_error(&format!(
-                "Anthropic stream failed: {}",
-                Redactor::redact_text(&error.to_string(), None)
-            ))
+            transport_error(
+                &format!("Anthropic stream failed: {}", error.without_url()),
+                credential,
+            )
         })?;
         if !incoming.is_empty() {
             timing.first_chunk();
         }
-        if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
+        if buffer
+            .len()
+            .saturating_sub(cursor)
+            .saturating_add(incoming.len())
+            > MAX_SSE_BUFFER_BYTES
+        {
             return Err(sse_buffer_limit_error());
         }
         buffer.extend_from_slice(&incoming);
-        while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
-            let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
-            if line.last() == Some(&b'\n') {
-                line.pop();
+        while let Some(rel_newline) = buffer[cursor..].iter().position(|byte| *byte == b'\n') {
+            let line_end = cursor + rel_newline;
+            let mut slice = &buffer[cursor..line_end];
+            cursor = line_end + 1;
+            if slice.last() == Some(&b'\r') {
+                slice = &slice[..slice.len() - 1];
             }
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            let line = std::str::from_utf8(&line).map_err(|error| {
-                protocol_error(format!("Anthropic stream was not UTF-8: {error}"))
+            let line = std::str::from_utf8(slice).map_err(|error| {
+                protocol_error(
+                    format!("Anthropic stream was not UTF-8: {error}"),
+                    credential,
+                )
             })?;
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
@@ -588,10 +621,7 @@ async fn parse_stream(
                 break;
             }
             let event: Value = serde_json::from_str(data).map_err(|error| {
-                protocol_error(format!(
-                    "invalid Anthropic SSE JSON: {}",
-                    Redactor::redact_text(&error.to_string(), None)
-                ))
+                protocol_error(format!("invalid Anthropic SSE JSON: {error}"), credential)
             })?;
             match event.get("type").and_then(Value::as_str) {
                 Some("message_start") => {
@@ -611,27 +641,39 @@ async fn parse_stream(
                         match block.get("type").and_then(Value::as_str) {
                             Some("tool_use") => {
                                 timing.first_output(FirstOutputKind::Tool);
-                                let call = pending.entry(index).or_default();
-                                call.id = block
+                                budget.check_tool_call_count(
+                                    pending.len(),
+                                    !pending.contains_key(&index),
+                                )?;
+                                let new_id = block
                                     .get("id")
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_owned();
-                                call.name = block
+                                let new_name = block
                                     .get("name")
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_owned();
-                                if let Some(input) = block.get("input")
-                                    && input != &json!({})
-                                {
-                                    call.arguments = input.to_string();
+                                let new_args = block
+                                    .get("input")
+                                    .filter(|input| *input != &json!({}))
+                                    .map(Value::to_string);
+                                let call = pending.entry(index).or_default();
+                                budget.replace(call.id.len(), new_id.len())?;
+                                call.id = new_id;
+                                budget.replace(call.name.len(), new_name.len())?;
+                                call.name = new_name;
+                                if let Some(args) = new_args {
+                                    budget.replace(call.arguments.len(), args.len())?;
+                                    call.arguments = args;
                                 }
                             }
                             Some("text") => {
                                 if let Some(text) = block.get("text").and_then(Value::as_str)
                                     && !text.is_empty()
                                 {
+                                    budget.charge(text.len())?;
                                     content.push_str(text);
                                     emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
                                 }
@@ -640,6 +682,7 @@ async fn parse_stream(
                                 if let Some(text) = block.get("thinking").and_then(Value::as_str)
                                     && !text.is_empty()
                                 {
+                                    budget.charge(text.len())?;
                                     reasoning.push_str(text);
                                     emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false)
                                         .await;
@@ -657,12 +700,14 @@ async fn parse_stream(
                     match delta.get("type").and_then(Value::as_str) {
                         Some("text_delta") => {
                             if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                budget.charge(text.len())?;
                                 content.push_str(text);
                                 emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
                             }
                         }
                         Some("thinking_delta") => {
                             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                                budget.charge(text.len())?;
                                 reasoning.push_str(text);
                                 emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false).await;
                             }
@@ -674,6 +719,11 @@ async fn parse_stream(
                                 if !fragment.is_empty() {
                                     timing.first_output(FirstOutputKind::Tool);
                                 }
+                                budget.check_tool_call_count(
+                                    pending.len(),
+                                    !pending.contains_key(&index),
+                                )?;
+                                budget.charge(fragment.len())?;
                                 pending
                                     .entry(index)
                                     .or_default()
@@ -700,25 +750,36 @@ async fn parse_stream(
                 }
                 Some("error") => {
                     let detail = event.get("error").unwrap_or(&event);
-                    return Err(protocol_error(Redactor::redact_text(
-                        &detail.to_string(),
-                        None,
-                    )));
+                    return Err(protocol_error(detail.to_string(), credential));
                 }
                 _ => {}
             }
+        }
+        if cursor > 0 {
+            if cursor == buffer.len() {
+                buffer.clear();
+            } else {
+                buffer.drain(..cursor);
+            }
+            cursor = 0;
         }
         if stopped {
             break;
         }
     }
 
-    if !stopped && !buffer.is_empty() {
-        let trailing = std::str::from_utf8(&buffer)
-            .map_err(|error| protocol_error(format!("Anthropic stream was not UTF-8: {error}")))?;
+    let trailing_bytes = &buffer[cursor..];
+    if !stopped && !trailing_bytes.is_empty() {
+        let trailing = std::str::from_utf8(trailing_bytes).map_err(|error| {
+            protocol_error(
+                format!("Anthropic stream was not UTF-8: {error}"),
+                credential,
+            )
+        })?;
         if !trailing.trim().is_empty() && trailing.trim() != "data: [DONE]" {
             return Err(protocol_error(
                 "Anthropic stream ended with a truncated event",
+                credential,
             ));
         }
     }
@@ -807,19 +868,6 @@ async fn emit_chunk(
     }
 }
 
-async fn read_error_body(response: reqwest::Response, timing: &ApiAttemptTiming) -> String {
-    match response.text().await {
-        Ok(body) => {
-            if !body.is_empty() {
-                timing.first_chunk();
-            }
-            let truncated = body.chars().take(8_192).collect::<String>();
-            Redactor::redact_text(&truncated, None)
-        }
-        Err(error) => Redactor::redact_text(&error.to_string(), None),
-    }
-}
-
 fn status_error(
     status: StatusCode,
     body: &str,
@@ -849,14 +897,6 @@ fn provider_status(error: &ProviderError) -> Option<StatusCode> {
     let code_str = rest.split(':').next()?.trim();
     let code = code_str.parse::<u16>().ok()?;
     StatusCode::from_u16(code).ok()
-}
-
-fn transport_error(message: &str) -> ProviderError {
-    ProviderError::Http(Redactor::redact_text(message, None))
-}
-
-fn protocol_error(message: impl Into<String>) -> ProviderError {
-    ProviderError::InvalidResponse(Redactor::redact_text(&message.into(), None))
 }
 
 fn sse_buffer_limit_error() -> ProviderError {

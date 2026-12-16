@@ -7,12 +7,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hermes_core::{HermesError, HermesResult, Message, Role, TokenUsage, ToolCall};
-use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use crate::build_hardened_client;
 use crate::credential_reload::{
     CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
 };
@@ -24,15 +22,19 @@ use crate::pool::{
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
 };
-
-/// Maximum buffered bytes permitted for one newline-delimited SSE frame.
-const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+use crate::{
+    MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES,
+    MAX_SSE_EVENT_ERROR_CHARS, StreamBudget, build_hardened_client, exhausted_pool_error,
+    protocol_error, read_bounded_json, read_error_body, resolve_and_pin_provider_client,
+    scrub_and_truncate, transport_error, validate_provider_base_url,
+};
 
 /// A provider for OpenAI and APIs implementing OpenAI Chat Completions.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProvider {
     name: String,
     endpoint: String,
+    allow_private: bool,
     client: Client,
     pool: Arc<CredentialPool>,
     retry: RetryConfig,
@@ -48,7 +50,7 @@ impl OpenAiCompatibleProvider {
         pool: CredentialPool,
         retry: RetryConfig,
     ) -> HermesResult<Self> {
-        let validated = SsrfPolicy::validate_url(base_url, allow_private)?;
+        let validated = validate_provider_base_url(base_url, allow_private, !pool.is_empty())?;
         let base = validated.as_str().trim_end_matches('/');
         let endpoint = if base.ends_with("/chat/completions") {
             base.to_owned()
@@ -58,6 +60,7 @@ impl OpenAiCompatibleProvider {
         Ok(Self {
             name: name.into(),
             endpoint,
+            allow_private,
             client: build_hardened_client()?,
             pool: Arc::new(pool),
             retry,
@@ -122,16 +125,25 @@ impl OpenAiCompatibleProvider {
         stream_tx: Option<ChunkSender>,
         timing: &ApiAttemptTiming,
     ) -> Result<ChatResponse, ProviderError> {
-        let mut request = self.client.post(&self.endpoint).json(body);
-        if let Some(credential) = credential
-            && !credential.is_empty()
-        {
+        let active_credential = credential.filter(|value| !value.is_empty());
+        let (validated_url, client) = resolve_and_pin_provider_client(
+            &self.endpoint,
+            self.allow_private,
+            active_credential.is_some(),
+            &self.client,
+            active_credential,
+        )
+        .await?;
+        let mut request = client.post(validated_url).json(body);
+        if let Some(credential) = active_credential {
             request = request.bearer_auth(credential);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| transport_error(&format!("{} request failed: {error}", self.name)))?;
+        let response = request.send().await.map_err(|error| {
+            transport_error(
+                &format!("{} request failed: {}", self.name, error.without_url()),
+                active_credential,
+            )
+        })?;
         timing.headers();
         let status = response.status();
         if !status.is_success() {
@@ -143,19 +155,13 @@ impl OpenAiCompatibleProvider {
             } else {
                 None
             };
-            let err_body = read_error_body(response, timing).await;
+            let err_body = read_error_body(response, active_credential, timing).await;
             return Err(status_error(status, &err_body, retry_after));
         }
         if body.get("stream").and_then(Value::as_bool) == Some(true) {
-            parse_stream(model, response, stream_tx, timing).await
+            parse_stream(model, response, stream_tx, active_credential, timing).await
         } else {
-            let value = response.json::<Value>().await.map_err(|error| {
-                protocol_error(format!(
-                    "invalid OpenAI JSON response: {}",
-                    Redactor::redact_text(&error.to_string(), None)
-                ))
-            })?;
-            timing.first_chunk();
+            let value = read_bounded_json(response, "OpenAI", active_credential, timing).await?;
             let parsed = parse_response(model, &value);
             if let Ok(response) = &parsed {
                 timing.response_output(response);
@@ -185,11 +191,28 @@ impl OpenAiCompatibleProvider {
         let mut attempt = 0_usize;
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
+        let mut slept_for_429_cooldown = false;
         loop {
             ensure_not_cancelled(cancel.as_ref())?;
-            let credential = rotated_credential
+            let mut credential = rotated_credential
                 .take()
                 .or_else(|| self.pool.next_key_for_endpoint(&self.endpoint));
+            if credential.is_none()
+                && slept_for_429_cooldown
+                && let Some(remaining) = self.pool.next_cooldown_remaining(&self.endpoint)
+                && remaining <= Duration::from_millis(5)
+            {
+                sleep_or_cancel(
+                    remaining.saturating_add(Duration::from_millis(1)),
+                    cancel.as_ref(),
+                )
+                .await?;
+                credential = self.pool.next_key_for_endpoint(&self.endpoint);
+            }
+            slept_for_429_cooldown = false;
+            if credential.is_none() && !self.pool.is_empty() {
+                return Err(exhausted_pool_error(&self.pool, &self.endpoint));
+            }
             let result = self
                 .send_once(
                     &request.model,
@@ -245,6 +268,7 @@ impl OpenAiCompatibleProvider {
                     }
                 } else {
                     self.pool.mark_rate_limited(key, delay);
+                    slept_for_429_cooldown = true;
                 }
             }
             tracing::warn!(
@@ -382,7 +406,7 @@ struct PendingToolCall {
 fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, ProviderError> {
     let message = value
         .pointer("/choices/0/message")
-        .ok_or_else(|| protocol_error("OpenAI response has no choices[0].message"))?;
+        .ok_or_else(|| protocol_error("OpenAI response has no choices[0].message", None))?;
     let content = parse_content(message.get("content"));
     let reasoning = message
         .get("reasoning_content")
@@ -393,7 +417,7 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
     let mut pending = BTreeMap::new();
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         for (position, call) in calls.iter().enumerate() {
-            accumulate_tool_call(&mut pending, position as u64, call);
+            accumulate_tool_call(&mut pending, position as u64, call, None)?;
         }
     }
     let finish_reason = if message
@@ -463,44 +487,53 @@ fn parse_openai_usage(usage: Option<&Value>) -> TokenUsage {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn parse_stream(
     default_model: &str,
     response: reqwest::Response,
     stream_tx: Option<ChunkSender>,
+    credential: Option<&str>,
     timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
     let mut bytes = response.bytes_stream();
     let mut buffer = Vec::<u8>::new();
+    let mut cursor = 0_usize;
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut pending = BTreeMap::new();
+    let mut budget = StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS);
     let mut usage = TokenUsage::default();
     let mut finished = false;
 
     while let Some(item) = bytes.next().await {
         let incoming = item.map_err(|error| {
-            transport_error(&format!(
-                "OpenAI stream failed: {}",
-                Redactor::redact_text(&error.to_string(), None)
-            ))
+            transport_error(
+                &format!("OpenAI stream failed: {}", error.without_url()),
+                credential,
+            )
         })?;
         if !incoming.is_empty() {
             timing.first_chunk();
         }
-        if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
+        if buffer
+            .len()
+            .saturating_sub(cursor)
+            .saturating_add(incoming.len())
+            > MAX_SSE_BUFFER_BYTES
+        {
             return Err(sse_buffer_limit_error());
         }
         buffer.extend_from_slice(&incoming);
-        while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
-            let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
-            if line.last() == Some(&b'\n') {
-                line.pop();
+        while let Some(rel_newline) = buffer[cursor..].iter().position(|byte| *byte == b'\n') {
+            let line_end = cursor + rel_newline;
+            let mut slice = &buffer[cursor..line_end];
+            cursor = line_end + 1;
+            if slice.last() == Some(&b'\r') {
+                slice = &slice[..slice.len() - 1];
             }
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            let line = std::str::from_utf8(&line)
-                .map_err(|error| protocol_error(format!("OpenAI stream was not UTF-8: {error}")))?;
+            let line = std::str::from_utf8(slice).map_err(|error| {
+                protocol_error(format!("OpenAI stream was not UTF-8: {error}"), credential)
+            })?;
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -513,16 +546,13 @@ async fn parse_stream(
                 break;
             }
             let value: Value = serde_json::from_str(data).map_err(|error| {
-                protocol_error(format!(
-                    "invalid OpenAI SSE JSON: {}",
-                    Redactor::redact_text(&error.to_string(), None)
-                ))
+                protocol_error(format!("invalid OpenAI SSE JSON: {error}"), credential)
             })?;
             if let Some(stream_usage) = value.get("usage").filter(|usage| !usage.is_null()) {
                 usage = parse_openai_usage(Some(stream_usage));
             }
             if let Some(error) = value.get("error") {
-                return Err(protocol_error(redacted_json(error)));
+                return Err(protocol_error(error.to_string(), credential));
             }
             let Some(delta) = value.pointer("/choices/0/delta") else {
                 stamp_finish_reason(&value, timing);
@@ -532,6 +562,7 @@ async fn parse_stream(
                 && !text.is_empty()
             {
                 timing.first_output(FirstOutputKind::Text);
+                budget.charge(text.len())?;
                 content.push_str(text);
                 emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
             }
@@ -550,6 +581,7 @@ async fn parse_stream(
                 && !text.is_empty()
             {
                 timing.first_output(FirstOutputKind::Reasoning);
+                budget.charge(text.len())?;
                 reasoning.push_str(text);
                 emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false).await;
             }
@@ -562,29 +594,43 @@ async fn parse_stream(
                         .get("index")
                         .and_then(Value::as_u64)
                         .unwrap_or(position as u64);
-                    accumulate_tool_call(&mut pending, index, call);
+                    accumulate_tool_call(&mut pending, index, call, Some(&mut budget))?;
                 }
             }
             stamp_finish_reason(&value, timing);
+        }
+        if cursor > 0 {
+            if cursor == buffer.len() {
+                buffer.clear();
+            } else {
+                buffer.drain(..cursor);
+            }
+            cursor = 0;
         }
         if finished {
             break;
         }
     }
 
-    if !finished && !buffer.is_empty() {
-        let line = std::str::from_utf8(&buffer)
-            .map_err(|error| protocol_error(format!("OpenAI stream was not UTF-8: {error}")))?
+    let trailing_bytes = &buffer[cursor..];
+    if !finished && !trailing_bytes.is_empty() {
+        let line = std::str::from_utf8(trailing_bytes)
+            .map_err(|error| {
+                protocol_error(format!("OpenAI stream was not UTF-8: {error}"), credential)
+            })?
             .trim();
         if let Some(data) = line.strip_prefix("data:") {
             let data = data.trim();
             if !data.is_empty() && data != "[DONE]" {
                 let value: Value = serde_json::from_str(data).map_err(|error| {
-                    protocol_error(format!("invalid trailing OpenAI SSE JSON: {error}"))
+                    protocol_error(
+                        format!("invalid trailing OpenAI SSE JSON: {error}"),
+                        credential,
+                    )
                 })?;
-                return Err(protocol_error(format!(
+                return Err(ProviderError::InvalidResponse(format!(
                     "OpenAI stream ended with an unprocessed event: {}",
-                    redacted_json(&value)
+                    scrub_and_truncate(&value.to_string(), credential, MAX_SSE_EVENT_ERROR_CHARS)
                 )));
             }
         }
@@ -604,28 +650,52 @@ async fn parse_stream(
     })
 }
 
-fn accumulate_tool_call(pending: &mut BTreeMap<u64, PendingToolCall>, index: u64, call: &Value) {
+fn accumulate_tool_call(
+    pending: &mut BTreeMap<u64, PendingToolCall>,
+    index: u64,
+    call: &Value,
+    mut budget: Option<&mut StreamBudget>,
+) -> Result<(), ProviderError> {
+    if let Some(budget) = budget.as_deref() {
+        budget.check_tool_call_count(pending.len(), !pending.contains_key(&index))?;
+    }
     let builder = pending.entry(index).or_default();
     if let Some(id) = call.get("id").and_then(Value::as_str)
         && !id.is_empty()
     {
+        if let Some(budget) = budget.as_deref_mut() {
+            budget.replace(builder.id.len(), id.len())?;
+        }
         id.clone_into(&mut builder.id);
     }
     let function = call.get("function").unwrap_or(call);
     if let Some(name) = function.get("name").and_then(Value::as_str) {
+        if let Some(budget) = budget.as_deref_mut() {
+            budget.charge(name.len())?;
+        }
         builder.name.push_str(name);
     }
     if let Some(arguments) = function.get("arguments") {
         match arguments {
-            Value::String(fragment) => builder.arguments.push_str(fragment),
+            Value::String(fragment) => {
+                if let Some(budget) = budget.as_deref_mut() {
+                    budget.charge(fragment.len())?;
+                }
+                builder.arguments.push_str(fragment);
+            }
             Value::Null => {}
             complete => {
                 if builder.arguments.is_empty() {
-                    builder.arguments = complete.to_string();
+                    let serialized = complete.to_string();
+                    if let Some(budget) = budget {
+                        budget.charge(serialized.len())?;
+                    }
+                    builder.arguments = serialized;
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn finish_tool_calls(pending: BTreeMap<u64, PendingToolCall>) -> Vec<ToolCall> {
@@ -698,19 +768,6 @@ fn tool_call_delta_has_output(call: &Value) -> bool {
         || non_empty_str(call.get("arguments"))
 }
 
-async fn read_error_body(response: reqwest::Response, timing: &ApiAttemptTiming) -> String {
-    match response.text().await {
-        Ok(body) => {
-            if !body.is_empty() {
-                timing.first_chunk();
-            }
-            let truncated = body.chars().take(8_192).collect::<String>();
-            Redactor::redact_text(&truncated, None)
-        }
-        Err(error) => Redactor::redact_text(&error.to_string(), None),
-    }
-}
-
 fn status_error(
     status: StatusCode,
     body: &str,
@@ -742,20 +799,8 @@ fn provider_status(error: &ProviderError) -> Option<StatusCode> {
     StatusCode::from_u16(code).ok()
 }
 
-fn transport_error(message: &str) -> ProviderError {
-    ProviderError::Http(Redactor::redact_text(message, None))
-}
-
-fn protocol_error(message: impl Into<String>) -> ProviderError {
-    ProviderError::InvalidResponse(Redactor::redact_text(&message.into(), None))
-}
-
 fn sse_buffer_limit_error() -> ProviderError {
     ProviderError::Protocol("SSE stream frame exceeded maximum buffer size".to_owned())
-}
-
-fn redacted_json(value: &Value) -> String {
-    Redactor::redact_text(&value.to_string(), None)
 }
 
 #[allow(dead_code)]

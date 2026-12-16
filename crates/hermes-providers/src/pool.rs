@@ -178,10 +178,11 @@ impl CredentialPool {
         for offset in 0..key_count {
             let index = (state.cursor + offset) % key_count;
             let entry = &mut state.entries[index];
-            if entry.opted_out
-                || entry.key.trim().is_empty()
-                || session_endpoint.is_some_and(|endpoint| !entry.serves_endpoint(endpoint))
-            {
+            let endpoint_mismatch = match session_endpoint {
+                Some(endpoint) => !entry.serves_endpoint(endpoint),
+                None => entry.base_url.is_some(),
+            };
+            if entry.opted_out || entry.key.trim().is_empty() || endpoint_mismatch {
                 continue;
             }
 
@@ -248,6 +249,24 @@ impl CredentialPool {
         {
             entry.cooldown_until = Some(cooldown_until);
         }
+    }
+
+    /// Returns the shortest remaining cooldown among eligible credentials serving `session_endpoint`.
+    pub(crate) fn next_cooldown_remaining(&self, session_endpoint: &str) -> Option<Duration> {
+        let state = self.lock_state();
+        let now = Utc::now();
+        state
+            .entries
+            .iter()
+            .filter(|entry| {
+                !entry.opted_out
+                    && !entry.key.trim().is_empty()
+                    && entry.serves_endpoint(session_endpoint)
+            })
+            .filter_map(|entry| entry.cooldown_until.as_ref())
+            .filter(|until| *until > &now)
+            .filter_map(|until| until.signed_duration_since(now).to_std().ok())
+            .min()
     }
 
     /// Returns `true` when the pool contains no credentials.
@@ -515,6 +534,40 @@ mod tests {
         let dup_only = CredentialPool::from_credentials(vec![azure("key-az"), azure("key-az")]);
         dup_only.mark_rate_limited("key-az", Duration::from_secs(600));
         assert!(dup_only.next_key_for_endpoint(SESSION).is_none());
+    }
+
+    #[test]
+    fn next_key_returns_only_endpoint_unconstrained_credentials() {
+        let pool = CredentialPool::from_credentials(vec![
+            azure("scoped-only"),
+            PooledCredential::new(key("public-only")).with_base_url(PUBLIC),
+        ]);
+        assert!(pool.next_key().is_none());
+        assert_eq!(
+            pool.next_key_for_endpoint(SESSION)
+                .as_deref()
+                .map(String::as_str),
+            Some("scoped-only")
+        );
+
+        let mixed = CredentialPool::from_credentials(vec![
+            azure("scoped-first"),
+            PooledCredential::new(key("unconstrained-a")),
+            PooledCredential::new(key("scoped-second")).with_base_url(PUBLIC),
+            PooledCredential::new(key("unconstrained-b")),
+        ]);
+        assert_eq!(
+            mixed.next_key().as_deref().map(String::as_str),
+            Some("unconstrained-a")
+        );
+        assert_eq!(
+            mixed.next_key().as_deref().map(String::as_str),
+            Some("unconstrained-b")
+        );
+        assert_eq!(
+            mixed.next_key().as_deref().map(String::as_str),
+            Some("unconstrained-a")
+        );
     }
 
     #[test]

@@ -1041,7 +1041,7 @@ function authoredLinksNeedParser(text: string): boolean {
 
 /** Park every bracketed number inside an authored link so the citation pass
  *  cannot read it as a marker; `unparkLinkMarkers` restores it as written. */
-function parkAuthoredLinkMarkers(text: string): string {
+function parkAuthoredLinkMarkers(text: string, sources: CitationSources): string {
   if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text) || !authoredLinksNeedParser(text)) {
     return text
   }
@@ -1050,7 +1050,15 @@ function parkAuthoredLinkMarkers(text: string): string {
   let cursor = 0
 
   for (const [start, end] of authoredLinkSpans(text)) {
-    out += text.slice(cursor, start) + text.slice(start, end).replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
+    const link = text.slice(start, end)
+
+    // A colon-form source is also a Markdown definition. Only its bare numeric
+    // shortcut is a citation; leave explicit [title][n] and [n](url) links alone.
+    if (/^\[[\d\s,]+\]$/.test(link) && citationMarkerIds(link).every(id => sources.has(id))) {
+      continue
+    }
+
+    out += text.slice(cursor, start) + link.replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
     cursor = end
   }
 
@@ -1609,7 +1617,7 @@ export function preprocessMarkdown(text: string): string {
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
-  const parked = parkAuthoredLinkMarkers(strippedEmptyFences)
+  const parked = parkAuthoredLinkMarkers(strippedEmptyFences, sources)
   const linksParked = parked !== strippedEmptyFences
 
   const rewritten = splitFencedCode(parked)

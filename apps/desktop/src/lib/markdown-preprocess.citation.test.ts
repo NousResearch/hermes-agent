@@ -176,6 +176,20 @@ describe('citation markers inside authored links', () => {
 })
 
 describe('reply citation sources', () => {
+  it('keeps numeric citations alongside explicit references to a colon-form source', () => {
+    const body = 'Claim.[1] Read [manual][1] and [1](https://example.org/authored).'
+    const def = '[1]: https://example.net/manual'
+
+    for (const entry of [def, `${def} "Manual"`, `- ${def}`]) {
+      const linked = preprocessMarkdown(`${body}\n\n## Sources\n${entry}`)
+
+      expect(linked).toContain('Claim.[\\[1\\]](#cite/1)')
+      expect(linked).toContain('Read [manual][1] and [1](https://example.org/authored).')
+    }
+
+    expect(preprocessMarkdown(`${body}\n\n${def}`)).toContain('Claim.[1]')
+  })
+
   it('resolves every citation link the preprocessor makes, even after a fence repair exposes the Sources list', () => {
     const reply = [
       'Ice floats.[1]',

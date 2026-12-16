@@ -21,6 +21,7 @@ import pytest
 import gateway.delivery_ledger as dl
 from gateway.config import Platform
 from gateway.outbound.send import send_message_tool
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence_assembly import profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -119,3 +120,18 @@ def test_outbound_row_defaults_profile_without_session(ledger_db, monkeypatch):
     monkeypatch.delenv("HERMES_SESSION_PROFILE", raising=False)
     assert _send("deploy finished")["success"] is True
     assert _select(ledger_db, "adapter_profile") == [("default",)]
+
+
+def test_outbound_row_attributes_scoped_profile_without_session(ledger_db, monkeypatch):
+    """A multiplexed host runs ``send`` for another profile under a home override, with no session
+    profile bound; the row sits in the launch store and must still name that profile."""
+    monkeypatch.delenv("HERMES_SESSION_PROFILE", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(ledger_db))
+    scoped = ledger_db / "profiles" / "team-b"
+    scoped.mkdir(parents=True)
+    token = set_hermes_home_override(scoped)
+    try:
+        assert _send("deploy finished")["success"] is True
+    finally:
+        reset_hermes_home_override(token)
+    assert _select(ledger_db, "adapter_profile") == [("team-b",)]

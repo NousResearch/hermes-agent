@@ -57,5 +57,16 @@ def test_rename_and_archive(tmp_path):
         assert len(pdb.list_projects(conn)) == 1
 
 
-
-
+def test_recall_only_is_set_shown_and_cleared(capsys, tmp_path):
+    _run(["create", "Client A", str(tmp_path)])
+    assert _run(["recall", "client-a"]) == 0
+    assert "shared" in capsys.readouterr().out
+    assert _run(["recall", "client-a", "only"]) == 0
+    assert "project-only since" in capsys.readouterr().out
+    with pdb.connect_closing() as conn:
+        assert pdb.recall_only_projects(pdb.get_hermes_home()) == {
+            pdb.get_project(conn, "client-a").id: pdb.get_project(conn, "client-a").recall_only_since}
+    assert _run(["show", "client-a"]) == 0
+    assert "recall:  project-only" in capsys.readouterr().out
+    assert _run(["recall", "client-a", "shared"]) == 0
+    assert pdb.recall_only_projects(pdb.get_hermes_home()) == {}

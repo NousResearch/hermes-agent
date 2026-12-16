@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import functools
 import sys
+from datetime import datetime
 
 from hermes_cli import projects_db as pdb
 
@@ -53,6 +54,11 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     project_sub("restore", "Restore an archived project")
     project_sub("bind-board", "Bind a kanban board to a project").add_argument(
         "board", nargs="?", default="", help="Board slug (omit to unbind)"
+    )
+    project_sub("recall", "Show or set project-only recall (history and memory stay inside the project)").add_argument(
+        "mode", nargs="?", choices=("only", "shared"), default=None,
+        help="'only': chats started in the project from now on recall only its history and memory, and no "
+             "other chat recalls them; 'shared': profile-wide recall (default)",
     )
     parser.set_defaults(_project_parser=parser)
     return parser
@@ -124,6 +130,7 @@ def _print_project(proj) -> None:
     for label, value in (("about", proj.description), ("board", proj.board_slug), ("primary", proj.primary_path)):
         if value:
             print(f"  {label}:{' ' * (8 - len(label))}{value}")
+    print(f"  recall:  {_recall_label(proj.recall_only_since)}")
     if proj.folders:
         print("  folders:")
         for f in proj.folders:
@@ -225,6 +232,23 @@ def _cmd_bind_board(args, conn, proj) -> str:
     return f"Bound {proj.slug} -> board {args.board}"
 
 
+def _recall_label(since) -> str:
+    if since is None:
+        return "shared (every chat in this profile can recall this project's history)"
+    stamp = datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
+    return f"project-only since {stamp} (chats started here from then on recall only this project)"
+
+
+@_with_project
+def _cmd_recall(args, conn, proj) -> str:
+    if args.mode is None:
+        return f"{proj.slug}: {_recall_label(proj.recall_only_since)}"
+    since = pdb.set_recall_only(conn, proj.id, args.mode == "only")
+    note = ("\n  Start a new chat in the project to work inside the boundary; chats begun earlier stay shared."
+            if since is not None else "")
+    return f"{proj.slug}: {_recall_label(since)}{note}"
+
+
 _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
@@ -238,4 +262,5 @@ _HANDLERS = {
     "archive": _flag_command("archive_project", "Archived"),
     "restore": _flag_command("restore_project", "Restored"),
     "bind-board": _cmd_bind_board,
+    "recall": _cmd_recall,
 }

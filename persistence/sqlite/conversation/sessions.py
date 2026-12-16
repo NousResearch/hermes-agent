@@ -1017,7 +1017,7 @@ class SQLiteSessionRepository:
                 rows = list_recent_sessions_bounded(holder,
                     limit=query.limit, exclude_sources=_listed(query.exclude_sources),
                     timeout_seconds=query.timeout_seconds, candidate_limit=query.candidate_limit,
-                    lineage_limit=query.lineage_limit,
+                    lineage_limit=query.lineage_limit, project_scope=query.project_scope,
                 )
             except TimeoutError as exc:
                 raise RecentBrowseTimeout(str(exc)) from exc

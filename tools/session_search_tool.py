@@ -22,11 +22,15 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
+from agent.project_recall import outside_scope, recall_membership, recall_scope
 from agent.redact import redact_derived_text
+from hermes_cli import profiles as profiles_mod
+from hermes_cli.projects_db import recall_only_projects
+from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
-from persistence.conversation.search import SearchHit, SearchSort
+from persistence.conversation.search import ProjectRecallScope, SearchHit, SearchSort
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
 
@@ -111,6 +115,26 @@ def _get_session_meta(persistence, session_id: str) -> Optional[SessionRecord]:
     """``sessions.get`` that degrades to None on error."""
     return _quiet(lambda: persistence.sessions.get(session_id), None,
                   "get_session failed for %s: %s", session_id, with_exc=True)
+
+
+def _permitted(persistence, scope: Optional[ProjectRecallScope], session_id: Optional[str]) -> bool:
+    """True when project-only recall lets this reader see ``session_id`` (no scope: every session).
+
+    Judged like the reader itself (``recall_membership``: a delegated child by its spawner, a carried-forward
+    session by its conversation's start). A missing or unreadable row is refused, never read unchecked."""
+    if scope is None or not session_id:
+        return True
+    try:
+        membership = recall_membership(persistence, session_id)
+    except Exception:  # health: allow BLE001 -- an unreadable row cannot be admitted across the boundary
+        logging.warning("session_search: recall boundary lookup failed for %s", session_id, exc_info=True)
+        return False
+    return membership is not None and scope.permits(*membership)
+
+
+def _outside_boundary(session_id: str) -> str:
+    # Worded like a miss on purpose: the reader learns nothing about a session across the boundary.
+    return tool_error(f"session_id not found within this chat's recall boundary: {session_id}", success=False)
 
 
 def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
@@ -568,7 +592,8 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None) -> str:
+              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
+              scope: Optional[ProjectRecallScope] = None) -> str:
     """Discovery shape: FTS5 plus adaptive or full result hydration. ``relaxed_from`` is set on the
     one any-term retry and names the query that matched only rows already in context."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
@@ -580,11 +605,12 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         title_sid, title_root = title_result["session_id"], title_result.get("_lineage_root") or title_result["session_id"]
         title_meta = _get_session_meta(persistence, title_root) or _get_session_meta(persistence, title_sid)
         title_started = _coerce_started_ts(title_meta.started_at if title_meta else None)
-        if {title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts):
+        if ({title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts)
+                or not _permitted(persistence, scope, title_sid)):
             title_result = None
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES)), "FTS5 search failed: %s", "Search failed")
+        exclude_sources=list(_HIDDEN_SESSION_SOURCES), project_scope=scope), "FTS5 search failed: %s", "Search failed")
     if err:
         return err
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
@@ -658,7 +684,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     if not seen_sessions and not title_result and not hidden_rows and relaxed_from is None and (
             any_term := _quiet(lambda: persistence.search.any_term_query(query), None, "any-term rewrite failed")):
         return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query)
+                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue
@@ -688,7 +714,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
 def _search_session(persistence, session_id: str, query: str, role_filter: Optional[list[str]], limit: int,
                     sort: Optional[str], detail: str, current_session_id: str | None = None,
                     profile: str | None = None, after_ts: Optional[int] = None,
-                    before_ts: Optional[int] = None) -> str:
+                    before_ts: Optional[int] = None, boundary: Optional[ProjectRecallScope] = None) -> str:
     """Search-in-session shape: message search scoped in SQL to ``session_id``'s compression lineage.
 
     One result per matching message (no per-session dedup), each with a
@@ -703,7 +729,8 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
                         "compression lineage lookup failed for %s", session_id)) or [session_id]
 
     def _search(scan_limit: int, **narrow):
-        return _search_rows(persistence, query, role_filter, scan_limit, sort, after_ts, before_ts, **narrow)
+        return _search_rows(persistence, query, role_filter, scan_limit, sort, after_ts, before_ts,
+                            project_scope=boundary, **narrow)
     # The own leg needs no Python filtering, so `limit` rows suffice; the other leg over-fetches for the guard.
     own_sid = current_session_id if current_session_id in scope else None
     own, err = (_loud(lambda: _search(limit, compacted_in_session=own_sid), "FTS5 search failed: %s", "Search failed")
@@ -791,6 +818,31 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     return reader
 
 
+def _is_other_profile(profile: str) -> bool:
+    """True when ``profile`` names a store other than the caller's own (its own name selects its own store)."""
+    target = profiles_mod.get_profile_dir(profiles_mod.normalize_profile_name(profile))
+    return hermes_home_key(target) != hermes_home_key(get_hermes_home())
+
+
+def _recall_boundary(own, current_session_id: Optional[str], other_profile: Optional[str]):
+    """The project-only recall scope of this read (``None``: no project opted in), or a tool error string.
+
+    The caller's side is judged in its own store; a read of another profile's store is a read from outside
+    every project there, and a chat inside a project reads no other profile at all. An unreadable project
+    store fails the read closed rather than treating protected history as unprotected."""
+    try:
+        scope = recall_scope(own, get_hermes_home(), current_session_id)
+        if other_profile is not None:
+            if scope.inside is not None:
+                return tool_error("This chat is in a project with project-only recall; it cannot read another "
+                                  "profile's sessions.", success=False)
+            scope = outside_scope(profiles_mod.get_profile_dir(profiles_mod.normalize_profile_name(other_profile)))
+    except Exception:  # health: allow BLE001 -- any failure to learn the boundary must refuse the read
+        logging.warning("session_search: project recall boundary unavailable", exc_info=True)
+        return tool_error("Session recall is unavailable: the project store could not be read.", success=False)
+    return scope if scope.protected else None
+
+
 def _read_session(persistence, session_id: str, head: int = 20, tail: int = 10, link_profile: str | None = None) -> str:
     """Read shape: whole session, or ``head`` + ``tail`` messages with a scroll pointer."""
     meta = _get_session_meta(persistence, session_id)
@@ -835,7 +887,8 @@ def _derived_preview(preview: Any) -> str:
     return redact_derived_text(text)
 
 
-def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
+def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None,
+                          scope: Optional[ProjectRecallScope] = None) -> str:
     """Browse shape: metadata for the most recent sessions (no LLM, no FTS5)."""
     def _browse():
         # Never use the rich session listing ordered by last activity here: it walks every
@@ -844,8 +897,8 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         # bounded browse query preselects an indexed candidate set and carries a
         # cooperative SQLite VM cancellation deadline.
         sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
-            limit=limit + 15,  # extra so we can skip current / compression roots
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0))
+            # extra so we can skip current / compression roots; the recall boundary applies before LIMIT
+            limit=limit + 15, exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0, project_scope=scope))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
@@ -857,7 +910,8 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
             "source": s.source, "started_at": s.started_at, "last_active": s.last_active,
             "message_count": s.message_count,
             "preview": _derived_preview(s.preview)}
-            for s in [x for x in sessions if x.session_id not in hidden][:limit]]
+            for s in [x for x in sessions if x.session_id not in hidden
+                      and _permitted(persistence, scope, x.session_id)][:limit]]
         return _ok(mode="browse", results=results, count=len(results), message=(
             f"Showing {len(results)} most recent sessions. Pass a query= to search, "
             "or session_id+around_message_id to scroll. " + _RESUME_HINT))
@@ -906,7 +960,7 @@ def _snap_to_nearest(persistence, session_id: str, anchor: int, window: int, cur
 
 
 def _scroll(persistence, session_id: str, around_message_id: int, window: int = 5,
-            current_session_id: str | None = None) -> str:
+            current_session_id: str | None = None, scope: Optional[ProjectRecallScope] = None) -> str:
     """Scroll shape: a window centered on an anchor (no FTS5, no bookends)."""
     try:
         around_message_id = int(around_message_id)
@@ -916,6 +970,8 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     # Locate the anchor BEFORE the current-lineage guard (see _anchor_in_live_context).
     anchor_state = _get_message_storage_state(persistence, around_message_id)
     owning = anchor_state.session_id if anchor_state else None
+    if not _permitted(persistence, scope, session_id) or not _permitted(persistence, scope, owning):
+        return _outside_boundary(session_id)
     if current_session_id and _anchor_in_live_context(persistence, anchor_state, owning or session_id, current_session_id):
         return tool_error("scroll rejected: anchor lives in the current session lineage (already in your active context)", success=False)
     session_meta = _get_session_meta(persistence, session_id)
@@ -965,19 +1021,22 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
 
 def _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
               around_message_id, window, sort, profile, detail,
-              after=None, before=None, exclude_session_ids=None) -> str:
+              after=None, before=None, exclude_session_ids=None, scope: Optional[ProjectRecallScope] = None) -> str:
     """Mode dispatch (see module docstring); scroll wins when an anchor is set, and a
-    query with a session_id searches inside that session instead of reading it whole."""
+    query with a session_id searches inside that session instead of reading it whole. ``scope``: the
+    project-only recall boundary every shape stays inside (``None``: no project opted in)."""
     sid = session_id.strip() if isinstance(session_id, str) else ""
     has_query = isinstance(query, str) and bool(query.strip())
     if sid and around_message_id is not None:
-        return _scroll(persistence, sid, around_message_id, window, current_session_id)
+        return _scroll(persistence, sid, around_message_id, window, current_session_id, scope)
+    if sid and not _permitted(persistence, scope, sid):
+        return _outside_boundary(sid)
     if sid and not has_query:
         return _read_scoped(persistence, sid, profile)
     # Browse lists enough recent sessions to pick from; discovery returns a few ranked hits.
     limit = _clamp_int(limit, 3 if has_query else 10, 1, 10)
     if not has_query:
-        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile)
+        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile, scope=scope)
     sort_norm = sort.strip().lower() if isinstance(sort, str) else None
     try:
         after_ts, before_ts = _parse_iso_bound(after), _parse_iso_bound(before)
@@ -988,11 +1047,11 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     detail = "full" if isinstance(detail, str) and detail.strip().lower() == "full" else "adaptive"
     if sid:
         return _search_session(persistence, sid, query.strip(), roles, limit, sort_norm, detail, current_session_id,
-                               profile, after_ts=after_ts, before_ts=before_ts)
+                               profile, after_ts=after_ts, before_ts=before_ts, boundary=scope)
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
-        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids))
+        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), scope=scope)
 
 
 def session_search(query: str = "", role_filter: str | None = None, limit: int | None = None, db=None,
@@ -1022,12 +1081,15 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)
-        if profile_store is not None:
-            persistence, current_session_id = profile_store, None
         # No handle: recall reads the store file ``db`` holds through its own read-only handle, or the home's
         # store when ``db`` has no file (a managed worker's RuntimeSessionStore, whose every read is an owner
-        # RPC without the FTS read API, #141705).
-        if persistence is None:
+        # RPC without the FTS read API, #141705). Opened for a read of another profile too when this profile has a
+        # project-only recall project: the caller's own session decides whether it may read no other profile.
+        guarded = profile_store is not None and _quiet(lambda: bool(recall_only_projects(get_hermes_home())), None,
+                                                       "project recall store unreadable for session_search")
+        if guarded is None:  # an unreadable boundary fails only this recall, closed
+            return tool_error("Session recall is unavailable: the project store could not be read.", success=False)
+        if persistence is None and (profile_store is None or guarded):
             db_path = getattr(db, "db_path", None)
             target = Path(db_path) if isinstance(db_path, (str, Path)) else get_hermes_home()
 
@@ -1038,9 +1100,16 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
+        other = profile if profile_store is not None and _quiet(lambda: _is_other_profile(str(profile)), True,
+                                                                 "profile home comparison failed") else None
+        scope = _recall_boundary(persistence, current_session_id, other)
+        if isinstance(scope, str):
+            return scope
+        if profile_store is not None:
+            persistence, current_session_id = profile_store, None
         return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
                          around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids)
+                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 

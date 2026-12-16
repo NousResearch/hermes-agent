@@ -81,6 +81,35 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
     return None if result.get("success") else json.dumps(result, ensure_ascii=False)
 
 
+def _store_dir(store: MemoryStore) -> Path:
+    return (store.memory_dir or get_memory_dir()).resolve()
+
+
+def _stamp_origin(store: MemoryStore, payload: dict[str, Any]) -> dict[str, Any]:
+    """Record the store a write is staged from (the profile's shared store or a project's own), so approval
+    applies it there whoever approves it."""
+    payload["memory_dir"] = str(_store_dir(store))
+    return payload
+
+
+def _origin_store(payload: dict[str, Any], store: MemoryStore) -> MemoryStore | dict[str, Any]:
+    """The store a staged write was staged from, or an error dict. A record without one predates project stores
+    and came from the shared store. Only this profile's shared store or one of its project stores is accepted:
+    a write is never replayed into the approver's store, the shared store, or another profile's in its place."""
+    shared = get_memory_dir().resolve()
+    origin = Path(payload["memory_dir"]).resolve() if payload.get("memory_dir") else shared
+    if origin != shared and origin.parent != shared / "projects":
+        return {"success": False, "error": "This pending write was staged in another profile's memory; nothing was "
+                                           "applied. Approve it from that profile, or reject it."}
+    if _store_dir(store) == origin:
+        return store
+    replay = MemoryStore(store.memory_char_limit, store.user_char_limit, memory_enabled=store.memory_enabled,
+                         user_profile_enabled=store.user_profile_enabled,
+                         memory_dir=None if origin == shared else origin)
+    replay.load_from_disk()
+    return replay
+
+
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
@@ -97,7 +126,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     if (unmatched := _pin_matched_entries(store, payload)) is not None:
         return unmatched
     FAILURE_CLASS.set("staged")
-    record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
+    record = wa.stage_write(wa.MEMORY, _stamp_origin(store, payload), summary=f"{summary}: {detail[:120]}",
+                            origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message},
                       ensure_ascii=False)
 
@@ -201,7 +231,7 @@ def _background_delete_gate(store, action, operations, target="memory", content=
         from approval import write_approval as wa
         FAILURE_CLASS.set("staged")
         record = wa.stage_write(
-            wa.MEMORY, payload,
+            wa.MEMORY, _stamp_origin(store, payload),
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
@@ -359,6 +389,10 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
     staged before pinning has no verifiable target, so it is refused rather than replayed by
     old_text (which could hit a newer entry the approver never saw)."""
     action, target = payload.get("action"), payload.get("target")
+    origin = _origin_store(payload, store)
+    if isinstance(origin, dict):
+        return origin
+    store = origin
     target_error = _memory_target_error(store, target, payload.get("operations"))
     if target_error is not None:
         return target_error

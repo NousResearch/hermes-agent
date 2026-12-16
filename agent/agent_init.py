@@ -35,6 +35,7 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
 from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
+from agent.project_recall import project_memory_side
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
@@ -1119,20 +1120,16 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
-    if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
+    project_memory_dir, side_known = project_memory_side(agent, get_hermes_home())  # project-only recall
+    if safe_worker_enabled() or not host_feature_enabled("builtin_memory") or not side_known:  # hosted / no boundary
         agent._memory_manager = None
         return
-    # skip_memory skips the external *provider*; enabled_toolsets=["memory"] still gets the
-    # built-in store so the memory tool never sees store=None.
     # Flush/background agents can still pass enabled_toolsets=["memory"] so the built-in file store exists
     # and the memory tool does not fail with store=None (#65429). A toolset on disabled_toolsets is not a
     # request: a caller that denylists memory while its default toolset still names it must not get
-    # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
-    # normal path here.)
-    _memory_toolset_requested = (
-        "memory" in (agent.enabled_toolsets or [])
-        and "memory" not in (agent.disabled_toolsets or [])
-    )
+    # MEMORY.md loaded by an enabled-only check.
+    _memory_toolset_requested = ("memory" in (agent.enabled_toolsets or [])
+                                 and "memory" not in (agent.disabled_toolsets or []))
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init
         with suppress(Exception):
@@ -1155,10 +1152,12 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                     user_char_limit=mem_config.get("user_char_limit", 1375),
                     memory_enabled=agent._memory_enabled,
                     user_profile_enabled=agent._user_profile_enabled,
+                    memory_dir=project_memory_dir,
                 )
                 agent._memory_store.load_from_disk()
 
     agent._memory_manager = None  # external memory provider plugin (one at a time, alongside built-in)
+    skip_memory = skip_memory or project_memory_dir is not None  # project-only recall: no per-project provider
     if memory_manager is not None and not skip_memory:
         # A caller rebuilding the agent per turn (gateway api_server) hands back the session's initialized
         # manager: providers keep prefetch/retain state across turns, no initialize_all (#120116).

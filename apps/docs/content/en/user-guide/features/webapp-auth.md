@@ -553,7 +553,7 @@ Hermes reads your provider's `name` once, when it registers the provider. It mus
 
 - `/login`, `/api/auth/providers` and `/api/status` show it, and sign-in dispatches on it.
 - The sign-in round trip returns to the provider that started it. Hermes writes the provider name, the post-login target and the native-app handle into its PKCE cookie itself; the same fields in your `start_login` payload are ignored.
-- The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it.
+- The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it. Hermes does this by copying the object with `dataclasses.replace`, so return a `Session` or `TokenPrincipal` itself; a subclass works only if its constructor accepts every dataclass field as a keyword.
 - If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
 
 Important provider hooks and flags:

@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Optional
 
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
     AUTO_RESUME_MAX_ATTEMPTS,
@@ -364,27 +364,24 @@ class SubagentRecords:
         row = self._row(subagent_id)
         if row is None or row["state"] not in (S.RESUMABLE, S.EXPIRED) or not _owed(row):
             return GiveUpOutcome.NOT_OWED
-        ledger = self._table("async_delegations")
-        unit = ledger.get(str(completion.unit_id)) if completion is not None else None
-        if unit is not None and completion is not None and unit["updated_at"] != completion.unit_updated_at:
-            return GiveUpOutcome.ROUTE_MOVED
-        event = _stored(completion.event) if completion is not None else None
-        result = _stored(completion.result) if completion is not None else None
+        if row["document"].get("unit_id") != (completion.unit_id if completion else None):
+            return GiveUpOutcome.NOT_OWED
+        if completion is not None:
+            unit = self._table("async_delegations").get(str(completion.unit_id))
+            if unit is None or unit["updated_at"] != completion.unit_updated_at:
+                return GiveUpOutcome.ROUTE_MOVED
+            self._insert_gave_up(completion, _stored(completion.event), _stored(completion.result), at)
         row["document"].update(auto_gave_up=reason, auto_off=reason, auto_note=reason)
         row["updated_at"] = at
-        if unit is None or completion is None or event is None:
-            return GiveUpOutcome.NO_ROUTE
-        self._insert_gave_up(completion, event, result, at)
-        return GiveUpOutcome.RECORDED
+        return GiveUpOutcome.NO_ROUTE if completion is None else GiveUpOutcome.RECORDED
 
     def _insert_gave_up(self, completion: GaveUpCompletion, event: dict[str, Any], result: Any, now: float) -> None:
-        """Insert-or-ignore the failed completion on its own ledger row, in the shape the dispatch writes."""
         from ..workers.delegations import _dispatch_row
 
         ledger = self._table("async_delegations")
         delegation_id = str(event["delegation_id"])
         if delegation_id in ledger:
-            return
+            raise AuthorityRefusal("admission_conflict", field="delegation_id")
         row = _dispatch_row(delegation_id, event.get("session_key") or "", event.get("origin_session_id") or "", event.get("dispatched_at") or now)
         row.update(origin_ui_session_id=event.get("origin_ui_session_id") or "", parent_session_id=event.get("parent_session_id"),
                    state="failed", completed_at=event.get("completed_at") or now, updated_at=now, event=event, result=result,

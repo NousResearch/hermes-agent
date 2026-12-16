@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId, JsonValue, SessionId, StorageProbe
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId, StorageProbe
 from persistence.authority.coordination import DelegationRecovery, DeliveryState, OwnerStamp
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
@@ -458,6 +458,44 @@ def test_give_up_records_one_failed_completion(coord):
     assert (failed.state, failed.delivery_state, failed.origin_session, failed.completed_at) == ("failed", DeliveryState.PENDING, "sk", T0 + 9)
     # CONTRACT: no longer owed, a second give-up writes nothing.
     assert coord.give_up_auto_resume(subagent_id="sa-1", reason="again", completion=completion, now=T0 + 11) is GiveUpOutcome.NOT_OWED
+
+
+@pytest.mark.parametrize("old_route", [False, True])
+def test_give_up_cannot_settle_a_later_units_promise(coord, old_route):
+    _dispatch(coord)
+    _dispatch(coord, "u-2")
+    stale = _route_completion(coord) if old_route else None
+    current = seed(coord, auto_promised=True, unit_id="u-2")
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", completion=stale)
+    assert outcome is GiveUpOutcome.NOT_OWED
+    assert coord.get_subagent(subagent_id="sa-1") == current
+    assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
+    fresh = _route_completion(coord, "u-2")
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="new", completion=fresh) is GiveUpOutcome.RECORDED
+
+
+def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
+    _dispatch(coord)
+    report = DelegationId("u-1:auto:sa-1")
+    _dispatch(coord, report, parent="other")
+    occupied = coord.get_delegation(delegation_id=report)
+    child = seed(coord, auto_promised=True, unit_id="u-1")
+    completion = _route_completion(coord)
+    with pytest.raises(AuthorityRefusal) as refused:
+        coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+    assert refused.value.reason == "admission_conflict"
+    assert coord.get_delegation(delegation_id=report) == occupied
+    assert coord.get_subagent(subagent_id="sa-1") == child
+
+
+def test_give_up_preserves_the_promise_if_its_named_route_is_missing(coord):
+    _dispatch(coord)
+    child = seed(coord, state=S.EXPIRED, auto_promised=True, unit_id="u-1")
+    completion = _route_completion(coord)
+    coord.delete_unscheduled_delegation(delegation_id=completion.unit_id)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+    assert outcome is GiveUpOutcome.ROUTE_MOVED
+    assert coord.get_subagent(subagent_id="sa-1") == child
 
 
 def test_give_up_without_a_route_marks_only(coord):

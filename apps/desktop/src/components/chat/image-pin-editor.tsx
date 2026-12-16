@@ -375,6 +375,11 @@ export function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; im
   )
 }
 
+/** Bind the batch to the digest verified on the displayed bytes, never the original thumbnail. */
+function verifiedPinBatch(editor: ImagePinEditor) {
+  return editor.bound ? buildImagePinEditBatch(editor.session, editor.displaySrc) : null
+}
+
 /**
  * Notes for every pin plus the single, confirmed Send for the whole batch. `tools` (the
  * Pins | Remove area switch) renders first; `override` (the removal brush panel) replaces
@@ -394,8 +399,7 @@ export function ImagePinPanel({
   const { capability, session } = editor
   const { draftKey, send } = editor
   const setSend = (next: ImagePinSendState) => draftKey && setImagePinSend(draftKey, next)
-  // Built only from the digest verified on the displayed bytes, and sent with that source.
-  const batch = editor.bound ? buildImagePinEditBatch(session, editor.displaySrc) : null
+  const batch = verifiedPinBatch(editor)
   const supported = capability?.kind === 'supported' ? capability : null
   const status = sourceMessage(copy, editor)
   const unsupported = capabilityMessage(copy, capability)

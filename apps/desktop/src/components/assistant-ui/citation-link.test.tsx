@@ -85,4 +85,23 @@ describe('inline citation links', () => {
     expect(fetchLinkTitle).not.toHaveBeenCalled()
     expect(second.ownerDocument.querySelectorAll('img').length).toBe(0)
   })
+
+  it('keeps an authored link whose label or address holds a bracketed number one whole link', () => {
+    render(
+      <MarkdownTextContent
+        isRunning={false}
+        text={`See [Version[1]](https://example.net/version) and [docs](https://example.net/a[2]).[2]\n\n${TEXT}`}
+      />
+    )
+
+    const links = screen.getAllByRole('link')
+    const authored = links.filter(link => link.getAttribute('href')?.startsWith('https://example.net/'))
+    const citations = links.filter(link => link.dataset.slot === 'citation-link')
+
+    expect(authored.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Version[1]', 'https://example.net/version'],
+      ['docs', 'https://example.net/a%5B2%5D']
+    ])
+    expect(citations.map(link => link.dataset.citationId)).toEqual(['2', '1', '2'])
+  })
 })

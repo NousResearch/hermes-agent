@@ -117,6 +117,8 @@ export function FreeTierTrialEndedSurface({
 }
 
 interface ComposerSlotProps {
+  /** Keep the composer (and its Stop / Escape controls) mounted while an active turn is still streaming. */
+  busy?: boolean
   children: ReactNode
   /** Whether the chat has nothing in it yet: the card's place rather than the bar's. */
   empty: boolean
@@ -134,7 +136,7 @@ interface ComposerSlotProps {
  * alone. Absent a matching notice the composer mounts inside this slot's own suspense boundary
  * exactly as it did before.
  */
-export function ComposerSlot({ children, empty, fallback, ownerConnectionId }: ComposerSlotProps) {
+export function ComposerSlot({ busy = false, children, empty, fallback, ownerConnectionId }: ComposerSlotProps) {
   const notice = useStore(limitCardNoticeForOwner(ownerConnectionId))
   const pendingExperiment = useStore(pendingLimitCardExperimentForOwner(ownerConnectionId))
 
@@ -144,7 +146,7 @@ export function ComposerSlot({ children, empty, fallback, ownerConnectionId }: C
     }
   }, [ownerConnectionId, pendingExperiment])
 
-  return notice ? (
+  return notice && !busy ? (
     <FreeTierTrialEndedSurface empty={empty} notice={notice} />
   ) : (
     <Suspense fallback={fallback}>{children}</Suspense>

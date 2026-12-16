@@ -6,5 +6,6 @@
 export function transcriptAccess(historical: boolean, readOnly: boolean, busy: boolean) {
   const disabled = historical || readOnly
 
-  return { disabled, running: !disabled && busy }
+  // Keep `running` tied to the live turn so an active stream still offers Stop if a limit notice lands mid-turn.
+  return { disabled, running: !historical && busy }
 }

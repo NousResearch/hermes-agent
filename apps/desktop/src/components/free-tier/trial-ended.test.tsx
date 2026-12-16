@@ -360,4 +360,57 @@ describe('the composer slot (Figma 666:1406)', () => {
     await vi.waitFor(() => expect(evaluate).toHaveBeenCalledWith(['card-offer']))
     expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
+
+  it('keeps the composer mounted while a turn is actively running so Stop stays reachable', () => {
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })])
+
+    const view = render(
+      <ComposerSlot busy empty={false} fallback={<p>loading</p>}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    expect(screen.getByText('the composer')).toBeTruthy()
+    expect(screen.queryByText('This chat is read-only')).toBeNull()
+
+    view.rerender(
+      <ComposerSlot busy={false} empty={false} fallback={<p>loading</p>}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    expect(screen.queryByText('the composer')).toBeNull()
+    expect(screen.getByText('This chat is read-only')).toBeTruthy()
+  })
+
+  it('marks a gated tray notice as seen when it resolves while Notifications is already open', async () => {
+    evaluate.mockResolvedValueOnce({ 'tray-seen': 'treatment' })
+    setFreeTierNotices([
+      {
+        id: 'tray-seen-row',
+        placement: 'tray',
+        title: 'Fresh experiment offer',
+        ctaLabel: 'Upgrade plan',
+        ctaUrl: PRICING,
+        experiment: 'tray-seen'
+      }
+    ])
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/']}>
+        <NotificationBell />
+        <Routes>
+          <Route element={null} path="*" />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    const tray = screen.getByRole('dialog', { name: 'Notifications' })
+    expect(await within(tray).findByText('Fresh experiment offer')).toBeTruthy()
+
+    // Closing the tray must leave zero unread badge because the viewer already saw the row.
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(container.querySelector('[data-slot="nav-unread-count"]')).toBeNull()
+  })
 })

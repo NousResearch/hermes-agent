@@ -783,7 +783,7 @@ const ChatViewContent = memo(function ChatViewContent({
         </div>
         {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
         {showChatBar && (
-          <ComposerSlot empty={composerEmpty} fallback={<ChatBarFallback />} ownerConnectionId={ownerConnectionId}>
+          <ComposerSlot busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} ownerConnectionId={ownerConnectionId}>
             <FloatingComposerSurface
               overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
               suppressOverlay={routeSessionMismatch}

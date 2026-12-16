@@ -9,6 +9,7 @@ import {
   $limitCardFreeTierNotice,
   $pendingTrayNoticeExperiment,
   $trayFreeTierNotice,
+  clearFailedFreeTierNoticeExperiments,
   dismissFreeTierNotice,
   evaluateFreeTierNoticeExperiments,
   type FreeTierNotice,
@@ -392,24 +393,31 @@ describe('experiment-gated notices', () => {
     expect($trayFreeTierNotice.get()?.id).toBe('plain')
   })
 
-  it('falls back to the ordinary experience when evaluation rejects or returns empty', async () => {
+  it('falls back to the ordinary experience on error and retries after refresh or reopen', async () => {
     const failing = vi.fn(async () => {
       throw new Error('offline')
     })
-
-    setFreeTierNotices([
+    const notices = [
       notice({ id: 'treatment', placement: 'tray', experiment: 'key-a' }),
       notice({ id: 'plain', placement: 'tray' })
-    ])
+    ]
+
+    setFreeTierNotices(notices)
 
     await evaluateFreeTierNoticeExperiments('tray', undefined, failing)
     expect($trayFreeTierNotice.get()?.id).toBe('plain')
+    expect($pendingTrayNoticeExperiment.get()).toBeNull()
+
+    // Explicit reopen or status refresh clears transient failure so the experiment can recover.
+    clearFailedFreeTierNoticeExperiments()
+    expect($pendingTrayNoticeExperiment.get()).toBe('key-a')
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluate({ 'key-a': 'treatment' }))
+    expect($trayFreeTierNotice.get()?.id).toBe('treatment')
 
     setFreeTierNotices([notice({ id: 'any-treatment', placement: 'tray', experiment: 'key-b' })])
     await evaluateFreeTierNoticeExperiments('tray', undefined, vi.fn(async () => ({ 'key-b': '' })))
     expect($trayFreeTierNotice.get()).toBeNull()
   })
-
   it('preserves distinct variants sharing a logical (placement, id) and selects the assigned variant', async () => {
     const raw = [
       notice({

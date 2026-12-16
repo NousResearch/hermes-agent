@@ -40,8 +40,12 @@ export const $freeTierSignInOpen = computed(
 
 // Fed here, beside the atom, so every importer of this store gets the same link.
 $freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open }))
+/** Only the newest `refreshFreeTierStatus` may publish status/notices; older overlapping replies are dropped. */
+let freeTierRefreshSequence = 0
+
 $freeTierStatus.listen(status => {
   if (status === null) {
+    freeTierRefreshSequence += 1
     setFreeTierNotices([])
   }
 })
@@ -82,10 +86,12 @@ export async function refreshFreeTierStatus(
   isCurrent?: () => boolean,
   ownerConnectionId: null | string = activeFreeTierConnectionId()
 ): Promise<FreeTierStatus | null> {
+  const sequence = ++freeTierRefreshSequence
+
   try {
     const status = await requestGateway<FreeTierStatus>('free_tier.status')
 
-    if (!isFreeTierStatus(status) || (isCurrent && !isCurrent())) {
+    if (!isFreeTierStatus(status) || sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
       return $freeTierStatus.get()
     }
 

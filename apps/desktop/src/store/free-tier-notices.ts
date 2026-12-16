@@ -208,13 +208,25 @@ export function sanitizeFreeTierNotices(notices: readonly unknown[]): FreeTierNo
 /** Resolved viewer experiment assignments for the active notice cache. */
 export const $freeTierExperimentVariants = atom<Record<string, string>>({})
 
+/** Experiment keys whose evaluation threw on the current display attempt; cleared on refresh or tray reopen. */
+const $failedFreeTierExperimentKeys = atom<readonly string[]>([])
+
 let noticeGeneration = 0
 const pendingExperimentKeys = new Set<string>()
+
+/** Allow previously failed experiment evaluations to be retried on a fresh display attempt. */
+export function clearFailedFreeTierNoticeExperiments() {
+  if ($failedFreeTierExperimentKeys.get().length > 0) {
+    $failedFreeTierExperimentKeys.set([])
+  }
+}
 
 /** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
 export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
   const next = sanitizeFreeTierNotices(notices)
   const nextOwner = next.length ? ownerKey(ownerConnectionId) : null
+
+  clearFailedFreeTierNoticeExperiments()
 
   if (!next.length || nextOwner !== $freeTierNoticeConnectionId.get()) {
     noticeGeneration += 1
@@ -276,10 +288,12 @@ function nextPendingExperimentKey(
   notices: readonly FreeTierNotice[],
   dismissed: readonly string[],
   variants: Readonly<Record<string, string>>,
+  failed: readonly string[],
   now: number,
   placement: FreeTierNoticePlacement
 ): string | null {
   const putAway = new Set(dismissed)
+  const failedSet = new Set(failed)
 
   for (const notice of notices) {
     if (notice.placement !== placement || !noticeStillActive(notice, putAway, now)) {
@@ -293,7 +307,7 @@ function nextPendingExperimentKey(
       return null
     }
 
-    if (state === 'unresolved' && notice.experiment) {
+    if (state === 'unresolved' && notice.experiment && !failedSet.has(notice.experiment)) {
       return notice.experiment
     }
   }
@@ -328,6 +342,7 @@ export async function evaluateFreeTierNoticeExperiments(
     $freeTierNotices.get(),
     $dismissedFreeTierNoticeIds.get(),
     $freeTierExperimentVariants.get(),
+    $failedFreeTierExperimentKeys.get(),
     $freeTierNoticeClock.get(),
     placement
   )
@@ -341,6 +356,7 @@ export async function evaluateFreeTierNoticeExperiments(
   pendingExperimentKeys.add(key)
 
   let variant = 'control'
+  let failed = false
 
   try {
     const variants = await evaluate([key])
@@ -350,7 +366,7 @@ export async function evaluateFreeTierNoticeExperiments(
       variant = assigned
     }
   } catch {
-    variant = 'control'
+    failed = true
   } finally {
     if (generation === noticeGeneration) {
       pendingExperimentKeys.delete(key)
@@ -358,6 +374,16 @@ export async function evaluateFreeTierNoticeExperiments(
   }
 
   if (generation !== noticeGeneration) {
+    return
+  }
+
+  if (failed) {
+    const existing = $failedFreeTierExperimentKeys.get()
+
+    if (!existing.includes(key)) {
+      $failedFreeTierExperimentKeys.set([...existing, key])
+    }
+
     return
   }
 
@@ -373,6 +399,9 @@ export async function evaluateFreeTierNoticeExperiments(
  * composer hard-stop) without waiting for the backend to write a new list.
  */
 export const $freeTierNoticeClock = atom(Date.now())
+
+/** Signed 32-bit `setTimeout` limit (~24.8 days): longer waits overflow to ~1 ms and spin. */
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 let expiryTimer: NodeJS.Timeout | null = null
 
@@ -396,12 +425,12 @@ function scheduleExpiryTick() {
     return
   }
 
+  const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, earliest - now) + 1)
   const handle = setTimeout(() => {
     expiryTimer = null
     $freeTierNoticeClock.set(Date.now())
     scheduleExpiryTick()
-  }, Math.max(0, earliest - now) + 1)
-
+  }, delay)
   // A desktop renderer has no use for a Node-style ref, but a jsdom/Vitest
   // process must not be held open by this one timer. jsdom hands back the
   // browser's numeric handle, where the property read is simply undefined.
@@ -462,11 +491,16 @@ export const $limitCardFreeTierNotice = activeNotice('limit_card')
 
 /** The next unresolved experiment key for the tray, evaluated only when the tray is open. */
 export const $pendingTrayNoticeExperiment = computed(
-  [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock, $freeTierExperimentVariants],
-  (notices, dismissed, now, variants) =>
-    nextPendingExperimentKey(notices, dismissed, variants, now, 'tray')
+  [
+    $freeTierNotices,
+    $dismissedFreeTierNoticeIds,
+    $freeTierNoticeClock,
+    $freeTierExperimentVariants,
+    $failedFreeTierExperimentKeys
+  ],
+  (notices, dismissed, now, variants, failed) =>
+    nextPendingExperimentKey(notices, dismissed, variants, failed, now, 'tray')
 )
-
 const ownerLimitCardNotices = new Map<string, ReadableAtom<FreeTierNotice | null>>()
 const ownerPendingLimitCardExperiments = new Map<string, ReadableAtom<string | null>>()
 
@@ -526,17 +560,17 @@ export function pendingLimitCardExperimentForOwner(
       $dismissedFreeTierNoticeIds,
       $freeTierNoticeConnectionId,
       $freeTierNoticeClock,
-      $freeTierExperimentVariants
+      $freeTierExperimentVariants,
+      $failedFreeTierExperimentKeys
     ],
-    (notices, dismissed, source, now, variants) => {
+    (notices, dismissed, source, now, variants, failed) => {
       if (owner !== (ownerKey(source) ?? '')) {
         return null
       }
 
-      return nextPendingExperimentKey(notices, dismissed, variants, now, 'limit_card')
+      return nextPendingExperimentKey(notices, dismissed, variants, failed, now, 'limit_card')
     }
   )
-
   ownerPendingLimitCardExperiments.set(owner, store)
 
   return store

@@ -138,4 +138,22 @@ describe('refreshFreeTierStatus notices', () => {
     expect($limitCardFreeTierNotice.get()).toBeNull()
     expect($freeTierNoticeConnectionId.get()).toBeNull()
   })
+
+  it('ignores an older overlapping status reply so stale notices cannot overwrite a newer read', async () => {
+    let resolveOld: (value: FreeTierStatus) => void = () => undefined
+    const oldGateway: FreeTierRequester = async <T,>() =>
+      new Promise<T>(resolve => {
+        resolveOld = value => resolve(value as T)
+      })
+
+    const older = refreshFreeTierStatus(oldGateway, undefined, 'conn-1')
+
+    await refreshFreeTierStatus(gateway(status({ notices: [] })), undefined, 'conn-1')
+
+    resolveOld(status({ notices: [notice({ id: 'stale-card', placement: 'limit_card' })] }))
+    await older
+
+    expect($freeTierNotices.get()).toEqual([])
+    expect($limitCardFreeTierNotice.get()).toBeNull()
+  })
 })

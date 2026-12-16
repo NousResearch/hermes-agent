@@ -92,6 +92,10 @@ function messageText(message: SessionMessage): string {
   return ''
 }
 
+// Every grid here names its one column `minmax(0,1fr)`. An implicit `auto` track sizes to its
+// content's min-content width, so a long unbreakable file name would widen each nested track past
+// the dialog and push the chat row's View chat button outside it instead of truncating the name.
+
 function SourceRow({
   copy,
   onViewChat,
@@ -121,7 +125,13 @@ function SourceRow({
       </div>
       {/* A file path names the owner's disk, which may be another machine: shown, never opened here. */}
       {isChat ? (
-        <Button disabled={!sourceRef.available} onClick={() => onViewChat(sourceRef)} size="sm" variant="outline">
+        <Button
+          className="shrink-0"
+          disabled={!sourceRef.available}
+          onClick={() => onViewChat(sourceRef)}
+          size="sm"
+          variant="outline"
+        >
           {copy.viewChat}
         </Button>
       ) : null}
@@ -141,7 +151,7 @@ function VersionBlock({
   const savedAt = version.saved_at ? Date.parse(version.saved_at) : NaN
 
   return (
-    <section className="grid min-w-0 gap-2">
+    <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
       <div className="text-sm font-medium">
         {originLabel(version.origin, copy)}
         {Number.isFinite(savedAt) ? (
@@ -149,7 +159,7 @@ function VersionBlock({
         ) : null}
       </div>
       {version.sources.length ? (
-        <ul className="grid min-w-0 gap-2">
+        <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
           {version.sources.map(ref => (
             <SourceRow
               copy={copy}
@@ -168,12 +178,12 @@ function VersionBlock({
 
 function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: () => void; state: TranscriptState }) {
   return (
-    <div className="grid min-w-0 gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="truncate text-sm font-medium">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="min-w-0 truncate text-sm font-medium">
           {state.status === 'ready' ? state.title || copy.untitledChat : copy.chat}
         </div>
-        <Button onClick={onBack} size="sm" variant="ghost">
+        <Button className="shrink-0" onClick={onBack} size="sm" variant="ghost">
           {copy.back}
         </Button>
       </div>
@@ -184,7 +194,7 @@ function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: ()
       ) : (
         <>
           <p className="text-xs text-muted-foreground">{copy.readOnlyNote}</p>
-          <ol aria-label={copy.chat} className="grid min-w-0 max-h-[50vh] gap-2 overflow-y-auto">
+          <ol aria-label={copy.chat} className="grid min-w-0 max-h-[50vh] grid-cols-[minmax(0,1fr)] gap-2 overflow-y-auto">
             {state.messages
               .filter(message => message.role === 'user' || message.role === 'assistant')
               .map((message, i) => (
@@ -292,10 +302,10 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
         ) : !source ? (
           <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
         ) : source.attributed ? (
-          <div className="grid min-w-0 gap-4">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
             <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
             {source.history.length ? (
-              <div className="grid min-w-0 gap-3 border-t border-border/60 pt-3">
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-border/60 pt-3">
                 <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
                   {copy.earlierVersions}
                 </div>

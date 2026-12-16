@@ -88,6 +88,27 @@ describe('Where this came from', () => {
     expect(screen.getByText('Unavailable: the chat was deleted')).toBeTruthy()
   })
 
+  it('gives every grid between a source row and the dialog a shrinkable column, so a long name cannot push View chat out', async () => {
+    vi.mocked(getLearningNode).mockResolvedValue(recorded)
+
+    await openSources()
+
+    // jsdom has no layout: assert the track rule the rig measures. An implicit `auto` track sizes
+    // to an unbreakable file name and widens every nested grid past the dialog.
+    const [viewChat] = screen.getAllByRole('button', { name: 'View chat' })
+    const dialog = screen.getByRole('dialog')
+    const grids: string[] = []
+
+    for (let el = viewChat.parentElement; el && el !== dialog; el = el.parentElement) {
+      if (el.classList.contains('grid')) {
+        grids.push(el.className)
+      }
+    }
+
+    expect(grids.length).toBeGreaterThanOrEqual(4)
+    grids.forEach(className => expect(className).toContain('grid-cols-[minmax(0,1fr)]'))
+  })
+
   it('re-checks on click and shows that exact chat read-only from the pinned owner, never resuming it', async () => {
     vi.mocked(getLearningNode).mockResolvedValue(recorded)
     vi.mocked(getExactSessionTranscript).mockResolvedValue([

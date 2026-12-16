@@ -59,6 +59,19 @@ class _BackgroundReviewReadMarks:
         with self._lock:
             self._paths.pop(path, None)
 
+    def checkpoint(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._paths)
+
+    def restore_under(self, checkpoint: dict[str, str], roots: list[Path]) -> None:
+        with self._lock:
+            for path in {*self._paths, *checkpoint}:
+                if any(Path(path).is_relative_to(root) for root in roots):
+                    if path in checkpoint:
+                        self._paths[path] = checkpoint[path]
+                    else:
+                        self._paths.pop(path, None)
+
 
 _background_review_read_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewReadMarks]] = (
     _ctxvars.ContextVar("background_review_read_paths", default=None))
@@ -112,6 +125,21 @@ def note_background_review_wrote(path: Path) -> None:
         marks.discard(_resolved_str(path))
     else:
         marks.add(_resolved_str(path), version)
+
+
+def background_review_marks_checkpoint() -> Optional[dict[str, str]]:
+    """The active review's read versions before a batch, so its rollback can undo its own advances."""
+    marks = _background_review_read_paths.get()
+    return marks.checkpoint() if marks is not None else None
+
+
+def rollback_background_review_marks(checkpoint: Optional[dict[str, str]], skill_dirs) -> None:
+    """A rolled-back batch's writes never happened: the read version of every file under the restored
+    ``skill_dirs`` returns to its checkpoint, else a retry of the undone edit is refused as another
+    session's write. Marks outside them (another tool worker's reads meanwhile) are left alone."""
+    if checkpoint is None or (marks := _background_review_read_paths.get()) is None:
+        return
+    marks.restore_under(checkpoint, [Path(_resolved_str(d)) for d in skill_dirs])
 
 
 def _reset_background_review_read_marks() -> None:

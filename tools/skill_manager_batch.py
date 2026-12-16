@@ -11,7 +11,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from tools.skill_manager_guards import _is_path_redirect
+from tools.skill_manager_guards import (
+    _is_path_redirect, background_review_marks_checkpoint, rollback_background_review_marks)
 from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
@@ -237,22 +238,27 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     shutil.rmtree(holder, ignore_errors=True)
 
 
-def _rollback(snapshots, find_skill, results):
+def _rollback(snapshots, find_skill, results, read_marks=None):
     """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
-    tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
-    notes = []
+    tell an adopted dir's rollback which files were the batch's). ``read_marks`` is the review's
+    read-version checkpoint from before the batch: files restored here get their versions back
+    with them. Returns (note, failed)."""
+    notes, restored = [], []
     for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
             post = find_skill(nm)
-            _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
-                              dir_pre_existed, written)
+            post_dir = Path(post["path"]) if post else None
+            _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed, written)
+            restored += [d for d in (pre_dir, post_dir) if d is not None]
             if external is not None and _wrote_skill_md(nm, results):
                 _restore_external_bytes(external)
+                restored.append(external[0])
         except Exception as exc:
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
+    rollback_background_review_marks(read_marks, restored)
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
@@ -304,6 +310,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)
             return tool_error(snap_err, success=False)
+        read_marks = background_review_marks_checkpoint()
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
         rollback_failed = False
@@ -317,7 +324,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
+                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results, read_marks)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "

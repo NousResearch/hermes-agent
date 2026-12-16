@@ -35,8 +35,10 @@ def dev_texts(kwargs):
 
 def test_remember_catalog_retains_persistent_fields():
     tiers.remember_catalog("k-test", CATALOG + [{"slug": "bad", "model_messages": {"persistent_turn_budget": {"budget_seconds": "x"}}}])
-    assert tiers._persistent_messages["k-test"]["gpt-6.3-astra"] == ("Catalog persistent text.", BUDGET)
-    assert tiers._persistent_messages["k-test"]["bad"] == (None, None)
+    record = tiers._catalogs["k-test"]
+    assert record.persistent_messages["gpt-6.3-astra"] == ("Catalog persistent text.", BUDGET)
+    assert record.persistent_messages["bad"] == (None, None)
+    assert record.reasoning_levels["gpt-6.3-astra"] == frozenset({"max", "persistent"})
     zero = dict(BUDGET, refresh_interval_seconds=0)
     assert tiers._persistent_turn_budget(zero)["refresh_interval_seconds"] is None
 

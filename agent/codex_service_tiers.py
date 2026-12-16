@@ -8,21 +8,28 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 # Token fingerprints include the origin; token refresh/account changes cannot reuse
 # an old entitlement. No raw credentials or identities are retained in this cache.
-# Value: (speed tiers per model, fetched-at, ``available_access_programs.cyber`` per model). One
-# record, published by one assignment, so a reader never pairs a fresh timestamp with stale programs.
-_catalogs: dict[str, tuple[dict[str, frozenset[str]], float, dict[str, frozenset[str]]]] = {}
-# Companion map for advertised ``supported_reasoning_levels`` per model (keyed identically to ``_catalogs``
-# so existing callers unpacking the 3-tuple in ``_catalogs`` stay unaffected).
-_reasoning_levels: dict[str, dict[str, frozenset[str]]] = {}
-# Companion map for the catalog's Persistent turn setup per model: ``model_messages.persistent_instructions``
-# (``None`` = missing, use bundled text; ``""`` = disabled) and ``model_messages.persistent_turn_budget``
-# (validated dict or ``None``). Codex rust-v0.177.3 reads both from the same catalog entry.
-_persistent_messages: dict[str, dict[str, tuple[str | None, dict[str, Any] | None]]] = {}
+
+
+class _CatalogRecord(NamedTuple):
+    """One credential's parsed Codex catalog, published by ONE assignment so a reader never pairs a
+    fresh timestamp with stale or missing fields. Index order (0 tiers, 1 fetched-at, 2 programs)
+    is kept for callers that index the record positionally."""
+
+    tiers: dict[str, frozenset[str]]  # speed tiers per model
+    fetched_at: float
+    programs: dict[str, frozenset[str]]  # ``available_access_programs.cyber`` per model
+    reasoning_levels: dict[str, frozenset[str]]  # advertised ``supported_reasoning_levels`` per model
+    # ``model_messages.persistent_instructions`` (``None`` = missing, use bundled text; ``""`` =
+    # disabled) and validated ``persistent_turn_budget`` per model (Codex rust-v0.177.3 reads both).
+    persistent_messages: dict[str, tuple[str | None, dict[str, Any] | None]]
+
+
+_catalogs: dict[str, _CatalogRecord] = {}
 _TTL = 3600
 _MAX_CATALOGS = 128
 DAYBREAK_PROGRAM = "daybreak_blue"
@@ -109,26 +116,22 @@ def remember_catalog(cache_key: str, entries: list[Any]) -> None:
             reasoning[slug] = levels
         persistent[slug] = _advertised_persistent_messages(entry)
     if cache_key not in _catalogs and len(_catalogs) >= _MAX_CATALOGS:
-        oldest = min(_catalogs, key=lambda key: _catalogs[key][1])
+        oldest = min(_catalogs, key=lambda key: _catalogs[key].fetched_at)
         del _catalogs[oldest]
-        _reasoning_levels.pop(oldest, None)
-        _persistent_messages.pop(oldest, None)
-    _catalogs[cache_key] = (models, time.time(), programs)
-    _reasoning_levels[cache_key] = reasoning
-    _persistent_messages[cache_key] = persistent
+    _catalogs[cache_key] = _CatalogRecord(models, time.time(), programs, reasoning, persistent)
 
 
-def _fresh_catalog(access_token: str, base_url: str) -> tuple | None:
+def _fresh_catalog(access_token: str, base_url: str) -> _CatalogRecord | None:
     """This credential's catalog record once it is fresh, else None."""
     from agent import model_metadata as metadata
     key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
     cached = _catalogs.get(key)
-    if cached is None or time.time() - cached[1] >= _TTL:
+    if cached is None or time.time() - cached.fetched_at >= _TTL:
         # Uses the established route/auth guards, headers, positive and negative
         # TTLs. A failed refresh must never consume expired entitlement metadata.
         metadata._fetch_codex_oauth_context_lengths_with_source(access_token, base_url)
         cached = _catalogs.get(key)
-    if cached is None or time.time() - cached[1] >= _TTL:
+    if cached is None or time.time() - cached.fetched_at >= _TTL:
         return None
     return cached
 
@@ -136,21 +139,19 @@ def _fresh_catalog(access_token: str, base_url: str) -> tuple | None:
 def _tiers_for_model(access_token: str, base_url: str, model: str) -> frozenset[str] | None:
     from agent import model_metadata as metadata
     cached = _fresh_catalog(access_token, base_url)
-    return None if cached is None else cached[0].get(metadata.strip_codex_context_variant_suffix(model))
+    return None if cached is None else cached.tiers.get(metadata.strip_codex_context_variant_suffix(model))
 
 
 def _cyber_programs_for_model(access_token: str, base_url: str, model: str) -> frozenset[str] | None:
     from agent import model_metadata as metadata
     cached = _fresh_catalog(access_token, base_url)
-    return None if cached is None else cached[2].get(metadata.strip_codex_context_variant_suffix(model))
+    return None if cached is None else cached.programs.get(metadata.strip_codex_context_variant_suffix(model))
 
 
 def _reasoning_levels_for_model(access_token: str, base_url: str, model: str) -> frozenset[str] | None:
     from agent import model_metadata as metadata
-    if _fresh_catalog(access_token, base_url) is None:
-        return None
-    key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
-    return (_reasoning_levels.get(key) or {}).get(metadata.strip_codex_context_variant_suffix(model))
+    cached = _fresh_catalog(access_token, base_url)
+    return None if cached is None else cached.reasoning_levels.get(metadata.strip_codex_context_variant_suffix(model))
 
 
 def persistent_messages_for_model(
@@ -159,11 +160,11 @@ def persistent_messages_for_model(
     """``(persistent_instructions, persistent_turn_budget)`` from this credential's fresh Codex catalog,
     or None when the catalog is unread/stale or does not list the model."""
     from agent import model_metadata as metadata
-    if _fresh_catalog(access_token, base_url) is None:
+    cached = _fresh_catalog(access_token, base_url)
+    if cached is None:
         return None
-    key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
     slug = metadata.strip_codex_context_variant_suffix(metadata._bare_codex_slug(str(model or "")))
-    return (_persistent_messages.get(key) or {}).get(slug)
+    return cached.persistent_messages.get(slug)
 
 
 def _account_catalog_token(access_token: Any) -> str | None:
@@ -217,18 +218,48 @@ def codex_account_offers_persistent(
     return None if levels is None else "persistent" in levels
 
 
+_PERSISTENT_ROUTE_PROVIDERS = frozenset({"", "custom", "openai", "openai-api", "openai-codex"})
+
+
+def _named_route(provider: str, base_url: Any) -> tuple[str, Any, str | None] | None:
+    """``(runtime provider, base_url, api_mode)`` a named ``providers:`` / ``custom_providers:`` entry
+    (bare name or ``custom:<name>``) runs as: the ``custom`` runtime at the entry's endpoint and its
+    declared or URL-detected transport. None when no entry matches. Reads no credential."""
+    from hermes_cli import runtime_provider as rp
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    entry = _get_named_custom_provider(provider, resolve_credentials=False)
+    if not entry:
+        return None
+    url = str(entry.get("base_url") or base_url or "").strip()
+    mode = entry.get("api_mode") or (rp._detect_api_mode_for_url(url) if url else None) or "chat_completions"
+    return "custom", url, mode
+
+
 def persistent_offered(
     model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
 ) -> bool:
     """Whether Persistent reasoning mode is offered for ``model`` on this route (and, on the
-    ChatGPT/Codex subscription, not explicitly excluded by this account's Codex catalog)."""
+    ChatGPT/Codex subscription, not explicitly excluded by this account's Codex catalog). A named
+    connection is judged as the runtime it resolves to, so a named official OpenAI Responses route
+    offers it while a chat-completions or relay entry never does."""
     from urllib.parse import urlparse
 
     from agent.reasoning_effort import route_supports_persistent_reasoning
     from hermes_cli.models import normalize_provider
 
     normalized_provider = normalize_provider(provider) if provider else None
-    if not route_supports_persistent_reasoning(normalized_provider, str(model or ""), base_url=base_url):
+    api_mode = None
+    if (normalized_provider or "") not in _PERSISTENT_ROUTE_PROVIDERS:
+        try:
+            named = _named_route(str(provider), base_url)
+        except Exception:  # an unreadable config never offers it on an unknown route
+            logger.debug("named route lookup failed for %s", provider, exc_info=True)
+            named = None
+        if named is None:
+            return False
+        normalized_provider, base_url, api_mode = named
+    if not route_supports_persistent_reasoning(normalized_provider, str(model or ""), api_mode, base_url):
         return False
     on_codex_sub = normalized_provider == "openai-codex" or (
         (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com"

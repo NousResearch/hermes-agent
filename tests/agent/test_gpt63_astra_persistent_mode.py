@@ -531,7 +531,6 @@ class TestAstra63ZeroUltrafastAndCatalogCapabilities:
         monkeypatch.setattr(mm, "_codex_oauth_context_cache", {})
         monkeypatch.setattr(mm, "_codex_oauth_max_context_cache", {})
         monkeypatch.setattr(tiers, "_catalogs", {})
-        monkeypatch.setattr(tiers, "_reasoning_levels", {})
 
         catalog_by_account = {
             "WITH_PERSISTENT": [{
@@ -592,3 +591,26 @@ class TestAstra63ZeroUltrafastAndCatalogCapabilities:
         _apply_capabilities(rows_no)
         assert rows_no[0]["capabilities"]["gpt-6.3-astra"].get("persistent_reasoning", False) is False
         assert rows_no[0]["capabilities"]["gpt-6.3-astra-900k"].get("persistent_reasoning", False) is False
+
+
+@pytest.mark.parametrize(("entry", "expected"), [
+    ({"base_url": "https://api.openai.com/v1"}, True),
+    ({"base_url": "https://api.openai.com/v1", "api_mode": "codex_responses"}, True),
+    ({"base_url": "https://api.openai.com/v1", "api_mode": "chat_completions"}, False),
+    ({"base_url": "https://relay.example.test/v1", "api_mode": "codex_responses"}, False),
+    ({"base_url": "https://relay.example.test/v1"}, False),
+])
+def test_named_connection_offers_persistent_only_on_official_responses_route(monkeypatch, entry, expected):
+    """A named connection is judged as the ``custom`` runtime it resolves to (PR 171036 review)."""
+    from agent.codex_service_tiers import persistent_offered
+    from hermes_cli import config as config_mod
+    from hermes_cli import runtime_provider as rp
+
+    cfg = {"providers": {"my-openai": dict(entry, api_key="sk-test")}}
+    monkeypatch.setattr(rp, "load_config", lambda: cfg)
+    monkeypatch.setattr(config_mod, "load_config", lambda: cfg, raising=False)
+    for name in ("my-openai", "custom:my-openai"):
+        assert persistent_offered("gpt-6.3-astra", provider=name, base_url=entry["base_url"]) is expected, name
+    assert persistent_offered("gpt-6.2-astra", provider="my-openai", base_url=entry["base_url"]) is False
+    # An unconfigured name never borrows the official host's answer.
+    assert persistent_offered("gpt-6.3-astra", provider="nobody", base_url="https://api.openai.com/v1") is False

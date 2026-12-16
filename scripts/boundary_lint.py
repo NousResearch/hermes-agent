@@ -199,8 +199,8 @@ def decide_purity(root: Path = ROOT) -> list[str]:
                 modules = [_absolute(rel, node) if node.level else node.module or ""]
             elif isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in DECIDE_IO_CALLS:
-                modules = [f"{node.func.id}()"]
+            elif isinstance(node, ast.Call) and (call := blindfold_lint._calls_builtin(node, DECIDE_IO_CALLS)):
+                modules = [f"{call}()"]
             else:
                 continue
             found += [f"{rel.as_posix()}:{node.lineno} {m}" for m in modules if not _decide_import_allowed(m)]

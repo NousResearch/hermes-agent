@@ -240,16 +240,12 @@ def _url_digest(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
-def _fitted_store(agent: Any) -> dict[str, _Rendition]:
-    """Agent-scoped content-addressed rendition store: ``orig_digest → _Rendition``.
-    Survives compaction's ``session_id`` rotation (keys are SHA-256 hashes of image bytes, never
-    session-local IDs) so a ``TEXT_BOUND`` fit→compact→resend never replays full-size originals."""
-    return agent._fitted_image_renditions
-
-
 def fitted_renditions(agent: Any) -> dict[str, str]:
-    """The agent's content-addressed latch of SHA-256(original image URL) → fitted rendition."""
-    return {k: r.url for k, r in _fitted_store(agent).items()}
+    """The agent's content-addressed latch of SHA-256(original image URL) → fitted rendition.
+    ``agent._fitted_image_renditions`` holds ``orig_digest → _Rendition``; the keys hash image bytes,
+    never session-local IDs, so the store survives compaction's ``session_id`` rotation and a
+    ``TEXT_BOUND`` fit→compact→resend never replays full-size originals."""
+    return {k: r.url for k, r in agent._fitted_image_renditions.items()}
 
 
 def _prune_inactive_renditions(store: dict[str, _Rendition], active_digests: set[str]) -> None:
@@ -267,7 +263,7 @@ def _prune_inactive_renditions(store: dict[str, _Rendition], active_digests: set
 
 
 def _latch_rendition(agent: Any, orig_url: str, new_url: str) -> None:
-    store = _fitted_store(agent)
+    store: dict[str, _Rendition] = agent._fitted_image_renditions
     store[_url_digest(orig_url)] = _Rendition(url=new_url, digest=_url_digest(new_url), orig_len=len(orig_url))
 
 
@@ -291,7 +287,7 @@ def apply_fitted_renditions(
     A rendition stays while its original or fitted image appears in the request or in
     ``retained_messages`` (pre-selection history), so a request-only ``select_context()``
     omission never drops a smaller copy before its image returns."""
-    store = _fitted_store(agent)
+    store: dict[str, _Rendition] = agent._fitted_image_renditions
     if not store:
         if agent._rendition_digest_memo:
             agent._rendition_digest_memo = {}
@@ -409,7 +405,7 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     ``None`` when this turn attached no inline image the fit may touch (or vision resizer unavailable)."""
     from agent.message_sanitization import serialized_messages_bytes
 
-    store = _fitted_store(agent)
+    store: dict[str, _Rendition] = agent._fitted_image_renditions
     latched_digests = {r.digest for r in store.values()}
     uploads = _turn_uploads(api_messages, latched_digests)
     if not uploads:

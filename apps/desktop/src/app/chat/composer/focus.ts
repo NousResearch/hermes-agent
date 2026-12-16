@@ -67,11 +67,11 @@ export interface AttachPastedTextDetail {
    *  handling the async attach. Left unset when no mounted surface accepts
    *  pasted-text attachments for `target` (edit composer, group room, surface
    *  without `onAttachPastedText`), so the requester settles `false` right
-   *  after dispatch instead of waiting for the reply timeout. */
+   *  after dispatch without keeping inline fallback waiting. */
   claimed?: boolean
   target: ComposerTarget
   text: string
-  token?: number
+  token: number
 }
 
 interface AttachPastedTextReplyDetail {
@@ -531,8 +531,6 @@ export const requestComposerAttachImages = (
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
 
-const ATTACH_PASTED_TEXT_REPLY_TIMEOUT_MS = 5_000
-
 let attachPastedTextToken = 0
 
 const attachPastedTextReplies = typeof window === 'undefined' ? null : new Map<number, (ok: boolean) => void>()
@@ -573,20 +571,12 @@ export const requestComposerAttachPastedText = (
   const resolvedTarget = resolve(target, 'insert')
 
   return new Promise<boolean>(resolvePromise => {
-    let timeoutId: number | undefined
-
     const settle = (ok: boolean) => {
       if (pending.get(token) !== settle) {
         return
       }
 
       pending.delete(token)
-
-      if (timeoutId !== undefined) {
-        window.clearTimeout(timeoutId)
-        timeoutId = undefined
-      }
-
       resolvePromise(ok)
     }
 
@@ -604,16 +594,10 @@ export const requestComposerAttachPastedText = (
 
       // No mounted surface accepts pasted-text attachments for this target
       // (edit composer, group room, surface without `onAttachPastedText`):
-      // settle `false` immediately so inline fallback does not stall 5s.
+      // settle `false` immediately so inline fallback does not stall.
       if (!detail.claimed) {
         settle(false)
-
-        return
       }
-
-      // A claimant started async work that may never reply (hung IPC): bound
-      // the wait so the caller cannot stay stranded forever.
-      timeoutId = window.setTimeout(() => settle(false), ATTACH_PASTED_TEXT_REPLY_TIMEOUT_MS)
     }, 0)
   })
 }
@@ -622,8 +606,8 @@ export const onComposerAttachPastedTextRequest = (handler: (detail: AttachPasted
   subscribe<AttachPastedTextDetail>(ATTACH_PASTED_TEXT_EVENT, handler)
 
 /** Subscriber-side ack for {@link requestComposerAttachPastedText}. */
-export const ackComposerAttachPastedText = (token: number | undefined, ok: boolean) => {
-  if (token === undefined || typeof window === 'undefined') {
+export const ackComposerAttachPastedText = (token: number, ok: boolean) => {
+  if (typeof window === 'undefined') {
     return
   }
 

@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ackComposerAttachPastedText,
-  claimActiveComposer,
   markActiveComposer,
   onComposerAttachImagesRequest,
   onComposerAttachPastedTextRequest,
   onComposerFocusRequest,
-  onComposerInsertRequest,
-  requestComposerAttachPastedText
+  onComposerInsertRequest
 } from './focus'
+import { useActiveComposerClaim } from './hooks/use-active-composer-claim'
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
 import { handleWindowPaste, routeClipboardToComposer } from './paste-to-focus'
 
@@ -40,6 +40,7 @@ function pasteEvent(clip: DataTransfer, target: EventTarget = document.body): Cl
 const releases: Array<() => void> = []
 
 afterEach(() => {
+  cleanup()
   while (releases.length > 0) {
     releases.pop()?.()
   }
@@ -182,10 +183,10 @@ describe('large paste on non-editable chrome', () => {
     expect(inserts).toEqual([HUGE])
   })
 
-  it('routes an active group-room paste to the room inline without leaking to the background chat', async () => {
+  it('routes an active group-room paste inline when unlocked and falls back to the background chat when locked', async () => {
     const room = document.createElement('div')
     document.body.append(room)
-    releases.push(claimActiveComposer('room:group-1', room, feature => feature === 'focus' || feature === 'insert'))
+    const surfaceRef = { current: room }
 
     const mainAttachReceived: string[] = []
     const offAttach = onComposerAttachPastedTextRequest(detail => {
@@ -196,40 +197,80 @@ describe('large paste on non-editable chrome', () => {
       }
     })
     const roomInserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ target, text }) => {
-      if (target === 'room:group-1') {
-        roomInserts.push(text)
-      }
+
+    const { rerender } = renderHook(
+      ({ locked }: { locked: boolean }) =>
+        useActiveComposerClaim(surfaceRef, {
+          available: feature => !locked || feature !== 'insert',
+          focus: vi.fn(),
+          insert: text => {
+            roomInserts.push(text)
+
+            return true
+          },
+          target: 'room:group-1'
+        }),
+      { initialProps: { locked: false } }
+    )
+
+    act(() => {
+      room.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     })
 
     routeClipboardToComposer(clipboard({ text: HUGE }))
     await flushBus()
     await flushBus()
-    offAttach()
-    offInsert()
 
     expect(mainAttachReceived).toEqual([])
     expect(roomInserts).toEqual([HUGE])
+
+    mainAttachReceived.length = 0
+    roomInserts.length = 0
+
+    rerender({ locked: true })
+
+    routeClipboardToComposer(clipboard({ text: HUGE }))
+    await flushBus()
+    await flushBus()
+    offAttach()
+
+    expect(mainAttachReceived).toEqual([HUGE])
+    expect(roomInserts).toEqual([])
   })
 
-  it('settles false on the timeout when a claimant stops responding, and ignores a late ack', async () => {
+  it('does not time out a claimed slow attach into a duplicate inline paste', async () => {
     vi.useFakeTimers()
     const acks: Array<(ok: boolean) => void> = []
+    const inserts: string[] = []
     const offAttach = onComposerAttachPastedTextRequest(detail => {
       detail.claimed = true
       acks.push(ok => ackComposerAttachPastedText(detail.token, ok))
     })
+    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
 
     try {
-      const pending = requestComposerAttachPastedText(HUGE)
-      await vi.advanceTimersByTimeAsync(6_000)
-      await expect(pending).resolves.toBe(false)
+      routeClipboardToComposer(clipboard({ text: HUGE }))
+      await vi.advanceTimersByTimeAsync(10_000)
 
-      acks.forEach(ack => ack(true))
-      await Promise.resolve()
-      await expect(pending).resolves.toBe(false)
+      expect(acks).toHaveLength(1)
+      expect(inserts).toEqual([])
+
+      acks[0]!(true)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(inserts).toEqual([])
+
+      routeClipboardToComposer(clipboard({ text: HUGE }))
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(acks).toHaveLength(2)
+      expect(inserts).toEqual([])
+
+      acks[1]!(false)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(inserts).toEqual([HUGE])
     } finally {
       offAttach()
+      offInsert()
       vi.useRealTimers()
     }
   })

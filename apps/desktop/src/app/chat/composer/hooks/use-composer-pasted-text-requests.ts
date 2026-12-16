@@ -1,58 +1,88 @@
-import { useEffect } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 
 import { ackComposerAttachPastedText, type ComposerTarget, onComposerAttachPastedTextRequest } from '../focus'
 import type { ChatBarProps } from '../types'
 
+interface PendingPaste {
+  cancel: () => void
+  isCurrent: () => boolean
+}
+
 /**
  * Paste-to-focus: large plain-text pastes from an unfocused ⌘V/Ctrl+V ride the
  * bus into the owning composer's `onAttachPastedText` so focused and unfocused
  * pastes obey the same `large-paste.ts` threshold.
  *
- * Non-target composers stay silent (never ack `false` for another pane's
- * target) and `request.claimed` prevents a duplicate same-target surface from
- * double-attaching. Unmount or a `sessionKey` switch cancels in-flight tokens
- * with `true` (suppressing inline fallback into the new session) while
- * `isCurrent()` stops `attachPastedText` from leaking a chip after `save()`
- * resolves.
+ * Callback identity and `disabled` are read through render-updated refs so tile
+ * re-renders never cancel an in-flight save. Non-target composers stay silent,
+ * `request.claimed` prevents a duplicate same-target surface from double-attaching,
+ * and `isCurrent` / the layout effect keep announced fresh-to-stored handoffs alive
+ * while cancelling on real chat switches or unmount.
  */
 export function useComposerPastedTextRequests(
   target: ComposerTarget,
   onAttachPastedText: ChatBarProps['onAttachPastedText'],
   sessionKey: null | string | undefined,
-  disabled = false
+  disabled = false,
+  draftGenerationRef?: RefObject<number>
 ) {
-  useEffect(() => {
-    if (!onAttachPastedText || disabled) {
-      return undefined
-    }
+  const attachRef = useRef(onAttachPastedText)
+  attachRef.current = onAttachPastedText
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  const sessionKeyRef = useRef(sessionKey)
+  sessionKeyRef.current = sessionKey
+  const generationRef = useRef(draftGenerationRef)
+  generationRef.current = draftGenerationRef
+  const pendingRef = useRef<Set<PendingPaste>>(new Set())
 
-    let active = true
-    const pendingTokens = new Set<number>()
+  useEffect(() => {
+    let mounted = true
+    const pending = pendingRef.current
 
     const off = onComposerAttachPastedTextRequest(request => {
-      if (request.target !== target || request.claimed) {
+      const attach = attachRef.current
+
+      if (disabledRef.current || !attach || request.target !== target || request.claimed) {
         return
       }
 
       request.claimed = true
 
-      const { token } = request
+      const startKey = sessionKeyRef.current
+      const startGeneration = generationRef.current?.current
+      let cancelled = false
 
-      if (token !== undefined) {
-        pendingTokens.add(token)
+      const isCurrent = () =>
+        mounted &&
+        !cancelled &&
+        (generationRef.current ? generationRef.current.current === startGeneration : sessionKeyRef.current === startKey)
+
+      const entry: PendingPaste = {
+        cancel: () => {
+          cancelled = true
+          ackComposerAttachPastedText(request.token, true)
+        },
+        isCurrent
       }
 
+      pending.add(entry)
+
       void Promise.resolve()
-        .then(() => onAttachPastedText(request.text, () => active))
-        .then(attached => {
-          if (token !== undefined) {
-            pendingTokens.delete(token)
+        .then(() => {
+          if (!isCurrent()) {
+            return false
           }
 
-          if (!active) {
-            ackComposerAttachPastedText(token, true)
+          return attach(request.text, isCurrent)
+        })
+        .then(attached => {
+          pending.delete(entry)
+
+          if (!isCurrent()) {
+            ackComposerAttachPastedText(request.token, true)
 
             return
           }
@@ -61,26 +91,41 @@ export function useComposerPastedTextRequests(
             triggerHaptic('selection')
           }
 
-          ackComposerAttachPastedText(token, attached === true)
+          ackComposerAttachPastedText(request.token, attached === true)
         })
         .catch(() => {
-          if (token !== undefined) {
-            pendingTokens.delete(token)
-          }
-
-          ackComposerAttachPastedText(token, !active)
+          pending.delete(entry)
+          ackComposerAttachPastedText(request.token, !isCurrent())
         })
     })
 
     return () => {
-      active = false
+      mounted = false
       off()
 
-      for (const token of pendingTokens) {
-        ackComposerAttachPastedText(token, true)
+      for (const entry of pending) {
+        entry.cancel()
       }
 
-      pendingTokens.clear()
+      pending.clear()
     }
-  }, [disabled, onAttachPastedText, sessionKey, target])
+  }, [target])
+
+  // `useComposerDraft` updates `draftGenerationRef.current` earlier in commit phase,
+  // so cancelling here immediately aborts saves invalidated by a real chat switch
+  // without cancelling announced fresh-to-stored handoffs.
+  useLayoutEffect(() => {
+    const currentGeneration = draftGenerationRef?.current
+
+    if (currentGeneration === undefined && sessionKey === undefined && pendingRef.current.size === 0) {
+      return
+    }
+
+    for (const entry of pendingRef.current) {
+      if (!entry.isCurrent()) {
+        pendingRef.current.delete(entry)
+        entry.cancel()
+      }
+    }
+  }, [draftGenerationRef, sessionKey])
 }

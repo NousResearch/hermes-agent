@@ -256,4 +256,149 @@ describe('useComposerPastedTextRequests', () => {
     expect(secondResult).toBe(false)
     expect(triggerHaptic).not.toHaveBeenCalled()
   })
+
+  it('keeps an in-flight paste alive when onAttachPastedText identity changes or disabled flips', async () => {
+    let resolveFirst!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+
+    const attach1 = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveFirst = resolve
+      })
+    })
+    const attach2 = vi.fn(async () => true)
+
+    const { rerender } = renderHook(
+      ({ disabled, fn }: { disabled: boolean; fn: (text: string, isCurrent?: () => boolean) => Promise<boolean> }) =>
+        useComposerPastedTextRequests('main', fn, 'session-a', disabled),
+      { initialProps: { disabled: false, fn: attach1 } }
+    )
+
+    let settled: boolean | undefined
+    act(() => {
+      void requestComposerAttachPastedText(HUGE, { target: 'main' }).then(ok => {
+        settled = ok
+      })
+    })
+    await flushBus()
+
+    expect(attach1).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+    expect(settled).toBeUndefined()
+
+    rerender({ disabled: true, fn: attach2 })
+    await flushBus()
+
+    expect(settled).toBeUndefined()
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    await act(async () => {
+      resolveFirst(true)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(settled).toBe(true)
+    expect(attach2).not.toHaveBeenCalled()
+    expect(triggerHaptic).toHaveBeenCalledWith('selection')
+  })
+
+  it('keeps an in-flight paste alive across an announced fresh-to-stored handoff and cancels on a real generation bump', async () => {
+    const draftGenerationRef = { current: 0 }
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+
+    const attach = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { rerender } = renderHook(
+      ({ sessionKey }: { sessionKey: string }) =>
+        useComposerPastedTextRequests('main', attach, sessionKey, false, draftGenerationRef),
+      { initialProps: { sessionKey: '__new__:1' } }
+    )
+
+    let settled: boolean | undefined
+    act(() => {
+      void requestComposerAttachPastedText(HUGE, { target: 'main' }).then(ok => {
+        settled = ok
+      })
+    })
+    await flushBus()
+
+    expect(capturedIsCurrent?.()).toBe(true)
+    expect(settled).toBeUndefined()
+
+    // Announced fresh-to-stored handoff changes sessionKey without bumping draftGenerationRef.
+    rerender({ sessionKey: 'stored-1' })
+    await flushBus()
+
+    expect(settled).toBeUndefined()
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    // Real chat switch bumps draftGenerationRef and cancels immediately.
+    draftGenerationRef.current = 1
+    rerender({ sessionKey: 'stored-2' })
+    await flushBus()
+
+    expect(settled).toBe(true)
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveAttach(true)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(triggerHaptic).not.toHaveBeenCalled()
+  })
+
+  it('waits for a slow claimed save past 5s without timing out into an inline double-paste', async () => {
+    vi.useFakeTimers()
+    const inserts: string[] = []
+    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+
+    const attach = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    renderHook(() => useComposerPastedTextRequests('main', attach, 'session-a'))
+
+    try {
+      let routed = false
+      act(() => {
+        routed = routeClipboardToComposer(textClipboard(HUGE))
+      })
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+
+      expect(routed).toBe(true)
+      expect(attach).toHaveBeenCalledTimes(1)
+      expect(capturedIsCurrent?.()).toBe(true)
+      expect(inserts).toEqual([])
+
+      await act(async () => {
+        resolveAttach(true)
+        await vi.advanceTimersByTimeAsync(10)
+      })
+
+      expect(inserts).toEqual([])
+      expect(triggerHaptic).toHaveBeenCalledWith('selection')
+    } finally {
+      offInsert()
+      vi.useRealTimers()
+    }
+  })
 })

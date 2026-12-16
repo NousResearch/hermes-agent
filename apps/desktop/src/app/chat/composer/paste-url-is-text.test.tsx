@@ -3,11 +3,12 @@ import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
-import { mainComposerScope } from '@/store/composer'
+import { announceNewSessionDraftKey, clearSessionDraft, mainComposerScope } from '@/store/composer'
 
+import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
@@ -122,5 +123,142 @@ describe('a pasted URL survives the paste', () => {
     // …and the interception hook was never consulted.
     expect(onAttachPrCommentUrl).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(true)
+  })
+})
+
+function LargePasteHarness({
+  onAttachPastedText,
+  queueSessionKey
+}: {
+  onAttachPastedText: (text: string, isCurrent?: () => boolean) => Promise<boolean>
+  queueSessionKey: string | null
+}) {
+  const runtime = useExternalStoreRuntime({
+    convertMessage: (message: ThreadMessageLike) => message,
+    isRunning: false,
+    messages: [] as ThreadMessageLike[],
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <ChatBar
+            busy={false}
+            disabled={false}
+            gateway={null}
+            onAttachPastedText={onAttachPastedText}
+            onCancel={vi.fn()}
+            onSubmit={vi.fn(async () => true)}
+            queueSessionKey={queueSessionKey}
+            state={state}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    </AssistantRuntimeProvider>
+  )
+}
+
+describe('large focused paste handoff and cancellation', () => {
+  const HUGE = 'x'.repeat(LARGE_PASTE_ATTACHMENT_THRESHOLD + 1)
+
+  beforeEach(() => {
+    announceNewSessionDraftKey(null)
+    clearSessionDraft(null)
+    clearSessionDraft('stored-1')
+    clearSessionDraft('stored-2')
+    mainComposerScope.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    announceNewSessionDraftKey(null)
+    clearSessionDraft(null)
+    clearSessionDraft('stored-1')
+    clearSessionDraft('stored-2')
+    mainComposerScope.clear()
+  })
+
+  it('keeps focused large paste current across an announced fresh-to-stored handoff and cancels on switching to another chat', async () => {
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { container, rerender } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+    expect(composerPlainText(editor)).toBe('')
+
+    act(() => {
+      announceNewSessionDraftKey('stored-1')
+    })
+    rerender(<LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />)
+
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    rerender(<LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-2" />)
+
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('')
+  })
+
+  it('falls back inline into the same chat when focused attach returns false after an announced handoff', async () => {
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { container, rerender } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    act(() => {
+      announceNewSessionDraftKey('stored-1')
+    })
+    rerender(<LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />)
+
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toContain(HUGE)
   })
 })

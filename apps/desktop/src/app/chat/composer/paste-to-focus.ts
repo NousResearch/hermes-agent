@@ -52,9 +52,9 @@ export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
 
     // One policy with ChatBar's focused `handlePaste`: past the large-paste
     // threshold the payload becomes a `.txt` attachment chip instead of
-    // flooding the composer. Falls back to inline insertion when no surface
-    // attaches it (edit composer, group room, messaging chat, no bridge, write
-    // failure) so the paste is never lost.
+    // flooding the composer. Falls back to inline insertion when attaching is
+    // unsupported or fails (edit composer, group room, messaging chat, no
+    // bridge, write failure), matching the focused path.
     if (shouldConvertPasteToAttachment(text)) {
       void requestComposerAttachPastedText(text, { target }).then(handled => {
         if (!handled) {

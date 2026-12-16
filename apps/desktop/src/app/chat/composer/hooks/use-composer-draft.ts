@@ -186,6 +186,7 @@ export function useComposerDraft({
   // session switch mid-flight files one session's draft under another's key
   // (#54527).
   const draftScopeRef = useRef(activeQueueSessionKey)
+  const draftGenerationRef = useRef(0)
   // Latch for the swap effect's first run (mount); see the remount handoff there.
   const scopeSwapRanRef = useRef(false)
   // The session whose announced new-chat handoff this mount adopted, if any:
@@ -772,6 +773,7 @@ export function useComposerDraft({
     const firstScopeRun = !scopeSwapRanRef.current
     scopeSwapRanRef.current = true
     const fromFresh = isFreshDraftScope(draftScopeRef.current) || !draftScopeRef.current
+    let sameChatHandoff = false
 
     // A first run on any other session (a split pane, a preview tile) must not
     // consume an announcement meant for the restored chat's composer.
@@ -784,6 +786,7 @@ export function useComposerDraft({
       if (adoptNewSessionDraft(activeQueueSessionKey)) {
         migrateQueuedPrompts(freshKey, activeQueueSessionKey)
         adoptedHandoffKeyRef.current = activeQueueSessionKey
+        sameChatHandoff = true
       }
     } else if (!activeQueueSessionKey) {
       // The reverse handoff: a session the user was typing into turned out
@@ -792,7 +795,11 @@ export function useComposerDraft({
       // the dead key — whether that was this instance's previous scope or an
       // unmounted one's — so move it into the fresh draft when the gone
       // verdict announced it. No announcement, no-op.
-      adoptGoneSessionDraft()
+      sameChatHandoff = adoptGoneSessionDraft()
+    }
+
+    if (!firstScopeRun && !sameChatHandoff && !sameDraftScope(draftScopeRef.current, activeQueueSessionKey)) {
+      draftGenerationRef.current += 1
     }
 
     draftScopeRef.current = activeQueueSessionKey
@@ -981,6 +988,7 @@ export function useComposerDraft({
     activeQueueSessionKeyRef,
     attachEditor,
     clearDraft,
+    draftGenerationRef,
     draftScopeRef,
     draftRef,
     editorRef,

@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef
 } from 'react'
@@ -566,6 +567,7 @@ export function ChatBar({
     activeQueueSessionKeyRef,
     attachEditor,
     clearDraft,
+    draftGenerationRef,
     draftScopeRef,
     draftRef,
     editorRef,
@@ -595,8 +597,17 @@ export function ChatBar({
     syncDraftFromEditor
   })
 
+  const mountedRef = useRef(true)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
-  useComposerPastedTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey, inputDisabled)
+  useComposerPastedTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey, inputDisabled, draftGenerationRef)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -966,24 +977,37 @@ export function ChatBar({
     // error toast rather than flooding the editor.
     if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
       const editor = event.currentTarget
-      const pastedSessionKey = activeQueueSessionKeyRef.current
-      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
+      const pastedGeneration = draftGenerationRef.current
+      const isCurrent = () => mountedRef.current && draftGenerationRef.current === pastedGeneration
 
-      void Promise.resolve(onAttachPastedText(pastedText, isCurrent)).then(attached => {
-        if (!isCurrent()) {
-          return
-        }
+      void Promise.resolve()
+        .then(() => onAttachPastedText(pastedText, isCurrent))
+        .then(attached => {
+          if (!isCurrent()) {
+            return
+          }
 
-        if (attached) {
-          triggerHaptic('selection')
+          if (attached) {
+            triggerHaptic('selection')
 
-          return
-        }
+            return
+          }
 
-        recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
-        scheduleFlushEditorToDraft(editor)
-      })
+          const targetEditor = editor.isConnected ? editor : editorRef.current
+
+          if (!targetEditor?.isConnected) {
+            return
+          }
+
+          recordUndoPoint()
+          insertComposerContentsAtCaret(
+            targetEditor,
+            pathifyRefs(linkifyUrls(pastedText)),
+            openDirectiveScope(targetEditor)
+          )
+          scheduleFlushEditorToDraft(targetEditor)
+        })
+        .catch(() => undefined)
 
       return
     }

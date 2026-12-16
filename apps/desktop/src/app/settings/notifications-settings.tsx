@@ -166,7 +166,11 @@ function PhonePresenceRow() {
 }
 
 /** After a test: where a real alert would land. The phone line never claims delivery. */
-function AlertRouteReport({ test }: { test: { sent: boolean } }) {
+function AlertRouteReport({ test }: { test: { sent: boolean } | null }) {
+  return test && <CurrentAlertRoute test={test} />
+}
+
+function CurrentAlertRoute({ test }: { test: { sent: boolean } }) {
   const { t } = useI18n()
 
   const report = useRef<HTMLDivElement>(null)
@@ -261,7 +265,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         {copy.test}
       </Button>
       <Caption>{copy.focusedHint}</Caption>
-      {test && <AlertRouteReport test={test} />}
+      <AlertRouteReport test={test} />
     </div>
   )
 

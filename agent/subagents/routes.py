@@ -49,7 +49,11 @@ class TaskRoute:
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        options = {"instructions": bool(self.instructions and self.instructions.strip())} if self.instructions is not None else {}
+        options: dict[str, Any] = (
+            {"instructions": bool(self.instructions and self.instructions.strip())}
+            if self.instructions is not None
+            else {}
+        )
         if self.toolsets is not None:
             options["toolsets"] = list(self.toolsets)
         if self.max_iterations is not None:

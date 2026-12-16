@@ -59,7 +59,7 @@ def test_route_toolsets_only_narrow_after_core_role_and_mcp_resolution(parent, r
 
 
 def test_route_can_narrow_a_composite_but_cannot_restore_parent_disabled_tools(parent):
-    from model_tools import _select_tool_names
+    from tools.toolsets import _select_tool_names
 
     parent.enabled_toolsets, parent.disabled_toolsets = ["hermes-cli"], ["terminal"]
     _, (built,), _ = _run([{"toolsets": ["file", "terminal"]}], parent)

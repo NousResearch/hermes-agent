@@ -150,6 +150,26 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
     return value or None
 
 
+def _apply_agent_option_fields(label: str, entry: dict, row: dict[str, Any]) -> None:
+    """Validate and copy child-surface route fields, preserving explicit empty ``toolsets: []``."""
+    instructions = entry.get("instructions")
+    if instructions is not None:
+        if not isinstance(instructions, str):
+            raise _bad_request(f"{label}: instructions must be text.")
+        if instructions.strip():
+            row["instructions"] = instructions
+    toolsets = entry.get("toolsets")
+    if toolsets is not None:
+        if not isinstance(toolsets, list) or not all(isinstance(t, str) for t in toolsets):
+            raise _bad_request(f"{label}: toolsets must be a list of names.")
+        row["toolsets"] = list(toolsets)
+    max_iterations = entry.get("max_iterations")
+    if max_iterations not in (None, ""):
+        if type(max_iterations) is not int or max_iterations < 1:
+            raise _bad_request(f"{label}: max_iterations must be a positive integer.")
+        row["max_iterations"] = max_iterations
+
+
 def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
                         declared: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
@@ -184,8 +204,10 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
         row["service_tier"] = tier
     if isinstance(entry.get("fallback_providers"), list):
         row["fallback_providers"] = entry["fallback_providers"]
+    _apply_agent_option_fields(label, entry, row)
     # Route fields the editor never touches (request_overrides, label, profile) round-trip as stored.
-    validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers"}
+    validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers",
+                 "instructions", "toolsets", "max_iterations"}
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]

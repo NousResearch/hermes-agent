@@ -137,6 +137,11 @@ def test_a_managed_install_refuses_every_routing_write_with_the_reason(client, h
     ([{"name": "a", "description": "x", "model": "m"}], "provider"),
     ([{"name": "a", "description": "x", "provider": "p", "model": "m", "service_tier": "warp"}], "service tier"),
     ([{"name": "a", "description": "x", "provider": "p", "model": "m", "reasoning_effort": "huge"}], "reasoning"),
+    ([{"name": "a", "description": "x", "provider": "p", "model": "m", "toolsets": "file"}], "toolsets"),
+    ([{"name": "a", "description": "x", "provider": "p", "model": "m", "toolsets": [1]}], "toolsets"),
+    ([{"name": "a", "description": "x", "provider": "p", "model": "m", "instructions": 123}], "instructions"),
+    ([{"name": "a", "description": "x", "provider": "p", "model": "m", "max_iterations": 0}], "max_iterations"),
+    ([{"name": "a", "description": "x", "provider": "p", "model": "m", "max_iterations": True}], "max_iterations"),
 ])
 def test_invalid_model_routes_are_refused_before_anything_is_written(client, homes, options, problem):
     _root, work = homes
@@ -168,6 +173,42 @@ def test_saving_model_routes_replaces_the_block_and_keeps_the_stored_key(client,
                                    "model": "m-faster", "reasoning_effort": "low", "api_key": SECRET,
                                    "request_overrides": {"extra_body": {"seed": 7}}}
     assert "backends" not in _delegation(root)
+
+
+def test_saving_model_routes_preserves_empty_toolsets_and_agent_fields_across_round_trip(client, homes):
+    _root, work = homes
+    zero_tool = {
+        "name": "reviewer",
+        "description": "Text-only review",
+        "provider": "anthropic",
+        "model": "m-review",
+        "instructions": "Review the diff only.",
+        "toolsets": [],
+        "max_iterations": 3,
+    }
+    narrowed = {
+        "name": "reader",
+        "description": "Read-only inspection",
+        "provider": "openrouter",
+        "model": "m-read",
+        "toolsets": ["file"],
+    }
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": [zero_tool, narrowed]})
+    assert resp.status_code == 200, resp.text
+    saved = _delegation(work)["backends"]["model_map"]["options"]
+    assert saved == [zero_tool, narrowed]
+    assert resp.json()["model_map"]["options"] == [zero_tool, narrowed]
+
+    # Round-trip through GET + PUT as Settings › Subagents does when editing an unrelated sibling route:
+    # the zero-tool route must keep ``toolsets: []`` rather than widening back to the parent's toolsets.
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"]
+    edited = [shown[0], {**shown[1], "original_name": "reader", "description": "Updated reader"}]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": edited, "default": "reviewer"})
+    assert resp.status_code == 200, resp.text
+    after = _delegation(work)["backends"]["model_map"]["options"]
+    assert after[0] == zero_tool
+    assert after[0]["toolsets"] == []
+    assert after[1] == {**narrowed, "description": "Updated reader"}
 
 
 def test_routing_lists_each_backends_declared_route_keys(client):

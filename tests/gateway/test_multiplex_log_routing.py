@@ -7,7 +7,10 @@ the DEFAULT profile's files. The gateway now enables the #99440 profile
 routers at startup so each record lands in its owner's ``logs/``.
 """
 
+import contextlib
 import logging
+import os
+import sys
 import types
 from pathlib import Path
 
@@ -161,3 +164,20 @@ def test_profile_resolution_failure_reports_loudly_without_propagating(
     assert "could not enable per-profile log routing" in err
     assert "OSError" in err
     assert "synthetic profiles-root failure" in err
+
+
+def test_unwritable_stderr_does_not_turn_routing_failure_into_a_crash(monkeypatch):
+    """Reporting a routing failure is best-effort: a broken stderr pipe must not abort gateway startup."""
+    def fail_resolution(_cfg):
+        raise OSError("synthetic profiles-root failure")
+
+    monkeypatch.setattr(run, "_multiplex_profile_homes", fail_resolution)
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    broken = open(write_fd, "w", encoding="utf-8")
+    monkeypatch.setattr(sys, "stderr", broken)
+    try:
+        assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
+    finally:
+        with contextlib.suppress(OSError):
+            broken.close()

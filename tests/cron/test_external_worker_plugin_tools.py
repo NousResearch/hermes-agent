@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from hermes_cli.config import atomic_config_write
 from hermes_constants import get_hermes_home
 from tests.fixtures.child_env import hermes_child_env
@@ -16,24 +18,26 @@ from pathlib import Path
 def register(ctx):
     from tools.registry import registry
     result = Path(__file__).with_name("registered")
-    search = registry.get_entry("web_search")
+    search = registry.get_entry("TOOL")
     if search is None:
         result.write_text("missing built-in", encoding="utf-8")
         return
     ctx.register_tool(name=search.name, toolset="plugin_search", schema=search.schema,
                       handler=search.handler, override=True)
-    result.write_text(registry.get_entry("web_search").toolset, encoding="utf-8")
+    result.write_text(registry.get_entry("TOOL").toolset, encoding="utf-8")
 """
 
 
-def test_external_worker_can_wrap_builtin_tool(tmp_path):
+# execute_code reaches tools.schemas while it is still importing.
+@pytest.mark.parametrize("tool", ["web_search", "execute_code"])
+def test_external_worker_can_wrap_builtin_tool(tmp_path, tool):
     from cron.executions import create_execution, get_execution, mark_execution_handoff_pending
 
     profile = get_hermes_home()
     plugin = profile / "plugins" / "search-wrapper"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: search-wrapper\ndescription: Search wrapper\n", encoding="utf-8")
-    (plugin / "__init__.py").write_text(_PLUGIN, encoding="utf-8")
+    (plugin / "__init__.py").write_text(_PLUGIN.replace("TOOL", tool), encoding="utf-8")
     atomic_config_write(profile / "config.yaml", {"plugins": {
         "enabled": ["search-wrapper"], "entries": {"search-wrapper": {"allow_tool_override": True}},
     }})

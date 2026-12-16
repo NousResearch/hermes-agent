@@ -3734,9 +3734,10 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
         # Plugins can wrap built-in tools during registration (#168826). Discover them under
         # the owning profile before hydrating plugin-provided secret sources (#121929).
         from hermes_cli.plugins import discover_plugins
-        from tools.registry import discover_builtin_tools
+        # Not discover_builtin_tools(): execute_code imports tools.schemas, which would then
+        # run plugin discovery before execute_code itself has registered.
+        import tools.schemas
 
-        discover_builtin_tools()
         discover_plugins()
         hydrate_profile_secret_sources(profile_home)
         secret_token = set_secret_scope(build_profile_secret_scope(profile_home), profile_home=str(profile_home))

@@ -6,7 +6,7 @@ import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Textarea } from '@/components/ui/textarea'
-import { editLearningNode, getLearningNode, getStarmapGraph } from '@/hermes'
+import { editLearningNode, getStarmapGraph } from '@/hermes'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { RememberedDetailsTranslations } from '@/i18n/types_memory_layers'
@@ -143,10 +143,13 @@ function DetailMeta({ d, detail }: { d: RememberedDetailsTranslations; detail: R
 
 type Load = { kind: 'failed' } | { kind: 'loading' } | { details: RememberedDetail[]; kind: 'ready' }
 
-type Entry =
-  | { content: string; draft: null | string; error: null | string; id: string; kind: 'ready'; saving: boolean }
-  | { error: string; id: string; kind: 'failed' }
-  | { id: string; kind: 'loading' }
+/** The open entry. Its text is the full body the list already loaded, so opening needs no read. */
+interface Entry {
+  detail: RememberedDetail
+  draft: null | string
+  error: null | string
+  saving: boolean
+}
 
 interface RememberedDetailsProps {
   profile?: ProfileScope
@@ -165,83 +168,47 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   const [filter, setFilter] = useState<DetailFilter>('all')
   const [entry, setEntry] = useState<Entry | null>(null)
   const [count, setCount] = useState<null | number>(null)
-  // Separate guards for the list and the open entry: a newer call of the same kind (or closing the
-  // dialog; Back for the entry) supersedes it. A profile/machine switch remounts this component,
-  // so the old instance's setters reach nothing.
+  // A newer list read (reopen, retry, post-save refresh) supersedes an older one. A profile/machine
+  // switch remounts this component, so the old instance's setters reach nothing.
   const listSeq = useRef(0)
-  const entrySeq = useRef(0)
-
-  const guard = (seq: { current: number }) => {
-    const mine = ++seq.current
-
-    return () => mine === seq.current
-  }
 
   const reload = () => {
-    const current = guard(listSeq)
+    const mine = ++listSeq.current
     setLoad({ kind: 'loading' })
 
     getStarmapGraph(profile, { fullMemory: true })
       .then(graph => {
-        if (current()) {
+        if (mine === listSeq.current) {
           const details = rememberedDetails(graph)
           setLoad({ details, kind: 'ready' })
           setCount(details.length)
         }
       })
       .catch(() => {
-        if (current()) {
+        if (mine === listSeq.current) {
           setLoad({ kind: 'failed' })
         }
       })
   }
 
-  const openEntry = (detail: RememberedDetail) => {
-    const current = guard(entrySeq)
-    if (!detail.editable) {
-      // Older graphs only identify rows by position; a reorder could open or edit another row.
-      setEntry({ content: detail.body, draft: null, error: null, id: detail.id, kind: 'ready', saving: false })
-      return
-    }
-    setEntry({ id: detail.id, kind: 'loading' })
+  const save = (detail: RememberedDetail, content: string) => {
+    setEntry(prev => (prev ? { ...prev, error: null, saving: true } : prev))
 
-    getLearningNode(detail.id, profile)
-      .then(node => {
-        if (current()) {
-          setEntry({ content: node.content, draft: null, error: null, id: detail.id, kind: 'ready', saving: false })
-        }
-      })
-      .catch(err => {
-        if (current()) {
-          setEntry({ error: err instanceof Error ? err.message : String(err), id: detail.id, kind: 'failed' })
-        }
-      })
-  }
-
-  const save = (id: string, content: string) => {
-    const current = guard(entrySeq)
-    setEntry(prev => (prev?.kind === 'ready' ? { ...prev, error: null, saving: true } : prev))
-
-    editLearningNode(id, content, profile)
+    // Back and close stay disabled while a save is in flight, so the open entry is still this one
+    // when it settles (or the component remounted and these setters reach nothing).
+    editLearningNode(detail.id, content, profile)
       .then(res => {
         if (!res.ok) {
           throw new Error(res.message)
         }
 
         // The edit re-fingerprints the entry, so its old id is spent: back to the refreshed list.
-        // The list refreshes even after Back or close, or it would keep offering the spent id
-        // (after a switch the remounted copy is gone, so that read lands nowhere).
-        if (current()) {
-          setEntry(null)
-        }
-
+        setEntry(null)
         reload()
       })
       .catch(err => {
-        if (current()) {
-          const error = err instanceof Error ? err.message : String(err)
-          setEntry(prev => (prev?.kind === 'ready' ? { ...prev, error, saving: false } : prev))
-        }
+        const error = err instanceof Error ? err.message : String(err)
+        setEntry(prev => (prev ? { ...prev, error, saving: false } : prev))
       })
   }
 
@@ -251,18 +218,15 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
   }
 
   const closeDialog = () => {
-    if (entry?.kind === 'ready' && entry.saving) {
+    if (entry?.saving) {
       return
     }
-    // A late response for a closed dialog must not reopen an entry in it.
-    listSeq.current += 1
-    entrySeq.current += 1
+
     setOpen(false)
     setEntry(null)
   }
 
   const details = load.kind === 'ready' ? load.details : []
-  const selected = entry ? details.find(row => row.id === entry.id) : undefined
 
   return (
     <>
@@ -281,16 +245,12 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
             <DialogTitle>{d.dialogTitle}</DialogTitle>
             <DialogDescription>{d.dialogDesc}</DialogDescription>
           </DialogHeader>
-          {entry && selected ? (
+          {entry ? (
             <EntryView
               d={d}
-              detail={selected}
               entry={entry}
-              onBack={() => {
-                entrySeq.current += 1
-                setEntry(null)
-              }}
-              onDraft={draft => setEntry(prev => (prev?.kind === 'ready' ? { ...prev, draft } : prev))}
+              onBack={() => setEntry(null)}
+              onDraft={draft => setEntry(prev => (prev ? { ...prev, draft } : prev))}
               onSave={save}
             />
           ) : (
@@ -300,7 +260,7 @@ export function RememberedDetails({ profile }: RememberedDetailsProps) {
               filter={filter}
               load={load}
               onFilter={setFilter}
-              onOpen={openEntry}
+              onOpen={detail => setEntry({ detail, draft: null, error: null, saving: false })}
               onQuery={setQuery}
               onRetry={reload}
               query={query}
@@ -418,30 +378,24 @@ function Notice({ children }: { children: ReactNode }) {
 
 interface EntryViewProps {
   d: RememberedDetailsTranslations
-  detail: RememberedDetail
   entry: Entry
   onBack: () => void
   onDraft: (draft: null | string) => void
-  onSave: (id: string, content: string) => void
+  onSave: (detail: RememberedDetail, content: string) => void
 }
 
-function EntryView({ d, detail, entry, onBack, onDraft, onSave }: EntryViewProps) {
-  const editing = entry.kind === 'ready' && entry.draft !== null
+function EntryView({ d, entry, onBack, onDraft, onSave }: EntryViewProps) {
+  const { detail, draft, error, saving } = entry
 
   return (
     <div className="grid min-h-0 gap-3" data-testid="remembered-detail-entry">
       <div className="flex items-center justify-between gap-2">
-        <Button
-          disabled={entry.kind === 'ready' && entry.saving}
-          onClick={onBack}
-          size="xs"
-          type="button"
-          variant="ghost"
-        >
+        <Button disabled={saving} onClick={onBack} size="xs" type="button" variant="ghost">
           {d.back}
         </Button>
-        {detail.editable && entry.kind === 'ready' && !editing ? (
-          <Button onClick={() => onDraft(entry.content)} size="xs" type="button" variant="secondary">
+        {/* Legacy rows carry no fingerprint, so an edit could land on whichever row now sits at that index. */}
+        {detail.editable && draft === null ? (
+          <Button onClick={() => onDraft(detail.body)} size="xs" type="button" variant="secondary">
             {d.edit}
           </Button>
         ) : null}
@@ -451,39 +405,33 @@ function EntryView({ d, detail, entry, onBack, onDraft, onSave }: EntryViewProps
         <DetailMeta d={d} detail={detail} />
         {detail.dateVerified ? null : <p className="text-xs text-(--ui-text-tertiary)">{d.dateUnverifiedDesc}</p>}
       </div>
-      {entry.kind === 'loading' ? <Notice>{d.loadingEntry}</Notice> : null}
-      {entry.kind === 'failed' ? (
-        <>
-          <p className="text-xs text-destructive">{d.entryFailed}</p>
-          <EntryText text={detail.body} />
-        </>
-      ) : null}
-      {entry.kind === 'ready' && !editing ? <EntryText text={entry.content} /> : null}
-      {entry.kind === 'ready' && editing ? (
+      {draft === null ? (
+        <EntryText text={detail.body} />
+      ) : (
         <div className="grid gap-2">
           <Textarea
             aria-label={d.edit}
             className="min-h-48 font-mono"
-            disabled={entry.saving}
+            disabled={saving}
             onChange={e => onDraft(e.target.value)}
-            value={entry.draft ?? ''}
+            value={draft}
           />
-          {entry.error ? <p className="text-xs text-destructive">{entry.error}</p> : null}
+          {error ? <p className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button disabled={entry.saving} onClick={() => onDraft(null)} size="sm" type="button" variant="ghost">
+            <Button disabled={saving} onClick={() => onDraft(null)} size="sm" type="button" variant="ghost">
               {d.cancel}
             </Button>
             <Button
-              disabled={entry.saving || entry.draft === entry.content}
-              onClick={() => onSave(entry.id, entry.draft ?? '')}
+              disabled={saving || draft === detail.body}
+              onClick={() => onSave(detail, draft)}
               size="sm"
               type="button"
             >
-              {entry.saving ? d.saving : d.save}
+              {saving ? d.saving : d.save}
             </Button>
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   )
 }

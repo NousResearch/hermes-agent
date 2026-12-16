@@ -89,12 +89,6 @@ describe('Memory Layers remembered-details shortcut', () => {
           : Promise.resolve(ALPHA)
         : Promise.resolve(graph([]))
     )
-    vi.mocked(getLearningNode).mockResolvedValue({
-      content: LONG_BODY,
-      kind: 'memory',
-      label: 'Home lab notes.',
-      ok: true
-    })
     vi.mocked(editLearningNode).mockResolvedValue({ message: '', ok: true })
 
     const view = render(
@@ -114,10 +108,12 @@ describe('Memory Layers remembered-details shortcut', () => {
 
     fireEvent.click(within(results).getByRole('button'))
     expect(getStarmapGraph).toHaveBeenCalledWith(ALPHA_PIN, { fullMemory: true })
-    await waitFor(() => expect(getLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', ALPHA_PIN))
-    expect((await screen.findByTestId('remembered-detail-text')).textContent).toBe(LONG_BODY)
+    // The list already holds the whole body: the entry opens from it with no second read.
+    expect(screen.getByTestId('remembered-detail-text').textContent).toBe(LONG_BODY)
+    expect(getLearningNode).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect((screen.getByRole('textbox', { name: 'Edit' }) as HTMLTextAreaElement).value).toBe(LONG_BODY)
     fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'NAS backup moved to 04:00.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() =>
@@ -152,12 +148,6 @@ describe('Memory Layers remembered-details shortcut', () => {
     vi.mocked(getStarmapGraph).mockImplementation(async scope =>
       typeof scope === 'object' && scope?.connectionId === 'gw-a' ? ALPHA : graph([])
     )
-    vi.mocked(getLearningNode).mockResolvedValue({
-      content: LONG_BODY,
-      kind: 'memory',
-      label: 'Home lab notes.',
-      ok: true
-    })
     vi.mocked(editLearningNode).mockImplementation(() => new Promise(resolve => (finishSave = resolve)))
 
     render(<MemoryLayersPanel provider="" />)
@@ -184,6 +174,7 @@ describe('Memory Layers remembered-details shortcut', () => {
     await within(await screen.findByTestId('remembered-details')).findByText('Nothing saved yet.')
     expect(getStarmapGraph).toHaveBeenLastCalledWith({ connectionId: 'gw-b', profile: 'default' }, { fullMemory: true })
     expect(editLearningNode).toHaveBeenCalledTimes(1)
+    expect(getLearningNode).not.toHaveBeenCalled()
     $apiRequestScope.set({ connectionId: null, profile: null })
   })
 })

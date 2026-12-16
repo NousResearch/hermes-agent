@@ -113,7 +113,13 @@ impl SecretStoreCredentialReload {
 #[async_trait]
 impl CredentialReload for SecretStoreCredentialReload {
     async fn reload(&self) -> HermesResult<Option<Zeroizing<String>>> {
-        self.store.get(&self.key)
+        let store = self.store.clone();
+        let key = self.key.clone();
+        tokio::task::spawn_blocking(move || store.get(&key))
+            .await
+            .map_err(|error| {
+                HermesError::Provider(format!("credential reload worker failed: {error}"))
+            })?
     }
 }
 

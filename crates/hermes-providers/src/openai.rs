@@ -213,15 +213,33 @@ impl OpenAiCompatibleProvider {
             if credential.is_none() && !self.pool.is_empty() {
                 return Err(exhausted_pool_error(&self.pool, &self.endpoint));
             }
-            let result = self
-                .send_once(
+            let result = if let Some(cancel) = cancel.as_ref() {
+                let mut rx = cancel.clone();
+                tokio::select! {
+                    biased;
+                    Ok(_) = rx.wait_for(|cancelled| *cancelled) => {
+                        return Err(ProviderError::Cancelled(
+                            "provider turn cancelled during request".to_owned(),
+                        ));
+                    }
+                    result = self.send_once(
+                        &request.model,
+                        &body,
+                        credential.as_deref().map(String::as_str),
+                        stream_tx.clone(),
+                        immediate_401_retry_used,
+                    ) => result,
+                }
+            } else {
+                self.send_once(
                     &request.model,
                     &body,
                     credential.as_deref().map(String::as_str),
                     stream_tx.clone(),
                     immediate_401_retry_used,
                 )
-                .await;
+                .await
+            };
             let Err(error) = result else {
                 return result;
             };
@@ -504,6 +522,7 @@ async fn parse_stream(
     let mut budget = StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS);
     let mut usage = TokenUsage::default();
     let mut finished = false;
+    let mut saw_terminal_event = false;
 
     while let Some(item) = bytes.next().await {
         let incoming = item.map_err(|error| {
@@ -543,6 +562,7 @@ async fn parse_stream(
             }
             if data == "[DONE]" {
                 finished = true;
+                saw_terminal_event = true;
                 break;
             }
             let value: Value = serde_json::from_str(data).map_err(|error| {
@@ -553,6 +573,12 @@ async fn parse_stream(
             }
             if let Some(error) = value.get("error") {
                 return Err(protocol_error(error.to_string(), credential));
+            }
+            if value
+                .pointer("/choices/0/finish_reason")
+                .is_some_and(|reason| !reason.is_null())
+            {
+                saw_terminal_event = true;
             }
             let Some(delta) = value.pointer("/choices/0/delta") else {
                 stamp_finish_reason(&value, timing);
@@ -621,7 +647,9 @@ async fn parse_stream(
             .trim();
         if let Some(data) = line.strip_prefix("data:") {
             let data = data.trim();
-            if !data.is_empty() && data != "[DONE]" {
+            if data == "[DONE]" {
+                saw_terminal_event = true;
+            } else if !data.is_empty() {
                 let value: Value = serde_json::from_str(data).map_err(|error| {
                     protocol_error(
                         format!("invalid trailing OpenAI SSE JSON: {error}"),
@@ -634,6 +662,12 @@ async fn parse_stream(
                 )));
             }
         }
+    }
+
+    if !saw_terminal_event {
+        return Err(ProviderError::Protocol(
+            "provider SSE stream ended unexpectedly before terminal event".to_owned(),
+        ));
     }
 
     emit_chunk(stream_tx.as_ref(), timing, "", None, true).await;
@@ -806,4 +840,109 @@ fn sse_buffer_limit_error() -> ProviderError {
 #[allow(dead_code)]
 fn _timeout_constructible(_: Duration) -> Option<HermesError> {
     None
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use axum::{Router, routing::post};
+    use tokio::sync::Notify;
+
+    use super::*;
+
+    fn request(stream: bool) -> ChatRequest {
+        ChatRequest {
+            model: "test-model".to_owned(),
+            messages: vec![Message::user("hello")],
+            tools: Vec::new(),
+            max_tokens: Some(16),
+            temperature: None,
+            stream,
+        }
+    }
+
+    fn provider(base_url: &str) -> OpenAiCompatibleProvider {
+        OpenAiCompatibleProvider::new(
+            "openai-test",
+            base_url,
+            true,
+            CredentialPool::new(Vec::new()),
+            RetryConfig {
+                max_retries: 0,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    async fn spawn_server(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{address}/v1")
+    }
+
+    #[tokio::test]
+    async fn parse_stream_rejects_abrupt_eof_after_partial_delta() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"truncated\"}}]}\n\n";
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || async move { ([("content-type", "text/event-stream")], body) }),
+        );
+        let provider = provider(&spawn_server(app).await);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        drop(cancel_tx);
+
+        let error = provider
+            .chat_inner(&request(true), None, Some(cancel_rx))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, ProviderError::Protocol(message) if message.contains(
+                "provider SSE stream ended unexpectedly before terminal event"
+            )),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_inner_cancels_in_flight_request_promptly() {
+        let started = Arc::new(Notify::new());
+        let request_started = Arc::clone(&started);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let started = Arc::clone(&request_started);
+                async move {
+                    started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            }),
+        );
+        let provider = provider(&spawn_server(app).await);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            provider
+                .chat_inner(&request(false), None, Some(cancel_rx))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+
+        cancel_tx.send(true).unwrap();
+        let result = tokio::time::timeout(Duration::from_millis(500), task)
+            .await
+            .expect("in-flight request was not cancelled promptly")
+            .unwrap();
+
+        assert!(
+            matches!(&result, Err(ProviderError::Cancelled(_))),
+            "{result:?}"
+        );
+    }
 }

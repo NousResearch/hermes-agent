@@ -191,8 +191,8 @@ export interface JsonRpcRequestChannelOptions {
    * A self-declared label for attribution only. A host that names none (the default) sends nothing.
    */
   clientIdentity?: () => CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null>
-  /** Select canonical clarification batches only after the backend offers them on this connection. */
-  canonicalClarifyProjection?: () => boolean
+  /** How this client renders a reply. Independent of the connection's attribution label. */
+  replySurface?: 'desktop' | 'tui' | null
   /**
    * Read after each generation's capabilities answer, and again on `redeclareDevice()`: the user's
    * own computer this client lets a backend on ANOTHER machine act on (`client.capabilities`
@@ -200,6 +200,8 @@ export interface JsonRpcRequestChannelOptions {
    * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
   userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
+  /** Select canonical clarification batches only after the backend offers them on this connection. */
+  canonicalClarifyProjection?: () => boolean
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
@@ -313,6 +315,7 @@ export class JsonRpcRequestChannel {
   private stallProbeTimer: ReturnType<typeof setTimeout> | null = null
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
+  private backendReplySurface = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
   private projectionSelected = false
@@ -367,12 +370,13 @@ export class JsonRpcRequestChannel {
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
       clientIdentity: options.clientIdentity ?? (() => null),
-      canonicalClarifyProjection: options.canonicalClarifyProjection ?? (() => false),
+      replySurface: options.replySurface ?? null,
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
       desktopLocal: options.desktopLocal ?? (() => false),
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
+      canonicalClarifyProjection: options.canonicalClarifyProjection ?? (() => false),
       helloHandshake: options.helloHandshake,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
@@ -435,6 +439,7 @@ export class JsonRpcRequestChannel {
     this.transport = transport
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
+    this.backendReplySurface = false
     this.backendClarifyBatch = false
     this.projectionSelected = false
     this.usedUnnegotiatedProjection = false
@@ -513,6 +518,18 @@ export class JsonRpcRequestChannel {
     return this.transport === transport
   }
 
+  private submissionParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    // Older gateways reject unknown surface values. Never replace an explicit HUD or voice turn.
+    if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
+      return params
+    }
+    if (!this.backendReplySurface || !this.options.replySurface || params.surface != null) {
+      return params
+    }
+
+    return { ...params, surface: this.options.replySurface }
+  }
+
   request<T>(
     method: string,
     params: Record<string, unknown> = {},
@@ -586,7 +603,7 @@ export class JsonRpcRequestChannel {
       this.pending.set(id, pending)
 
       try {
-        transport.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
+        transport.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: this.submissionParams(method, params) }))
       } catch (error) {
         this.clearPending(id)
         detachAbort()
@@ -829,6 +846,7 @@ export class JsonRpcRequestChannel {
    * `onUnsupported`. Either way the client label follows in a call of its own.
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
+    this.backendReplySurface = ready.payload?.reply_surface === true
     const transport = this.transport
     const hello = this.options.helloHandshake
 

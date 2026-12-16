@@ -1164,6 +1164,8 @@ export const deOverrides = {
       },
       backdropTitle: 'Chat-Hintergrund',
       backdropDesc: 'Das zarte Statuenbild hinter der Konversation.',
+      edgeHoverRevealTitle: 'Versteckte Seitenleisten beim Hover am Rand einblenden',
+      edgeHoverRevealDesc: 'Beim Zeigen auf einen Fensterrand gleitet eine ausgeblendete Seitenleiste oder Dateien-Leiste ein. Ausgeschaltet bleiben sie zu, bis du die Schaltfläche oder Tastenkombination verwendest.',
       userBubbleTitle: 'Nachrichten-Blase',
       userBubbleDesc:
         'Wie durchsichtig Ihre eigenen Nachrichten sind. Bei 0 deckend; bei 100 bleibt nur die Kontur übrig.',
@@ -2487,6 +2489,9 @@ export const deOverrides = {
       clearDirFailed: 'Standardordner konnte nicht geleert werden'
     },
     backup: {
+      restoreUnknown:
+        'Es ist unklar, ob die Wiederherstellung abgeschlossen ist. Der Agent bleibt reserviert. „Erneut prüfen“ ruft nur den Status ab und startet die Wiederherstellung nicht neu.',
+      sourceChanged: 'Die Quelladresse hat sich geändert oder konnte nicht geprüft werden. Beginne von vorn, um die Quelle vor der Übertragung zu bestätigen.',
       unavailableHere:
         'Für diesen Agenten nicht verfügbar: Seine Einstellungen liegen in einer Remote-Konfiguration statt in einer Einstellungsdatei auf seinem Rechner, und Sicherung und Übertragung kopieren diese Datei.'
     },
@@ -4929,6 +4934,7 @@ export const deOverrides = {
       xhigh: 'Extra hoch',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Dauerhaft',
       sendsOnRoute: (level: string) => `sendet ${level} auf dieser Route`,
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
@@ -4956,6 +4962,7 @@ export const deOverrides = {
       machineStatus: (machine, status) => `Status von ${machine}: ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Hermes-Cloud-Maschine',
       deviceActions: device => `Gerätedetails und Aktionen: ${device}`,
       expandAgentsFor: device => `Agenten von ${device} ausklappen`,
       collapseAgentsFor: device => `Agenten von ${device} einklappen`,
@@ -5191,9 +5198,9 @@ export const deOverrides = {
     binaryTitle: 'Das sieht wie eine Binärdatei aus',
     binaryBody: label => `Die Vorschau von ${label} könnte unlesbaren Text zeigen.`,
     largeTitle: 'Diese Datei ist groß',
-    largeBody: (label, size) => `${label} ist ${size}. Hermes zeigt nur die ersten 512 KB an.`,
+    largeBody: (label, size) => `${label} ist ${size}. Große Dateien brauchen beim Laden eventuell einen Moment.`,
     previewAnyway: 'Trotzdem anzeigen',
-    truncated: 'Die ersten 512 KB werden angezeigt.',
+    truncated: 'Vorschau am Größenlimit gekürzt.',
     noInlineTitle: 'Keine Inline-Vorschau',
     noInlineBody: mimeType => `${mimeType || 'Dieser Dateityp'} kann trotzdem als Kontext angehängt werden.`,
     edit: 'Bearbeiten',
@@ -5540,6 +5547,10 @@ export const deOverrides = {
       errorRetryAtResetShort: time => `Um ${time} erneut versuchen`,
       errorRateLimitResetBody: (provider, time) =>
         `Sie haben das Anfragelimit von ${provider} erreicht. Es wird um ${time} zurückgesetzt.`,
+      errorRateLimitQuotaTitle: provider => `${provider}-Nutzungslimit erreicht`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Ihr ${provider}-Nutzungslimit wurde zurückgesetzt. Versuchen Sie es erneut, um die Nachricht zu senden.`,
+      errorResolvedNote: title => `${title} · Behoben, eine spätere Antwort kam durch.`,
       errorGenericProvider: 'Der KI-Dienst',
       errorToastTitle: 'Hermes konnte die Antwort nicht fertigstellen',
       errorRetry: 'Erneut versuchen',
@@ -5929,6 +5940,7 @@ export const deOverrides = {
     newChatsProfile: name => `Neue Chats verwenden Profil ${name}.`,
     setProfileFailed: 'Profil konnte nicht gesetzt werden',
     sttDisabled: 'Sprach-zu-Text ist in den Einstellungen deaktiviert.',
+    sttCheckFailed: 'Konnte nicht prüfen, ob Sprach-zu-Text für diesen Agenten aktiviert ist. Versuche es erneut.',
     stopFailed: 'Stopp fehlgeschlagen',
     stopRetry: 'Erneut versuchen',
     regenerateFailed: 'Regenerieren fehlgeschlagen',

@@ -10,35 +10,33 @@ const spyTransport = () => {
 }
 
 describe('JsonRpcRequestChannel', () => {
-  it('retires an ambiguously selected connection and ignores its late projection ACK', async () => {
-    vi.useFakeTimers()
-    const failed = vi.fn()
-    const channel = new JsonRpcRequestChannel({
-      canonicalClarifyProjection: () => true,
-      onHeartbeatFailure: failed,
-      requestTimeoutMs: 100
-    })
+  it.each(['desktop', 'tui'] as const)('only submits %s formatting to an opted-in gateway on this socket', async replySurface => {
+    const channel = new JsonRpcRequestChannel({ replySurface })
     const { transport, last } = spyTransport()
-    const result = { canonical_clarify_batch: true, canonical_clarify_projection_v1: true }
-    try {
+    const ready = (payload: object) => {
       channel.attach(transport)
-      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
-      channel.handleFrame(JSON.stringify({ id: last().id, jsonrpc: '2.0', result }))
-      await vi.advanceTimersByTimeAsync(0)
-      const selection = last()
-      expect(selection).toMatchObject({ params: { canonical_clarify_projection_v1: true } })
-      await vi.advanceTimersByTimeAsync(101)
-      expect(failed).toHaveBeenCalledOnce()
-      expect(channel.owns(transport)).toBe(false)
-      const next = spyTransport().transport
-      channel.attach(next)
-      channel.handleFrame(JSON.stringify({ id: selection.id, jsonrpc: '2.0', result }))
-      expect(channel.owns(next)).toBe(true)
-      expect(channel.canonicalClarifyProjection).toBe(false)
-    } finally {
-      channel.detach(new Error('test complete'))
-      vi.useRealTimers()
+      channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
     }
+    const send = async (method: string, params: Record<string, unknown> = {}) => {
+      const pending = channel.request(method, params)
+      const frame = last()
+
+      channel.handleFrame(JSON.stringify({ id: frame.id, result: {} }))
+      await pending
+
+      return frame
+    }
+
+    ready({ reply_surface: true })
+    expect(await send('prompt.submit')).toMatchObject({ params: { surface: replySurface } })
+    expect(await send('prompt.replace_queued')).toMatchObject({ params: { surface: replySurface } })
+    for (const surface of ['hud', 'voice-live']) {
+      expect(await send('prompt.submit', { surface })).toMatchObject({ params: { surface } })
+    }
+    expect(await send('session.resume')).not.toHaveProperty('params.surface')
+    ready({})
+    expect(await send('prompt.submit')).not.toHaveProperty('params.surface')
   })
 
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
@@ -249,6 +247,57 @@ describe('JsonRpcRequestChannel', () => {
 
   // Server→client requests (tui_gateway/server_requests.py): the backend asks,
   // the client answers with a RESPONSE frame carrying the same id.
+  it('negotiates canonical batches independently of Desktop reply formatting', async () => {
+    const channel = new JsonRpcRequestChannel({ canonicalClarifyProjection: () => true, replySurface: 'desktop' })
+    const { transport, last } = spyTransport()
+    const reply = (result: object) => channel.handleFrame(JSON.stringify({ id: last().id, result }))
+    channel.attach(transport)
+    channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload: { reply_surface: true } } }))
+    reply({ canonical_clarify_batch: true, canonical_clarify_projection_v1: true })
+    await Promise.resolve()
+    expect(last()).toMatchObject({ method: 'client.capabilities', params: { canonical_clarify_projection_v1: true } })
+    expect(last()).not.toHaveProperty('params.surface')
+    reply({ canonical_clarify_projection_v1: true })
+    await channel.waitForCapabilities()
+    expect(channel.canonicalClarifyProjection).toBe(true)
+    const submitted = channel.request('prompt.submit', { clarify_batch: true })
+    expect(last()).toMatchObject({ params: { clarify_batch: true, surface: 'desktop' } })
+    reply({})
+    await submitted
+    channel.detach(new Error('test complete'))
+  })
+
+  it('retires an ambiguously selected connection and ignores its late projection ACK', async () => {
+    vi.useFakeTimers()
+    const failed = vi.fn()
+    const channel = new JsonRpcRequestChannel({
+      canonicalClarifyProjection: () => true,
+      onHeartbeatFailure: failed,
+      requestTimeoutMs: 100
+    })
+    const { transport, last } = spyTransport()
+    const result = { canonical_clarify_batch: true, canonical_clarify_projection_v1: true }
+    try {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, jsonrpc: '2.0', result }))
+      await vi.advanceTimersByTimeAsync(0)
+      const selection = last()
+      expect(selection).toMatchObject({ params: { canonical_clarify_projection_v1: true } })
+      await vi.advanceTimersByTimeAsync(101)
+      expect(failed).toHaveBeenCalledOnce()
+      expect(channel.owns(transport)).toBe(false)
+      const next = spyTransport().transport
+      channel.attach(next)
+      channel.handleFrame(JSON.stringify({ id: selection.id, jsonrpc: '2.0', result }))
+      expect(channel.owns(next)).toBe(true)
+      expect(channel.canonicalClarifyProjection).toBe(false)
+    } finally {
+      channel.detach(new Error('test complete'))
+      vi.useRealTimers()
+    }
+  })
+
   it('advertises server-request support once per gateway.ready and shrugs off an older backend', () => {
     // A backend that never hears client.capabilities treats a WebSocket client as a build older than
     // server→client requests and fails every clarify/approval for it at once (tui_gateway/server_requests.py).

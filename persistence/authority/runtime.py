@@ -72,7 +72,7 @@ METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden":
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
 
 # The values of ``hermes_constants.VALID_REASONING_EFFORTS``.
-_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 _COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
 # Operations whose mutation requires ``expected_generation``.
 _GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress"})

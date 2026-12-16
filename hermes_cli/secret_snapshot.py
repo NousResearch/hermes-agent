@@ -11,20 +11,22 @@ for the process's own profile; process-global names only for another; a template
 but the managed layer left out takes the managed file's result). Only the process's own profile gets the
 allow-all grant.
 
-Process-global names (``profile_env.is_global_env``) never come from a profile's sources or its managed
-layer: readers take those from ``os.environ``. The launch process's ``.op.env`` and the project ``.env`` are
-not layers here (a routed profile never sees them); what the launch process loaded from them is already in
-the launch env a caller passes.
+Process-global names (``profile_env.is_global_env``) never come from a profile's sources or a scope's managed
+layer: a scope's readers take those from ``os.environ``. ``current_profile_secret_snapshot`` keeps both files'
+process-global names for the process's own home, as the load applies them, and neither file's for another
+(launch-only keys never). The launch process's
+``.op.env`` and the project ``.env`` are not layers here (a routed profile never sees them); what the launch
+process loaded from them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Mapping, Optional
+from typing import AbstractSet, Callable, Collection, Mapping, Optional
 
-from hermes_cli import profile_env
+from hermes_cli import profile_env, profiles_run_elsewhere
 
 
 class Layer(str, enum.Enum):
@@ -36,12 +38,18 @@ class Layer(str, enum.Enum):
     ALLOW_ALL_BRIDGE = "allow_all_bridge"
     """The process's own profile's ``config.yaml`` ``allow_all_users`` grant, which lives only in
     ``os.environ`` (bridged by ``gateway.config_loader``)."""
+    SOURCE_FILL = "source_fill"
+    """A name a secret source supplied but did not apply over the ``.env`` (``override_existing`` off, or the
+    name in ``preserve_existing``): it fills a name the ``.env`` lacks or leaves empty once expanded and cleaned
+    (the load treats both as unset), and a later ``.env`` edit beats it (the recorded value is what the name held
+    at the load)."""
     PROFILE_DOTENV = "profile_dotenv"
     """``<home>/.env``, launch-only keys dropped, ``${VAR}`` expanded as the load expands it (a templated
     process-global name the managed ``.env`` also sets takes the managed file's value)."""
     SECRET_SOURCES = "secret_sources"
-    """The home's external secret sources, as ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources``
-    recorded them (``override_existing`` / ``preserve_existing`` already applied)."""
+    """The names a secret source applied over the ``.env`` (``override_existing`` on, not in
+    ``preserve_existing``) where its two records agree (``get_secret_source_record``), as
+    ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources`` recorded them."""
     MANAGED_DOTENV = "managed_dotenv"
     """The administrator-managed ``.env``: policy beats a user's own value, as in the launch process."""
 
@@ -57,7 +65,7 @@ class ProfileSecretSnapshot:
     caller may change."""
 
     home: Path
-    values: Mapping[str, str]
+    values: Mapping[str, str] = field(repr=False)  # secrets: a traceback or log line showing a snapshot names none
     provenance: Mapping[str, Layer]
 
     def __post_init__(self) -> None:
@@ -81,6 +89,11 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
     dropped); only ``launch_secret_scope`` passes it."""
     home = Path(hermes_home)
     layers = _layers(home, process_home=process_home, launch_env=launch_env)
+    return _walk(home, layers, process_home=process_home, template_env=template_env)
+
+
+def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home: Optional[bool],
+          template_env: Optional[dict[str, str]]) -> ProfileSecretSnapshot:
     values: dict[str, str] = {}
     provenance: dict[str, Layer] = {}
     for layer in PROFILE_SECRET_PRECEDENCE:
@@ -89,34 +102,86 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
             provenance[name] = layer
     _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
                               process_home=process_home, template_env=template_env)
+    from hermes_cli.env_loader import cleaned_credential
+
+    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset, once
+    # it cleans the value. The values stay as written: only the readers clean them (``prefer_profile_value``).
+    for name, value in layers[Layer.SOURCE_FILL].items():
+        if provenance.get(name) is Layer.PROFILE_DOTENV and cleaned_credential(name, values[name]) == "":
+            values[name], provenance[name] = value, Layer.SOURCE_FILL
     return ProfileSecretSnapshot(home, values, provenance)
 
 
-def _layers(home: Path, *, process_home: Optional[bool],
-            launch_env: Optional[Mapping[str, str]]) -> dict[Layer, dict[str, str]]:
-    """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first."""
+def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
+    """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
+    Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
+    bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
+    source or managed value is lent. A home not the process's own sets no process-global name (the process's, as
+    ``get_secret`` reads it); the process's own takes the managed ``.env``'s too, launch-only keys still dropped,
+    as the load applies them over the user's. Built on every call, from the files as they are."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
+    from hermes_constants import get_hermes_home
+
+    home = Path(current_secret_scope_home() or get_hermes_home())
+    if worker_config_snapshot() is not None:
+        return ProfileSecretSnapshot(home, {}, {})
+    if is_multiplex_active() and current_secret_scope() is None:
+        own = profile_env.load_env_file(home / ".env")
+        return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    owned = _owns(home, None)
+    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+    return _walk(home, layers, process_home=owned, template_env=None)
+
+
+def prefer_profile_value(name: str, values: Mapping[str, str],
+                         fallback: Callable[[str], Optional[str]]) -> Optional[str]:
+    """*name* from a profile's snapshot *values*, cleaned as the load leaves ``os.environ`` (a credential's
+    copy-paste non-ASCII stripped), else *fallback* (the scope-aware environ read); a blank value counts as unset.
+    An unresolved ``op://`` reference yields to a set fallback (``op run`` resolves only into the process env)."""
+    from hermes_cli.env_loader import cleaned_credential
+
+    value = cleaned_credential(name, values.get(name) or "")
+    if value.lstrip().startswith("op://"):
+        return fallback(name) or value
+    return value if value.strip() else fallback(name)
+
+
+def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
+            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
+    """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
+    layer keeps its process-global names only if in *process_globals*: a scope's ``.env`` (whatever the file
+    says), the readers' both files for the process's own home (as the load applies them) and neither for another."""
     from gateway.config_loader import bridged_allow_all_users
     from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
     from hermes_constants import is_launch_only_env_key
 
-    # Launch-only keys are never profile secrets (#135200): direct scope.get readers (platform_gate_env under
-    # multiplexing) don't consult is_global_env, so a planted .env entry would otherwise be readable.
-    dotenv = {k: v for k, v in profile_env.load_env_file(home / ".env").items() if not is_launch_only_env_key(k)}
-    managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
+    def dotenv_layer(layer: Layer, values: Mapping[str, str]) -> dict[str, str]:
+        # Launch-only keys are never profile secrets (#135200): direct scope.get readers (platform_gate_env
+        # under multiplexing) don't consult is_global_env, so a planted entry would otherwise be readable.
+        keep_global = layer in process_globals
+        return {k: v for k, v in values.items()
+                if not is_launch_only_env_key(k) and (keep_global or not profile_env.is_global_env(k))}
+
+    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
+    managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
-        from hermes_cli.env_loader import get_secret_source_values
-        sources = get_secret_source_values(home)
+        from hermes_cli.env_loader import get_secret_source_record
+        sources, overrides = get_secret_source_record(home)
     except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
-        sources = {}
+        sources, overrides = {}, frozenset()
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
+    if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
+        sources = {}
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
+        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides},
         Layer.PROFILE_DOTENV: dotenv,
-        Layer.SECRET_SOURCES: sources,
+        Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},
         Layer.MANAGED_DOTENV: managed,
     }
 

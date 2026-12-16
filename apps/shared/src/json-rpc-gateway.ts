@@ -51,6 +51,7 @@ export interface GatewayClientOptions {
   onSocketClose?: (event: SocketCloseInfo) => boolean | void
   /** Fetch `session.events.since` after a reconnect (default). Off for notification-only feeds whose peer never answers RPCs. */
   replay?: boolean
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
   requestIdPrefix?: string
   requestTimeoutMs?: number
   /**
@@ -298,6 +299,7 @@ export class JsonRpcGatewayClient {
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
       replay: options.replay ?? true,
+      replySurface: options.replySurface ?? null,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
@@ -308,7 +310,7 @@ export class JsonRpcGatewayClient {
     }
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
-      canonicalClarifyProjection: () => this.selectCanonicalClarifyProjection(),
+      replySurface: this.options.replySurface,
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),
       heartbeatDeadlineMs: this.options.heartbeatDeadlineMs,
@@ -317,6 +319,7 @@ export class JsonRpcGatewayClient {
       // (#115251): streamed deltas are life; only a silent drop trips the
       // deadline.
       heartbeatLiveness: 'any-inbound',
+      canonicalClarifyProjection: () => this.selectCanonicalClarifyProjection(),
       helloHandshake: {
         params: () => this.helloParams(),
         onResult: result => this.applyHelloFold(result),

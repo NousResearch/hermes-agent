@@ -518,7 +518,9 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
     with _profile_scope(profile):
         home = get_hermes_home()
         caches = [_chat_image_dir(home)] + [get_hermes_dir(new, old, home=home) for new, old in _HOST_MEDIA_CACHES]
-        # Same identity rule as agent.image_replay._retained_data_url.
+        # Shape only, unlike agent.image_replay._retained_data_url: the store commits every file
+        # atomically under the digest of its bytes, so the name decides ownership here without
+        # reading the file. A file whose bytes no longer match its folder is served as it lies.
         if target.parent.parent == native_inputs_root() and re.fullmatch(r"[0-9a-f]{64}", target.parent.name):
             return True
     for cache in caches:

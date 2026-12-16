@@ -131,11 +131,15 @@ function storage(): null | Storage {
   }
 }
 
-export function callRemindersEnabled(scope: string): boolean {
+/** Bumped on every opt-in write. A component reading the opt-in passes the
+ *  value it subscribed to as `version`, so a compiled memo recomputes on a click. */
+export const $callReminderOptInVersion = atom(0)
+
+export function callRemindersEnabled(scope: string, version = $callReminderOptInVersion.get()): boolean {
+  void version
+
   return storage()?.getItem(REMINDER_OPT_IN_PREFIX + scope) === '1'
 }
-
-export const $callReminderOptInVersion = atom(0)
 
 export function setCallRemindersEnabled(scope: string, enabled: boolean): void {
   const store = storage()

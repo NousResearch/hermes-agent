@@ -166,6 +166,32 @@ describe('MeetDialog', () => {
     }
   })
 
+  it('redraws the call-reminder switch on every click, per agent', async () => {
+    localStorage.clear()
+    const { baseElement } = renderDialog()
+    await settleInventory()
+    const toggle = () =>
+      baseElement.querySelector('[data-meet-call-reminder-opt-in] [role=switch]') as HTMLButtonElement
+    const stored = (profile: string) => localStorage.getItem(`hermes.meet.callReminders.v1:${profile}\u0000`)
+
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle())
+    expect(stored('work')).toBe('1')
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle())
+    expect(stored('work')).toBeNull()
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle())
+
+    // Another agent has its own choice; coming back shows this one's again.
+    act(() => $activeGatewayProfile.set('home'))
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    act(() => $activeGatewayProfile.set('work'))
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    expect(stored('home')).toBeNull()
+    localStorage.clear()
+  })
+
   it('starts typed notes only after in-room + fresh consent, and never for another profile', async () => {
     const { baseElement } = renderDialog()
     await settleInventory()

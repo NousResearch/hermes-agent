@@ -470,13 +470,13 @@ function useForeignComposerAgent(profile: string): null | string {
 /** Opt-in, per gateway + profile, off by default: a local prompt when a meeting
  *  or calendar plugin reports this agent's call starting. Opens notes only. */
 function CallReminderOptIn({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
-  useStore($callReminderOptInVersion)
+  const version = useStore($callReminderOptInVersion)
   const scope = reminderScope(owner)
 
   return (
     <label className="flex items-start gap-2 text-sm" data-meet-call-reminder-opt-in>
       <Switch
-        checked={callRemindersEnabled(scope)}
+        checked={callRemindersEnabled(scope, version)}
         className="mt-0.5"
         onCheckedChange={checked => setCallRemindersEnabled(scope, checked)}
         size="xs"

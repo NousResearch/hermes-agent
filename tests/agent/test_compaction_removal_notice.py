@@ -125,3 +125,66 @@ def test_an_echoed_previous_notice_is_replaced_not_repeated():
     out = with_removal_notice(echoed, [{"role": "tool", "content": _PRUNED_TOOL_PLACEHOLDER}], _Lean())
     assert out.count("Removed from context:") == 1
     assert "older tool outputs replaced by stubs" in out and out.startswith("## Goal\nwork")
+
+
+def test_multimodal_tool_rows_live_and_stripped_do_not_emit_tool_stubs():
+    from agent.audio_eviction_policy import strip_stale_audio_and_video
+    from agent.context_compressor import _strip_images_from_tool_msg
+
+    live_image = {"role": "tool", "content": {
+        "_multimodal": True,
+        "content": [
+            {"type": "text", "text": "Captured viewport screenshot for dashboard " + "x" * 220},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 300}},
+        ],
+        "text_summary": "Dashboard screenshot (250 chars)",
+    }}
+    live_audio = {"role": "tool", "content": {
+        "_multimodal": True,
+        "content": [
+            {"type": "text", "text": "[Audio attached at: /clips/call.mp3 | 12s] " + "x" * 220},
+            {"type": "input_audio", "input_audio": {"data": "AAAA" * 80, "format": "mp3"}},
+        ],
+        "text_summary": "Audio clip from call.mp3",
+    }}
+    live_video = {"role": "tool", "content": {
+        "_multimodal": True,
+        "content": [
+            {"type": "text", "text": "[Video Read: /clips/demo.mp4 | 10s] " + "x" * 220},
+            {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}/clips/demo.mp4 | 1 frame; with audio]"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "B" * 300}},
+            {"type": "input_audio", "input_audio": {"data": "BBBB" * 80, "format": "mp3"}},
+        ],
+        "text_summary": "Video clip from demo.mp4",
+    }}
+    list_image = {"role": "tool", "content": [
+        {"type": "text", "text": "Screenshot context " + "y" * 220},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "C" * 300}},
+    ]}
+    list_video = {"role": "tool", "content": [
+        {"type": "text", "text": "[Video Read: /clips/list.mp4] " + "z" * 220},
+        {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}/clips/list.mp4 | 1 frame]"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "D" * 300}},
+    ]}
+
+    anchor = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "synthetic-anchor"}}]}
+    stripped_audio = strip_stale_audio_and_video([live_audio, anchor])[0]
+    stripped_video = strip_stale_audio_and_video([live_video, anchor])[0]
+    stripped_list_video = strip_stale_audio_and_video([list_video, anchor])[0]
+    stripped_multimodal_image = _strip_images_from_tool_msg(live_image)
+    stripped_list_image = _strip_images_from_tool_msg(list_image)
+    assert stripped_multimodal_image is not None and stripped_list_image is not None
+
+    for row, expected in (
+        (live_image, "older images"),
+        (list_image, "older images"),
+        (stripped_multimodal_image, "older images"),
+        (stripped_list_image, "older images"),
+        (live_audio, "older audio/video"),
+        (live_video, "older audio/video"),
+        (stripped_audio, "older audio/video"),
+        (stripped_video, "older audio/video"),
+        (stripped_list_video, "older audio/video"),
+    ):
+        notice = _summary([row]).split("\nRemoved from context: ", 1)[1]
+        assert notice == f"{expected}; quoted user text records what was said, not verified fact."

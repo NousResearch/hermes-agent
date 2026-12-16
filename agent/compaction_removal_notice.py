@@ -32,17 +32,19 @@ def _media_kinds(parts: Any) -> tuple[bool, bool]:
     return images, audio_video
 
 
-def _is_removed_tool_output(text: str) -> bool:
+def _is_removed_tool_output(content: Any) -> bool:
     """True for a tool row that is already a prune/archive stub or an unpruned body compaction will stub out."""
     from agent.context_compressor import (
         _PRUNE_MIN_CHARS, _PRUNED_TOOL_PLACEHOLDER, _is_demotable_text, _is_summary_stub,
     )
 
-    if text == _PRUNED_TOOL_PLACEHOLDER or _is_summary_stub(text) or text.startswith(_TOOL_STUB_PREFIXES):
-        return True
-    if text.startswith(_MEDIA_OMITTED_PREFIXES):
+    if not isinstance(content, str):
         return False
-    return _is_demotable_text(text, _PRUNE_MIN_CHARS)
+    if content.startswith(_MEDIA_OMITTED_PREFIXES) or content.startswith("[screenshot removed"):
+        return False
+    if content == _PRUNED_TOOL_PLACEHOLDER or _is_summary_stub(content) or content.startswith(_TOOL_STUB_PREFIXES):
+        return True
+    return _is_demotable_text(content, _PRUNE_MIN_CHARS)
 
 
 def build_removal_notice(turns: list[dict[str, Any]], tail_mode: str) -> str:
@@ -55,14 +57,16 @@ def build_removal_notice(turns: list[dict[str, Any]], tail_mode: str) -> str:
     skills = bool(_collect_ghosted_skill_names(turns))
     for msg in turns:
         content = msg.get("content")
-        text = _content_text_for_contains(content)
+        parts = _tool_result_parts(content)
+        text = _content_text_for_contains(parts)
         role = msg.get("role")
         if role == "tool":
-            tools |= _is_removed_tool_output(text)
+            tools |= _is_removed_tool_output(content)
         elif role == "assistant":
             reasoning |= any(msg.get(key) for key in _REASONING_KEYS)
-        has_img, has_av = _media_kinds(_tool_result_parts(content))
+        has_img, has_av = _media_kinds(parts)
         images |= (has_img or text.startswith("[screenshot removed")
+                   or "[screenshot removed to save context]" in text
                    or "[Attached image — stripped after compression]" in text)
         audio_video |= has_av or any(marker in text for marker in _MEDIA_OMITTED_PREFIXES)
     classes = [label for present, label in (

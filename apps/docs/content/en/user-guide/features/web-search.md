@@ -322,7 +322,7 @@ characters and never logged.
 Keenable requests (search and fetch, free tier and key) also carry `X-Keenable-Session-Id`, a random
 token generated once per conversation (never derived from a user, account, device or Hermes id, and
 not persisted), so one conversation's calls group together, and `X-Keenable-Client-Model`, the model
-name from `model.default`. Set `web.keenable_context: false` to send neither.
+name from `model.default`. Set `web.keenable_context: false` (or `"off"`, `0`) to send neither.
 
 ```bash
 # ~/.hermes/.env

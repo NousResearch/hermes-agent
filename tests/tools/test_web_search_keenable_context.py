@@ -121,6 +121,20 @@ def test_opt_out_sends_neither(post, config):
     assert _headers(post) == {"X-Keenable-Title": "hermes-agent", "Authorization": "Bearer test-key"}
 
 
+@pytest.mark.parametrize("value", ["false", "False", " OFF ", "0", "no", 0])
+def test_opt_out_accepts_quoted_and_numeric_false(post, config, value):
+    config["config"] = {"web": {"keenable_context": value}, "model": {"default": "gpt-5.5"}}
+    assert _search()["success"]
+    assert _headers(post) == {"X-Keenable-Title": "hermes-agent", "Authorization": "Bearer test-key"}
+
+
+@pytest.mark.parametrize("web", [{}, {"keenable_context": None}, {"keenable_context": True}, {"keenable_context": "true"}])
+def test_context_stays_on_unless_explicitly_off(post, config, web):
+    config["config"] = {"web": web, "model": {"default": "gpt-5.5"}}
+    assert _search()["success"]
+    assert "X-Keenable-Session-Id" in _headers(post) and _headers(post)["X-Keenable-Client-Model"] == "gpt-5.5"
+
+
 def test_token_is_stable_within_a_conversation_and_differs_across_conversations(post, config):
     seen = []
     for conversation in ("conv-a", "conv-a", "conv-b"):

@@ -342,9 +342,17 @@ def _keenable_conversation_token(conversation_id: str) -> str:
         return token
 
 
+def _keenable_context_is_off(value: Any) -> bool:
+    """True for ``false`` / ``0`` and the quoted forms ``"false"``, ``"0"``, ``"no"``, ``"off"``; anything else (including a
+    missing key) leaves the headers on."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"false", "0", "no", "off"}
+    return (isinstance(value, (bool, int)) and not value)
+
+
 def keenable_context_headers() -> dict[str, str]:
     """``X-Keenable-Session-Id`` (a random per-conversation token) and ``X-Keenable-Client-Model`` (the configured
-    model name), each only when available and well-formed. On by default; ``web.keenable_context: false`` sends
+    model name), each only when available and well-formed. On by default; ``web.keenable_context: false`` (or ``"off"``, ``0``) sends
     neither."""
     from agent.portal_tags import get_conversation_context
     from gateway.session_context import get_session_env
@@ -352,7 +360,7 @@ def keenable_context_headers() -> dict[str, str]:
 
     config = read_raw_config_readonly() or {}
     web = config.get("web")
-    if isinstance(web, dict) and web.get("keenable_context") is False:
+    if isinstance(web, dict) and _keenable_context_is_off(web.get("keenable_context")):
         return {}
     headers: dict[str, str] = {}
     conversation_id = (get_conversation_context() or get_session_env("HERMES_SESSION_ID", "") or "").strip()

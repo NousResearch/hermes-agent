@@ -118,6 +118,9 @@ async def test_local_viewer_can_answer_child_after_parent_settles(local_viewer, 
 
         (after,) = await async_wait_until(prompt_or_child_result, what="late approval or denial")
         assert "prompt_id" in after and not decisions, after
+        with pytest.raises(AuthorityRefusal) as exc:
+            await authority.respond(viewer, ref, True, after['prompt_id'], {'choice': 'once'})
+        assert exc.value.reason == 'permission_denied'  # Subscription is checked before generation.
         phone = SimpleNamespace(authority=authority, actor=SessionActor(
             viewer.subject, viewer.profile_id, frozenset({'session:read'}), 'phone'))
         (row,) = (await active_list(phone, None, {}))['sessions']
@@ -133,8 +136,8 @@ async def test_local_viewer_can_answer_child_after_parent_settles(local_viewer, 
             (replayed,) = (await approvals(connection, ref, {}))['approvals']
             assert prompt['lifetime'] == replayed['lifetime'] == 'dispatch'
             assert replayed['request_id'] == prompt_id
-            for gen, pid, route in [(generation + 1, prompt_id, live.route), (generation, 'other', live.route),
-                                    (generation, prompt_id, 'other-route')]:
+            for gen, pid, route in [(True, prompt_id, live.route), (generation + 1, prompt_id, live.route),
+                                    (generation, 'other', live.route), (generation, prompt_id, 'other-route')]:
                 with monkeypatch.context() as scoped, pytest.raises(AuthorityRefusal) as exc:
                     scoped.setattr(live, 'route', route)
                     await authority.respond(viewer, ref, gen, pid, {'choice': 'once'})

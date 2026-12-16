@@ -806,16 +806,21 @@ describe('recoverInFlightTurnJournal', () => {
     expect(result.streamId).toBe('assistant-stream-1')
   })
 
-  it('does not retire a repeated send against an identical prompt with another submission', () => {
+  it.each([
+    assistant('db-a1', 'done', { rowId: 2 }),
+    assistant('db-a1', 'checking', { rowId: 2 }),
+    assistantWithTool('db-a1', 'checking', { rowId: 2, durableComplete: false })
+  ])('keeps a repeated send even when its progress matches a different submission (case %#)', previous => {
     const base = [
       { ...user('db-u1', 'again'), rowId: 1, submissionId: 'a1ae35d2-1d86-4cf4-87c2-f1cda3461b23' },
-      assistant('db-a1', 'done', { rowId: 2 })
+      previous
     ]
     journalEntry([user(`user-${SUBMISSION}`, 'again'), assistant('assistant-stream-1', 'checking', { pending: true })])
 
     const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
 
     expect(result.messages.map(m => m.id)).toEqual(['db-u1', 'db-a1', `user-${SUBMISSION}`, 'assistant-stream-1'])
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
   })
 
   /** The dead tab's journal as a live send leaves it: the prompt under its

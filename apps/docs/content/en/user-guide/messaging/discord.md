@@ -579,21 +579,23 @@ discord:
   history_backfill_limit: 50
 ```
 
-#### `discord.history_media_bytes`
+#### `discord.history_media`
 
-**Type:** integer — **Default:** `0` (references only)
+**Type:** boolean — **Default:** `false` (references only)
 
-With history backfill enabled, attachment references include the message and attachment IDs next to the author's text. To let someone post screenshots or a voice note, then tag the bot in a separate text message, set a positive **total byte budget per backfill**:
+In a shared thread, someone can post a screenshot, another person or bot can add a plot, and you can mention Hermes later. By default, history includes message and attachment IDs beside the original captions. Enable this option to include the files themselves:
 
 ```yaml
 discord:
   history_backfill: true
-  history_media_bytes: 8388608  # example: 8 MiB across at most four files
+  history_media: true
 ```
 
-This can send previously unmentioned uploads to the configured model or vision service. Only a literal mention from a human with confirmed authorization can pull in that same sender's recent images and audio. The existing history window stops at the bot's last response. Older reply context, other people's files, unsupported formats and over-budget files stay references. A turn with its own or replied-to attachments uses normal attachment handling instead.
+This can send previously unmentioned uploads from **other participants** to your model or media services. Leave it off in busy rooms where a mention rarely needs earlier files. It does not change which messages trigger replies.
 
-Newest messages get priority. The per-file `max_attachment_bytes` and gateway media limits still apply. The budget counts Discord file sizes, not model tokens or encoded request size. Historical audio is handled like an uploaded audio file, not transcribed as a fresh voice command. This does not change when the bot responds.
+Hermes uses the normal recent history window, sender authorization and attachment handling. Unverified uploads and older reply context stay references. Current and replied-to files take precedence over duplicates. History documents are cached rather than pasted into the current speaker's request, and historical audio is treated as a file, not a fresh voice command. Commands and live voice notes keep their existing handling.
+
+Normal per-file limits apply. There is no separate total download limit for history; `history_backfill_limit` controls how many messages are scanned.
 
 #### `discord.missed_message_backfill`
 

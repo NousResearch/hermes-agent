@@ -4510,65 +4510,53 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except (ValueError, TypeError):
             return 50
 
-    async def _backfill_turn(self, message, raw_mention, msg_type, media_urls, media_types, media_text_inlined):
-        """Attach history media only to otherwise plain human mentions, never to a command or voice turn."""
+    async def _backfill_turn(self, message, attachments, msg_type, media_urls, media_types, media_text_inlined):
+        """Reuse direct attachment handling without treating history as new commands or speech."""
         candidates: list = []
-        take_media = raw_mention and msg_type == MessageType.TEXT and not is_automated_message(message)
+        enabled = self.config.extra.get("history_media") is True
         context = await self._fetch_channel_context(
             message.channel, before=message,
             reply_target=self._reply_target(message.reference) if message.reference else None,
-            media_candidates=candidates if take_media else None,
+            media_candidates=candidates if enabled and msg_type not in {MessageType.COMMAND, MessageType.VOICE} else None,
         )
         if not context:
             return None, msg_type
-        for aid, path, mime in await self._history_media(candidates):
-            media_urls.append(path)
-            media_types.append(mime)
-            media_text_inlined.append(False)
-            kind = mime.split("/")[0]
-            context += f"\n[History {kind} attachment {aid}, not a new request]"
-            if kind == "audio":
-                msg_type = MessageType.AUDIO  # not a new voice command / STT input
-            elif msg_type == MessageType.TEXT:
-                msg_type = MessageType.PHOTO
+        seen = {getattr(att, "id", None) for att in attachments}
+        for files in reversed(candidates):  # history arrives newest first
+            for att in files:
+                aid = getattr(att, "id", None)
+                if not aid or aid in seen:
+                    continue
+                seen.add(aid)
+                # As for someone else's replied-to file, never splice old document text into the new request.
+                urls, types, inlined, _ = await self._collect_attachment_media([att], files_only=[att])
+                if not urls:
+                    continue
+                media_urls.extend(urls)
+                media_types.extend(types)
+                media_text_inlined.extend(inlined)
+                context += f"\n[History attachment {aid}, not a new request]"
+                if types[0].startswith("audio/"):
+                    msg_type = MessageType.AUDIO  # historical audio is a file, never live STT
+                elif msg_type == MessageType.TEXT:
+                    msg_type = self._attachment_message_type(att)
         return context, msg_type
 
-    async def _history_media(self, groups: list) -> list:
-        """Newest eligible messages first for selection, chronological order for presentation."""
-        remaining = self.config.extra.get("history_media_bytes", 0)
-        if not groups or type(remaining) is not int or remaining <= 0:
-            return []
-        extensions = {
-            "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
-            "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/ogg": ".ogg",
-            "audio/webm": ".webm", "audio/mp4": ".m4a",
-        }
-        cap = self._discord_max_attachment_bytes() or remaining
-        selected = []
-        seen = set()
-        for files in groups:
-            group = []
-            for att in files:
-                mime = (att.content_type or "").split(";", 1)[0].lower()
-                kind = mime.split("/")[0]
-                size = getattr(att, "size", None)
-                if (mime not in extensions or not getattr(att, "id", None) or att.id in seen
-                        or type(size) is not int or not 0 < size <= min(cap, remaining) or len(seen) >= 4):
-                    continue
-                seen.add(att.id)
-                remaining -= size  # failed reads also spend the budget; no CDN fallback
-                try:
-                    data = await self._read_attachment_bytes(att, media_type=kind)
-                    if not data or len(data) != size:
-                        continue
-                    cache = cache_image_from_bytes_async if kind == "image" else cache_audio_from_bytes_async
-                    path = await cache(data, ext=extensions[mime])
-                except (OSError, ValueError) as exc:
-                    logger.debug("Skipping history attachment %s: %s", att.id, type(exc).__name__)
-                    continue
-                group.append((att.id, path, mime))
-            selected.append(group)
-        return [item for group in reversed(selected) for item in group]
+    def _history_media_allowed(self, msg, channel, is_thread, is_bot, authorized):
+        """Same sender gates as direct messages, without claiming or invoking a historical event."""
+        uid = str(msg.author.id)
+        cid = str(channel.id)
+        if is_bot:
+            # The history filter already applied allow_bots. Text visibility alone isn't a grant.
+            return self._is_sender_authorized(uid, "thread" if is_thread else "group", cid,
+                                              is_bot=True, thread_id=cid if is_thread else None) is True
+        ids = {cid}
+        if parent := self._get_parent_channel_id(channel):
+            ids.add(parent)
+        # Never upgrade [unverified] text to trusted media, even if the adapter alone would allow it.
+        return authorized is True and self._is_allowed_user(
+            uid, msg.author, guild=getattr(channel, "guild", None), is_dm=False, channel_ids=ids,
+        )
 
     async def _fetch_channel_context(
         self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None,
@@ -4629,6 +4617,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     name = f"{name} [bot]"
                 # Tag non-allowlisted senders [unverified] so the LLM treats them as background; bots bypass.
                 trust_tag = ""
+                is_authorized = None
                 if not is_bot_author:
                     author_id = str(getattr(msg.author, "id", ""))
                     is_authorized = self._is_sender_authorized(
@@ -4638,9 +4627,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                    if (recent and files and media_candidates is not None and is_authorized is True
-                            and author_id and author_id == str(before.author.id)):
-                        media_candidates.append(files)
+                if (recent and files and media_candidates is not None
+                        and self._history_media_allowed(msg, channel, is_thread_channel, is_bot_author, is_authorized)):
+                    media_candidates.append(files)
                 return f"{trust_tag}[{name}] {content}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
@@ -5525,7 +5514,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if snapshot_text_parts and not raw_content:
                 raw_content = "\n".join(snapshot_text_parts)
                 normalized_content = raw_content
-        raw_mention = self._self_is_raw_mentioned(message)
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
@@ -5667,7 +5655,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             _is_reply = message.reference is not None
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
                 _channel_context, msg_type = await self._backfill_turn(
-                    message, raw_mention, msg_type, media_urls, media_types, media_text_inlined,
+                    message, all_attachments, msg_type, media_urls, media_types, media_text_inlined,
                 )
         # Keep empty user messages out of the session; with channel_context a bare mention = "catch me up".
         if (not event_text or not event_text.strip()) and not _channel_context:
@@ -6535,8 +6523,8 @@ def _seed_history_config(discord_cfg, seeded_extra, _env_default):
     if hbl is not None:
         seeded_extra["history_backfill_limit"] = hbl
         _env_default("DISCORD_HISTORY_BACKFILL_LIMIT", str(hbl))
-    if "history_media_bytes" in discord_cfg:
-        seeded_extra["history_media_bytes"] = discord_cfg["history_media_bytes"]
+    if "history_media" in discord_cfg:
+        seeded_extra["history_media"] = discord_cfg["history_media"]
 
 
 def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:

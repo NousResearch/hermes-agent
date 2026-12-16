@@ -864,6 +864,16 @@ async function settleRelayDelivery(
 }
 
 async function supportsRelayReceipts(route: ProfileRoute) {
+  // Canonical sockets advertise durable admission even before the delivery list
+  // existed. Older gateways without the delivery method refuse it on this socket.
+  try {
+    const owner = await host.requestProfile<{ capabilities?: string[] }>(route, 'runtime.describe', {})
+
+    if (owner?.capabilities?.includes('durable-admission-v1')) {return true}
+  } catch {
+    // A bridge need not expose the canonical owner's describe method.
+  }
+
   try {
     const result = await host.requestProfile<{ deliveries?: unknown[] }>(route, 'bot_delivery.list', {})
 

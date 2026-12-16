@@ -1493,7 +1493,8 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     }
 
     const calls = respondWith(call => {
-      if (call.method === 'bot_delivery.list') {return { sender: 'default', deliveries: [] }}
+      // v0.22.5 already advertises durable admission, but predates bot_delivery.list.
+      if (call.method === 'runtime.describe') {return { capabilities: ['durable-admission-v1'] }}
 
       if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
         const answered = new Set(state.replies.map(reply => reply.id))

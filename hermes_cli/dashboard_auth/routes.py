@@ -23,7 +23,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict
+from typing import Any, Deque, Dict, Optional
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
@@ -33,7 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    completed_callbacks, get_provider, list_interactive_providers, list_providers,
+    completed_callbacks, get_provider, list_providers,
     list_session_providers, native_flow)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
@@ -47,6 +47,7 @@ from hermes_cli.dashboard_auth.login_page import (
     render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
     render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_entries
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
 from hermes_cli.web_server_surface import private_launch, surface
@@ -250,19 +251,19 @@ def _complete_login(request: Request, provider: str, session: Session, *, broker
     return _externalize_post_login_target(landing, _prefix(request)), False
 
 
-def _start_upstream_login(request: Request, p, *, audit_failure: bool, extra_pkce: dict[str, str]):
+def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool, extra_pkce: dict[str, str]):
     """Run ``start_login`` and 302 to the IDP with the PKCE cookie set. That cookie is the only
     server-controlled channel surviving the round trip (IDPs echo back only code+state), so it
-    carries the provider name plus ``extra_pkce``."""
+    carries the provider's registry key *name* plus ``extra_pkce``."""
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:
         if audit_failure:
-            _login_failure(request, p.name, "provider_unreachable")
+            _login_failure(request, name, "provider_unreachable")
         raise _http(503, f"Provider unreachable: {e}")
     resp = RedirectResponse(url=ls.redirect_url, status_code=302)
     pkce = _provider_pkce_segments(ls.cookie_payload)
-    pkce.setdefault("provider", p.name)
+    pkce.setdefault("provider", name)
     pkce.update(extra_pkce)
     _set_pkce(resp, request, pkce)
     return resp
@@ -291,10 +292,11 @@ async def api_auth_providers(request: Request = None) -> Any:  # type: ignore[as
         return {"providers": []}
     if not list_session_providers():
         return JSONResponse({"detail": "no auth providers registered"}, status_code=503)
+    # Named by registry key: a provider's ``name`` read now may differ from the one it registered under.
     return {"providers": [
-        {"name": p.name, "display_name": p.display_name,
+        {"name": name, "display_name": p.display_name,
          "supports_password": bool(getattr(p, "supports_password", False))}
-        for p in list_interactive_providers()]}
+        for name, p in list_interactive_entries()]}
 
 
 # --- Public: OAuth round trip ----------------------------------------------
@@ -320,7 +322,7 @@ async def auth_login(request: Request, provider: str, next: str = ""):
             login_url = f"{login_url}?next={quote(safe_next, safe='')}"
         return RedirectResponse(url=login_url, status_code=302)
     resp = _start_upstream_login(
-        request, p, audit_failure=True, extra_pkce={"next": safe_next} if safe_next else {})
+        request, provider, p, audit_failure=True, extra_pkce={"next": safe_next} if safe_next else {})
     _audit(request, AuditEvent.LOGIN_START, provider=provider)
     return resp
 
@@ -368,13 +370,14 @@ def _validate_loopback_redirect_uri(raw: str) -> str:
     return urlunparse(parsed._replace(path=parsed.path or "/"))
 
 
-def _select_native_provider(provider: str):
+def _select_native_provider(provider: str) -> Optional[ProviderEntry]:
     """Resolve the provider for a native authorize request. An empty ``provider`` auto-selects
     the ONLY interactive session provider (password providers included — native sign-in brokers
     them via ``/login``); with several the caller renders a chooser instead of guessing."""
     if provider:
-        return get_provider(provider)
-    candidates = list_interactive_providers()
+        found = get_provider(provider)
+        return ProviderEntry(provider, found) if found is not None else None
+    candidates = list_interactive_entries()
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -393,9 +396,9 @@ async def auth_native_authorize(
     if not code_challenge:
         raise _http(400, "code_challenge required")
     redirect_uri = _validate_loopback_redirect_uri(redirect_uri)
-    p = _select_native_provider(provider)
-    if p is None and not provider:
-        candidates = list_interactive_providers()
+    selected = _select_native_provider(provider)
+    if selected is None and not provider:
+        candidates = list_interactive_entries()
         if len(candidates) > 1:
             # Render the chooser BEFORE allocating broker state or setting a cookie: every link
             # re-enters this same validated route with an explicit provider.
@@ -408,12 +411,13 @@ async def auth_native_authorize(
                     redirect_uri=redirect_uri, state=state,
                     prefix=_prefix(request)),
                 headers=_NO_STORE)
-    if p is None:
+    if selected is None:
         raise _http(404, f"Unknown provider: {provider!r}")
+    name, p = selected
     if not getattr(p, "supports_session", True) or not getattr(p, "interactive_login", True):
         # Checked BEFORE register_pending: a provisioned-credential provider (session-token)
         # has only a start_login stub, so it must never reach the upstream round trip.
-        raise _http(400, f"Provider does not support native login: {p.name!r}")
+        raise _http(400, f"Provider does not support native login: {name!r}")
     try:
         broker_state = native_flow.register_pending(
             code_challenge=code_challenge, redirect_uri=redirect_uri, client_state=state,
@@ -421,13 +425,13 @@ async def auth_native_authorize(
     except native_flow.NativeFlowError as e:
         raise _http(503, str(e))
     if getattr(p, "supports_password", False):
-        _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=p.name)
+        _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=name)
         resp = RedirectResponse(url=f"{_prefix(request)}/login", status_code=302)
-        _set_pkce(resp, request, {"provider": p.name, "broker": broker_state})
+        _set_pkce(resp, request, {"provider": name, "broker": broker_state})
         return resp
     resp = _start_upstream_login(
-        request, p, audit_failure=False, extra_pkce={"broker": broker_state})
-    _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=p.name)
+        request, name, p, audit_failure=False, extra_pkce={"broker": broker_state})
+    _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=name)
     return resp
 
 

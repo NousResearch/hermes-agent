@@ -503,6 +503,11 @@ def register(ctx):
 
 Multiple providers can be registered side by side; `/login` lists all of them so the user can choose.
 
+Hermes reads your provider's `name` once, when it registers the provider. It must be a non-empty string, and that string stays the provider's name for as long as it is registered, even if `name` later answers something else:
+
+- `/login`, `/api/auth/providers` and `/api/status` show it, and sign-in dispatches on it.
+- If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
+
 Important provider hooks and flags:
 
 - **Logout & refresh replay:** Override `revoke_access_session(access_token=...)` when access tokens can outlive refresh tokens (logout passes the access-token cookie too). Set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation revoked by logout.

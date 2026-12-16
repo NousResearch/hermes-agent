@@ -450,11 +450,11 @@ def _auth_gate_status() -> dict[str, Any]:
     auth_flows: list[str] = []
     peer_access = 0
     try:
-        from hermes_cli.dashboard_auth import (
-            list_interactive_providers as _list_interactive_providers,
-            list_providers as _list_providers)
+        from hermes_cli.dashboard_auth import list_interactive_providers as _list_interactive_providers
         from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
-        auth_providers = [p.name for p in _list_providers()]
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
+        # Registry keys: a supervisor recognises the sign-in provider by these names.
+        auth_providers = [entry.name for entry in list_provider_entries()]
         peer_access = peer_access_contract()
         if auth_required:
             auth_flows.append("cookie")

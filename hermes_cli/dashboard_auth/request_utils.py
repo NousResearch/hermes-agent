@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from hermes_cli.dashboard_auth import list_session_providers
 from hermes_cli.dashboard_auth.base import DashboardAuthProvider, ProviderError
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_session_entries
 
 # Paths a post-login redirect must never land on: the auth flow itself (would loop) and any
 # ``/api/*`` target (raw JSON in the address bar, indistinguishable from a weaponised redirect).
@@ -131,11 +131,12 @@ def unreachable_response(provider_name: str) -> JSONResponse:
 
 
 def scan_session_providers(
-    provider_hint: Optional[str], call: Callable[[DashboardAuthProvider], object], *, phase: str,
+    provider_hint: Optional[str], call: Callable[[ProviderEntry], object], *, phase: str,
     log: logging.Logger, swallow: tuple[type[BaseException], ...] = (),
     on_swallow: Optional[Callable[[DashboardAuthProvider], None]] = None,
     on_unreachable: Optional[Callable[[DashboardAuthProvider], None]] = None):
-    """Run ``call`` across the session providers; first non-``None`` result or ``None``.
+    """Run ``call`` across the session providers' ``(registry key, provider)`` entries; first
+    non-``None`` result or ``None``. Names (the hint, the unreachable one) are registry keys.
 
     The hinted provider goes first (stable sort; a stale/unknown hint leaves registration order
     intact). ``swallow`` exceptions reject that candidate only. A ``ProviderError`` (IDP/JWKS
@@ -143,24 +144,25 @@ def scan_session_providers(
     provider; it is logged under ``phase`` and, if nothing else succeeds, re-raised as
     ``ProviderError(name)`` so the caller answers 503 instead of forcing a re-login.
     """
-    providers = list_session_providers()
+    entries = list_session_entries()
     if provider_hint:
-        providers.sort(key=lambda provider: provider.name != provider_hint)
+        entries.sort(key=lambda entry: entry.name != provider_hint)
     unreachable: Optional[str] = None
-    for provider in providers:
+    for entry in entries:
+        name, provider = entry
         try:
-            result = call(provider)
+            result = call(entry)
         except swallow:
             if on_swallow is not None:
                 on_swallow(provider)
             continue
         except ProviderError as e:
             log.warning("dashboard-auth: provider %r unreachable during %s: %s",
-                        provider.name, phase, e)
+                        name, phase, e)
             if on_unreachable is not None:
                 on_unreachable(provider)
             if unreachable is None:
-                unreachable = provider.name
+                unreachable = name
             continue
         if result is not None:
             return result

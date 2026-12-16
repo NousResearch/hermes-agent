@@ -29,7 +29,7 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from tools import skills_tool_plugin
+from tools import skill_sources, skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -819,14 +819,13 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
-def _stale_source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
+def _add_source_note(result: dict, skill_name: str, skill_dir: Path | None) -> None:
     """``tools.skill_sources.source_note``, fail-open: provenance must never stop a skill loading."""
     try:
-        from tools.skill_sources import source_note
-        return source_note(skill_name, skill_dir)
+        if skill_dir and (note := skill_sources.source_note(skill_name, skill_dir)):
+            result["source_note"] = note
     except Exception:
         logger.debug("Source note failed for %s", skill_name, exc_info=True)
-        return None
 
 
 @_host_skills
@@ -925,8 +924,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        if skill_dir and (source_note := _stale_source_note(skill_name, skill_dir)):
-            result["source_note"] = source_note
+        _add_source_note(result, skill_name, skill_dir)
         _mark_background_review_read(skill_md)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]

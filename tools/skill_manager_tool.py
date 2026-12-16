@@ -41,6 +41,7 @@ from tools.skill_manager_batch import (
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
+from tools.skill_sources import check_sources
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
 
@@ -801,7 +802,6 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     # written from; otherwise the first `hermes skills check` takes it and misses an earlier edit.
     if action in {"create", "edit", "patch"} and file_path in (None, "", "SKILL.md"):
         with suppress(Exception):
-            from tools.skill_sources import check_sources
             check_sources(name=Path(name).name, local_only=True)
     # Curator telemetry: only the background review fork marks a skill agent-created
     # (foreground creates belong to the user). A recoverable curator archive keeps its

@@ -1,3 +1,4 @@
+import type { SubagentListResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useContext, useEffect, useRef } from 'react'
 
@@ -8,7 +9,7 @@ import { pendingSessionReplay } from '@/store/gateway'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
-import { $subagentsBySession, liveToolName, reconcileSubagentSnapshot, type SubagentPayload } from '@/store/subagents'
+import { $subagentsBySession, liveToolName, reconcileSubagentSnapshot } from '@/store/subagents'
 
 export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
   throw new Error('Subagent owner unavailable')
@@ -25,11 +26,12 @@ async function readAfterReplay(sessionId: string, stillOwned: () => boolean) {
     }
 
     const before = $subagentsBySession.get()[sessionId]
-    const snapshot = await requestForOwnedSession<{
-      delegations?: SubagentPayload[]
-      subagents: SubagentPayload[]
-      turn_activity?: { started_at?: number; last_activity_at?: number; current_tool?: string | null }
-    }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
+    const snapshot = await requestForOwnedSession<SubagentListResult>(
+      sessionId,
+      rejectUnownedSubagentRequest,
+      'subagent.list',
+      { session_id: sessionId }
+    )
     replay = pendingSessionReplay(sessionId)
     if (!replay) {
       return { before, snapshot }
@@ -89,7 +91,11 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
         )
 
         if (before === $subagentsBySession.get()[sessionId] && Array.isArray(snapshot.subagents)) {
-          reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+          reconcileSubagentSnapshot(
+            sessionId,
+            snapshot.subagents.map(row => ({ ...row })),
+            snapshot.delegations?.map(row => ({ ...row }))
+          )
         }
 
         state.failures = 0

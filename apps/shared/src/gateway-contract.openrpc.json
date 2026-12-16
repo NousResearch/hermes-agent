@@ -48678,6 +48678,17 @@
             },
             "title": "Delegations",
             "type": "array"
+          },
+          "turn_activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TurnActivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "SubagentListResult",
@@ -48896,6 +48907,30 @@
             ],
             "default": null,
             "title": "Last Tool"
+          },
+          "current_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Tool"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Activity At"
           },
           "accepting_steer": {
             "anyOf": [
@@ -51253,6 +51288,44 @@
           "role"
         ],
         "title": "TranscriptMessage",
+        "type": "object"
+      },
+      "TurnActivity": {
+        "additionalProperties": false,
+        "properties": {
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          },
+          "current_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Tool"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          }
+        },
+        "required": [
+          "started_at",
+          "current_tool",
+          "last_activity_at"
+        ],
+        "title": "TurnActivity",
         "type": "object"
       },
       "TurnStatus": {

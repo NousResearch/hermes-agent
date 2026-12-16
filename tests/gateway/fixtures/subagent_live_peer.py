@@ -126,8 +126,8 @@ async def probe(release, started):
 
         # The leaf's command marks its start: its tool-call turn is stored before the tool runs.
         await async_wait_until(started.exists, timeout=40, what='the leaf terminal command to start')
-        roster = await peer.rpc('subagent.list', session_id=sid)
-        rows = receipt['list'] = roster['subagents']
+        roster = receipt['roster'] = await peer.rpc('subagent.list', session_id=sid)
+        rows = roster['subagents']
         receipt['foreign_list'] = await foreign.rpc('subagent.list', session_id=other)
         child = next(r for r in rows if r.get('depth') == 0)
         leaf = next(r for r in rows if r.get('depth') == 1)
@@ -167,7 +167,7 @@ def main():
     os.environ.update(OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, TERMINAL_ENV='local')
     (home / 'config.yaml').write_text(
         f'model:\n  default: local-live\n  provider: custom\n  base_url: {url}\n'
-        'streaming:\n  enabled: false\ndelegation:\n  max_spawn_depth: 2\n'
+        'streaming:\n  enabled: false\ndelegation:\n  max_spawn_depth: 2\n  gateway_mode: inline\n'
         'auxiliary:\n  title_generation:\n    enabled: false\n')
     try:
         asyncio.run(probe(release, started))

@@ -1787,24 +1787,27 @@ impl AIAgent {
             let agent = Arc::new(self.clone());
             let parent_session_id = session_id.clone();
             let cancel = cancel.clone();
+            let secrets = Arc::clone(&self.secrets);
             let child_max_iterations = self.config.config.max_iterations;
             let callback: SubagentCallback = Arc::new(move |task, label| {
                 let agent = Arc::clone(&agent);
                 let parent_session_id = parent_session_id.clone();
                 let cancel = cancel.clone();
+                let secrets = Arc::clone(&secrets);
                 Box::pin(async move {
                     let spec = SubagentSpec {
                         role: label,
                         prompt: task,
                         max_iterations: child_max_iterations,
                     };
-                    let outcome = crate::delegate::run_subagent(
+                    let outcome = crate::delegate::run_subagent_with_secrets(
                         agent,
                         parent_session_id,
                         spec,
                         delegation_depth,
                         max_delegation_depth,
                         cancel,
+                        Some(secrets.as_ref()),
                     )
                     .await?;
                     Ok(outcome.summary)

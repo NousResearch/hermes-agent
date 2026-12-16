@@ -2714,6 +2714,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn llm_delegate_task_redacts_scoped_secrets_from_subagent_summary() {
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("CUSTOM_API_TOKEN", "opaque-scoped-secret-value-98765")
+            .unwrap();
+        let harness = TestHarness::with_secrets(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-delegate",
+                    "delegate_task",
+                    serde_json::json!({"task": "inspect the child transcript", "role": "researcher"}),
+                )),
+                final_response(&format!(
+                    "child saw {}opaque-scoped-secret-value-98765{}",
+                    "x".repeat(2_542),
+                    "y".repeat(2_500),
+                )),
+                final_response("parent done"),
+            ],
+            vec![Arc::new(DelegateTaskTool::new()) as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+            secrets,
+        );
+        let parent = harness.agent.new_session("Delegation", "cli").unwrap();
+        let outcome = harness
+            .agent
+            .run_turn(&parent.id, "delegate", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "parent done");
+        let children = harness.store.list_child_sessions(&parent.id).unwrap();
+        assert_eq!(children.len(), 1);
+        let messages = harness.store.load_messages(&parent.id).unwrap();
+        let tool_message = messages
+            .iter()
+            .find(|message| message.role == Role::Tool && message.content.contains("child saw"))
+            .unwrap();
+        assert!(tool_message.content.contains("[REDACTED]"));
+        assert!(
+            !tool_message
+                .content
+                .contains("opaque-scoped-secret-value-98765")
+        );
+        // Placed across the 4_000-char head_cut (2_568) so reverting engine.rs
+        // to run_subagent(..., None) would leave an unredacted prefix slice.
+        assert!(!tool_message.content.contains("opaque-scoped-"));
+        assert!(!tool_message.content.contains("-value-98765"));
+    }
+
+    #[tokio::test]
     async fn session_event_subscriptions_do_not_bleed_across_sessions() {
         let harness = TestHarness::new(
             base_config(),

@@ -15,6 +15,12 @@ installed, admission_env = _tx.installed, _survival.admission_env
 _commit, _head, _version = _tx._commit, _tx._head, _tx._version
 
 
+def _add_tool(repo):
+    with (repo / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("provides_tools: [new_tool]\n")
+    return _commit(repo, "adds new_tool")
+
+
 def _auto_apply_on(_section, key):
     return True if key == "auto_apply" else 24
 
@@ -49,7 +55,7 @@ def test_hold_recorded_during_the_check_survives_the_unattended_apply(installed,
         plugins_cadence.run_scheduled_check(run_checks_fn=check_then_rollback, plugins_dir=target.parent,
                                             apply_updates_fn=apply_unattended, config_get=_auto_apply_on)
     assert _head(target) == first, "an unattended update undid a --ref hold recorded during the check"
-    record = json.loads((target.parent / ".install-metadata.json").read_text(encoding="utf-8"))["transactional"]
+    record = json.loads((target.parent / ".install-metadata.json").read_text(encoding="utf-8-sig"))["transactional"]
     assert record["catalog"]["pin"] == "" and record["pinned"] is True
 
 
@@ -66,9 +72,7 @@ def test_unattended_git_update_that_adds_a_tool_waits_for_review(installed, monk
     _root, _home, repo, target, _state = installed
     old_head = _head(target)
     _version(repo, "2.0.0")
-    manifest = repo / "plugin.yaml"
-    manifest.write_text(manifest.read_text(encoding="utf-8") + "provides_tools: [new_tool]\n", encoding="utf-8")
-    widened = _commit(repo, "adds new_tool")
+    widened = _add_tool(repo)
 
     if path == "batch":
         outcome = update_all_unattended()
@@ -122,3 +126,26 @@ def test_cli_update_all_skips_a_catalog_install_held_with_ref(tmp_path, monkeypa
     cmd_update_all(yes=True)
     assert moved == ["behind"]
     assert "skipped held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("installed", ["custom"], indirect=True)
+def test_actionable_installs_safe_revision_and_reports_widening(installed):
+    from hermes_cli.config_backend import write_config_key
+    from hermes_cli.left_core_migration import claim_kept_notices
+    from hermes_cli.plugins_cadence import maybe_run_gateway_check
+
+    _root, home, repo, target, _state = installed
+    write_config_key(home / "config.yaml", "plugins.auto_update_notifications", "actionable")
+    safe = _version(repo, "1.1.0")
+    maybe_run_gateway_check(plugins_dir=target.parent)
+    assert _head(target) == safe
+    assert claim_kept_notices() == []
+
+    _add_tool(repo)
+    (home / "plugin-update-checks" / "last-run").unlink()
+    maybe_run_gateway_check(plugins_dir=target.parent)
+    assert _head(target) == safe
+    notices = claim_kept_notices()
+    assert len(notices) == 1 and "transactional needs your review" in notices[0]
+    write_config_key(home / "config.yaml", "plugins.auto_update_notifications", "all")
+    assert claim_kept_notices() == []  # the earlier success was never queued

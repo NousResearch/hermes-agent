@@ -293,9 +293,21 @@ Gateway 按 `plugins.auto_update_check_hours` 检查更新，默认 24 小时，
 自动更新默认开启（`plugins.auto_apply: true`）：gateway 的定期检查会自动应用目录插件的新固定版本和已跟踪 Git 插件的更新，
 与 `hermes plugins update` 使用同一安全扫描与同意流程；需要同意的更新（新增工具、能力、Python 依赖或扫描警告）会跳过并提示你处理。
 关闭方式：`hermes plugins auto-update off`（或桌面端插件页的 **Auto-update** 开关，或设置 `plugins.auto_apply: false`）；你显式设置的值会被保留。
-下一次打开的会话会一次性提示哪些插件已更新、哪些需要你审阅。自动更新绝不会把目录插件移到更旧的提交。
+默认情况下，下一次打开的会话会一次性提示哪些插件已更新、哪些需要你审阅。自动更新绝不会把目录插件移到更旧的提交。
 固定版本、手动目录、来源漂移和 pip 发行包不参与自动应用。
 新引入或变更的 `update_url` 需通过 `trust-update-url` 审阅确认。
+
+要保留自动更新但不提示成功消息，在当前配置文件的 `config.yaml` 中设置：
+
+```yaml
+plugins:
+  auto_update_notifications: actionable
+```
+
+`actionable` 仍会显示插件名称、审阅请求、Hermes 版本要求和失败详情。面向最终用户时请使用 `"off"`。
+管理员可查阅 gateway 日志中的更新结果及 `logs/update_receipts/` 中的检查记录。Hermes 不会将提示转发到私聊。
+此设置适用于该配置文件的所有界面。已入队的提示会保留到设置允许时再显示。忽略配置或使用固定配置快照的会话会将这些提示留给能读取当前设置的会话。新隐藏的提示不会入队。
+重新开启提示后，仍需审阅的更新可在下次检查时提示。设为 `all` 恢复默认行为。手动命令、安全检查和授权要求保持不变。
 
 Python 依赖安装有独立同意和准入步骤，`--enable` 不绕过它。
 拒绝或非交互式依赖安装可使插件保留为已安装但未启用状态。

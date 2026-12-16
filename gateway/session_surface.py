@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 
 SURFACES = frozenset({'hud', 'voice-live'})
 _VOICE_CONTEXT_LIMIT = 6000
-_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn')
+_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
 _surface_turn = ContextVar('surface_turn', default=None)
 
 
@@ -30,7 +30,7 @@ def admit_surface(params):
     """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` and the owner-stamped
     ``client`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
     turn: it runs on ``auxiliary.voice_chat``."""
-    surface, context, interrupted, voice_turn = (params.get(key) for key in _SUBMIT_FIELDS)
+    surface, context, interrupted, voice_turn, voice_aside = (params.get(key) for key in _SUBMIT_FIELDS)
     client = params.get('client')
     if surface is not None and surface not in SURFACES:
         raise AuthorityRefusal('invalid_params')
@@ -42,6 +42,11 @@ def admit_surface(params):
         raise AuthorityRefusal('invalid_params')
     if client is not None and client_problem(client) is not None:
         raise AuthorityRefusal('invalid_params')
+    from agent.voice_turn_route import parse_voice_aside
+    try:
+        aside_mode = parse_voice_aside(voice_aside)
+    except ValueError:
+        raise AuthorityRefusal('invalid_params') from None
     committed = {}
     if surface:
         committed['surface'] = surface
@@ -51,6 +56,9 @@ def admit_surface(params):
         committed['interrupted'] = True
     if voice_turn:
         committed['voice_turn'] = True
+    if aside_mode:
+        # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
+        committed['voice_aside'] = {'spoken': True, 'mode': aside_mode}
     if client is not None:
         committed['client'] = normalized_client(client)
     return {'surface_v1': committed} if committed else {}
@@ -130,5 +138,6 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     agent._voice_reasoning_only_pending = (_surface_turn.get() or {}).get('surface') == 'voice-live'
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
+    agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)

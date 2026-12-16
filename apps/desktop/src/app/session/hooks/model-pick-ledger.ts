@@ -236,6 +236,12 @@ export function beginModelPick(
   return token
 }
 
+/** A rollback may restore an earlier, still unconfirmed selection. */
+export function hasPendingModelPick(pickKey: string): boolean {
+  const picks = picksBySession.get(pickKey)
+  return !!picks?.pending.some(entry => entry.token > picks.confirmedToken)
+}
+
 export function isPickSuperseded(pickKey: string, token: number): boolean {
   const latest = latestPickBySession.get(pickKey)
 
@@ -490,6 +496,7 @@ function settleAppliedPick(
   }
 
   if (picks.pending.some(entry => entry.token > settled.token)) {
+    // A newer optimistic paint can hide the confirmed rollback target.
     return { confirmed, kind: 'keep', superseded: true }
   }
 

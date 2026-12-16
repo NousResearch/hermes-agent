@@ -49,8 +49,9 @@ class Changes:
     """A write to one profile's user layer.
 
     ``document`` replaces the whole user-layer document (``atomic_config_write``: the file backend
-    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are single dotted
-    keys (``atomic_roundtrip_yaml_update`` semantics). A backend applies ``document`` first.
+    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are dotted keys
+    applied atomically (``atomic_roundtrip_yaml_patch`` on the file backend: ``None`` in ``set``
+    writes an explicit YAML ``null``; keys in ``unset`` are deleted). A backend applies ``document`` first.
     """
     document: Optional[dict] = None
     set: Mapping[str, Any] = field(default_factory=dict)
@@ -156,6 +157,13 @@ class ConfigWriteError(RuntimeError):
         self.code = code
 
 
+class ConfigVersionConflictError(ConfigWriteError):
+    """Optimistic concurrency refusal: config changed since the caller's ``expected_version``."""
+
+    def __init__(self, message: str = "Configuration was modified since last read. Reload and retry.") -> None:
+        super().__init__(message, code="config_version_conflict")
+
+
 class ConfigLockedError(ConfigWriteError):
     """The write touches a path locked by an upper level (D7, D10)."""
 
@@ -210,6 +218,36 @@ def drop_other_access(path: Path) -> None:
         pass
 
 
+_WRITE_LOCK_HOLDERS: dict[str, threading.local] = {}
+_WRITE_LOCK_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def path_write_lock(target_path: Path, label: str = "environment"):
+    """Serialize a local read-modify-write. Order: CONFIG_MUTATION_LOCK → _CONFIG_LOCK → config → env.
+
+    Each canonical lock file has its own reentrancy tracker: a nested save may target another profile.
+    """
+    from hermes_cli.auth import _file_lock
+    from hermes_cli.auth_store_paths import _resolved_key, store_lock_path
+    from pm.filesystem import lock_matches_path
+
+    for _ in range(3):
+        lock_path = store_lock_path(target_path, append_suffix=True)
+        key = _resolved_key(lock_path)
+        with _WRITE_LOCK_GUARD:
+            holder = _WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
+        message = f"Timed out waiting for the {label} file lock ({target_path})"
+        with _file_lock(lock_path, holder, 15.0, message) as handle:
+            # Publication can replace a symlink, or a directory swap can replace
+            # the lock file without changing its canonical path.
+            current = store_lock_path(target_path, append_suffix=True)
+            if _resolved_key(current) == key and (handle is None or lock_matches_path(handle.fileno(), current)):
+                yield
+                return
+    raise OSError(f"The {label} lock path kept changing ({target_path})")
+
+
 class FileBackend:
     """The user layer is ``<home>/config.yaml`` on local disk."""
 
@@ -236,13 +274,28 @@ class FileBackend:
 
     @staticmethod
     def write_path(path: Path, changes: Changes) -> None:
-        from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
+        import utils
+        from utils.files import atomic_roundtrip_yaml_patch
         if changes.document is not None:
-            atomic_roundtrip_yaml_save(path, changes.document, extra_content_on_create=changes.extra_content_on_create)
-        for key, value in changes.set.items():
-            atomic_roundtrip_yaml_update(path, key, value)
-        for key in changes.unset:
-            atomic_roundtrip_yaml_update(path, key, None)
+            utils.atomic_roundtrip_yaml_save(
+                path, changes.document, extra_content_on_create=changes.extra_content_on_create
+            )
+        if changes.set or changes.unset:
+            # Single non-null set or single unset routes through atomic_roundtrip_yaml_update so
+            # existing hooks/mocks on that symbol stay effective; multi-key batches and explicit
+            # YAML-null sets apply in ONE atomic round-trip load + replace.
+            if len(changes.set) == 1 and not changes.unset:
+                ((key, value),) = changes.set.items()
+                if value is not None:
+                    utils.atomic_roundtrip_yaml_update(path, key, value)
+                else:
+                    atomic_roundtrip_yaml_patch(path, set_keys=changes.set)
+            elif len(changes.unset) == 1 and not changes.set:
+                utils.atomic_roundtrip_yaml_update(path, changes.unset[0], None)
+            else:
+                atomic_roundtrip_yaml_patch(
+                    path, set_keys=changes.set, unset_keys=changes.unset
+                )
         drop_other_access(path)
 
     def config_path(self, home: Path) -> Path:
@@ -276,7 +329,11 @@ class FileBackend:
             f.read(1)
 
     def write_changes(self, home: Path, changes: Changes) -> None:
-        self.write_path(self.config_path(home), changes)
+        path = self.config_path(home)
+        if changes.document is None and not changes.set and not path.exists():
+            return  # deleting an absent key must not create a home or lock file
+        with path_write_lock(path, "config") if path.name == CONFIG_FILENAME else contextlib.nullcontext():
+            self.write_path(path, changes)
 
     def locked(self, home: Path, dotted: str) -> Optional[str]:
         return None  # a local file has no levels; the managed scope is a separate overlay
@@ -489,6 +546,31 @@ def config_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:
         return config_version(config_path)
     except OSError:
         return None
+
+
+def versioned_cache_entry(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Optional[tuple[Any, ...]]:
+    """Payload tail after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    if cache_key is None:
+        return None
+    cached = cache.get(path_key)
+    n = len(cache_key)
+    if cached is None or cached[:n] != cache_key:
+        return None
+    return cached[n:]
+
+
+def versioned_cache_value(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Any:
+    """First payload item after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    payload = versioned_cache_entry(cache, path_key, cache_key)
+    return payload[0] if payload is not None else None
 
 
 def version_token(version: Optional[tuple[Any, ...]]) -> float:

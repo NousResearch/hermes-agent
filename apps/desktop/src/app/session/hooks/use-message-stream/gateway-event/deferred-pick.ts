@@ -1,6 +1,6 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
-import { modelOptionsQueryKey } from '@/lib/model-options'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { clearPendingModelPick, getPendingModelPick, getPendingModelPicks, releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -77,7 +77,7 @@ export function observeClassicModelPick(key: string, payload: NonNullable<Gatewa
   applied?.finish({ model, provider })
 }
 
-function dropClassicModelPick(key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
+function dropClassicModelPick(ctx: GatewayEventContext, key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
   const picks = getPendingModelPicks(key)
   const { target_model: model, target_provider: provider } = payload
   const targetProvider = typeof provider === 'string' && provider ? provider : undefined
@@ -85,11 +85,28 @@ function dropClassicModelPick(key: string, payload: NonNullable<GatewayEventCont
     ? picks.find(pick => matchesCommittedModelPick(pick.target, model, targetProvider ?? pick.target.provider))
     : picks.at(-1)
 
-  dropped?.finish(null)
+  if (dropped) {
+    dropped.finish(null)
+    releaseAndInvalidateCatalog(ctx, dropped.target.model, dropped.target.provider)
+  } else if (typeof model === 'string' && model) {
+    // The catalog can outlive the component that tracked the pick.
+    releaseAndInvalidateCatalog(ctx, model, targetProvider)
+  }
+}
+
+function releaseAndInvalidateCatalog(
+  { deps, event, sessionId }: GatewayEventContext,
+  model: unknown,
+  provider?: unknown
+): void {
+  const profile = event.profile ?? deps.activeGatewayProfile
+  const filters = { queryKey: modelOptionsQueryKey(profile, sessionId, event.connectionId), exact: true }
+  releaseCatalogPick(deps.queryClient.getQueryCache?.().find(filters), model, provider)
+  void deps.queryClient.invalidateQueries(filters)
 }
 
 function refuseDeferredModelPick(ctx: GatewayEventContext, key: string, update: Record<string, unknown>): void {
-  const { deps, event, sessionId } = ctx
+  const { event, sessionId } = ctx
   const ownSource = ctx.fromActiveSource()
   const picks = getPendingModelPicks(key)
   const refused = picks.find(pick => pick.target.model === update.target_model &&
@@ -103,7 +120,7 @@ function refuseDeferredModelPick(ctx: GatewayEventContext, key: string, update: 
     repaintCommitted(ctx, update.target_model, update.model, typeof update.provider === 'string' ? update.provider : '')
   }
 
-  void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(event.profile ?? deps.activeGatewayProfile, sessionId) })
+  releaseAndInvalidateCatalog(ctx, update.target_model, update.target_provider)
   notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
 }
 
@@ -123,7 +140,7 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
   const ownSource = ctx.fromActiveSource()
   const scope = queuedPickScope(ownSource, event)
   const before = { model: $currentModel.get(), provider: $currentProvider.get() }
-  const invalidate = () => void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(profile, sessionId) })
+  const invalidate = () => releaseAndInvalidateCatalog(ctx, requestedModel, pick.provider)
   const isStale = () => pending
     ? getPendingModelPick(key) !== pending
     : $currentModel.get() !== before.model || $currentProvider.get() !== before.provider
@@ -163,6 +180,8 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
     if (typeof update.committed_model === 'string' && ownSource && repaint) {
       repaintCommitted(ctx, requestedModel, update.committed_model,
         typeof update.committed_provider === 'string' ? update.committed_provider : '')
+    }
+    if (repaint) {
       invalidate()
     }
   })
@@ -176,7 +195,7 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'notification.show' && (payload?.key === 'model_switch.dropped' || payload?.id === 'model_switch.dropped')) {
-    dropClassicModelPick(modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource()), payload)
+    dropClassicModelPick(ctx, modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource()), payload)
 
     return false // The status handler still shows the gateway's warning.
   }

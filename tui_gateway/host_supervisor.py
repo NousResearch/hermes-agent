@@ -359,11 +359,13 @@ class HostSupervisor:
     def _deliver_control_frame(self, request_id: str, frame: dict[str, Any]) -> None:
         with self._lock:
             q = self._pending_controls.get(request_id)
-            late = None if q is not None else self._late_control_handlers.pop(request_id, None)
-        if q is not None:
-            with contextlib.suppress(queue.Full):
-                q.put_nowait(frame)
-        elif late is not None:
+            if q is not None:
+                # _await_reply must not retire the queue between lookup and delivery.
+                with contextlib.suppress(queue.Full):
+                    q.put_nowait(frame)
+                return
+            late = self._late_control_handlers.pop(request_id, None)
+        if late is not None:
             _call_logged(late[1], frame, f"compute host late control ack handler failed (request_id={request_id})")
 
     def _spawn_locked(self, *, reason: str) -> None:

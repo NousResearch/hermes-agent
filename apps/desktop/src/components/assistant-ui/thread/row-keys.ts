@@ -31,8 +31,8 @@ export const transcriptIdentitySignature = (messages: readonly KeyedMessage[]) =
  *
  * One message changes id several times without changing what it is: the live
  * turn (`user-<uuid>`, `assistant-stream-*`) is bound to its durable rows when
- * it completes, then replaced by the stored rows (`<ts>-<index>-<role>`), and
- * every newest-page re-read hands those rows new ids again. Keyed by id, each
+ * it completes, then replaced by the stored rows. Older backends without row
+ * identities can also change ids on every page read. Keyed by id, each
  * swap remounted the whole turn: the reply re-entered, reasoning that was open
  * while it streamed snapped shut, and a reader who had scrolled back lost their
  * place. Off screen, a remounted row is a new element with no remembered size,
@@ -78,8 +78,8 @@ export class TranscriptRowKeys {
     return keys
   }
 
-  // A durable row outranks an id: a stored row's renderer id is its timestamp and
-  // page position, so rows saved in one batch can hand the same id to a different
+  // A durable row outranks an id: legacy renderer ids use timestamp and page
+  // position, so rows saved in one batch can hand the same id to a different
   // row after the page slides. An id carries only while the rows it stood for
   // still agree (a live bubble that has none yet, or the same rows).
   private carriedKey(id: string, rows: readonly number[], used: ReadonlySet<string>): string {

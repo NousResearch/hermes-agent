@@ -228,9 +228,8 @@ def _run_desktop_design_tokens(root: Path, index: RepoIndex) -> tuple[int, str]:
 
 
 def _run_shims(root: Path, index: RepoIndex) -> tuple[int, str]:
-    del index
     mod = _load_script(root, "_hermes_guard_shims", "scripts/move/generate_shims.py")
-    return mod.run_check()
+    return mod.run_check(tracked=index.tracked_py(), read_text=index.file_text_lossy, parse_ast=index.parse_ast)
 
 
 IN_PROCESS_GUARDS: dict[str, Callable[[Path, RepoIndex], tuple[int, str]]] = {

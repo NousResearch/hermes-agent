@@ -305,6 +305,8 @@ export const zhHantAssistant = {
       filesChanged: count => `${count} 個檔案已變更`,
       reviewChanges: '檢視',
       readAloudFailed: '朗讀失敗',
+      saidAloud: '語音說出',
+      youSaid: '你說：',
       preparingAudio: '正在準備音訊...',
       stopReading: '停止朗讀',
       readAloud: '朗讀',
@@ -365,13 +367,8 @@ export const zhHantAssistant = {
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
       device: {
-        title: '在你的電腦上執行？',
-        allowOnce: '允許一次',
-        allowSession: '在此對話中允許',
-        deny: '拒絕',
         badge: '你的電腦',
-        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
-        sendFailed: '無法傳送你的回答'
+        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。'
       }
     },
     clarify: {

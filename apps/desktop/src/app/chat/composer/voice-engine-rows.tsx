@@ -7,35 +7,19 @@ import {
   DropdownMenuRadioItem,
   dropdownMenuRow
 } from '@/components/ui/dropdown-menu'
-import { type Translations, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { isLiveEngineMode, LIVE_ENGINE_MODES, type LiveEngineMode, type VoiceChatMode } from '@/lib/voice-live'
+import { engineKeyRoute, isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_IN, type VoiceChatMode } from '@/lib/voice-live'
+import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
-import { $voiceLiveStatus, configuredVoiceChatMode, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
-
-const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
-
-type ComposerCopy = Translations['composer']
-
-/** Each engine's menu row, short name and missing-key hint. */
-const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; needsKey: string; short: string }> = {
-  'gemini-live': c => ({
-    label: c.voiceEngineGeminiLive,
-    needsKey: c.voiceEngineGeminiLiveNeedsKey,
-    short: c.voiceEngineGeminiLiveShort
-  }),
-  'gpt-live': c => ({ label: c.voiceEngineLive, needsKey: c.voiceEngineLiveNeedsKey, short: c.voiceEngineLiveShort }),
-  'grok-live': c => ({
-    label: c.voiceEngineGrokLive,
-    needsKey: c.voiceEngineGrokLiveNeedsKey,
-    short: c.voiceEngineGrokLiveShort
-  })
-}
-
-function engineShortName(c: ComposerCopy, mode: Exclude<VoiceChatMode, 'auto'>): string {
-  return isLiveEngineMode(mode) ? ENGINE_COPY[mode](c).short : c.voiceEngineChainedShort
-}
+import {
+  $voiceLiveStatus,
+  configuredVoiceChatMode,
+  selectedVoiceChatMode,
+  setVoiceChatMode,
+  signInForLiveEngine
+} from '@/store/voice-live'
 
 function isVoiceChatMode(value: string): value is VoiceChatMode {
   return value === 'auto' || value === 'chained' || isLiveEngineMode(value)
@@ -49,7 +33,8 @@ function isVoiceChatMode(value: string): value is VoiceChatMode {
  * Radio rows, not a toggle: the user is choosing between named things and the
  * checked row tells them which one the next press starts; the Auto row names
  * the engine it resolves to. A live row without its key is disabled, with a
- * Settings row naming the missing keys. Rendered inside whichever menu the
+ * row per engine opening its vendor key, and a sign-in row per engine a
+ * subscription covers. Rendered inside whichever menu the
  * layout has room for (the folded voice menu, or the chevron on the start
  * button), so the same rows appear in both. Hidden while the backend has not
  * answered, so we never offer a switch it would refuse.
@@ -64,7 +49,8 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   }
 
   const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode])
-  const missing = engines.filter(mode => !status.engines[mode]?.available).map(mode => ENGINE_COPY[mode](c).needsKey)
+  const missing = engines.filter(mode => !status.engines[mode]?.available)
+  const signIns = missing.flatMap(mode => LIVE_ENGINE_SIGN_IN[mode] ?? [])
   // A backend from before the engine table knows only chained | gpt-live: no Auto row there.
   const autoKnown = status.selected === 'auto' || engines.length > 1
 
@@ -103,20 +89,33 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {missing.length === 0 ? null : (
+      {missing.map(mode => (
         <DropdownMenuItem
           className={dropdownMenuRow}
+          key={mode}
           onSelect={() => {
             triggerHaptic('open')
-            requestRoute(VOICE_SETTINGS_ROUTE)
+            requestRoute(engineKeyRoute(mode))
           }}
         >
-          <span className="flex min-w-0 flex-col">
-            <span>{t.settings.subpages.voiceConversation}</span>
-            <span className="text-muted-foreground truncate text-xs">{missing.join(' · ')}</span>
-          </span>
+          {ENGINE_COPY[mode](c).needsKey}
         </DropdownMenuItem>
+      ))}
+      {missing.length === 0 ? null : (
+        <p className="text-muted-foreground max-w-72 px-2 pb-1.5 text-xs">{c.voiceEngineNotInNous}</p>
       )}
+      {signIns.map(({ account, provider }) => (
+        <DropdownMenuItem
+          className={dropdownMenuRow}
+          key={provider}
+          onSelect={() => {
+            triggerHaptic('open')
+            signInForLiveEngine(provider)
+          }}
+        >
+          {c.voiceEngineSignIn(account)}
+        </DropdownMenuItem>
+      ))}
     </>
   )
 }

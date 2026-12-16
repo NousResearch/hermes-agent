@@ -58,10 +58,13 @@
 
 /* Figma centres the composer in the stage above a 30px bottom pad. A short
    pane, a software keyboard, or a `chat.empty` plugin rendering its own empty
-   screen needs the ordinary bottom dock so the composer never floats on top of it. */
+   screen needs the ordinary bottom dock so the composer never floats on top of it.
+   `data-chat-empty-owned` is that plugin's content, mirrored onto the surface by the
+   empty host (thread/empty-host.ts): a `:has()` on the surface here restyled the whole
+   transcript on every keystroke. */
 @container chat-stage (min-height: 34rem) {
   :root[data-shell='portal']
-    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
+    [data-chat-landing='true']:where(:not([data-chat-empty-owned]))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
     top: calc(50% - 0.9375rem);
     bottom: auto;
@@ -70,7 +73,7 @@
   }
 
   :root[data-shell='portal']
-    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
+    [data-chat-landing='true']:where(:not([data-chat-empty-owned]))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
     content: none;
   }
@@ -79,7 +82,7 @@
 /* When a `chat.empty` plugin owns the empty stage, suppress core's landing
    greeting above the composer so the two never double-stack. */
 :root[data-shell='portal']
-  [data-chat-landing='true']:has([data-chat-empty-host]:not(:empty))
+  [data-chat-landing='true'][data-chat-empty-owned]
   .discovery-landing-greeting {
   display: none;
 }

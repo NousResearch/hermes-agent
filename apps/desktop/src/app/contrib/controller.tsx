@@ -84,14 +84,7 @@ import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-sta
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
-import {
-  $reviewOpen,
-  $reviewScopeCwd,
-  $reviewScopeTarget,
-  closeReview,
-  openReview,
-  REVIEW_PANE_ID
-} from '@/store/review'
+import { $reviewOpen, closeReview, openReviewFor, REVIEW_PANE_ID } from '@/store/review'
 import {
   $cronSessions,
   $currentCwd,
@@ -104,7 +97,6 @@ import {
 } from '@/store/session'
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
-import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
@@ -533,9 +525,6 @@ if (!isBrowserWindow() && !isHudWindow()) {
 // never hides a pinned chat (and pre-existing pins migrate transparently).
 watchSessionPins()
 
-// Release unread-write guards once a list page confirms the value we wrote.
-watchUnreadWriteGuard()
-
 // Scheduled-job results (sidebar Inbox row + new-result alerts). Session
 // windows/HUD/Browser render no sidebar; only the main window raises alerts.
 if (!isAuxiliaryWindow()) {
@@ -677,7 +666,8 @@ bindPaneVisibility(
   'review',
   computed([$reviewOpen, $hasWorkspace], (open, workspace) => open && workspace),
   closeReview,
-  () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
+  // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
+  () => openReviewFor(null)
 )
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(

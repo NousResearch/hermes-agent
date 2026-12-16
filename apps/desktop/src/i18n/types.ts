@@ -445,7 +445,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   boot: BootTranslations
 
   notifications: {
-    sharedProfileWarning: string
     region: string
     hide: string
     show: string
@@ -508,6 +507,17 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voice: {
       configureSpeechToText: string
       couldNotStartSession: string
+      /** Auto's engine refused to start; the call moved to `next`. */
+      autoFallback: (engine: string, vendor: string, next: string) => string
+      /** A live call moved off the subscription onto the API key. */
+      authFallbackQuota: (engine: string, account: string, vendor: string) => string
+      authFallbackRefused: (engine: string, account: string, vendor: string) => string
+      /** The plan (`fromKey` false) or the API key could not take the call (refused it, ran out, or
+       *  was unavailable or unreachable; the notice detail says which) and Auto moved it to Nous. */
+      authFallbackToNous: (engine: string, account: string, vendor: string, fromKey: boolean) => string
+      /** A chosen engine's subscription call was refused and nothing took over. */
+      subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
+      useApiKey: (vendor: string) => string
       microphoneAccessDenied: string
       microphoneConstraintsUnsupported: string
       microphoneFailed: string
@@ -540,6 +550,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string
+      speechUnavailable: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -549,6 +560,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       liveEnded: string
       liveEndedConnectionLost: string
       liveEndedClosed: string
+      liveEndedSessionLimit: string
+      liveCallAgain: string
       liveError: string
       liveDelegationFailed: string
       liveUnavailable: (reason: string) => string
@@ -807,6 +820,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       saving: string
       updated: string
       keepSecretPlaceholder: string
+      editOutdated: string
       editUnsupported: string
       otpField: string
       otpPlaceholder: string
@@ -910,6 +924,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       backdropTitle: string
       backdropDesc: string
+      edgeHoverRevealTitle: string
+      edgeHoverRevealDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -1128,6 +1144,28 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       active: string
       takenBy: string
       invalidShortcut: string
+      ask: string
+      disconnected: string
+      sendTo: string
+      targetSession: string
+      currentChat: string
+      newSession: string
+      captureExpired: string
+      unconfirmed: string
+      sendFailed: string
+      wrongChat: string
+      attachWindow: string
+      windowSearch: string
+      windowNone: string
+      windowRemove: string
+      windowCaptureFailed: string
+      windowExpired: string
+      windowPermission: string
+      windowOwnerUnavailable: string
+      windowX11FrameUnavailable: string
+      windowX11Unavailable: string
+      windowListFailed: string
+      windowReattach: string
     }
     credentials: {
       pasteKey: string
@@ -1181,6 +1219,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmDesc: string
       updateSkippedCloud: string
       updateSkippedTargetChanged: string
+      updateUpToDate: string
+      updateAvailableShort: string
+      updateAllNothing: string
+      /** Update all lists an instance it could not check, and leaves it alone. */
+      updateAllUnknown: string
       kindLocal: string
       kindRemote: string
       kindCloud: string
@@ -2992,6 +3035,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noMatch: (query: string) => string
     results: string
     pinned: string
+    resizePinned: string
+    hidePinnedDetails: string
+    showPinnedDetails: string
     sessions: string
     terminal: string
     files: string
@@ -3147,6 +3193,41 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineLiveNeedsKey: string
     voiceEngineGeminiLive: string
     voiceEngineGeminiLiveNeedsKey: string
+    /** Under the missing-key rows: live engines are the vendor's, not a Nous subscription's. */
+    voiceEngineNotInNous: string
+    /** Live voice accounts panel (Settings → Voice): subscription sign-in vs API key per engine. */
+    voiceAccessDescription: string
+    voiceAccessUse: (engine: string) => string
+    voiceAccessAuto: string
+    /** Auto on an engine with a Nous route: the plan first, then the key, then the Nous account. */
+    voiceAccessAutoNous: string
+    voiceAccessSubscriptionOnly: string
+    voiceAccessApiKeyOnly: (vendor: string) => string
+    /** GPT-Live on the user's paid Nous credits (the Nous tool gateway). */
+    voiceAccessNousOnly: string
+    voiceAccessSignedIn: (account: string) => string
+    voiceAccessNotSignedIn: (account: string) => string
+    voiceAccessNoSubscription: (engine: string, vendor: string) => string
+    voiceAccessKeyAdded: (vendor: string) => string
+    voiceAccessKeyMissing: (vendor: string) => string
+    /** `held`: a paid Nous account can run this engine on its credits. */
+    voiceAccessNous: (held: boolean) => string
+    /** An expired Nous login the next call refreshes. */
+    voiceAccessNousRefresh: string
+    voiceAccessAddKey: string
+    /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
+    voiceAccessNextSubscription: (account: string) => string
+    /** Auto with more than one credential held: `steps` (joined by `voiceAccessThen`) in order, each used when the one before can't take the call. */
+    voiceAccessNextChain: (steps: string) => string
+    voiceAccessThen: (before: string, after: string) => string
+    voiceAccessStepPlan: (account: string) => string
+    voiceAccessStepApiKey: (vendor: string) => string
+    voiceAccessStepNous: string
+    voiceAccessNextApiKey: (vendor: string) => string
+    voiceAccessNextNous: string
+    voiceAccessNextNone: string
+    /** The profile holds the other credential, but the choice excludes it. */
+    voiceAccessNextPinned: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string
@@ -3155,7 +3236,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineAutoPicked: (engine: string) => string
     voiceEngineGrokLive: string
     voiceEngineGrokLiveNeedsKey: string
+    voiceEngineElevenLabsLive: string
+    voiceEngineElevenLabsLiveNeedsKey: string
+    voiceEngineElevenLabsLiveShort: string
     voiceEngineGrokLiveShort: string
+    voiceEngineSignIn: (account: string) => string
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string
@@ -3271,6 +3356,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       criterionLabel: string
       pauseGoal: string
       resumeGoal: string
+      continueGoal: (turns: number) => string
       resumeNow: string
       clearGoal: string
       clearGoalConfirmTitle: string
@@ -3318,6 +3404,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopLoopConfirmTitle: string
       stopLoopConfirmBody: string
       dismissLoop: string
+      dismissGoal: string
+      goalIdleHours: (hours: number) => string
+      goalIdleDays: (days: number) => string
       loopPromptLabel: string
       loopCadenceLabel: string
       loopUntilLabel: string
@@ -3376,6 +3465,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
+      /** Review header line while the pane belongs to a chat other than the focused one. */
+      pinnedTo: (title: string) => string
+      pinnedToOtherChat: string
       readOnlyScope: string
       commit: string
       commitAndPush: string
@@ -3920,6 +4012,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         toggle: string
       }
       contextUsagePanel: {
+        allowance: {
+          failed: (when: string) => string
+          freshChat: string
+          lastRead: (ago: string) => string
+          resetsIn: (when: string) => string
+          throttled: (when: string) => string
+          title: string
+          unavailable: string
+          used: (percent: string) => string
+        }
         categories: {
           conversation: string
           mcp: string
@@ -4082,6 +4184,35 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       vaultFillFailed: string
       vaultLoadFailed: string
       vaultPageNotReady: string
+    }
+    /** The Markdown preview's Export menu (one approved snapshot to Markdown, Word and PDF). */
+    reportExport: {
+      button: string
+      tip: string
+      title: string
+      snapshotNote: string
+      checking: string
+      formats: { md: string; docx: string; pdf: string }
+      reasons: {
+        documents_env_missing: string
+        python_docx_missing: string
+        needs_word: string
+        libreoffice_missing: string
+        remote_workspace: string
+        not_written: string
+      }
+      unsupported: string
+      preflightFailed: string
+      exportAction: (count: number) => string
+      exporting: string
+      doneTitle: string
+      doneMessage: (files: string, folder: string) => string
+      skipped: (items: string) => string
+      unverified: (formats: string) => string
+      openPdf: string
+      openCopy: string
+      showInFolder: string
+      failedTitle: string
     }
   }
 
@@ -4312,6 +4443,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       filesChanged: (count: number) => string
       reviewChanges: string
       readAloudFailed: string
+      /** Caption group of lines Voice Chat said that are not the answer. */
+      saidAloud: string
+      /** Lead of a caption row with words the user said to a live voice that answered them itself. */
+      youSaid: string
       preparingAudio: string
       stopReading: string
       readAloud: string

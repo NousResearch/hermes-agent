@@ -46,7 +46,7 @@ def _http_error(code: int, body: dict | str) -> urllib.error.HTTPError:
 
 @pytest.fixture
 def _no_gemini_env(monkeypatch):
-    for name in gemini_live.KEY_ENV_NAMES:
+    for name in (*gemini_live.KEY_ENV_NAMES, "GEMINI_LIVE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -63,8 +63,19 @@ class TestKeyResolutionAndScrubbing:
         assert gemini_live.resolve_gemini_live_api_key({}) == ("google-key", "GOOGLE_API_KEY")
         _no_gemini_env.setenv("GEMINI_API_KEY", "gemini-key")
         assert gemini_live.resolve_gemini_live_api_key({}) == ("gemini-key", "GEMINI_API_KEY")
-        _no_gemini_env.setenv("GEMINI_LIVE_API_KEY", "live-key")
-        assert gemini_live.resolve_gemini_live_api_key({}) == ("live-key", "GEMINI_LIVE_API_KEY")
+
+    def test_every_advertised_key_is_settable_from_desktop_keys(self, _no_gemini_env):
+        """The status reason names only keys the Keys page can set; the old voice-only key is still
+        read, but last, so the Gemini key the user manages there is the one Gemini Live uses."""
+        from hermes_cli.config import OPTIONAL_ENV_VARS
+
+        reason = gemini_live.resolve_gemini_live_status({})["reason"]
+        named = [name for name in ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") if name in reason]
+        assert named and all(name in OPTIONAL_ENV_VARS for name in named)
+        _no_gemini_env.setenv("GEMINI_LIVE_API_KEY", "legacy-key")
+        assert gemini_live.resolve_gemini_live_api_key({}) == ("legacy-key", "GEMINI_LIVE_API_KEY")
+        _no_gemini_env.setenv("GEMINI_API_KEY", "gemini-key")
+        assert gemini_live.resolve_gemini_live_api_key({}) == ("gemini-key", "GEMINI_API_KEY")
 
     def test_key_in_the_profile_dotenv_resolves(self, _no_gemini_env):
         from hermes_constants import get_hermes_home

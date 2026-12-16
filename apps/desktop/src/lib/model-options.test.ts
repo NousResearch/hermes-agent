@@ -65,6 +65,24 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
   })
 
+  it('never borrows a profile allowance when REST recovers a session catalog', async () => {
+    const row = { models: ['m'], name: 'OpenRouter', slug: 'openrouter' }
+    const usage = { windows: [{ label: 'quota', used_percent: 92 }] }
+    const profile = { model: 'm', provider: 'openrouter', providers: [{ ...row, usage }] }
+    const gateway = { request: vi.fn(() => Promise.reject(new Error('offline'))) }
+
+    vi.mocked(getGlobalModelOptions)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+    await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'resumed' })).resolves.toEqual({
+      ...profile,
+      providers: [row]
+    })
+    await expect(requestModelOptions({ sessionId: 'resumed' })).resolves.toEqual({ ...profile, providers: [row] })
+    await expect(requestModelOptions({})).resolves.toEqual(profile)
+  })
+
   it('recovers through profile-scoped REST when the gateway catalog request fails', async () => {
     const restPayload = {
       model: 'hermes-local',

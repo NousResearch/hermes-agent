@@ -57,7 +57,8 @@ vi.mock('@/lib/speech-text', () => ({
     flush() {
       return []
     }
-  }
+  },
+  sanitizeTextForSpeech: (text: string) => text
 }))
 
 vi.mock('@/lib/voice-stop-word', () => ({ isVoiceStopCommand: () => false }))

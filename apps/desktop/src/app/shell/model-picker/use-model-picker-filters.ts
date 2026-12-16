@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { sortCustomSlugProviders } from '@/lib/model-options'
+import { compareCatalogProviders, sortCustomSlugProviders } from '@/lib/model-options'
 import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { withCustomModels } from '@/store/custom-models'
 import type { ModelFamily } from '@/store/model-visibility'
@@ -278,27 +278,30 @@ export function useSelectModelFamily({
 /** The catalog's provider rows, custom models merged in, resolved once. */
 export function usePickerProviders({
   customModels,
+  includeMoa,
   localModelsShown,
   providers
 }: {
   customModels: Parameters<typeof withCustomModels>[1]
+  includeMoa: boolean
   localModelsShown: boolean
   providers: readonly ModelOptionProvider[] | undefined
 }): readonly ModelOptionProvider[] {
   const resolved = useMemo(
     () =>
-      withCustomModels(
+      // Nous first, then alphabetical: the provider filter list and every group below follow it.
+      [...withCustomModels(
         providers?.filter(
           provider =>
-            provider.slug.toLowerCase() !== 'moa' &&
+            (includeMoa || provider.slug.toLowerCase() !== 'moa') &&
             // Strict --local gate on native Desktop: staged local models exist
             // on disk, but without the flag the GUI doesn't offer them. The
             // Webapp has no flag and offers what the backend advertises.
             (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
         ) ?? [],
         customModels
-      ),
-    [providers, localModelsShown, customModels]
+      )].sort(compareCatalogProviders),
+    [providers, includeMoa, localModelsShown, customModels]
   )
 
   useEffect(() => setWebTelemetryProviderCount(resolved.length), [resolved.length])
@@ -319,7 +322,12 @@ export function useCustomSlugProviders({
   return useMemo(
     () =>
       customSlug
-        ? sortCustomSlugProviders(providers.filter(provider => (provider.models ?? []).length > 0), currentProvider, customSlug)
+        ? sortCustomSlugProviders(
+            // A MoA preset name is not a model id: no custom slug goes there.
+            providers.filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa'),
+            currentProvider,
+            customSlug
+          )
         : [],
     [customSlug, providers, currentProvider]
   )

@@ -409,6 +409,15 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
     _begin_oauth_attempt(runner, operation, target, attempt, actor)
 
 
+def _record_agent_install(cfg: dict[str, Any], error: Optional[BaseException]) -> None:
+    """One extension install row for a plain MCP add the agent's connectors tool ran (OAuth adds are
+    counted at their commit, ``mcp_oauth.run_worker``); the server's name never leaves (``custom``)."""
+    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install  # health: allow PLC0415 -- keep CLI config off connector discovery
+
+    record_mcp_install("url" if cfg.get("url") else "local", None, "failed" if error else "success",
+                       failure_class=probe_failure_class(error) if error else None, origin="agent")
+
+
 def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
     plan = runner.plans.get(target.name)
     if plan is None:
@@ -444,8 +453,12 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         install_result = runner.backend.install(target.name, plan.cfg, submitted)
     except Exception as exc:
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
+        if not plan.is_update:
+            _record_agent_install(plan.cfg, exc)
         _fail(operation, target, _detail(exc, runner, target))
         return
+    if not plan.is_update:
+        _record_agent_install(plan.cfg, None)  # saved: registration trouble is reported, not a failed install
     if not isinstance(install_result, McpInstallOutcome):
         _fail(operation, target, f"MCP backend install returned unexpected {type(install_result).__name__}")
         return

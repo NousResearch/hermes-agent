@@ -9,9 +9,12 @@ import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import {
   customDefaultSupersedesPick,
+  markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
-  requestModelOptions
+  queueCatalogPick,
+  requestModelOptions,
+  withoutRouteUsage
 } from '@/lib/model-options'
 import { isTimeoutError } from '@/lib/with-timeout'
 import {
@@ -51,8 +54,10 @@ import {
   beginModelPick,
   bumpModelPickEpoch,
   clearReconciledPickRoute,
+  hasPendingModelPick,
   isPickSuperseded,
   modelPickKey,
+  type ModelPickSettlement,
   type ModelPickSnapshot,
   noteReconciledPickRoute,
   retireModelPickEpoch,
@@ -202,6 +207,11 @@ function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefi
   }
 }
 
+function confirmsPick(settlement: ModelPickSettlement): boolean {
+  return settlement.kind === 'reconcile' ||
+    (settlement.kind === 'keep' && (settlement.confirmed === true || settlement.superseded === false))
+}
+
 function receiptFromSwitchResult(selection: ModelSelection, result: ModelSwitchResponse | undefined) {
   if (!result) {
     return undefined
@@ -293,7 +303,7 @@ export function useModelControls({
         // Keep that optimistic cache structurally complete; the composer
         // interprets a response without `providers` as an empty catalog.
         const providers = prev?.providers?.length
-          ? prev.providers
+          ? withoutRouteUsage(prev.providers)
           : provider && model
             ? [{ models: [model], name: provider, slug: provider }]
             : []
@@ -506,9 +516,18 @@ export function useModelControls({
         })
       }
 
+      const catalog = {
+        exact: true,
+        queryKey: modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
+      }
       const cacheSelection = (provider: string, model: string) => {
+        // Cancel before painting: React Query reverts a cancelled fetch to its pre-read state.
+        // Cancelling the query also detaches an RPC transport which cannot itself abort.
+        void queryClient.cancelQueries(catalog)
         updateModelOptionsCache(liveSessionId, provider, model, touchesPrimary && !liveSessionId, liveGatewayProfile)
       }
+
+      const pending = (value: boolean) => markCatalogPending(queryClient.getQueryCache().find(catalog), value)
 
       const restoreSnapshot = (
         snapshot: ModelPickSnapshot,
@@ -535,6 +554,10 @@ export function useModelControls({
           revision
         })
         cacheSelection(snapshot.provider, snapshot.model)
+        if (!hasPendingModelPick(pickKey)) {
+          // Only a live observer should refetch. Inactive sessions stay stale until remount.
+          void queryClient.invalidateQueries(catalog)
+        }
       }
 
       paintSelection()
@@ -553,6 +576,7 @@ export function useModelControls({
       const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)
       clearPendingConfirmCommit(pickKey)
       const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
+      pending(true)
       const lifetime = (pickLifetime.current ??= new AbortController()).signal
       const trackPick = (revision: number | undefined) =>
         trackPendingModelPick(pickKey, liveSessionId, selection, revision, lifetime)
@@ -585,14 +609,19 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId),
           receipt
         })
+        // Track the ledger's confirmed route even under a newer optimistic pick.
+        // A rejection restores that route, not necessarily the running one.
+        if (confirmsPick(settlement)) {
+          queueCatalogPick(
+            queryClient.getQueryCache().find(catalog),
+            result?.deferred ? selection : undefined,
+            result?.revision ?? baseRevision
+          )
+        }
+        pending(hasPendingModelPick(pickKey))
 
         if (settlement.kind !== 'reconcile') {
-          if (
-            settlement.kind === 'keep' &&
-            (settlement.confirmed || settlement.superseded === false) &&
-            result &&
-            !result.deferred
-          ) {
+          if (confirmsPick(settlement) && result && !result.deferred) {
             saveAcceptedPick(receipt?.model ?? selection.model, receipt?.provider ?? selection.provider)
           }
 
@@ -652,6 +681,7 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId)
         })
 
+        pending(hasPendingModelPick(pickKey))
         if (settlement.kind === 'overtaken') {
           const auth = settlement.authoritative
           const liveState = $sessionStates.get()[liveSessionId]
@@ -740,9 +770,9 @@ export function useModelControls({
             noteQueuedLaunchPick(liveSessionId, null, composerScope, token)
           }
 
-          void queryClient.invalidateQueries({
-            queryKey: modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
-          })
+          if (!hasPendingModelPick(pickKey)) {
+            void queryClient.invalidateQueries(catalog)
+          }
           pick?.acknowledgeApplied()
 
           return true
@@ -826,6 +856,7 @@ export function useModelControls({
               paintSelection()
               cacheSelection(selection.provider, selection.model)
               retryToken = beginModelPick(pickKey, retryBefore, readSnapshot(), retryBaseRevision)
+              pending(true)
               retryPick = trackPick(retryBaseRevision)
             },
             requestConfirmed: () => requestSwitch(true),

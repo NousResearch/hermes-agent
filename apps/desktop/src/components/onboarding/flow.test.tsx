@@ -9,8 +9,10 @@ import {
   $desktopOnboarding,
   type DesktopOnboardingState,
   type OnboardingContext,
+  startCliSignIn,
   startManualLocalEndpoint
 } from '@/store/onboarding'
+import { makeOAuthProvider } from '@/test/oauth-provider'
 
 import { FlowPanel } from './flow'
 
@@ -264,5 +266,41 @@ describe('discontinued Qwen OAuth sign-in step', () => {
     expect(screen.getByText(/Qwen OAuth sign-in was discontinued/)).toBeTruthy()
     expect(screen.getByText(/pick an API-key Qwen provider/)).toBeTruthy()
     expect(screen.queryByText(/signs in through its own CLI/)).toBeNull()
+  })
+})
+
+describe('a failed CLI account sign-in', () => {
+  it('Try again signs the same account in again, never the profile\'s own login', async () => {
+    const starts: unknown[] = []
+    const claude = {
+      ...makeOAuthProvider('claude-cli', 'Claude'),
+      cli_login: { accounts: true },
+      flow: 'external' as const
+    }
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        api: async ({ body, path }: { body?: unknown; path: string }) => {
+          if (path.endsWith('/start')) {
+            starts.push(body)
+
+            return { account: (body as { account: string }).account, expires_in: 900, flow: 'cli_login', poll_interval: 1, session_id: `s${starts.length}` }
+          }
+
+          if (path.includes('/poll/')) {
+            return { error_message: 'Login failed', status: 'error' }
+          }
+
+          return { ok: true }
+        }
+      }
+    })
+
+    await startCliSignIn(claude, ctx, 'acc001')
+    await waitFor(() => expect($desktopOnboarding.get().flow.status).toBe('error'))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(starts).toEqual([{ account: 'acc001' }, { account: 'acc001' }]))
   })
 })

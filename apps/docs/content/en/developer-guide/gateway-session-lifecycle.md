@@ -269,8 +269,10 @@ or each get their own private session.
 
 ```python
 def is_shared_multi_user_session(source, *, group_sessions_per_user, thread_sessions_per_user):
+    if source.shared_session:
+        return True  # Shared DMs (e.g. Slack group DMs, channel_type mpim) keep chat_type "dm"
     if source.chat_type == "dm":
-        return False  # DMs are always private
+        return False  # Other DMs are private
     if source.thread_id:
         return not thread_sessions_per_user  # Threads: shared unless per-user
     return not group_sessions_per_user       # Groups: isolated unless shared
@@ -280,7 +282,7 @@ def is_shared_multi_user_session(source, *, group_sessions_per_user, thread_sess
 
 | Chat Type | Default | Config Control |
 |---|---|---|
-| DM | Private (never shared) | N/A |
+| DM | Private unless `shared_session` is set (for example Slack group DMs) | N/A |
 | Group/Channel | Per-user isolation | `group_sessions_per_user` (default: True) |
 | Thread (forum, discord) | Shared (all participants see same context) | `thread_sessions_per_user` (default: False) |
 

@@ -3,6 +3,10 @@
 //! Outbound-only Telegram Bot API long-polling with fail-closed authorization.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -27,6 +31,9 @@ const MAX_UPDATE_TASKS: usize = 32;
 const MAX_OOB_TASKS: usize = 32;
 const MAX_PENDING_CHATS: usize = 128;
 const MAX_CHAT_QUEUE_LEN: usize = 64;
+const MAX_OFFSET_FILE_BYTES: u64 = 64;
+const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
+static NEXT_OFFSET_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Validated Telegram polling and authorization configuration.
 #[derive(Debug, Clone)]
@@ -45,6 +52,8 @@ pub struct TelegramPollerConfig {
     pub private_only: bool,
     /// Whether `/pair` may redeem codes instead of relying only on the static allowlist.
     pub allow_pairing: bool,
+    /// Optional durable path storing the next Telegram update offset.
+    pub offset_path: Option<PathBuf>,
 }
 
 impl Default for TelegramPollerConfig {
@@ -57,6 +66,7 @@ impl Default for TelegramPollerConfig {
             reject_forwarded: true,
             private_only: false,
             allow_pairing: true,
+            offset_path: None,
         }
     }
 }
@@ -72,6 +82,12 @@ impl TelegramPollerConfig {
             allow_pairing,
             ..Self::default()
         })
+    }
+
+    /// Return this configuration with durable offset persistence at `path`.
+    pub fn with_offset_path(mut self, path: PathBuf) -> Self {
+        self.offset_path = Some(path);
+        self
     }
 
     /// Return this configuration with forwarded-message rejection changed.
@@ -118,6 +134,334 @@ fn parse_id_list(raw: &str, setting: &str, positive: bool) -> HermesResult<BTree
         )));
     }
     Ok(ids)
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAGS: i32 = 0x8000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0080; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        ),
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+    )))]
+    const FLAGS: i32 = 0;
+
+    FLAGS
+}
+
+fn open_offset_file_readonly(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = unix_nofollow_nonblock_flags();
+        if flags != 0 {
+            options.custom_flags(flags);
+        }
+    }
+    options.open(path)
+}
+
+fn validate_offset_path(path: &Path) -> HermesResult<()> {
+    if path.file_name().is_none() {
+        return Err(HermesError::Validation(
+            "Telegram offset path must name a file".to_owned(),
+        ));
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(HermesError::Security(
+                    "refusing symlinked parent directory for Telegram offset file".to_owned(),
+                ));
+            }
+            Ok(meta) if !meta.file_type().is_dir() => {
+                return Err(HermesError::Security(
+                    "Telegram offset parent path must be a directory".to_owned(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn load_persisted_offset(path: &Path) -> HermesResult<Option<i64>> {
+    validate_offset_path(path)?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(HermesError::Security(
+            "refusing symlink for Telegram offset file".to_owned(),
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(HermesError::Security(
+            "Telegram offset path must be a regular file".to_owned(),
+        ));
+    }
+    if meta.len() > MAX_OFFSET_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "Telegram offset file exceeds maximum size of {MAX_OFFSET_FILE_BYTES} bytes"
+        )));
+    }
+
+    let file = open_offset_file_readonly(path)?;
+    let file_meta = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != file_meta.dev() || meta.ino() != file_meta.ino() {
+            return Err(HermesError::Security(
+                "Telegram offset file changed between metadata check and open".to_owned(),
+            ));
+        }
+    }
+    if !file_meta.is_file() {
+        return Err(HermesError::Security(
+            "Telegram offset path must be a regular file".to_owned(),
+        ));
+    }
+    if file_meta.len() > MAX_OFFSET_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "Telegram offset file exceeds maximum size of {MAX_OFFSET_FILE_BYTES} bytes"
+        )));
+    }
+    let capacity = usize::try_from(file_meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(MAX_OFFSET_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_OFFSET_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "Telegram offset file exceeds maximum size of {MAX_OFFSET_FILE_BYTES} bytes"
+        )));
+    }
+    let raw = String::from_utf8(bytes).map_err(|error| {
+        HermesError::Validation(format!("Telegram offset file is not valid UTF-8: {error}"))
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(HermesError::Validation(
+            "Telegram offset file must contain an unsigned base-10 integer".to_owned(),
+        ));
+    }
+    let offset = trimmed.parse::<i64>().map_err(|error| {
+        HermesError::Validation(format!(
+            "Telegram offset file contains an invalid integer: {error}"
+        ))
+    })?;
+    Ok(Some(offset))
+}
+
+fn save_persisted_offset(path: &Path, next_offset: i64) -> HermesResult<()> {
+    if next_offset < 0 {
+        return Err(HermesError::Validation(
+            "Telegram offset must be non-negative".to_owned(),
+        ));
+    }
+    validate_offset_path(path)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        hermes_core::ensure_private_dir(parent)?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(HermesError::Security(
+                "refusing symlink for Telegram offset file".to_owned(),
+            ));
+        }
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(HermesError::Security(
+                "Telegram offset path must be a regular file".to_owned(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let file_name = path.file_name().ok_or_else(|| {
+        HermesError::Validation("Telegram offset path must name a file".to_owned())
+    })?;
+    let mut created = None;
+    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
+        let temp_id = NEXT_OFFSET_TEMP_ID.fetch_add(1, AtomicOrdering::Relaxed);
+        let candidate = path.with_file_name(format!(
+            ".{}.tmp.{}.{temp_id}",
+            file_name.to_string_lossy(),
+            std::process::id()
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let Some((tmp_path, mut file)) = created else {
+        return Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "exhausted temporary file names while saving Telegram offset",
+        )
+        .into());
+    };
+
+    // Only the single TelegramPoller::run loop drives this write, and only when
+    // its next offset strictly increases, so atomic replacement stays monotonic.
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+    file.write_all(format!("{next_offset}\n").as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp_path, path)?;
+    guard.disarm();
+
+    if let Some(parent) = parent
+        && let Err(error) = File::open(parent).and_then(|directory| directory.sync_all())
+        && !matches!(
+            error.kind(),
+            ErrorKind::InvalidInput | ErrorKind::Unsupported
+        )
+    {
+        tracing::warn!(
+            %error,
+            "Telegram offset committed, but parent directory sync failed"
+        );
+    }
+    Ok(())
+}
+
+async fn load_persisted_offset_async(path: PathBuf) -> HermesResult<Option<i64>> {
+    tokio::task::spawn_blocking(move || load_persisted_offset(&path))
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram offset load task failed: {error}"))
+        })?
+}
+
+async fn save_persisted_offset_async(path: PathBuf, next_offset: i64) -> HermesResult<()> {
+    tokio::task::spawn_blocking(move || save_persisted_offset(&path, next_offset))
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram offset save task failed: {error}"))
+        })?
 }
 
 /// Supervised outbound-only Telegram worker.
@@ -184,15 +528,43 @@ impl TelegramPoller {
         }
     }
 
+    /// Validate the configured durable offset store before starting background polling.
+    pub async fn validate_offset_store(&self) -> HermesResult<()> {
+        if let Some(path) = self.config.offset_path.clone() {
+            load_persisted_offset_async(path).await?;
+        }
+        Ok(())
+    }
+
     /// Run until `shutdown` becomes true or its sender is dropped.
     ///
-    /// Every accepted update advances the offset exactly once, including denied,
-    /// malformed, and non-text updates, so retrying a transient error cannot
-    /// repeatedly execute the same command. Long polls and backoff sleeps are
+    /// Every unique update advances the offset exactly once, including denied,
+    /// malformed, and non-text updates. A configured durable offset is saved
+    /// before any update is dispatched. Long polls and backoff sleeps are
     /// cancelled immediately by the shutdown watch.
-    pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) -> HermesResult<()> {
-        let mut offset = None;
-        let mut backoff = INITIAL_BACKOFF;
+    pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> HermesResult<()> {
+        self.run_with_initial_backoff(shutdown, INITIAL_BACKOFF)
+            .await
+    }
+
+    async fn run_with_initial_backoff(
+        self: Arc<Self>,
+        mut shutdown: watch::Receiver<bool>,
+        initial_backoff: Duration,
+    ) -> HermesResult<()> {
+        let mut offset = if let Some(path) = self.config.offset_path.clone() {
+            match load_persisted_offset_async(path).await {
+                Ok(offset) => offset,
+                Err(error) => {
+                    tracing::error!(%error, "failed to load persisted Telegram offset");
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let base_backoff = initial_backoff.min(self.config.max_backoff);
+        let mut backoff = base_backoff;
         let mut tasks = JoinSet::new();
         let mut pending_chats = VecDeque::new();
         loop {
@@ -210,13 +582,42 @@ impl TelegramPoller {
                 result = self.adapter.get_updates(offset, self.config.poll_timeout_secs) => {
                     match result {
                         Ok(updates) => {
-                            backoff = INITIAL_BACKOFF;
+                            let prev_offset = offset;
+                            let mut batch_offset = offset;
+                            let mut seen_ids = BTreeSet::new();
                             let mut oob_updates = Vec::new();
                             let mut chat_updates = Vec::new();
                             for update in updates {
-                                if let Some(next) = update.update_id.checked_add(1) {
-                                    offset = Some(offset.map_or(next, |current: i64| current.max(next)));
+                                let Some(next) = (update.update_id >= 0)
+                                    .then(|| update.update_id.checked_add(1))
+                                    .flatten()
+                                else {
+                                    tracing::warn!(
+                                        update_id = update.update_id,
+                                        "skipping Telegram update with out-of-range update_id"
+                                    );
+                                    continue;
+                                };
+                                if prev_offset.is_some_and(|expected| update.update_id < expected) {
+                                    if let Some(expected) = prev_offset {
+                                        tracing::debug!(
+                                            update_id = update.update_id,
+                                            next_offset = expected,
+                                            "skipping already-processed Telegram update"
+                                        );
+                                    }
+                                    continue;
                                 }
+                                if !seen_ids.insert(update.update_id) {
+                                    tracing::debug!(
+                                        update_id = update.update_id,
+                                        "skipping duplicate Telegram update in batch"
+                                    );
+                                    continue;
+                                }
+                                batch_offset = Some(
+                                    batch_offset.map_or(next, |current: i64| current.max(next)),
+                                );
                                 if !self.should_admit_update(&update) {
                                     continue;
                                 }
@@ -226,6 +627,33 @@ impl TelegramPoller {
                                     chat_updates.push(update);
                                 }
                             }
+                            if batch_offset != prev_offset {
+                                if let (Some(next), Some(path)) =
+                                    (batch_offset, self.config.offset_path.clone())
+                                    && let Err(error) =
+                                        save_persisted_offset_async(path, next).await
+                                {
+                                    tracing::error!(
+                                        %error,
+                                        next_offset = next,
+                                        backoff_ms = backoff.as_millis(),
+                                        "failed to persist Telegram offset; deferring batch"
+                                    );
+                                    let sleep = tokio::time::sleep(backoff);
+                                    tokio::pin!(sleep);
+                                    tokio::select! {
+                                        () = &mut sleep => {}
+                                        () = wait_for_shutdown(&mut shutdown) => break,
+                                    }
+                                    backoff = backoff
+                                        .checked_mul(2)
+                                        .unwrap_or(self.config.max_backoff)
+                                        .min(self.config.max_backoff);
+                                    continue;
+                                }
+                                offset = batch_offset;
+                            }
+                            backoff = base_backoff;
                             for update in oob_updates {
                                 self.spawn_oob_update(update, &mut tasks);
                             }
@@ -908,12 +1336,14 @@ mod tests {
     use crate::adapters::{TelegramChat, TelegramUser};
 
     const TEST_TOKEN: &str = "synthetic-telegram-token-738291";
+    type BeforeGetUpdates = Box<dyn FnOnce() + Send>;
 
     #[derive(Clone, Default)]
     struct MockApi {
         calls: Arc<Mutex<Vec<(String, Value)>>>,
         updates: Arc<Mutex<VecDeque<Value>>>,
         oversized: Arc<AtomicBool>,
+        before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
     }
 
     impl MockApi {
@@ -935,6 +1365,16 @@ mod tests {
                 })
                 .collect()
         }
+
+        fn poll_offsets(&self) -> Vec<Option<i64>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == "getUpdates")
+                .map(|(_, payload)| payload.get("offset").and_then(Value::as_i64))
+                .collect()
+        }
     }
 
     async fn bot_request(
@@ -948,6 +1388,11 @@ mod tests {
                 "{{\"result\": \"{}\"}}",
                 "a".repeat(crate::adapters::TELEGRAM_MAX_RESPONSE_BYTES + 1)
             )));
+        }
+        if method == "getUpdates"
+            && let Some(callback) = api.before_get_updates.lock().unwrap().take()
+        {
+            callback();
         }
         let result = if method == "getUpdates" {
             api.updates
@@ -982,7 +1427,7 @@ mod tests {
         pairing: Arc<Mutex<PairingGate>>,
         broker: Arc<GatewayApprovalBroker>,
         server: tokio::task::JoinHandle<()>,
-        _directory: TempDir,
+        directory: TempDir,
     }
 
     impl Fixture {
@@ -1066,8 +1511,20 @@ mod tests {
                 pairing,
                 broker,
                 server,
-                _directory: directory,
+                directory,
             }
+        }
+
+        fn poller_with_offset_path(&self, path: PathBuf) -> Arc<TelegramPoller> {
+            let config = self.poller.config.clone().with_offset_path(path);
+            Arc::new(TelegramPoller::new_for_test(
+                Arc::clone(&self.adapter),
+                Arc::clone(&self.poller.agent),
+                Arc::clone(&self.store),
+                Arc::clone(&self.pairing),
+                Arc::clone(&self.poller.approval_broker),
+                config,
+            ))
         }
     }
 
@@ -1099,6 +1556,27 @@ mod tests {
                 forward_from_chat: None,
                 forward_sender_name: None,
             }),
+        }
+    }
+
+    struct RecordingAgent {
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for RecordingAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            prompt: &str,
+            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            self.prompts.lock().unwrap().push(prompt.to_owned());
+            Ok(crate::server::TurnOutput {
+                content: prompt.to_owned(),
+                usage: hermes_core::TokenUsage::default(),
+            })
         }
     }
 
@@ -1178,9 +1656,38 @@ mod tests {
         }
     }
 
+    async fn recording_fixture() -> (Fixture, Arc<Mutex<Vec<String>>>) {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let agent = Arc::new(RecordingAgent {
+            prompts: Arc::clone(&prompts),
+        });
+        let fixture = Fixture::with_agent("42", "", agent).await;
+        (fixture, prompts)
+    }
+
     async fn wait_for_texts(api: &MockApi, count: usize) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while api.sent_texts().len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_prompts(prompts: &Arc<Mutex<Vec<String>>>, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while prompts.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_polls(api: &MockApi, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while api.poll_offsets().len() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -2027,6 +2534,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persisted_offset_survives_restart_and_replayed_updates_are_skipped() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture
+            .directory
+            .path()
+            .join("state")
+            .join("telegram_offset");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(10, 42, 7, "first"),
+            update(11, 42, 7, "second")
+        ]));
+        let first_poller = fixture.poller_with_offset_path(offset_path.clone());
+        first_poller.validate_offset_store().await.unwrap();
+        let (first_shutdown, first_receiver) = watch::channel(false);
+        let worker = Arc::clone(&first_poller);
+        let first_task = tokio::spawn(async move { worker.run(first_receiver).await });
+
+        wait_for_prompts(&prompts, 2).await;
+        assert_eq!(*prompts.lock().unwrap(), vec!["first", "second"]);
+        assert_eq!(std::fs::read_to_string(&offset_path).unwrap(), "12\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&offset_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        first_shutdown.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), first_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let previous_poll_count = fixture.api.poll_offsets().len();
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(10, 42, 7, "replayed-ten"),
+            update(11, 42, 7, "replayed-eleven"),
+            update(12, 42, 7, "fresh-twelve")
+        ]));
+        let second_poller = fixture.poller_with_offset_path(offset_path.clone());
+        second_poller.validate_offset_store().await.unwrap();
+        let (second_shutdown, second_receiver) = watch::channel(false);
+        let second_task = tokio::spawn(async move { second_poller.run(second_receiver).await });
+
+        wait_for_prompts(&prompts, 3).await;
+        wait_for_polls(&fixture.api, previous_poll_count + 1).await;
+        let offsets = fixture.api.poll_offsets();
+        assert_eq!(offsets[previous_poll_count], Some(12));
+        assert_eq!(std::fs::read_to_string(&offset_path).unwrap(), "13\n");
+        assert_eq!(
+            *prompts.lock().unwrap(),
+            vec!["first", "second", "fresh-twelve"]
+        );
+        second_shutdown.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), second_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_ids_within_one_batch_execute_once_and_advance_once() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("duplicate-offset");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(20, 42, 7, "first-twenty"),
+            update(20, 42, 7, "duplicate-twenty")
+        ]));
+        let poller = fixture.poller_with_offset_path(offset_path.clone());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_prompts(&prompts, 1).await;
+        assert_eq!(std::fs::read_to_string(&offset_path).unwrap(), "21\n");
+        assert_eq!(*prompts.lock().unwrap(), vec!["first-twenty"]);
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn out_of_order_ids_within_one_batch_both_execute_and_use_max_offset() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("out-of-order-offset");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(22, 42, 7, "twenty-two"),
+            update(21, 42, 7, "twenty-one")
+        ]));
+        let poller = fixture.poller_with_offset_path(offset_path.clone());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_prompts(&prompts, 2).await;
+        assert_eq!(*prompts.lock().unwrap(), vec!["twenty-two", "twenty-one"]);
+        assert_eq!(std::fs::read_to_string(&offset_path).unwrap(), "23\n");
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn polling_offsets_are_monotonic_and_shutdown_is_graceful() {
         let fixture = Fixture::new("42", "").await;
         fixture.api.push_update(&update(7, 42, 7, "/help"));
@@ -2079,6 +2698,228 @@ mod tests {
             pair[0].is_none_or(|previous| pair[1].is_some_and(|next| next >= previous))
         }));
         assert!(!fixture.api.sent_texts().iter().any(|text| text == "denied"));
+    }
+
+    #[test]
+    fn offset_loader_rejects_corrupt_oversized_negative_and_nonregular_files() {
+        let directory = tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        assert_eq!(load_persisted_offset(&missing).unwrap(), None);
+
+        let valid = directory.path().join("valid");
+        save_persisted_offset(&valid, 12).unwrap();
+        assert_eq!(load_persisted_offset(&valid).unwrap(), Some(12));
+        assert!(save_persisted_offset(&valid, -1).is_err());
+        assert_eq!(std::fs::read_to_string(&valid).unwrap(), "12\n");
+
+        let cases: [(&str, &[u8]); 5] = [
+            ("corrupt", b"not-a-number"),
+            ("negative", b"-1\n"),
+            ("plus-sign", b"+12\n"),
+            ("empty", b" \n"),
+            ("non-utf8", b"\xff"),
+        ];
+        for (name, raw) in cases {
+            let path = directory.path().join(name);
+            std::fs::write(&path, raw).unwrap();
+            assert!(load_persisted_offset(&path).is_err(), "{name}");
+        }
+        let oversized = directory.path().join("oversized");
+        let size = usize::try_from(MAX_OFFSET_FILE_BYTES).unwrap() + 1;
+        std::fs::write(&oversized, "9".repeat(size)).unwrap();
+        assert!(load_persisted_offset(&oversized).is_err());
+        let nonregular = directory.path().join("directory");
+        std::fs::create_dir(&nonregular).unwrap();
+        assert!(matches!(
+            load_persisted_offset(&nonregular),
+            Err(HermesError::Security(_))
+        ));
+        assert!(matches!(
+            save_persisted_offset(&nonregular, 15),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(std::fs::read_dir(&nonregular).unwrap().count(), 0);
+        assert!(load_persisted_offset(std::path::Path::new("")).is_err());
+        assert!(matches!(
+            load_persisted_offset(&valid.join("child")),
+            Err(HermesError::Security(_))
+        ));
+        #[cfg(unix)]
+        {
+            let real_dir = directory.path().join("real-dir");
+            std::fs::create_dir(&real_dir).unwrap();
+            let link_dir = directory.path().join("link-dir");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+            assert!(matches!(
+                load_persisted_offset(&link_dir.join("missing-offset")),
+                Err(HermesError::Security(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offset_load_and_save_refuse_symlinks_without_touching_the_target() {
+        let directory = tempdir().unwrap();
+        let target = directory.path().join("target");
+        let path = directory.path().join("offset");
+        std::fs::write(&target, "12\n").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        assert!(matches!(
+            load_persisted_offset(&path),
+            Err(HermesError::Security(_))
+        ));
+        assert!(matches!(
+            save_persisted_offset(&path, 13),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "12\n");
+    }
+
+    #[tokio::test]
+    async fn corrupt_offset_fails_validation_and_run_before_polling() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("corrupt-offset");
+        std::fs::write(&offset_path, "corrupt").unwrap();
+        let poller = fixture.poller_with_offset_path(offset_path);
+        assert!(poller.validate_offset_store().await.is_err());
+
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        assert!(poller.run(shutdown_rx).await.is_err());
+        assert_eq!(fixture.api.poll_offsets(), Vec::<Option<i64>>::new());
+        assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn persistence_failure_defers_dispatch_and_preserves_the_current_offset() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("deferred-offset");
+        save_persisted_offset(&offset_path, 12).unwrap();
+        let poller = fixture.poller_with_offset_path(offset_path.clone());
+        poller.validate_offset_store().await.unwrap();
+
+        let sabotaged_path = offset_path.clone();
+        *fixture.api.before_get_updates.lock().unwrap() = Some(Box::new(move || {
+            std::fs::remove_file(&sabotaged_path).unwrap();
+            std::fs::create_dir(&sabotaged_path).unwrap();
+        }));
+        fixture
+            .api
+            .push_update(&update(12, 42, 7, "must-not-execute"));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_polls(&fixture.api, 2).await;
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let offsets = fixture.api.poll_offsets();
+        assert!(offsets.len() >= 2);
+        assert!(offsets.iter().all(|offset| *offset == Some(12)));
+        assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(fixture.api.sent_texts(), Vec::<String>::new());
+        assert!(offset_path.is_dir());
+        assert_eq!(
+            std::fs::read_dir(fixture.directory.path()).unwrap().count(),
+            1,
+            "failed atomic write left a temporary file behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn persistence_failures_double_backoff_without_resetting() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("backoff-offset");
+        save_persisted_offset(&offset_path, 30).unwrap();
+        let mut config = fixture
+            .poller
+            .config
+            .clone()
+            .with_offset_path(offset_path.clone());
+        config.max_backoff = Duration::from_millis(240);
+        let poller = Arc::new(TelegramPoller::new_for_test(
+            Arc::clone(&fixture.adapter),
+            Arc::clone(&fixture.poller.agent),
+            Arc::clone(&fixture.store),
+            Arc::clone(&fixture.pairing),
+            Arc::clone(&fixture.poller.approval_broker),
+            config,
+        ));
+        poller.validate_offset_store().await.unwrap();
+
+        let sabotaged = offset_path.clone();
+        *fixture.api.before_get_updates.lock().unwrap() = Some(Box::new(move || {
+            let _ = std::fs::remove_file(&sabotaged);
+            let _ = std::fs::create_dir(&sabotaged);
+        }));
+        for _ in 0..5 {
+            fixture.api.updates.lock().unwrap().push_back(json!([update(
+                30,
+                42,
+                7,
+                "still-deferred"
+            )]));
+        }
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(async move {
+            poller
+                .run_with_initial_backoff(shutdown_rx, Duration::from_millis(30))
+                .await
+        });
+
+        wait_for_polls(&fixture.api, 4).await;
+        let elapsed = started.elapsed();
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // 3 consecutive failures: 30ms + 60ms + 120ms = 210ms (vs 90ms if reset each poll).
+        assert!(
+            elapsed >= Duration::from_millis(180),
+            "expected exponential backoff >= 180ms, got {elapsed:?}"
+        );
+        assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
+        assert!(
+            fixture
+                .api
+                .poll_offsets()
+                .iter()
+                .all(|offset| *offset == Some(30))
+        );
+    }
+
+    #[tokio::test]
+    async fn out_of_range_update_ids_are_skipped_without_wedging_persistence() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("range-offset");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(-5, 42, 7, "neg-five"),
+            update(-1, 42, 7, "neg-one"),
+            update(i64::MAX, 42, 7, "max-id"),
+            update(5, 42, 7, "valid-five")
+        ]));
+        let poller = fixture.poller_with_offset_path(offset_path.clone());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_prompts(&prompts, 1).await;
+        assert_eq!(std::fs::read_to_string(&offset_path).unwrap(), "6\n");
+        assert_eq!(*prompts.lock().unwrap(), vec!["valid-five"]);
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

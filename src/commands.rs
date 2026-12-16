@@ -869,7 +869,8 @@ pub(crate) async fn serve_gateway(
                     chat_restriction_configured,
                 )?,
                 environment.secrets.as_ref(),
-            )?;
+            )?
+            .with_offset_path(environment.home.root().join("telegram_offset"));
             let adapter = Arc::new(TelegramAdapter::new(
                 token.as_str(),
                 build_pairing_gate(&environment)?,
@@ -882,6 +883,7 @@ pub(crate) async fn serve_gateway(
                 Arc::clone(&approval_broker),
                 poller_config,
             ));
+            poller.validate_offset_store().await?;
             tracing::info!("starting outbound-only Telegram long-polling");
             Some(tokio::spawn(poller.run(shutdown_rx.clone())))
         }

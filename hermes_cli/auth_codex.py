@@ -472,7 +472,7 @@ def _codex_quota_exhausted_error(retry_after: Optional[int]) -> AuthError:
         if retry_after is not None else
         "Codex provider quota exhausted (429). Credentials are still valid; "
         "retry after the usage limit resets.")
-    return _codex_err(message, CODEX_RATE_LIMITED_CODE, relogin=False)
+    return AuthError(message, provider="openai-codex", code=CODEX_RATE_LIMITED_CODE, retry_after=retry_after)
 
 
 def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
@@ -822,7 +822,8 @@ class _ProbeAuth(Enum):
     UNAVAILABLE = auto()  # transient refresh failure, not proof the grant is dead
 
 
-_codex_quota_probe_cache: dict[str, tuple[float, bool | _ProbeAuth | None]] = {}
+_ProbeOutcome = bool | _ProbeAuth | None
+_codex_quota_probe_cache: dict[str, tuple[float, _ProbeOutcome]] = {}
 _codex_quota_probe_lock = threading.Lock()
 
 
@@ -830,13 +831,18 @@ def _codex_quota_probe_cache_key(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
-def _codex_probe_auth(token: str) -> Optional[_ProbeAuth]:
-    from hermes_cli.auth import _codex_quota_probe_cache
+def _mark_adopted_codex_retry(token: str) -> None:
+    """A replacement from another process is already the retry, not a new refresh budget."""
+    if not token:
+        return
+    key = _codex_quota_probe_cache_key(token)
     with _codex_quota_probe_lock:
-        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
-    if cached and time.monotonic() - cached[0] < CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
-        return cached[1] if isinstance(cached[1], _ProbeAuth) else None
-    return None
+        cached = _codex_quota_probe_cache.get(key)
+        now = time.monotonic()
+        if not cached or now - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
+            _codex_quota_probe_cache[key] = (now, _ProbeAuth.RETRY)
+        elif cached[1] is _ProbeAuth.REJECTED:
+            _codex_quota_probe_cache[key] = (cached[0], _ProbeAuth.DENIED)
 
 
 def _codex_usage_probe_url(base_url: Optional[str]) -> str:
@@ -869,8 +875,8 @@ def _record_codex_quota_exhausted(entry: Any) -> None:
 
 def _probe_codex_quota_restored(
     access_token: Any, *, base_url: Optional[str] = None,
-    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> Optional[bool]:
-    """Ask the Codex usage endpoint whether this account's quota is usable again.
+    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> _ProbeOutcome:
+    """Only True releases a hold. False means limited, None unknown, _ProbeAuth a sign-in decision.
 
     Probes are throttled per access token (module-local cache) so the hot selection path can fire
     this freely.
@@ -889,11 +895,11 @@ def _probe_codex_quota_restored(
         if cached is not None and now - cached[0] < min_interval_seconds:
             retry = cached[1] is _ProbeAuth.RETRY
             if not retry:
-                return cached[1] if isinstance(cached[1], bool) else None
+                return cached[1]
         # Reserve the slot immediately so concurrent selectors don't stampede the endpoint.
         reservation = (now, None)
         _codex_quota_probe_cache[cache_key] = reservation
-    result: bool | _ProbeAuth | None = None
+    result: _ProbeOutcome = None
     try:
         # Account/residency headers from the JWT (required for some account shapes).
         from agent.codex_headers import codex_account_headers
@@ -931,7 +937,7 @@ def _probe_codex_quota_restored(
             result = current[1] if current is not None else None
         else:
             _codex_quota_probe_cache[cache_key] = (now, result)
-    return result if isinstance(result, bool) else None
+    return result
 
 
 def _refresh_expired_codex_probe_token(
@@ -1037,6 +1043,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
                 disk_grant = (_stripped(disk_entry.get("access_token")),
                               _stripped(disk_entry.get("refresh_token")))
                 if disk_grant != grant:
+                    _mark_adopted_codex_retry(disk_grant[0])
                     return disk_grant[0] or None  # a peer rotated it: newer than ours, and spent
                 probe_atomic_write(target or _auth_file_path(), 4096)  # never spend a token it can't save
                 fresh = _refresh_expired_codex_probe_token(*grant)
@@ -1061,13 +1068,14 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
     # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).
     base = _codex_pool_route_base_url(entry.get("base_url"))
     result = _probe_codex_quota_restored(token, base_url=base)
-    if not rotated and _codex_probe_auth(token) is _ProbeAuth.REJECTED:
+    if not rotated and result is _ProbeAuth.REJECTED:
         rotated = _rotate_expired_codex_pool_entry(entry)
         if rotated:
             token = entry["access_token"] = rotated
-            result = _probe_codex_quota_restored(token, base_url=base)
-    _raise_codex_probe_auth_error(token)
-    return result
+        # A failed POST also records its verdict in the throttled probe slot.
+        result = _probe_codex_quota_restored(token, base_url=base)
+    _raise_codex_probe_auth_error(result)
+    return result if isinstance(result, bool) else None
 
 
 def _check_codex_mirrored_probe(token: str) -> None:
@@ -1080,14 +1088,13 @@ def _check_codex_mirrored_probe(token: str) -> None:
         return
     for row in _codex_pool_cooling_rows():
         if row["access_token"] == token:
-            _raise_codex_probe_auth_error(token)
+            _raise_codex_probe_auth_error(cached[1])
             if cached[1] is False:
                 reset = row.get("reset_at")
                 raise _codex_quota_exhausted_error(int(reset - time.time()) if reset else None)
 
 
-def _raise_codex_probe_auth_error(token: str) -> None:
-    auth = _codex_probe_auth(token)
+def _raise_codex_probe_auth_error(auth: _ProbeOutcome) -> None:
     if auth is _ProbeAuth.UNAVAILABLE:
         raise AuthError("Could not refresh the Codex sign-in. Try again later.", provider="openai-codex",
                         code="codex_refresh_unavailable", retryable=True)

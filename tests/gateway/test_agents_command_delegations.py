@@ -8,6 +8,7 @@ import pytest
 
 from agent.subagents import background as ad
 from gateway.session import SessionEntry, build_session_key
+from gateway.session_detached import detached_key
 from terminal_backends.process_registry import process_registry
 from tests.gateway.test_status_command import _make_event, _make_runner
 from tests.waiting import wait_until
@@ -26,7 +27,8 @@ def _clean_state():
 
 
 @pytest.mark.asyncio
-async def test_agents_command_marks_stalling_delegation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("detached", [False, True])
+async def test_agents_command_marks_stalling_delegation(monkeypatch, tmp_path, detached):
     monkeypatch.setattr(ad, "_STALE_CHECK_INTERVAL", 0.03)
     monkeypatch.setattr(ad, "_STALE_IDLE_SECONDS", 0.1)
     # Force-finalization is a separate contract. Disable it so the stalling
@@ -45,7 +47,8 @@ async def test_agents_command_marks_stalling_delegation(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.session_store, "_generate_session_key", lambda _: entry.session_key)
     res = ad.dispatch_async_delegation(
         goal="wedged child", context=None, toolsets=None, role="leaf",
-        model="m", session_key=entry.session_key, parent_session_id=entry.session_id, max_async_children=1,
+        session_key=detached_key(entry.session_key, entry.session_id) if detached else entry.session_key,
+        model="m", parent_session_id=entry.session_id, max_async_children=1,
         runner=blocked_runner,
         interrupt_fn=stalling.set,
         progress_fn=lambda: ((0, None), False),

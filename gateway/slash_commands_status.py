@@ -244,6 +244,7 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
 @dataclass(frozen=True)
 class _ChatActivity:
     route: str
+    work_routes: frozenset[str]
     entry: SessionEntry | None
     agent: Any
     owners: frozenset[str]
@@ -351,8 +352,7 @@ class GatewayStatusCommandsMixin:
             return await self._session_status(source, await self._chat_activity(source))
 
     def _first_contact_route(self: GatewayRunner, source: SessionSource) -> tuple[str, str]:
-        """Read the configured route in the bound profile. Turn preparation would create
-        session state just to remember the resolved model, even with record_notice=False."""
+        """Show the bound profile's configured route without requiring a provider runtime."""
         from gateway.run import _load_gateway_config, _resolve_gateway_model
         from hermes_cli.model_switch import resolve_effective_model
 
@@ -456,11 +456,9 @@ class GatewayStatusCommandsMixin:
                 t("gateway.status.matrix_scope_key",
                   session_key=self._redact_matrix_session_key(snapshot.route)),
             ]
-        adapters = self.adapters
-        if snapshot.entry is None:
-            identity = identity_of(source)
-            profile = identity.runtime_profile if identity else source.profile
-            adapters = await asyncio.to_thread(self._adapters_for_profile, profile)
+        identity = identity_of(source)
+        profile = identity.runtime_profile if identity else source.profile
+        adapters = await asyncio.to_thread(self._adapters_for_profile, profile)
         lines += ["", t("gateway.status.platforms", platforms=", ".join(str(p.value) for p in adapters))]
         # Do not wait on optional network or Docker probes while reporting a live turn.
         if not snapshot.lines:
@@ -652,7 +650,7 @@ class GatewayStatusCommandsMixin:
         from agent.subagents.registry import live_workers
         from gateway.run import _AGENT_PENDING_SENTINEL
         from gateway.session_ancillary import _compression_lineage
-        from gateway.session_detached import chat_running_key
+        from gateway.session_detached import chat_running_key, detached_key
         from hermes_constants import hermes_home_key
         from persistence_assembly import Persistence
 
@@ -674,7 +672,9 @@ class GatewayStatusCommandsMixin:
             agent = None
         parent = None if agent is _AGENT_PENDING_SENTINEL else agent
         home_key = hermes_home_key()
-        units = live_gateway_delegations(home_key=home_key, session_key=route, owners=owners)
+        # Work started while detached keeps that key even after /resume and parent completion.
+        work_routes = frozenset({route, *(detached_key(route, owner) for owner in owners)})
+        units = live_gateway_delegations(home_key=home_key, session_keys=work_routes, owners=owners)
         workers = live_workers(parent, home_key=home_key, unit_ids={u["delegation_id"] for u in units})
         lines = []
         if agent is not None and state is not None:
@@ -689,7 +689,7 @@ class GatewayStatusCommandsMixin:
             for unit in units:
                 lines.append(_delegation_line(unit))
                 lines += children.get(unit["delegation_id"], [])
-        return _ChatActivity(route, entry, agent, owners, frozenset(w.subagent_id for w in workers),
+        return _ChatActivity(route, work_routes, entry, agent, owners, frozenset(w.subagent_id for w in workers),
                              _capped_rows(lines, lambda line: [line]))
 
     async def _handle_agents_command(self: GatewayRunner, event: MessageEvent) -> str:
@@ -702,7 +702,7 @@ class GatewayStatusCommandsMixin:
             # list_sessions also refreshes detached processes and writes checkpoints. Read live owners only.
             owners = snapshot.worker_ids | snapshot.owners
             processes = [p for owner in owners for p in process_registry.running_owned_by(owner)
-                         if p.session_key == snapshot.route and sandbox_visible(p.sandbox_key)]
+                         if p.session_key in snapshot.work_routes and sandbox_visible(p.sandbox_key)]
         count = int(snapshot.agent is not None) + len(snapshot.worker_ids)
         lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=count), *snapshot.lines]
         lines += ["", t("gateway.agents.running_processes", count=len(processes))]

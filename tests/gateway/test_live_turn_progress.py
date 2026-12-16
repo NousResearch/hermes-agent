@@ -72,6 +72,16 @@ async def test_first_message_status_is_read_only(monkeypatch, request, allowed, 
         assert runner._peek_session_state("*") is None
         assert not srv.requests
 
+        if "status" in allowed:
+            entry = runner.session_store.get_or_create_session(event.source)
+            updated = entry.updated_at
+            existing = await runner._handle_status_command(event)
+            assert (channel_model or MODEL_ID) in existing
+            assert entry.updated_at == updated
+            assert runner._peek_session_state(key) is None
+            assert runner._peek_session_state("*") is None
+            assert not srv.requests
+
 
 @pytest.mark.asyncio
 async def test_first_status_uses_routed_profile_until_turn_starts(monkeypatch, tmp_path, request):
@@ -106,6 +116,12 @@ async def test_first_status_uses_routed_profile_until_turn_starts(monkeypatch, t
     monkeypatch.setattr(runner, "_status_egress_lines", lambda *_: pytest.fail("busy egress probe"))
     pending = await runner._handle_status_command(event)
     assert "starting" in pending
+
+    async with await asyncio.to_thread(runner._async_profile_scope_for_source, event.source):
+        entry = runner.session_store.get_or_create_session(event.source)
+    active = await runner._handle_status_command(event)
+    assert entry.session_id in active
+    assert "**Connected Platforms:** telegram" in active and "discord" not in active
 
 
 @pytest.mark.asyncio

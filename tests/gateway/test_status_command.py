@@ -18,6 +18,7 @@ from gateway.session import (
     SessionStore,
     build_session_key,
 )
+from gateway.session_detached import detached_key
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from tests.fixtures.storage_seed import seed_session
 
@@ -441,7 +442,9 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     from terminal_backends.process_registry import ProcessRegistry, ProcessSession
     registry = ProcessRegistry()
     for pid, key, owner in (("proc-1", session_key, "sess-1"), ("proc-2", session_key, "previous"),
-                            ("proc-3", "foreign", "sess-1")):
+                            ("proc-3", "foreign", "sess-1"),
+                            ("proc-4", detached_key(session_key, "sess-1"), "sess-1"),
+                            ("proc-5", detached_key(session_key, "other"), "sess-1")):
         registry._running[pid] = ProcessSession(id=pid, session_key=key, owner_task_id=owner,
                                                 started_at=time.time() - 17, command="sleep 30")
     monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
@@ -449,7 +452,8 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     result = await runner._handle_message(_make_event("/agents"))
 
     assert "**Active agents:** 1" in result
-    assert "**Running background processes:** 1" in result
+    assert "**Running background processes:** 2" in result
+    assert "proc-4" in result and "proc-5" not in result
     assert "proc-1" in result and "sleep 30" not in result
     assert "proc-2" not in result and "proc-3" not in result
     assert "private" not in result
@@ -457,6 +461,7 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     session_entry.session_id = "new-session"
     refreshed = await runner._handle_message(_make_event("/agents"))
     assert "**Active agents:** 0" in refreshed and "proc-1" not in refreshed
+    assert "proc-4" not in refreshed
     runner._status_next_turn_route = lambda *_: ("next", "provider")
     runner._resolve_route_context = AsyncMock(return_value=None)
     assert running_agent.model not in await runner._handle_message(_make_event("/status"))

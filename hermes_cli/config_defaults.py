@@ -11,6 +11,7 @@ from hermes_cli.config_schema import (
     AttachmentsSection,
     DatabaseSection,
     FallbackSection,
+    PrivacySection,
     RuntimeSection,
     SessionSection,
     ToolOutputSection,
@@ -1044,9 +1045,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    "privacy": {
-        "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
-    },
+    # redact_pii: hash user IDs and strip phone numbers from LLM context
+    "privacy": PrivacySection.defaults(),
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,

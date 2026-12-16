@@ -805,8 +805,9 @@ class GatewayBusySessionMixin:
         from gateway.session import _hash_chat_id, _hash_id, _hash_sender_id, _should_redact_pii
 
         # Adapter busy callbacks can bypass the routed normal-message scope.
+        from hermes_cli.config_schema import PrivacySection
         with self._profile_scope_for_source(source):
-            redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
+            redact_pii = PrivacySection.from_config(_load_gateway_config()).redact_pii
         if _should_redact_pii(source.platform, redact_pii):
             # Only the model-facing copy changes; event/source remain valid routing state.
             hashers = {

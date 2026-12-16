@@ -511,6 +511,19 @@ class ToolOutputSection(SectionSchema):
     max_lines: int
     max_line_length: int
 
+
+class PrivacySection(SectionSchema):
+    SECTION_PATH = ("privacy",)
+    FIELDS = (
+        FieldSpec(
+            "redact_pii",
+            False,
+            FieldKind.BOOL,
+            hint="Set privacy.redact_pii to true or false.",
+        ),
+    )
+    redact_pii: bool
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

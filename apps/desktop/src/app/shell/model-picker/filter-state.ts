@@ -82,10 +82,10 @@ export const $recentModels = atom<RecentModelUse[]>(readRecentModels())
  *  re-picking promotes the model without duplicating it. */
 export function recordRecentModel(provider: string, model: string, now = Date.now()): void {
   const key = modelPickerKey(provider, model)
-  const next = [
-    { at: now, key },
-    ...$recentModels.get().filter(entry => entry.key !== key && entry.at <= now)
-  ].slice(0, RECENT_LIMIT)
+  const next = [{ at: now, key }, ...$recentModels.get().filter(entry => entry.key !== key && entry.at <= now)].slice(
+    0,
+    RECENT_LIMIT
+  )
 
   $recentModels.set(next)
   writeJson(RECENT_STORAGE_KEY, next)
@@ -198,7 +198,8 @@ export function applyModelPickerFilters({
 }: ApplyModelPickerFiltersInput): ModelOptionProvider[] {
   const favorites = new Set(favoriteKeys)
   const recentIndex = new Map(recentUses.map((entry, index) => [entry.key, index]))
-  const scoped = state.providerId === null ? providers : providers.filter(provider => provider.slug === state.providerId)
+  const scoped =
+    state.providerId === null ? providers : providers.filter(provider => provider.slug === state.providerId)
 
   return scoped.map(provider => {
     let models = [...(provider.models ?? [])]
@@ -271,5 +272,7 @@ export function describeTaskFilter(state: ModelPickerFilterState, copy: ModelPic
       : copy.taskFilterFavorites
   }
 
-  return sorted ? formatModelPickerCopy(copy.taskFilterSort, { sort: sortLabel(state.sort, copy) }) : copy.taskFilterNone
+  return sorted
+    ? formatModelPickerCopy(copy.taskFilterSort, { sort: sortLabel(state.sort, copy) })
+    : copy.taskFilterNone
 }

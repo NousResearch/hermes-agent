@@ -9,7 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { setSensitiveHermesHome } from './hardening'
 import { installPreviewFileScope, type PreviewFilePin, previewFileVerdict } from './preview-file-scope'
-import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION, previewPartitionForProfile } from './preview-guest-throttle'
+import {
+  applyPreviewGuestAttachPrefs,
+  PREVIEW_GUEST_PARTITION,
+  previewPartitionForProfile
+} from './preview-guest-throttle'
 
 type Listener = (
   details: { resourceType: string; url: string; webContents?: WebContents },
@@ -46,8 +50,9 @@ function fakeSession() {
   // Resolves true when the gate lets the load through.
   const load = (file: string, resourceType: string, guest?: WebContents) =>
     new Promise<boolean>(resolve =>
-      listener!({ resourceType, url: file.startsWith('file:') ? file : pathToFileURL(file).href, webContents: guest }, r =>
-        resolve(!r.cancel)
+      listener!(
+        { resourceType, url: file.startsWith('file:') ? file : pathToFileURL(file).href, webContents: guest },
+        r => resolve(!r.cancel)
       )
     )
 
@@ -134,16 +139,19 @@ describe('preview file:// gate', () => {
     expect(await load(at('A', 'settings.txt'), 'xhr', guest)).toBe(false)
   })
 
-  it.for(['xhr', 'mainFrame'])('refuses a credential name linked to an innocuous one (%s)', async (resourceType, context) => {
-    if (!linked) {
-      context.skip('Windows symlinks require Developer Mode or elevation')
+  it.for(['xhr', 'mainFrame'])(
+    'refuses a credential name linked to an innocuous one (%s)',
+    async (resourceType, context) => {
+      if (!linked) {
+        context.skip('Windows symlinks require Developer Mode or elevation')
+      }
+
+      const { guest, load } = await openedAt(at('C', 'index.html'))
+
+      expect(await load(at('C', 'config', 'local-secrets'), resourceType, guest)).toBe(true)
+      expect(await load(at('C', '.env'), resourceType, guest)).toBe(false)
     }
-
-    const { guest, load } = await openedAt(at('C', 'index.html'))
-
-    expect(await load(at('C', 'config', 'local-secrets'), resourceType, guest)).toBe(true)
-    expect(await load(at('C', '.env'), resourceType, guest)).toBe(false)
-  })
+  )
 
   it('refuses a folder alias named like a credential folder', async context => {
     if (!linked) {
@@ -429,7 +437,11 @@ describe('pages opened from a shared folder load only themselves', () => {
 })
 
 describe('previewFileVerdict compares resolved paths exactly', () => {
-  const pin = (root: string, fileOnly = false, file = `${root}/index.html`): PreviewFilePin => ({ file, fileOnly, root })
+  const pin = (root: string, fileOnly = false, file = `${root}/index.html`): PreviewFilePin => ({
+    file,
+    fileOnly,
+    root
+  })
 
   it.each([
     ['/f/site /leaf.txt', pin('/f/site '), true],

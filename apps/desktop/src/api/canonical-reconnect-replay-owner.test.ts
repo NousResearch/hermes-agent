@@ -7,85 +7,122 @@ import { HermesGateway } from './client'
 // 3-5 must replay that window to the SAME owner profile on reconnect. The shared client keeps the
 // cursor and its replay epoch across the transport replacement; the epoch's owner must outlive the
 // socket with it, or the replay is refused locally with no request and no gap.
-test.each(['native', 'public'] as const)('%s canonical reconnect replays the retained window to the epoch owner\'s profile', async mode => {
-  const wsPackage = 'ws'
-  const { WebSocketServer } = await import(wsPackage)
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
-  await new Promise<void>(resolve => server.once('listening', resolve))
-  const sid = 'review-chat'
-  const epoch = 'epoch-alpha'
+test.each(['native', 'public'] as const)(
+  "%s canonical reconnect replays the retained window to the epoch owner's profile",
+  async mode => {
+    const wsPackage = 'ws'
+    const { WebSocketServer } = await import(wsPackage)
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const sid = 'review-chat'
+    const epoch = 'epoch-alpha'
 
-  const frame = (seq: number, type: string, payload: Record<string, unknown>) =>
-    ({ type, session_id: sid, seq, replay_epoch: epoch, payload })
-
-  const ring = [
-    frame(1, 'message.delta', { text: 'before ' }), frame(2, 'tool.start', { tool_id: 't0', name: 'read_file' }),
-    frame(3, 'message.delta', { text: 'during ' }), frame(4, 'tool.start', { tool_id: 't1', name: 'read_file' }),
-    frame(5, 'tool.complete', { tool_id: 't1', name: 'read_file' }), frame(6, 'message.delta', { text: 'after' })
-  ]
-
-  const calls: any[] = []
-  const peers: any[] = []
-  const push = (peer: any, event: unknown) => peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
-
-  server.on('connection', (peer: any) => {
-    peers.push(peer)
-
-    if (mode === 'public') {
-      setTimeout(() => push(peer, { type: 'gateway.ready', payload: { session_authority: true } }), 20)
-    }
-
-    peer.on('message', (bytes: Buffer) => {
-      const request = JSON.parse(bytes.toString())
-      calls.push(request)
-      const { method, params } = request
-
-      // The owner only answers its own profile; an unrouted replay is a different session.
-      const result = method === 'session.events.since'
-        ? (params.profile === 'alpha' && params.replay_epoch === epoch
-            ? { events: ring.filter(event => event.seq > params.last_seen && event.seq <= 5), latest_seq: 5, replay_epoch: epoch, snapshot_required: false }
-            : { events: [], latest_seq: 0, replay_epoch: 'other', snapshot_required: true })
-        : { session_id: sid, revision: 1, execution_generation: 1, replay_epoch: epoch, last_sequence: peers.length === 1 ? 2 : 5, prompts: [] }
-
-      peer.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
+    const frame = (seq: number, type: string, payload: Record<string, unknown>) => ({
+      type,
+      session_id: sid,
+      seq,
+      replay_epoch: epoch,
+      payload
     })
-  })
 
-  const client = new HermesGateway()
-  const seen: Array<{ seq?: number; type: string; profile?: string }> = []
-  client.onAny(event => { if (event.session_id === sid) { seen.push({ seq: event.seq, type: event.type, profile: event.profile }) } })
-  const query = mode === 'native' ? 'native_dial=fixture&ticket=one-use' : 'ticket=public-fixture'
-  const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?${query}`
+    const ring = [
+      frame(1, 'message.delta', { text: 'before ' }),
+      frame(2, 'tool.start', { tool_id: 't0', name: 'read_file' }),
+      frame(3, 'message.delta', { text: 'during ' }),
+      frame(4, 'tool.start', { tool_id: 't1', name: 'read_file' }),
+      frame(5, 'tool.complete', { tool_id: 't1', name: 'read_file' }),
+      frame(6, 'message.delta', { text: 'after' })
+    ]
 
-  try {
-    await client.connect(url)
-    await client.request('session.resume', { session_id: sid, profile: 'alpha' })
-    push(peers[0], ring[0])
-    push(peers[0], ring[1])
-    await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2]))
+    const calls: any[] = []
+    const peers: any[] = []
+    const push = (peer: any, event: unknown) =>
+      peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
 
-    // The viewer's transport drops; the owner keeps producing 3-5 into its ring.
-    const closed = new Promise<void>(resolve => client.onState(state => { if (state === 'closed') { resolve() } }))
-    peers[0].terminate()
-    await closed
+    server.on('connection', (peer: any) => {
+      peers.push(peer)
 
-    await client.connect(url)
-    await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5]))
-    push(peers[1], ring[5])
-    await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5, 6]))
+      if (mode === 'public') {
+        setTimeout(() => push(peer, { type: 'gateway.ready', payload: { session_authority: true } }), 20)
+      }
 
-    const replays = calls.filter(call => call.method === 'session.events.since')
-    expect(replays).toHaveLength(1)
-    expect(replays[0].params).toMatchObject({ session_id: sid, profile: 'alpha', last_seen: 2, replay_epoch: epoch })
-    expect(seen.filter(event => event.type === 'tool.complete')).toHaveLength(1)
-    expect(new Set(seen.map(event => event.profile))).toEqual(new Set(['alpha']))
-  } finally {
-    client.close()
+      peer.on('message', (bytes: Buffer) => {
+        const request = JSON.parse(bytes.toString())
+        calls.push(request)
+        const { method, params } = request
 
-    for (const peer of server.clients) { peer.terminate() }
-    await new Promise<void>(resolve => server.close(() => resolve()))
+        // The owner only answers its own profile; an unrouted replay is a different session.
+        const result =
+          method === 'session.events.since'
+            ? params.profile === 'alpha' && params.replay_epoch === epoch
+              ? {
+                  events: ring.filter(event => event.seq > params.last_seen && event.seq <= 5),
+                  latest_seq: 5,
+                  replay_epoch: epoch,
+                  snapshot_required: false
+                }
+              : { events: [], latest_seq: 0, replay_epoch: 'other', snapshot_required: true }
+            : {
+                session_id: sid,
+                revision: 1,
+                execution_generation: 1,
+                replay_epoch: epoch,
+                last_sequence: peers.length === 1 ? 2 : 5,
+                prompts: []
+              }
+
+        peer.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
+      })
+    })
+
+    const client = new HermesGateway()
+    const seen: Array<{ seq?: number; type: string; profile?: string }> = []
+    client.onAny(event => {
+      if (event.session_id === sid) {
+        seen.push({ seq: event.seq, type: event.type, profile: event.profile })
+      }
+    })
+    const query = mode === 'native' ? 'native_dial=fixture&ticket=one-use' : 'ticket=public-fixture'
+    const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?${query}`
+
+    try {
+      await client.connect(url)
+      await client.request('session.resume', { session_id: sid, profile: 'alpha' })
+      push(peers[0], ring[0])
+      push(peers[0], ring[1])
+      await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2]))
+
+      // The viewer's transport drops; the owner keeps producing 3-5 into its ring.
+      const closed = new Promise<void>(resolve =>
+        client.onState(state => {
+          if (state === 'closed') {
+            resolve()
+          }
+        })
+      )
+      peers[0].terminate()
+      await closed
+
+      await client.connect(url)
+      await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5]))
+      push(peers[1], ring[5])
+      await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5, 6]))
+
+      const replays = calls.filter(call => call.method === 'session.events.since')
+      expect(replays).toHaveLength(1)
+      expect(replays[0].params).toMatchObject({ session_id: sid, profile: 'alpha', last_seen: 2, replay_epoch: epoch })
+      expect(seen.filter(event => event.type === 'tool.complete')).toHaveLength(1)
+      expect(new Set(seen.map(event => event.profile))).toEqual(new Set(['alpha']))
+    } finally {
+      client.close()
+
+      for (const peer of server.clients) {
+        peer.terminate()
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   }
-})
+)
 
 test.each(['native', 'public'] as const)(
   '%s folded client.hello reconnect routes sibling-profile watermarks via session_profiles',
@@ -97,18 +134,27 @@ test.each(['native', 'public'] as const)(
     const sid = 'review-chat'
     const epoch = 'epoch-alpha'
 
-    const frame = (seq: number, type: string, payload: Record<string, unknown>) =>
-      ({ type, session_id: sid, seq, replay_epoch: epoch, payload })
+    const frame = (seq: number, type: string, payload: Record<string, unknown>) => ({
+      type,
+      session_id: sid,
+      seq,
+      replay_epoch: epoch,
+      payload
+    })
 
     const ring = [
-      frame(1, 'message.delta', { text: 'before ' }), frame(2, 'tool.start', { tool_id: 't0', name: 'read_file' }),
-      frame(3, 'message.delta', { text: 'during ' }), frame(4, 'tool.start', { tool_id: 't1', name: 'read_file' }),
-      frame(5, 'tool.complete', { tool_id: 't1', name: 'read_file' }), frame(6, 'message.delta', { text: 'after' })
+      frame(1, 'message.delta', { text: 'before ' }),
+      frame(2, 'tool.start', { tool_id: 't0', name: 'read_file' }),
+      frame(3, 'message.delta', { text: 'during ' }),
+      frame(4, 'tool.start', { tool_id: 't1', name: 'read_file' }),
+      frame(5, 'tool.complete', { tool_id: 't1', name: 'read_file' }),
+      frame(6, 'message.delta', { text: 'after' })
     ]
 
     const calls: any[] = []
     const peers: any[] = []
-    const push = (peer: any, event: unknown) => peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
+    const push = (peer: any, event: unknown) =>
+      peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
 
     server.on('connection', (peer: any) => {
       peers.push(peer)
@@ -123,42 +169,44 @@ test.each(['native', 'public'] as const)(
         const { method, params } = request
 
         if (method === 'client.hello') {
-          const replay = Object.entries((params.watermarks ?? {}) as Record<string, number>).map(([sessionId, lastSeen]) => {
-            const prof = (params.session_profiles as Record<string, string> | undefined)?.[sessionId]
-            const ep = (params.session_epochs as Record<string, string> | undefined)?.[sessionId]
+          const replay = Object.entries((params.watermarks ?? {}) as Record<string, number>).map(
+            ([sessionId, lastSeen]) => {
+              const prof = (params.session_profiles as Record<string, string> | undefined)?.[sessionId]
+              const ep = (params.session_epochs as Record<string, string> | undefined)?.[sessionId]
 
-            if (sessionId === sid && prof === 'alpha' && ep === epoch) {
-              const events = ring.filter(event => event.seq > lastSeen && event.seq <= 5)
+              if (sessionId === sid && prof === 'alpha' && ep === epoch) {
+                const events = ring.filter(event => event.seq > lastSeen && event.seq <= 5)
+
+                return {
+                  count: events.length,
+                  epoch,
+                  error: null,
+                  events,
+                  last_sequence: 5,
+                  latest_seq: 5,
+                  open_requests: null,
+                  replay_epoch: epoch,
+                  session_id: sessionId,
+                  snapshot_required: false,
+                  truncated: false
+                }
+              }
 
               return {
-                count: events.length,
-                epoch,
-                error: null,
-                events,
-                last_sequence: 5,
-                latest_seq: 5,
+                count: 0,
+                epoch: '',
+                error: 'not_found',
+                events: [],
+                last_sequence: 0,
+                latest_seq: 0,
                 open_requests: null,
-                replay_epoch: epoch,
+                replay_epoch: '',
                 session_id: sessionId,
                 snapshot_required: false,
                 truncated: false
               }
             }
-
-            return {
-              count: 0,
-              epoch: '',
-              error: 'not_found',
-              events: [],
-              last_sequence: 0,
-              latest_seq: 0,
-              open_requests: null,
-              replay_epoch: '',
-              session_id: sessionId,
-              snapshot_required: false,
-              truncated: false
-            }
-          })
+          )
 
           peer.send(
             JSON.stringify({
@@ -196,7 +244,11 @@ test.each(['native', 'public'] as const)(
 
     const client = new HermesGateway()
     const seen: Array<{ seq?: number; type: string; profile?: string }> = []
-    client.onAny(event => { if (event.session_id === sid) { seen.push({ profile: event.profile, seq: event.seq, type: event.type }) } })
+    client.onAny(event => {
+      if (event.session_id === sid) {
+        seen.push({ profile: event.profile, seq: event.seq, type: event.type })
+      }
+    })
     const url = (ticket: string, nonce: string) => {
       const baseQuery = mode === 'native' ? `native_dial=${nonce}` : 'scope=public'
 
@@ -211,7 +263,13 @@ test.each(['native', 'public'] as const)(
       push(peers[0], ring[1])
       await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2]))
 
-      const closed = new Promise<void>(resolve => client.onState(state => { if (state === 'closed') { resolve() } }))
+      const closed = new Promise<void>(resolve =>
+        client.onState(state => {
+          if (state === 'closed') {
+            resolve()
+          }
+        })
+      )
       peers[0].terminate()
       await closed
 
@@ -228,7 +286,9 @@ test.each(['native', 'public'] as const)(
     } finally {
       client.close()
 
-      for (const peer of server.clients) { peer.terminate() }
+      for (const peer of server.clients) {
+        peer.terminate()
+      }
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   }

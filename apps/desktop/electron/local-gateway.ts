@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 // `hermes gateway ensure` answers with a protocol verdict (ready, or `starting: deadline`) within
@@ -14,12 +15,12 @@ const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
 export function runGatewayEnsure(
   backend, cwd: string, home: string, parentEnv: NodeJS.ProcessEnv = process.env,
-  { timeoutMs = GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS + GATEWAY_ENSURE_CLIENT_GRACE_MS, label = 'hermes gateway ensure' }: { timeoutMs?: number; label?: string } = {}
+  { timeoutMs = GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS + GATEWAY_ENSURE_CLIENT_GRACE_MS, label = 'hermes gateway ensure', execPath = process.execPath }: { timeoutMs?: number; label?: string; execPath?: string } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     // The gateway this starts outlives a dev session and Desktop reaches it without an Origin
     // (main-process HTTP, Origin-stripped socket dials): it never trusts the dev renderer.
-    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = { ...parentEnv, HERMES_HOME: home, ...backend.env }
+    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = mountFreeEnv({ ...parentEnv, HERMES_HOME: home, ...backend.env }, backend.command, execPath)
     // shell: true hands cmd.exe one command line it cuts at the first unquoted space,
     // so an install under `C:\Users\John Doe\...` must arrive quoted (#74064).
     const child = spawn(windowsShellCommand(backend.command, Boolean(backend.shell)), backend.args, hiddenWindowsChildOptions({ cwd, env, shell: backend.shell, stdio: ['ignore', 'pipe', 'pipe'] }))
@@ -37,12 +38,12 @@ export function runGatewayEnsure(
 
     // Only the bounded CLI client is ours. Never retain/kill its detached owner.
     const timer = setTimeout(() => expire(`${label} timed out`), timeoutMs)
-    child.stdout.on('data', data => { stdout += data.toString();
+    child.stdout?.on('data', data => { stdout += data.toString();
 
  if (stdout.length > 65536) { stdout = stdout.slice(0, 65536); expire(`${label} output exceeded limit`) } })
     // Diagnostics only (never protocol): an older `hermes` without the subcommand, a missing
     // profile or an import crash explain themselves here while stdout stays empty.
-    child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-4096) })
+    child.stderr?.on('data', data => { stderr = (stderr + data.toString()).slice(-4096) })
     child.on('error', () => { clearTimeout(timer); clearTimeout(forceTimer); reject(new Error(`Could not run ${label}`)) })
     // A client that exits on SIGTERM still resolves (callers such as restartLocalGatewayOwner log a
     // non-zero exit and re-ensure); only one that outlives the force-kill deadline rejects. An
@@ -61,18 +62,21 @@ import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 
-export interface GatewayEndpoint {
-  profile_id: string
-  instance_id: string
-  authority_epoch: number
-  runtime_protocol: number
-  api_origin: string
-  capabilities: string[]
-  supervisor: string
-  /** Multiplexer home whose control socket answers for a served secondary; null when the profile owns its own. */
-  control_home?: string | null
-  /** Commit the owner booted from; null when it cannot name one (see `client_code_sha`). */
-  code_sha?: string | null
+import type { GatewayEndpoint } from './gateway-endpoint'
+
+export type { GatewayEndpoint }
+
+/** Whether `endpoint` is this machine's gateway. Only such an endpoint may reach a local-only action:
+ *  its control socket, its profile homes on this disk, its owner restart, its loopback origin. */
+export function isLocalGatewayEndpoint(endpoint: GatewayEndpoint | null | undefined): endpoint is GatewayEndpoint {
+  return Boolean(endpoint) && endpoint!.transport === undefined
+}
+
+/** Throws unless `endpoint` is this machine's gateway (`isLocalGatewayEndpoint`). */
+export function assertLocalGatewayAction(endpoint: GatewayEndpoint, action: string): void {
+  if (!isLocalGatewayEndpoint(endpoint)) {
+    throw new Error(`Refused ${action}: the gateway endpoint is not on this machine`)
+  }
 }
 
 /** Requests a restart of a ready owner whose code differs from this client's. Resolves as soon as the
@@ -84,6 +88,7 @@ export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: 
 /** The profile whose `hermes --profile P gateway restart` replaces the process behind `endpoint`:
  *  the multiplexer root (`default`) for a served secondary, else the endpoint's own profile home. */
 export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
+  assertLocalGatewayAction(endpoint, 'a local gateway owner restart')
   const home = endpoint.control_home || endpoint.profile_id
 
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
@@ -101,6 +106,20 @@ export async function runGatewayOwnerRestart(
   const result = await run([...args, '--detach'])
 
   return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
+}
+
+/** The Models page's "Restart Hermes" for the descriptor `connection` resolved to: restarts the owner
+ *  only when it is this machine's gateway. Returns whether a restart ran. */
+export async function restartLocalGatewayBehind(
+  connection: { gatewayEndpoint?: GatewayEndpoint } | null | undefined,
+  restart: (ownerProfile: string) => Promise<void>
+): Promise<boolean> {
+  const endpoint = connection?.gatewayEndpoint
+
+  if (!isLocalGatewayEndpoint(endpoint)) {return false}
+  await restart(gatewayOwnerProfile(endpoint))
+
+  return true
 }
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
@@ -272,7 +291,8 @@ export function isStaleLocalGatewayError(error: unknown): boolean {
 
 export async function redialLocalGateway<TEndpoint, TResult>(deps: {
   ensure: () => Promise<TEndpoint>
-  forget: () => Promise<void> | void
+  /** Retires `failed`, the descriptor whose owner is gone, and nothing else. */
+  forget: (failed: TEndpoint) => Promise<void> | void
   use: (endpoint: TEndpoint) => Promise<TResult>
 }): Promise<TResult> {
   const first = await deps.ensure()
@@ -281,7 +301,7 @@ export async function redialLocalGateway<TEndpoint, TResult>(deps: {
     return await deps.use(first)
   } catch (error) {
     if (!isStaleLocalGatewayError(error)) {throw error}
-    await deps.forget()
+    await deps.forget(first)
 
     return deps.use(await deps.ensure())
   }
@@ -291,7 +311,7 @@ export async function redialLocalGateway<TEndpoint, TResult>(deps: {
  *  `prepare`, re-ensuring once when the cached owner is gone (`redialLocalGateway`). */
 export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: GatewayEndpoint }>(opts: {
   ensure: () => Promise<T>
-  forget: () => Promise<void> | void
+  forget: (failed: T) => Promise<void> | void
   launchHome: string
   mint?: typeof mintLocalGatewayTicket
   prepare: (baseUrl: string, ticket: string) => string
@@ -308,6 +328,13 @@ export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: 
     use: async current => {
       // Callers check the first descriptor; a re-ensure may still answer without one.
       if (!current.gatewayEndpoint) {throw new Error('Local gateway connection has no gateway endpoint')}
+
+      // Another host's gateway mints over its own ticket command; the socket ticket is host-scoped.
+      if (isRemoteGatewayDescriptor(current)) {
+        const profile = purpose === 'interactive' ? null : remoteTicketProfile(opts.profile)
+
+        return opts.prepare(current.baseUrl, await remoteTicketsOf(current as RemoteGatewayDescriptor).mint(purpose, profile))
+      }
 
       return opts.prepare(current.baseUrl, await mint(await routedTicketEndpoint(current.gatewayEndpoint, opts.profile, opts.launchHome), purpose))
     }
@@ -448,6 +475,7 @@ function scopedProfileOf(url: URL, method?: string): null | string {
  *  daemon, ticket minted for the sibling profile's home (`profiles/<name>` under the launch root).
  *  The gateway refuses a ticket whose profile it does not serve, so a bad name fails closed. */
 export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, _launchHome: string, method?: string): GatewayEndpoint {
+  assertLocalGatewayAction(endpoint, 'local profile routing')
   const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
 
   if (!profile || profile === 'current') {return endpoint}
@@ -469,6 +497,7 @@ export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: s
  *  `profiles/<name>` at that directory's resolved home, so a symlinked or junction-linked named
  *  profile mints for its target; the gateway still refuses a home it does not serve. */
 export async function routedTicketEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, launchHome: string, method?: string): Promise<GatewayEndpoint> {
+  assertLocalGatewayAction(endpoint, 'local profile resolution')
   const routed = routedGatewayEndpoint(endpoint, urlOrProfile, launchHome, method)
 
   // The endpoint's own home and the root it was routed from are advertised: they keep their checks.
@@ -483,8 +512,11 @@ export async function routedTicketEndpoint(endpoint: GatewayEndpoint, urlOrProfi
   return { ...routed, profile_id: home }
 }
 
-/** Every purpose a Desktop mints a gateway ticket for (gateway/runtime_bootstrap.py). */
-export type GatewayTicketPurpose = 'interactive' | 'native-http' | 'native-profile-create' | 'native-profile-registry'
+/** Every purpose a Desktop mints a gateway ticket for (gateway/runtime_bootstrap.py). A host
+ *  reached over SSH must offer all of them (ssh-gateway-attach.ts REQUIRED_TICKET_PURPOSES). */
+export const GATEWAY_TICKET_PURPOSES = ['interactive', 'native-http', 'native-profile-create', 'native-profile-registry'] as const
+
+export type GatewayTicketPurpose = (typeof GATEWAY_TICKET_PURPOSES)[number]
 
 /** The native grant a REST request needs. Creating a profile and renaming/deleting the one a path
  *  names are registry operations with grants of their own; every other route is `native-http`. */
@@ -513,7 +545,87 @@ export function nativeGrantRoute(url: string, body?: unknown, method?: string): 
   return typeof profile === 'string' && profile.trim() ? profile : url
 }
 
+/** Mints the tickets of a gateway another host runs, over that host's `hermes gateway tickets
+ *  --serve` (ssh-gateway-attach.ts). `profile` is a profile NAME on that host; null: its own. */
+export interface RemoteGatewayTickets {
+  mint(purpose: GatewayTicketPurpose, profile?: null | string): Promise<string>
+}
+
+// Descriptors cross IPC to the renderer and are copied with spreads in main, so they carry only
+// data. The minter of the tunnel at `baseUrl` to gateway instance `instance_id` lives here, set
+// while that SSH connection is attached and cleared when it detaches.
+const remoteGatewayTickets = new Map<string, RemoteGatewayTickets>()
+
+function remoteTicketsKey(baseUrl: string, endpoint: GatewayEndpoint): string {
+  return `${new URL(baseUrl).origin}\n${endpoint.instance_id}`
+}
+
+export function registerRemoteGatewayTickets(baseUrl: string, endpoint: GatewayEndpoint, tickets: RemoteGatewayTickets): () => void {
+  assertRemoteGatewayEndpoint(endpoint)
+  const key = remoteTicketsKey(baseUrl, endpoint)
+  remoteGatewayTickets.set(key, tickets)
+
+  return () => {
+    if (remoteGatewayTickets.get(key) === tickets) {remoteGatewayTickets.delete(key)}
+  }
+}
+
+function assertRemoteGatewayEndpoint(endpoint: GatewayEndpoint): void {
+  if (endpoint?.transport !== 'ssh') {throw new Error('Not a remote gateway endpoint')}
+}
+
+/** A descriptor whose gateway is another host's, reached through a tunnel at `baseUrl`. */
+export interface RemoteGatewayDescriptor {
+  baseUrl: string
+  gatewayEndpoint: GatewayEndpoint
+}
+
+export function isRemoteGatewayDescriptor(descriptor: unknown): boolean {
+  const candidate = descriptor as Partial<RemoteGatewayDescriptor> | null | undefined
+
+  return Boolean(candidate?.gatewayEndpoint?.transport === 'ssh' && typeof candidate.baseUrl === 'string')
+}
+
+/** The attached minter for `descriptor`; a detached one reads as a gone owner, so a redial attaches again. */
+function remoteTicketsOf(descriptor: RemoteGatewayDescriptor): RemoteGatewayTickets {
+  const tickets = remoteGatewayTickets.get(remoteTicketsKey(descriptor.baseUrl, descriptor.gatewayEndpoint))
+
+  if (!tickets) {throw new Error('Gateway ticket channel is closed')}
+
+  return tickets
+}
+
+/** The profile a remote ticket names for `urlOrProfile`: null for no selector (the endpoint's own),
+ *  else the name, which the host's `tickets --serve` resolves (its own name included: a linked or
+ *  custom-root home does not carry its name in its path) and the gateway checks. */
+export function remoteTicketProfile(urlOrProfile: string, method?: string): null | string {
+  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+
+  if (!profile || profile === 'current') {return null}
+
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) {throw new Error('Invalid profile route')}
+
+  return profile
+}
+
+/** A remote gateway's REST grant: the URL must be the tunnel's, the ticket comes from the host. */
+export async function remoteGatewayHttpHeaders(descriptor: RemoteGatewayDescriptor, url: string, method = 'GET', body?: unknown) {
+  if (new URL(url).origin !== new URL(descriptor.baseUrl).origin) {
+    throw new Error('Native gateway HTTP origin mismatch')
+  }
+
+  const purpose = nativeGrantPurpose(url, method)
+
+  return { 'X-Hermes-Gateway-Ticket': await remoteTicketsOf(descriptor).mint(purpose, remoteTicketProfile(nativeGrantRoute(url, body, method), method)) }
+}
+
 export async function nativeGatewayHttpHeaders(descriptor: { gatewayEndpoint: GatewayEndpoint; baseUrl: string }, url: string, launchHome = descriptor.gatewayEndpoint.profile_id, method = 'GET', body?: unknown) {
+  if (isRemoteGatewayDescriptor(descriptor)) {
+    return remoteGatewayHttpHeaders(descriptor as RemoteGatewayDescriptor, url, method, body)
+  }
+
+  assertLocalGatewayAction(descriptor.gatewayEndpoint, 'local native HTTP headers')
+
   if (new URL(url).origin !== descriptor.gatewayEndpoint.api_origin || descriptor.baseUrl !== descriptor.gatewayEndpoint.api_origin) {
     throw new Error('Native gateway HTTP origin mismatch')
   }
@@ -623,6 +735,8 @@ export function ticketScope(purpose: GatewayTicketPurpose): { scope?: 'host' } {
 }
 
 export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose = 'interactive'): Promise<string> {
+  assertLocalGatewayAction(endpoint, 'a local control-socket ticket')
+
   if (process.platform === 'win32') {
     if (!pythonTicketClient) {throw new Error('Gateway ticket client is not configured')}
 

@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 
 import { getStatus } from '@/hermes'
-import { type I18nContextValue, useI18n } from '@/i18n'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
 import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
-import { dismissNotification, notify } from '@/store/notifications'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
+import {
+  hasMessagingGatewayPlatform,
+  setMessagingGatewayPlatformsEnabled
+} from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
 
 // Statusbar health is ambient chrome, not live data — nothing the user acts on
@@ -33,16 +35,12 @@ export function useStatusSnapshot(
   requestGateway: GatewayRequester,
   gatewayScope: string = ''
 ): { inferenceStatus: RuntimeReadinessResult | null; statusSnapshot: StatusResponse | null } {
-  const { t }: I18nContextValue = useI18n()
-  const warningMessage: string = t.notifications.sharedProfileWarning
   const [statusSnapshot, setStatusSnapshot] = useState<StatusResponse | null>(null)
   const [inferenceStatus, setInferenceStatus] = useState<RuntimeReadinessResult | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let timer: number | undefined
-    let sharedProfileWarning: boolean = false
-    let sharedProfileNoticeId: string | undefined
     // Whether this run has published an authoritative readiness verdict. The
     // tick's callback cannot read the state it belongs to, and the flag's
     // lifetime is exactly this run's — the same run that clears the status on
@@ -79,6 +77,7 @@ export function useStatusSnapshot(
     // can keep gatewayState="open" throughout, so clear the previous source's
     // snapshot and start a fresh scoped request explicitly.
     setStatusSnapshot(null)
+    setMessagingGatewayPlatformsEnabled(false)
     publishInferenceStatus(null)
 
     // The free-tier verdict belongs to one profile too. Drop it on a real switch
@@ -174,24 +173,14 @@ export function useStatusSnapshot(
         }
 
         // A Webapp tab whose access token expired since its last gated request reads the
-        // signed-out body, which omits most of the snapshot and the warning: keep the last one.
+        // signed-out body, which omits most of the snapshot: keep the last one.
         if (statusResult.status === 'fulfilled' && !isSignedOutStatus(statusResult.value)) {
           const next = statusResult.value
           // Preserve reference identity on a no-op: the 60s tick re-reads a
           // usually-unchanged snapshot, and a fresh object for the same content
           // re-renders every consumer for nothing.
           setStatusSnapshot(previous => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
-          const warning: boolean = Boolean(statusResult.value.shared_profile_warning)
-
-          // Keep dismissal until the conflict clears. A new overlap can warn again.
-          if (warning !== sharedProfileWarning) {
-            if (sharedProfileNoticeId) {
-              dismissNotification(sharedProfileNoticeId)
-            }
-
-            sharedProfileWarning = warning
-            sharedProfileNoticeId = warning ? notify({ kind: 'warning', message: warningMessage }) : undefined
-          }
+          setMessagingGatewayPlatformsEnabled(hasMessagingGatewayPlatform(next.gateway_platforms))
         }
       } finally {
         scheduleRefresh()
@@ -251,15 +240,11 @@ export function useStatusSnapshot(
       document.removeEventListener('visibilitychange', onReturn)
       window.removeEventListener('focus', onReturn)
 
-      if (sharedProfileNoticeId) {
-        dismissNotification(sharedProfileNoticeId)
-      }
-
       if (timer !== undefined) {
         window.clearTimeout(timer)
       }
     }
-  }, [gatewayScope, gatewayState, requestGateway, warningMessage])
+  }, [gatewayScope, gatewayState, requestGateway])
 
   return { inferenceStatus, statusSnapshot }
 }

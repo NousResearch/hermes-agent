@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import cli as cli_module
 from agent.i18n import t
 from cli import HermesCLI
+from hermes_cli.cli_modal_mixin import ClarifyLine
 
 
 class _FakeBuffer:
@@ -24,6 +25,7 @@ def _make_cli_stub():
     cli._approval_state = None
     cli._approval_deadline = 0
     cli._approval_lock = threading.Lock()
+    cli._clarify_line = ClarifyLine()
     cli._sudo_state = None
     cli._sudo_deadline = 0
     cli._modal_input_snapshot = None
@@ -97,7 +99,7 @@ class TestCliApprovalUi:
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.
 
-        The protected agent-instruction gate (tools/file_tools.py) grants one
+        The protected agent-instruction gate (tools/builtin/files/tool.py) grants one
         operation and persists nothing, so offering "session" here makes every
         later write re-prompt and reads as a broken gate (#81887).
         """

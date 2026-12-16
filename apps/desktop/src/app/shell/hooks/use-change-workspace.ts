@@ -7,7 +7,7 @@ import { displayPath } from '@/lib/display-path'
 import type { StatusbarMenuItem } from '../statusbar-controls'
 
 interface FocusedTarget {
-  focusedRowConnectionId: string
+  focusedOnOtherGateway: boolean
   focusedRuntimeId: null | string
   primaryFocused: boolean
 }
@@ -25,13 +25,18 @@ export function useChangeWorkspaceItem(
   changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>,
   currentCwd: string,
   busy: boolean,
-  { focusedRowConnectionId, focusedRuntimeId, primaryFocused }: FocusedTarget
+  { focusedOnOtherGateway, focusedRuntimeId, primaryFocused }: FocusedTarget
 ): StatusbarMenuItem {
   const title = useI18n().t.rightSidebar.changeCwdTitle
   const targetId = primaryFocused ? undefined : focusedRuntimeId || null
 
   const changeWorkspace = useCallback(async () => {
-    const [dir] = await selectDesktopPaths({ defaultPath: currentCwd, directories: true, multiple: false, title })
+    const [dir] = await selectDesktopPaths({
+      defaultPath: currentCwd || undefined,
+      directories: true,
+      multiple: false,
+      title
+    })
 
     if (dir) {
       await changeSessionCwd(dir, targetId ?? undefined)
@@ -41,12 +46,12 @@ export function useChangeWorkspaceItem(
   return useMemo(
     () => ({
       disabled: busy,
-      hidden: targetId === null || Boolean(focusedRowConnectionId),
+      hidden: targetId === null || focusedOnOtherGateway,
       id: 'change-workspace-path',
       label: title,
       onSelect: () => void changeWorkspace(),
-      title: displayPath(currentCwd)
+      title: currentCwd ? displayPath(currentCwd) : undefined
     }),
-    [busy, changeWorkspace, currentCwd, focusedRowConnectionId, targetId, title]
+    [busy, changeWorkspace, currentCwd, focusedOnOtherGateway, targetId, title]
   )
 }

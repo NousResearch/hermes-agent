@@ -11,9 +11,13 @@ Holds the stateless atoms that every FAL-backed tool needs:
 * :func:`_normalize_fal_queue_url_format`, :func:`_extract_http_status`
   — small helpers used by both the managed client wrapper and
   ``_submit_fal_request``.
+* :func:`direct_fal_client` — the direct-key ``SyncClient`` for the active
+  profile, shared by the image tool and the video plugin. Its per-profile
+  cache lives here; it is keyed on the ``fal_client`` module the caller
+  passes in, so a test that replaces that module still gets a fresh client.
 
-Stateful pieces (cache globals, ``_managed_fal_client*`` selectors,
-``_submit_fal_request``) intentionally stay on
+The managed-client stateful pieces (``_managed_fal_client*`` cache globals and
+selectors, ``_submit_fal_request``) intentionally stay on
 :mod:`tools.image_generation_tool`. That module is the patch target for
 existing test suites (``tests/tools/test_image_generation.py``,
 ``tests/tools/test_managed_media_gateways.py``) and for the
@@ -26,6 +30,7 @@ issue #26241 for details.
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Optional, Union
@@ -66,8 +71,35 @@ def import_fal_client() -> Any:
             pass  # same authority rule: let the plain import decide
         except Exception as exc:
             raise ImportError(str(exc))
-    import fal_client  # type: ignore  # noqa: WPS433 — intentionally lazy
+    import fal_client  # type: ignore  # intentionally lazy
     return fal_client
+
+
+# Profile home key -> (fal_client module, FAL_KEY, SyncClient).
+_direct_clients: dict[str, tuple[Any, str, Any]] = {}
+_direct_clients_lock = threading.Lock()
+
+
+def direct_fal_client(fal_client: Any) -> Any:
+    """A ``fal_client.SyncClient`` built with the active profile's own ``FAL_KEY``.
+
+    Never the module-level ``fal_client.submit``: it is one process-wide ``SyncClient()`` that reads
+    ``os.environ`` on first use and keeps that key, so a routed profile's request went out signed
+    with the launch profile's key. One client per profile home, keyed like the routed Bedrock and
+    Entra clients and rebuilt when that profile's key (or the ``fal_client`` module, which tests
+    replace) changes, so its ``httpx.Client`` is not leaked per call. A replaced client is not
+    closed: a result wait that started before a key rotation still polls through it."""
+    from hermes_constants import hermes_home_key
+    from tools.tool_backend_helpers import fal_key
+    key = fal_key()
+    if not key:
+        raise ValueError("FAL_KEY is not set")
+    home = hermes_home_key()
+    with _direct_clients_lock:
+        cached = _direct_clients.get(home)
+        if cached is None or cached[0] is not fal_client or cached[1] != key:
+            cached = _direct_clients[home] = (fal_client, key, fal_client.SyncClient(key=key))
+        return cached[2]
 
 
 def _normalize_fal_queue_url_format(queue_run_origin: str) -> str:
@@ -104,8 +136,10 @@ def _managed_fal_billing_error(exc: BaseException, what: str) -> Optional[str]:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict) or error.get("code") != "BILLING_ERROR":
         return None
-    details = error.get("details") if isinstance(error.get("details"), dict) else {}
-    upstream = details.get("upstreamPayload") if isinstance(details.get("upstreamPayload"), dict) else {}
+    raw_details = error.get("details")
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+    raw_upstream = details.get("upstreamPayload")
+    upstream: dict[str, Any] = raw_upstream if isinstance(raw_upstream, dict) else {}
     code = upstream.get("code") or details.get("chargeIntentErrorCode") or "billing_error"
     detail = upstream.get("error") or "Nous Portal rejected the charge authorization"
     return (
@@ -154,7 +188,7 @@ def submit_managed_fal_with_rate_limit_retry(
     rate limit — it must never fall through to the callers' "model may not be enabled" 4xx text,
     which sends agents off to switch models. Every other exception propagates untouched.
     """
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     for attempt in (1, 2):
         try:
             return submit({"x-idempotency-key": str(uuid.uuid4())})
@@ -187,10 +221,10 @@ class _ManagedFalSyncClient:
         self._queue_url_format = _normalize_fal_queue_url_format(queue_run_origin)
         self._sync_client = sync_client_class(key=key)
         self._http_client = _require(getattr(self._sync_client, "_client", None), "fal_client.SyncClient._client")
-        self._maybe_retry_request = getattr(client_module, "_maybe_retry_request", None)
-        self._raise_for_status = getattr(client_module, "_raise_for_status", None)
-        if self._maybe_retry_request is None or self._raise_for_status is None:
-            raise RuntimeError("fal_client.client request helpers are required for managed FAL gateway mode")
+        self._maybe_retry_request = _require(
+            getattr(client_module, "_maybe_retry_request", None), "fal_client.client request helpers")
+        self._raise_for_status = _require(
+            getattr(client_module, "_raise_for_status", None), "fal_client.client request helpers")
         self._request_handle_class = _require(
             getattr(client_module, "SyncRequestHandle", None), "fal_client.client.SyncRequestHandle")
         self._add_hint_header = getattr(client_module, "add_hint_header", None)

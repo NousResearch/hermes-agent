@@ -1,0 +1,22 @@
+name: hwpx-plugin
+title: HWPX
+repo: https://github.com/airmang/python-hwpx-automation
+sha: f701da91b5f9b1a2bbd380f56adb8724bb9ed1a4
+subdir: hermes-plugin/hwpx-plugin
+description: "Create, edit and read Korean Hangul word processor documents (.hwpx; .hwp is read only and saved as .hwpx): replace text, fill forms and click-here fields, edit tables, set page layout, compare documents, mail merge, and export to Markdown or HTML. Made by the maintainers of python-hwpx. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/) with 128 MCP tools and one skill. Disclosure — runs a local stdio MCP server with `uv run --frozen` from the bundled uv.lock (python-hwpx-automation[mcp,preview]==8.1.0, python-hwpx[preview]==7.1.0, every package sha256-pinned), downloaded from PyPI into the plugin's data folder on first start; needs uv on PATH, which may also download Python 3.12 if none is installed; reads and writes documents under the session's workspace folder and keeps a backup copy before it overwrites one; no network calls after install, no telemetry, no credentials, no self-updater."
+maintainer: airmang
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/airmang/python-hwpx-automation#readme
+version: "8.1.0"
+readme: false
+platforms: []
+known_issues:
+  - "The first start downloads the locked runtime from PyPI, so the hwpx tools appear after that install finishes."
+  - "Checking a document's look in Hancom Office (render tools) needs a render environment this package does not set up; without it those tools report that rendering is unavailable."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

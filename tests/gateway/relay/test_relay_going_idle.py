@@ -177,7 +177,8 @@ async def test_reconnect_redials_after_unexpected_close():
 
 
 @pytest.mark.asyncio
-async def test_reply_waits_for_dormant_reconnect_and_target_descriptor(server, monkeypatch):
+@pytest.mark.parametrize("dormant", [True, False])
+async def test_reply_waits_for_reconnect_and_target_descriptor(server, monkeypatch, dormant):
     from tests.waiting import async_wait_until
 
     wake_hello = asyncio.Event()
@@ -208,6 +209,7 @@ async def test_reply_waits_for_dormant_reconnect_and_target_descriptor(server, m
         identities=[("discord", "discord-bot"), ("slack", "slack-bot")],
     )
     t._dormant_redial_s = 0
+    t._reconnect_backoff_s = 0
 
     async def send_reply():
         sending.set()
@@ -218,17 +220,23 @@ async def test_reply_waits_for_dormant_reconnect_and_target_descriptor(server, m
     try:
         await t.handshake()
         t.hold_redial()
-        assert await t.go_dormant()
-        await async_wait_until(lambda: t._ws is None, timeout=5, what="dormant socket close")
+        if dormant:
+            assert await t.go_dormant()
+        else:
+            await t._ws.close(code=1012)
+        await async_wait_until(lambda: t._ws is None, timeout=5, what="socket close")
         reply = asyncio.create_task(send_reply())
         await asyncio.wait_for(sending.wait(), 5)
-        assert not reply.done(), "the reply failed before the wake dial"
+        assert not reply.done(), "the reply failed before the re-dial"
+        if not dormant:
+            typing = await asyncio.wait_for(t.send_outbound({"op": "typing"}), 2)
+            assert typing == {"success": False, "error": "relay transport not connected"}
 
         t.release_redial()
         await asyncio.wait_for(wake_hello.wait(), 5)
         await t.handshake()  # Discord is ready, but Slack's descriptor is still held.
         assert not t._dormant
-        assert t._wake_pending
+        assert t._wake_pending is dormant
         await asyncio.sleep(0)
         assert not t._pending, "the reply went out before Slack's hello was acknowledged"
         allow_descriptor.set()

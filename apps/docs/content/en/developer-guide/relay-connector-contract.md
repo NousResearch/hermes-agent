@@ -295,6 +295,12 @@ fresh-token re-dial after a post-handshake 4401 (above) and the wake after a
 deliberate `go_dormant()` close (§3.2), which re-dials on its own short
 cadence until the connector answers.
 
+During an unexpected reconnect, outgoing messages, media, follow-ups, edits,
+prompts and final draft seals for a previously acknowledged identity wait up
+to 5 s (or the outbound timeout if shorter) for that identity's new descriptor
+before the first write. Control requests do not wait for this reconnect. The
+transport never replays a frame after a write attempt.
+
 ### 3.2 Going-idle / buffered-flip primitive (§5.3)
 
 A scale-to-zero PRIMITIVE (not the behaviour — nothing here decides to sleep or

@@ -7,9 +7,10 @@ second refresher races Hermes's locked refresh and can sign the user out. Instea
 :func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
-status, headers and body. Hermes never hands the plugin its auth objects, and the exact credential it
-attached is replaced with ``[REDACTED]`` wherever the response echoes it; encoded or derived forms of
-the credential are not detected.
+status, headers and body. A plaintext ``http`` request (loopback only) ignores environment proxies, so
+the bearer cannot reach a proxy in clear text. Hermes never hands the plugin its auth objects, and the
+exact credential it attached is replaced with ``[REDACTED]`` wherever the response or a request error
+echoes it; encoded or derived forms of the credential are not detected.
 
 The caller is identified by file location: the nearest stack frame inside an installed plugin
 directory. Like capabilities this is consent and visibility, not a sandbox. In-process plugin code
@@ -181,8 +182,9 @@ _REDACTED = "[REDACTED]"
 def _credential_strings(auth_headers: Mapping[str, str]) -> list[str]:
     """The exact ``Authorization`` value Hermes attached and its credential part, longest first.
 
-    Also the JSON-escaped form, so a ``/`` in an opaque token echoed as ``\\/`` is caught. Other
-    encodings or values derived from the token (base64 of it, a hash) are not detected."""
+    Also their JSON string-escaped forms, which differ only for a token holding quotes, backslashes,
+    control or non-ASCII characters. Other encodings or values derived from the token (base64 of it,
+    a hash) are not detected. Values shorter than eight characters are not redacted on their own."""
     values: set[str] = set()
     for name, value in auth_headers.items():
         if name.lower() == "authorization" and value:
@@ -192,17 +194,27 @@ def _credential_strings(auth_headers: Mapping[str, str]) -> list[str]:
     return sorted(forms, key=len, reverse=True)
 
 
+def _scrub(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED)
+    return text
+
+
 def _redacted(response: Any, secrets: list[str]) -> ProviderResponse:
-    """*response* with every known credential string replaced in its headers and body."""
+    """*response* with every known credential string replaced in its header names and values and body."""
     body = response.content
     for secret in secrets:
         body = body.replace(secret.encode(), _REDACTED.encode())
-    headers = dict(response.headers)
-    for name, value in headers.items():
-        for secret in secrets:
-            value = value.replace(secret, _REDACTED)
-        headers[name] = value
+    headers = {_scrub(name, secrets): _scrub(value, secrets) for name, value in response.headers.items()}
     return ProviderResponse(response.status_code, headers, body)
+
+
+def _scrubbed_error(exc: Exception, secrets: list[str]) -> Exception:
+    """A fresh *exc* of the same type whose message has every known credential string replaced.
+
+    Fresh, so no request object (which holds the attached headers), traceback or chain comes along;
+    scrubbed, because parser errors quote upstream bytes verbatim."""
+    return type(exc)(_scrub(str(exc), secrets))
 
 
 def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
@@ -239,8 +251,10 @@ def credentialed_provider_request(
     Refuses (``PermissionError``) a caller outside an installed plugin, a plugin whose ``plugin.yaml``
     does not list *provider* under ``requires_auth``, and any origin outside the provider's
     allowlist; raises :class:`ProviderNotSignedIn` when this profile has no sign-in. Redirects are
-    returned as-is, never followed. The exact credential Hermes attached is redacted from the
-    returned headers and body.
+    returned as-is, never followed; a plaintext loopback request ignores environment proxies. The
+    exact credential Hermes attached is redacted from the returned headers and body and from the
+    message of a request error. A failed refresh inside the resolver is reported by type only.
+    Hermes's own resolver errors (not signed in, re-login required) are its own text.
     """
     from hermes_cli.plugin_oauth import _plugin_oauth_spec
 
@@ -271,12 +285,17 @@ def credentialed_provider_request(
     # Every error the plugin receives past this point is rebuilt without traceback, chain or request: those
     # reach the frames and httpx objects that hold the token, refresh token or client secret.
     refusal: Optional[BaseException] = None
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    # A plaintext request (loopback only, checked above) must reach loopback itself: an environment proxy
+    # would get the bearer in clear text. HTTPS keeps proxy settings; a proxy only tunnels it.
+    plaintext = urlsplit(url).scheme.lower() == "http"
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not plaintext) as client:
         request = client.build_request(method, url, json=json, headers=dict(headers or {}))  # no credential yet
         try:
             auth_headers, credential_base = resolve(url)
-        except httpx.HTTPError as exc:  # a resolver's own refresh POST failed: its request holds the refresh token
-            refusal = type(exc)(str(exc))
+        except httpx.HTTPError as exc:
+            # A resolver's own refresh POST failed. Its request holds the refresh token and its text may
+            # quote the token endpoint's reply, before Hermes knows what to redact: keep only the type.
+            refusal = type(exc)(f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
         except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
             refusal = _detached(exc)
         else:
@@ -291,7 +310,7 @@ def credentialed_provider_request(
                 try:
                     response = client.send(request)
                 except httpx.HTTPError as exc:
-                    refusal = type(exc)(str(exc))
+                    refusal = _scrubbed_error(exc, _credential_strings(auth_headers))
                 else:
                     result = _redacted(response, _credential_strings(auth_headers))
             auth_headers = request = None

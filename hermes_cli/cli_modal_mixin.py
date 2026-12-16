@@ -101,14 +101,24 @@ def _approval_gate_on(key: str) -> bool:
         return True
 
 
+def _persist_always(key, *, always_msg, once_verb=None, persist_failed_msg=None) -> None:
+    """Save ``approvals.<key>: false`` for an "always" answer and say whether it landed.
+    ``persist_failed_msg`` is the full sentence printed when it could not be saved; ``once_verb`` is the
+    legacy fragment spliced into the default sentence."""
+    if persist_opt_out(key):
+        print(always_msg)
+        print(t("cli.modal.re_enable_hint", setting=key))
+    else:
+        print(persist_failed_msg or t("cli.modal.persist_opt_out_failed", once_verb=once_verb or ""))
+
+
 def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
-                   persist_failed_msg=None):
+                   persist_failed_msg=None, save_always=True):
     """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
-    unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
-    ``persist_failed_msg`` is the full sentence printed when the opt-out could not be saved;
-    ``once_verb`` is the legacy fragment spliced into the default sentence.
+    unrecognized answer (already reported to the user). Picking "always" persists the opt-out
+    (:func:`_persist_always`) unless *save_always* is false: /reload mcp saves it once the reload has run.
     """
     if not _approval_gate_on(key):
         return "once"
@@ -123,12 +133,8 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     if choice == "cancel":
         print(t("cli.modal.cancelled", command=command, unchanged=unchanged))
         return None
-    if choice == "always":
-        if persist_opt_out(key):
-            print(always_msg)
-            print(t("cli.modal.re_enable_hint", setting=key))
-        else:
-            print(persist_failed_msg or t("cli.modal.persist_opt_out_failed", once_verb=once_verb or ""))
+    if choice == "always" and save_always:
+        _persist_always(key, always_msg=always_msg, once_verb=once_verb, persist_failed_msg=persist_failed_msg)
     return choice
 
 

@@ -1282,16 +1282,11 @@ class GatewaySlashCommandsMixin(
     async def _handle_reload_mcp_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
-        through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
-        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, mcp_reload_opt_out
+        through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``. A word typed
+        after it (``/reload mcp now|always|cancel``) is that answer, as on the RPC transports."""
+        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, mcp_reload_choice, mcp_reload_opt_out
         session_key = self._session_key_for_source(event.source)
-        # Read the gate fresh from disk so a prior "always" click takes effect on the next
-        # invocation without restarting the gateway.
-        if not gate_on(self._read_user_config(), MCP_RELOAD_GATE):
-            return await self._execute_mcp_reload(event)
-        # Route through slash-confirm. The primitive sends the prompt and stores the resume handler;
-        # the button/text response triggers ``_resolve_slash_confirm`` which invokes the handler
-        # with the chosen outcome.
+
         async def _on_confirm(choice: str) -> Optional[str]:
             if choice == "cancel":
                 return t("gateway.reload_mcp.cancelled")
@@ -1301,6 +1296,17 @@ class GatewaySlashCommandsMixin(
             if saved:
                 logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
             return f"{result}\n\n{line}" if line else result
+
+        typed = (event.get_command_args().split(maxsplit=1) + [""])[1]
+        if (choice := mcp_reload_choice({"answer": typed})) is not None:
+            return await _on_confirm(choice)
+        # Read the gate fresh from disk so a prior "always" click takes effect on the next
+        # invocation without restarting the gateway.
+        if not gate_on(self._read_user_config(), MCP_RELOAD_GATE):
+            return await self._execute_mcp_reload(event)
+        # Route through slash-confirm. The primitive sends the prompt and stores the resume handler;
+        # the button/text response triggers ``_resolve_slash_confirm`` which invokes the handler
+        # with the chosen outcome.
         return await self._request_slash_confirm(
             event=event, command="reload mcp", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)

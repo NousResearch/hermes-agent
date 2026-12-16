@@ -55,6 +55,48 @@ async def test_an_always_answer_says_whether_the_prompt_is_now_off(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text, gate, reloads", [
+    ("/reload mcp now", True, True),  # a typed consent needs no prompt
+    ("/reload mcp cancel", False, False),  # a typed cancel cancels, also with the prompt off
+    ("/reload mcp nevermind", True, False)])
+async def test_a_word_typed_after_reload_mcp_is_its_answer(text, gate, reloads):
+    from agent.i18n import t
+
+    runner = _make_runner()
+    runner._read_user_config = lambda: {"approvals": {"mcp_reload_confirm": gate}}
+    runner._execute_mcp_reload = AsyncMock(return_value="reloaded")
+    runner._request_slash_confirm = AsyncMock(side_effect=AssertionError("asked again"))
+
+    reply = await runner._handle_message(_make_event(text))
+
+    assert reply == ("reloaded" if reloads else t("gateway.reload_mcp.cancelled"))
+    assert runner._execute_mcp_reload.await_count == int(reloads)
+
+
+@pytest.mark.asyncio
+async def test_a_typed_always_reloads_then_saves_the_opt_out():
+    from agent.i18n import t
+    from hermes_cli.config import load_config
+
+    runner = _make_runner()
+    runner._read_user_config = dict
+    gate_at_reload = []
+
+    async def _reload(event):
+        gate_at_reload.append(load_config()["approvals"]["mcp_reload_confirm"])
+        return "reloaded"
+
+    runner._execute_mcp_reload = _reload
+    runner._request_slash_confirm = AsyncMock(side_effect=AssertionError("asked again"))
+
+    reply = await runner._handle_message(_make_event("/reload mcp always"))
+
+    assert reply == f"reloaded\n\n{t('gateway.reload_mcp.always_followup')}"
+    assert gate_at_reload == [True]
+    assert load_config()["approvals"]["mcp_reload_confirm"] is False
+
+
+@pytest.mark.asyncio
 async def test_bare_chat_reload_lists_its_subcommands():
     runner = _make_runner()
     result = await runner._handle_message(_make_event("/reload"))

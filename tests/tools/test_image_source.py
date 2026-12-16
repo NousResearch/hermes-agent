@@ -326,6 +326,26 @@ class TestLocalSessionWorkingDirectory:
         mat = await _materialize_video("clip.mp4", "t1", [])
         assert mat.resolve() == clip.resolve()
 
+    @pytest.mark.asyncio
+    async def test_video_missing_from_workspace_is_not_read_from_process_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        from tools.vision_tools import _materialize_video
+
+        _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        (daemon_dir / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        with pytest.raises(ValueError, match="Invalid video source"):
+            await _materialize_video("clip.mp4", "t1", [])
+
 
 class TestBoundedHostRead:
     """Host reads stay within the ingest cap DURING the read, not after buffering the file."""

@@ -16,6 +16,7 @@ __all__ = [
     "LEGACY_CREATION_SOURCES",
     "LEGACY_LOCAL_SOURCES",
     "NOT_CLIENT_LABELS",
+    "REPLY_SURFACES",
     "RETRY_HORIZON_S",
     "STEERING",
     "OwnerRule",
@@ -71,17 +72,22 @@ def admission_fingerprint(*, canonical_target: str, payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+REPLY_SURFACES = frozenset({"desktop", "cli", "tui"})
+
+
 def retry_input(payload: Any) -> Any:
-    """Exclude connection-specific stamps from the retry digest. The first submission keeps its
-    client label and operator grant even if the caller reconnects with different capabilities.
-    Keep the profile, session and principal binding and preserve pre-stamp digests."""
+    """Keep the first admission's client label, operator grant and negotiated reply format
+    out of the retry digest because they can change on reconnect or upgrade. The profile,
+    session and principal binding still matter, as do HUD and live voice requests."""
     if not isinstance(payload, dict):
         return payload
     binding = payload.get("local_operator_v1")
     if isinstance(binding, dict) and "capability" in binding:
         payload = {**payload, "local_operator_v1": {k: v for k, v in binding.items() if k != "capability"}}
     surface = payload.get("surface_v1")
-    if not isinstance(surface, dict) or "client" not in surface:
+    if not isinstance(surface, dict) or not surface:
         return payload
     rest = {key: value for key, value in surface.items() if key != "client"}
+    if rest.get("surface") in REPLY_SURFACES:
+        del rest["surface"]
     return {key: value for key, value in payload.items() if key != "surface_v1"} | ({"surface_v1": rest} if rest else {})

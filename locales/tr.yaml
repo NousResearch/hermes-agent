@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp iptal edildi. MCP araçları değiştirilmedi."
     always_followup: "ℹ️ Bundan sonraki `/reload mcp` çağrıları onaysız çalışacak. `config.yaml` içinde `approvals.mcp_reload_confirm: true` ile yeniden etkinleştirebilirsiniz."
+    always_save_failed: "⚠️ Bu tercih kaydedilemedi, bu yüzden `/reload mcp` bir dahaki sefere yine soracak. Kalıcı olarak kapatmak için config.yaml içinde `approvals.mcp_reload_confirm: false` ayarlayın."
     confirm_prompt: "⚠️ **/reload mcp Onayı**\n\nMCP sunucularını yeniden yüklemek bu oturumdaki araç kümesini yeniden oluşturur ve **sağlayıcı prompt önbelleğini geçersiz kılar** — bir sonraki mesaj tüm giriş token'larını yeniden gönderir. Uzun bağlam veya yüksek akıl yürütmeli modellerde bu maliyetli olabilir.\n\nSeçim yapın:\n• **Bir Kez Onayla** — şimdi yeniden yükle\n• **Her Zaman Onayla** — şimdi yeniden yükle ve bu onayı kalıcı olarak sustur\n• **İptal** — MCP araçlarını değiştirme\n\n_Metin alternatifi: `/approve`, `/always` veya `/cancel` ile yanıtlayın._"
     header: "🔄 **MCP Sunucuları Yeniden Yüklendi**\n"
     reconnected: "♻️ Yeniden bağlanan: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Bağlı MCP sunucusu yok."
     tools_available: "\n🔧 {servers} sunucudan {tools} araç kullanılabilir"
     failed: "❌ MCP yeniden yükleme başarısız: {error}"
+    not_connected: "⚠️ Bağlanamadı: {names}"
   reload_skills:
     header: "🔄 **Beceriler Yeniden Yüklendi**\n"
     no_new: "Yeni beceri tespit edilmedi."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
     status-egress: "Docker çıkış proxy durumunu göster"
     help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
+    reload-mcp: "MCP sunucularını yapılandırmadan yeniden yükle"
+    reload-skills: "Yeni veya kaldırılmış skill'ler için {home}/skills/ dizinini yeniden tara"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:
@@ -2396,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Tanınmayan seçim '{raw}'. /{command} iptal edildi."
     cancelled: "🟡 /{command} iptal edildi. {unchanged}"
     re_enable_hint: "   config.yaml içinde `approvals.{setting}: true` ile yeniden etkinleştirin."
-    persist_opt_out_failed: "⚠️  Vazgeçme tercihi kalıcı olarak kaydedilemedi — {once_verb} bir kez."
     persist_failed_proceeding: "⚠️  Vazgeçme tercihi kalıcı olarak kaydedilemedi — bir kez devam ediliyor."
     choice_prompt: "Seçim [1/2/3]: "
     destructive_title: "⚠️  /{command} — konuşma durumunu yok eder"
@@ -3315,8 +3318,6 @@ cli:
     choice_cancel: "İptal"
     choice_cancel_hint: "MCP araçlarını olduğu gibi bırak"
     unchanged: "MCP araçları değişmedi."
-    always_msg: "🔒 Bundan sonraki /reload mcp çağrıları onay istenmeden çalışacak."
-    once_verb: "yeniden yükleniyor"
     reloading: "🔄 MCP sunucuları yeniden yükleniyor..."
     reconnected: "♻️  Yeniden bağlanıldı: {names}"
     added: "➕ Eklendi: {names}"

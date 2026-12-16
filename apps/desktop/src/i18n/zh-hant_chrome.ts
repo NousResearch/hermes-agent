@@ -322,6 +322,7 @@ export const zhHantChrome = {
       allowanceRemaining: (percent: string) => `${percent}% 剩餘`,
       modelShares: '各模型用量占比',
       usageUnavailable: '暫時無法取得用量',
+      usageLastKnown: (percent: number, ago: string) => `剩餘 ${percent}%（${ago}的資料）`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `剩餘 ${percent}% · ${time} 重設` : `剩餘 ${percent}%`,
       poolAccounts: (count: number) => `${count} 個帳戶`,
@@ -467,6 +468,16 @@ export const zhHantChrome = {
         toggle: '系統資源'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `無法重新整理用量（下次嘗試${when}）`,
+          freshChat: '此方案下的所有對話共用此額度。新對話只會騰出上下文，不會恢復額度。',
+          lastRead: ago => `上次讀取於${ago}，非即時。`,
+          resetsIn: when => `${when}後重設`,
+          throttled: when => `用量讀取受到限流（下次嘗試${when}）`,
+          title: '方案額度',
+          unavailable: '暫時無法取得用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '對話',
           mcp: 'MCP',

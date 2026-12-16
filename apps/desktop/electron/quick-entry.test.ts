@@ -59,7 +59,7 @@ describe('quick-entry submit ack relay', () => {
     })
 
     await vi.advanceTimersByTimeAsync(15000)
-    await pending
+    await expect(pending).resolves.toMatchObject({ correlationId })
     relay.acknowledge(correlationId, { ok: true })
 
     expect(onLateResult).toHaveBeenCalledTimes(1)

@@ -10,10 +10,12 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   adoptGoneSessionDraft,
   adoptNewSessionDraft,
+  advanceMainDraftGeneration,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
   freshDraftScope,
   isFreshDraftScope,
+  mainComposerScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
   reloadPersistedDrafts,
@@ -763,6 +765,10 @@ export function useComposerDraft({
     // new one mounts already scoped to the restored id. That first run has no
     // fresh previous scope, yet the announcement names its key; without this
     // the text typed while the app was booting vanished from the composer.
+    if (attachmentScope === mainComposerScope) {
+      advanceMainDraftGeneration()
+    }
+
     const firstScopeRun = !scopeSwapRanRef.current
     scopeSwapRanRef.current = true
     const fromFresh = isFreshDraftScope(draftScopeRef.current) || !draftScopeRef.current
@@ -883,6 +889,10 @@ export function useComposerDraft({
     }
 
     return () => {
+      if (attachmentScope === mainComposerScope) {
+        advanceMainDraftGeneration()
+      }
+
       const latestText = syncDraftFromEditor()
       const editing = queueEditStateRef.current
 

@@ -215,12 +215,16 @@ def _session_start_like(agent: Any, now: Any) -> Any:
     session_id = getattr(agent, "session_id", None)
     db = getattr(agent, "_session_db", None)
     try:
+        # Compression-only lineage: ``conversation_root`` walks EVERY parent link, and /new, /reset
+        # and idle resets also record parent_session_id=<previous session>, so it would resolve a fresh
+        # session to the first session of the whole chat and print that old date as "Conversation started".
         root_id = None
         if db is not None and isinstance(session_id, str) and session_id:
             from agent.agent_init_session import agent_interface
             store = agent_interface(agent)
-            root_id = (store.lineage.conversation_root(session_id) if store is not None
-                       else db.get_conversation_root(session_id))
+            lineage = (store.lineage.lineage(session_id) if store is not None
+                       else db.get_compression_lineage(session_id))
+            root_id = lineage[0] if lineage else None
     except Exception:
         root_id = None
     for candidate in (root_id, session_id):

@@ -1040,7 +1040,7 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
     ``template``: the owning profile's ``gateway.resume_recovery_note`` (the caller resolves it); None = this note."""
     reason_phrase = {"restart_timeout": "a gateway restart", "shutdown_timeout": "a gateway shutdown"}.get(
         reason or "", "a gateway interruption")
-    if isinstance(template, str) and template:
+    if isinstance(template, str) and template.strip():  # a blank note would hand the model an empty turn
         return render_recovery_note(template, reason_phrase, message, unanswered_tool_calls_record(history, shown))
     if message:
         resume_guidance = (

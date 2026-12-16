@@ -91,7 +91,7 @@ def auto_resume_interrupted_for_source(runner, source) -> bool:
 def recovery_note_template(profile_dir=None) -> str | None:
     """The custom recovery note (``gateway.resume_recovery_note``) of the profile at *profile_dir* (None:
     the launch profile): that profile's own key, else the launch profile's; None = the built-in note. A
-    set but empty or non-string value, or an unreadable config.yaml on that chain, is the built-in note."""
+    set but empty, blank or non-string value, or an unreadable config.yaml on that chain, is the built-in note."""
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     launch = get_routing_process_hermes_home()
@@ -106,7 +106,7 @@ def recovery_note_template(profile_dir=None) -> str | None:
         section = loaded.get('gateway') if isinstance(loaded, dict) else None
         value = section.get('resume_recovery_note') if isinstance(section, dict) else None
         if value is not None:
-            return value if isinstance(value, str) and value else None
+            return value if isinstance(value, str) and value.strip() else None
     return None
 
 

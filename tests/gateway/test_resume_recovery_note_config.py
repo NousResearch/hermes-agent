@@ -68,7 +68,7 @@ def test_built_in_note_is_unchanged():
     assert build_resume_recovery_note("restart_timeout", "") == _BUILT_IN_RESTART
 
 
-@pytest.mark.parametrize("template", [None, ""])
+@pytest.mark.parametrize("template", [None, "", "   ", "\n\t"])
 @pytest.mark.parametrize("reason", ["restart_timeout", "shutdown_timeout", "restart_interrupted", None])
 @pytest.mark.parametrize("message", ["", "continue"])
 @pytest.mark.parametrize("interactive", [True, False])
@@ -157,7 +157,7 @@ def test_a_profile_that_sets_nothing_follows_the_launch_profile(homes, profile_c
     assert recovery_note_template(profile) == "launch note"
 
 
-@pytest.mark.parametrize("value", ['""', "42", "true", "[a, b]", "{text: hi}"])
+@pytest.mark.parametrize("value", ['""', '"   "', "42", "true", "[a, b]", "{text: hi}"])
 def test_an_empty_or_non_string_value_is_the_built_in_note(homes, value):
     launch, profile = homes
     _write(launch, _note_cfg('"launch note"'))

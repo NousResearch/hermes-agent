@@ -1094,7 +1094,7 @@ The text is used as written, with three placeholders filled in:
 
 Anything else in braces stays as typed. The built-in note picks its wording per platform (asking you a question only where someone can answer); a custom note is the same everywhere.
 
-Like `auto_resume_interrupted`, the key is read per profile: the profile's own `config.yaml`, else the launch profile's (the default profile on a multiplexing host), else the built-in note. An empty string or a non-text value, or a `config.yaml` that cannot be read, gives the built-in note. A profile can set `resume_recovery_note: ""` to keep the built-in note when the launch profile sets a custom one.
+Like `auto_resume_interrupted`, the key is read per profile: the profile's own `config.yaml`, else the launch profile's (the default profile on a multiplexing host), else the built-in note. An empty or blank string or a non-text value, or a `config.yaml` that cannot be read, gives the built-in note. A profile can set `resume_recovery_note: ""` to keep the built-in note when the launch profile sets a custom one.
 
 ### Mobile-friendly progress defaults
 

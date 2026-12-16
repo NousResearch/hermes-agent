@@ -1021,6 +1021,117 @@ class TestTypingLifecycle:
         assert "interrupted" in args[1]["text"].lower()
         assert "spaces/S" not in adapter._typing_messages
 
+    @pytest.mark.asyncio
+    async def test_refresh_loop_posts_no_card_after_a_streamed_reply(self, adapter):
+        """A streamed reply patches the typing card, then the agent's end calls stop_typing. The
+        refresh loop is stopped only after on_processing_complete, so its later ticks must not
+        post a fresh "Hermes is thinking…" card under the reply: nothing would reap it. The next
+        turn's loop still gets its card."""
+        from gateway.platforms.base import SendResult
+        from tests.waiting import async_wait_until
+        created = []
+
+        async def _create(chat_id, body):
+            created.append(body["text"])
+            return SendResult(success=True, message_id=f"spaces/S/messages/M{len(created)}")
+
+        adapter._create_message = _create
+        adapter._patch_message = AsyncMock(return_value=SendResult(success=True, message_id="x"))
+        ticks = 0
+        send_typing = adapter.send_typing
+
+        async def _counted_send_typing(chat_id, metadata=None):
+            nonlocal ticks
+            ticks += 1
+            await send_typing(chat_id, metadata=metadata)
+
+        adapter.send_typing = _counted_send_typing
+
+        async def _ticks_pass(n):
+            seen = ticks
+            await async_wait_until(lambda: ticks >= seen + n, what=f"{n} typing ticks")
+
+        stop = asyncio.Event()
+        loop = asyncio.create_task(adapter._keep_typing("spaces/S", interval=0.01, stop_event=stop))
+        await async_wait_until(lambda: adapter._typing_messages.get("spaces/S") == "spaces/S/messages/M1")
+        await adapter.send("spaces/S", "the streamed reply")  # first stream chunk: patches the card
+        await adapter.stop_typing("spaces/S")  # the agent finished (run_turn)
+        await _ticks_pass(3)
+        event = MagicMock()
+        event.source.chat_id = "spaces/S"
+        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+        await _ticks_pass(3)
+        stop.set()
+        await loop
+
+        assert len(created) == 1
+        adapter._patch_message.assert_awaited_once()
+        assert adapter._patch_message.await_args_list[0].args[0] == "spaces/S/messages/M1"
+        assert "spaces/S" not in adapter._typing_messages
+        assert not adapter._orphan_typing_messages.get("spaces/S")
+
+        stop = asyncio.Event()
+        loop = asyncio.create_task(adapter._keep_typing("spaces/S", interval=0.01, stop_event=stop))
+        await async_wait_until(lambda: adapter._typing_messages.get("spaces/S") == "spaces/S/messages/M2")
+        stop.set()
+        await loop
+
+    @pytest.mark.asyncio
+    async def test_typing_card_landing_after_completion_is_patched_away(self, adapter):
+        """A card create still in flight when on_processing_complete reaps the turn lands after
+        the reap: it is patched to "·" at once instead of staying "Hermes is thinking…" (and
+        being taken over by the next turn's reply, higher up the thread)."""
+        from gateway.platforms.base import SendResult
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def _slow_create(chat_id, body):
+            started.set()
+            await release.wait()
+            return SendResult(success=True, message_id="spaces/S/messages/LATE")
+
+        adapter._create_message = _slow_create
+        adapter._patch_message = AsyncMock(return_value=SendResult(success=True, message_id="x"))
+        typing = asyncio.create_task(adapter.send_typing("spaces/S"))
+        await started.wait()
+        event = MagicMock()
+        event.source.chat_id = "spaces/S"
+        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+        release.set()
+        await typing
+
+        adapter._patch_message.assert_awaited_once()
+        assert adapter._patch_message.await_args_list[0].args[0] == "spaces/S/messages/LATE"
+        assert adapter._patch_message.await_args_list[0].args[1]["text"] == "·"
+        assert "spaces/S" not in adapter._typing_messages
+
+    @pytest.mark.asyncio
+    async def test_explicit_send_typing_after_stop_posts_a_card(self, adapter):
+        """The runner restarts typing for an in-band follow-up turn with a direct send_typing
+        after stop_typing, while the first turn's refresh loop still runs; that call posts the
+        follow-up's card, which the follow-up's reply then patches."""
+        from gateway.platforms.base import SendResult
+        from tests.waiting import async_wait_until
+        created = []
+
+        async def _create(chat_id, body):
+            created.append(body["text"])
+            return SendResult(success=True, message_id=f"spaces/S/messages/M{len(created)}")
+
+        adapter._create_message = _create
+        adapter._patch_message = AsyncMock(return_value=SendResult(success=True, message_id="x"))
+        stop = asyncio.Event()
+        loop = asyncio.create_task(adapter._keep_typing("spaces/S", interval=0.01, stop_event=stop))
+        await async_wait_until(lambda: adapter._typing_messages.get("spaces/S") == "spaces/S/messages/M1")
+        await adapter.send("spaces/S", "first reply")
+        await adapter.stop_typing("spaces/S")
+        await adapter.send_typing("spaces/S")  # run_turn: "Restart the typing indicator"
+        assert adapter._typing_messages["spaces/S"] == "spaces/S/messages/M2"
+        await adapter.send("spaces/S", "follow-up reply")
+        stop.set()
+        await loop
+        assert [c.args[0] for c in adapter._patch_message.await_args_list] == [
+            "spaces/S/messages/M1", "spaces/S/messages/M2"]
+
 
 # ===========================================================================
 # edit_message / delete_message — required by gateway tool-progress + streaming

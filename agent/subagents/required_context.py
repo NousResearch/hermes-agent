@@ -39,7 +39,7 @@ def _load_skill(name: str) -> Optional[str]:
     from tools.skills_tool import skill_view
     try:
         data = json.loads(skill_view(name, preprocess=False))
-    except Exception:
+    except (OSError, ValueError, TypeError, RuntimeError):
         return None
     content = data.get("content") if data.get("success") else None
     return content if isinstance(content, str) and content.strip() else None

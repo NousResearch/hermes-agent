@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $notifications } from './notifications'
 import {
   $profileRemoteOverrides,
+  $profileRouteFacts,
   $remoteOverrideDialogProfile,
   notifyRemoteOverrideAuthFailure,
   refreshProfileRemoteOverrides,
@@ -59,6 +60,20 @@ describe('refreshProfileRemoteOverrides', () => {
       work: { host: 'work.example.com', url: 'https://work.example.com' },
       cloudy: { host: 'cloud.example.com:8443', url: 'https://cloud.example.com:8443' }
     })
+  })
+
+  it('publishes the route facts main reports: stored local entries and the global remote', async () => {
+    getConnectionConfig.mockImplementation(async (profile: string) => ({
+      globalRemote: false,
+      mode: profile === 'work' ? 'remote' : 'local',
+      ownEntry: profile !== 'home',
+      remoteUrl: profile === 'work' ? 'https://work.example.com' : ''
+    }))
+
+    await refreshProfileRemoteOverrides(['work', 'notes', 'home'])
+
+    // A remote entry is an override, not a local entry; no entry at all is neither.
+    expect($profileRouteFacts.get()).toEqual({ globalRemote: false, localEntries: { notes: true } })
   })
 
   it('drops a stale override entry when the profile went back to local', async () => {

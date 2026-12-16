@@ -7,13 +7,16 @@
 //    explicit `'local'` delegates to that same legacy route, so both land on the override;
 //  - otherwise an explicit `'local'` is this machine (a global remote force-locals it);
 //  - otherwise a missing id is the legacy route: this machine while the window's primary is local,
-//    else the remote primary (a global remote mode, or the primary profile's own override).
+//    else the remote primary (a global remote mode, or the primary profile's own override), except
+//    for a profile that route keeps on this machine: any other profile while a plugin launches the
+//    primary, or one with a stored local entry while the primary's own override is remote.
 // The dialog's owner and the profile lifecycle both resolve it here, so they agree on whose drafts
 // are whose. A leaf module: api/profiles imports it, so it must not reach the stores that import that.
 import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 
 import { $primaryGatewayRoute } from './gateway-primary-route'
-import { $profileRemoteOverrides } from './profile-remote-override'
+import { gatewayState } from './gateway-registry-state'
+import { $profileRemoteOverrides, $profileRouteFacts } from './profile-remote-override'
 import { REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION, remoteOverrideInstructionsConnection } from './project-instruction-drafts'
 
 /** The storage identity of the window's primary route: this machine, or the remote primary. The
@@ -54,5 +57,28 @@ export function concreteInstructionsConnection(
     return null
   }
 
-  return primaryInstructionsConnection()
+  const primary = primaryInstructionsConnection()
+
+  return primary === 'local' ? primary : legacyRouteUnderRemotePrimary(key)
+}
+
+/** Where the legacy route takes *profile* (no override of its own) while the window's primary is
+ *  remote, as resolveProfileBackendRoute's cases 1, 3 and 4 order it. */
+function legacyRouteUnderRemotePrimary(profile: string): string {
+  const primaryProfile = gatewayState().primaryProfile?.trim() || 'default'
+
+  if (profile === primaryProfile) {
+    return REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
+  }
+
+  const primaryOverride = $profileRemoteOverrides.get()[primaryProfile]
+  const facts = $profileRouteFacts.get()
+
+  // Without its own override, a remote primary is the one host every profile shares.
+  if (!primaryOverride || facts.globalRemote) {
+    return REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
+  }
+
+  // A launched primary serves only its own home; a stored local entry stays on this machine.
+  return primaryOverride.launcher || facts.localEntries[profile] ? 'local' : REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
 }

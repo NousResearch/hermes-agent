@@ -4,8 +4,14 @@ import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 
 import type * as GatewayStore from './gateway'
 import { $primaryGatewayRoute } from './gateway-primary-route'
-import { $profileRemoteOverrides } from './profile-remote-override'
-import { instructionDraftSlot } from './project-instruction-drafts'
+import { gatewayState } from './gateway-registry-state'
+import { $profileRemoteOverrides, $profileRouteFacts } from './profile-remote-override'
+import {
+  forgetRouteInstructionDrafts,
+  instructionDraftSlot,
+  keepInstructionDraft,
+  readInstructionDraft
+} from './project-instruction-drafts'
 import { concreteInstructionsConnection } from './project-instruction-owner'
 import { loadProjectInstructions, projectInstructionsOwner } from './project-instructions'
 
@@ -18,11 +24,23 @@ vi.mock('./gateway', async importOriginal => ({
 
 const override = { host: 'box.example', url: 'https://box.example' }
 
-function setup({ primary, overrides = {} }: { primary: 'local' | 'remote'; overrides?: Record<string, unknown> }) {
+function setup({
+  globalRemote = false,
+  localEntries = {},
+  overrides = {},
+  primary
+}: {
+  globalRemote?: boolean
+  localEntries?: Record<string, true>
+  overrides?: Record<string, unknown>
+  primary: 'local' | 'remote'
+}) {
   $apiRequestScope.set({ connectionId: null, profile: null })
   $apiRequestLocalMode.set(primary === 'local')
   $primaryGatewayRoute.set({ connectionId: null, mode: primary })
   $profileRemoteOverrides.set(overrides as never)
+  $profileRouteFacts.set({ globalRemote, localEntries })
+  gatewayState().primaryProfile = 'default'
 }
 
 // The draft store's key for an owner: equal keys share unsaved text, different keys never do.
@@ -58,6 +76,40 @@ describe('project instructions owner identity', () => {
 
     setup({ primary: 'local' })
     expect(storage(null, 'work')).toBe(storage('local', 'work'))
+  })
+
+  it('under a plugin-launched primary, an untagged local profile keeps its drafts when the primary moves', () => {
+    const launched = { ...override, launcher: { plugin: 'sandbox' } }
+    setup({ overrides: { default: launched }, primary: 'remote' })
+
+    // Electron pools every other profile on this computer (resolveProfileBackendRoute).
+    expect(storage(null, 'notes')).toBe(storage('local', 'notes'))
+    // A profile with no entry of its own under a plain remote primary override still rides it.
+    setup({ overrides: { default: override }, primary: 'remote' })
+    expect(storage(null, 'notes')).not.toBe(storage('local', 'notes'))
+    setup({ overrides: { default: launched }, primary: 'remote' })
+
+    const slot = instructionDraftSlot(projectInstructionsOwner(null, 'notes'), 'p', '/x')
+    const draft = { base: { content: '', revision: 'r1' }, content: 'unsaved' }
+    keepInstructionDraft(slot, draft)
+    forgetRouteInstructionDrafts({ primary: true })
+
+    // The editor on the moved legacy route stops, but the files it was written against stayed here.
+    expect(readInstructionDraft(instructionDraftSlot(projectInstructionsOwner('local', 'notes'), 'p', '/x'))).toEqual(draft)
+  })
+
+  it('a stored local entry stays this machine under a primary override, never under a global remote', () => {
+    setup({ localEntries: { notes: true }, overrides: { default: override }, primary: 'remote' })
+
+    expect(storage(null, 'notes')).toBe(storage('local', 'notes'))
+    // No entry of its own: it rides the primary's remote (#88296).
+    expect(storage(null, 'work')).not.toBe(storage('local', 'work'))
+
+    // One remote host serves every profile: the entry does not keep it here.
+    setup({ globalRemote: true, localEntries: { notes: true }, overrides: { default: override }, primary: 'remote' })
+    expect(storage(null, 'notes')).not.toBe(storage('local', 'notes'))
+    setup({ localEntries: { notes: true }, primary: 'remote' })
+    expect(storage(null, 'notes')).not.toBe(storage('local', 'notes'))
   })
 
   it('requests keep the routing token the owner was handed, not its storage identity', async () => {

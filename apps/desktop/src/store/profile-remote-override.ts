@@ -26,6 +26,16 @@ export interface ProfileRemoteOverride {
 /** profile key → its remote override, refreshed from Electron on demand. */
 export const $profileRemoteOverrides = atom<Record<string, ProfileRemoteOverride>>({})
 
+/** The rest of what Electron routes a profile by (resolveProfileBackendRoute), read on the same
+ *  refresh: whether one remote host serves every profile, and which profiles keep a stored local
+ *  entry of their own (pinned to this computer while the primary's own override is remote). */
+export interface ProfileRouteFacts {
+  globalRemote: boolean
+  localEntries: Record<string, true>
+}
+
+export const $profileRouteFacts = atom<ProfileRouteFacts>({ globalRemote: false, localEntries: {} })
+
 // The profile whose "Connect to a remote host" dialog is open, or null. An
 // atom (not component state) so the rail's context menu AND the re-enter-token
 // toast action can both open the same dialog.
@@ -69,6 +79,8 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
   }
 
   const next: Record<string, ProfileRemoteOverride> = {}
+  const localEntries: Record<string, true> = {}
+  let globalRemote: boolean | undefined
 
   await Promise.all(
     names.map(async name => {
@@ -80,6 +92,12 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
 
       try {
         const config = await getConnectionConfig(key)
+
+        globalRemote ??= typeof config.globalRemote === 'boolean' ? config.globalRemote : undefined
+
+        if (config.ownEntry && config.mode === 'local') {
+          localEntries[key] = true
+        }
 
         if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
           next[key] = {
@@ -95,6 +113,7 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
   )
 
   $profileRemoteOverrides.set(next)
+  $profileRouteFacts.set({ globalRemote: globalRemote ?? $profileRouteFacts.get().globalRemote, localEntries })
 }
 
 // The token-rotation failure shape: the remote host answered but refused the

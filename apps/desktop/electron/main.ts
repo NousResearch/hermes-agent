@@ -8323,7 +8323,12 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // The env override only forces the global/primary connection; a per-profile
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
-    launcher: profileLauncher(config, key)
+    launcher: profileLauncher(config, key),
+    // Routing facts the renderer mirrors resolveProfileBackendRoute with (project instruction
+    // draft owners): whether this profile has a stored entry of its own, and whether one remote
+    // host serves every profile.
+    ownEntry: Boolean(scoped),
+    globalRemote: globalRemoteActive()
   }
 }
 

@@ -1363,6 +1363,10 @@ export interface DesktopConnectionConfig {
   sshRemoteProfile: string
   // Per-profile scope only: the plugin that runs this profile's backend, or null.
   launcher?: null | { plugin: string }
+  // Per-profile scope only: the profile has a stored entry of its own (local or remote).
+  ownEntry?: boolean
+  // One remote host serves every profile (global remote/cloud/ssh, env, or a remote registry primary).
+  globalRemote?: boolean
 }
 
 export interface DesktopProfileBackendTarget {

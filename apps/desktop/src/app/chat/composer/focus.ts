@@ -63,11 +63,11 @@ interface AttachImagesDetail {
 /** A plain-text paste past `large-paste.ts`'s threshold: the owning
  *  composer turns it into a `.txt` attachment chip instead of inlining it. */
 export interface AttachPastedTextDetail {
-  /** Set synchronously by the owning subscriber for `target` when it starts
-   *  handling the async attach. Left unset when no mounted surface accepts
-   *  pasted-text attachments for `target` (edit composer, group room, surface
-   *  without `onAttachPastedText`), so the requester settles `false` right
-   *  after dispatch without keeping inline fallback waiting. */
+  /** Set synchronously by the owning subscriber for `target` when it handles
+   *  the paste (`onAttachPastedText`, synchronous `onInlineFallback` on a
+   *  `ChatBar`, or a disabled `ChatBar` drop). Left unset for non-ChatBar
+   *  surfaces (edit composer, group room) or hooks without `onInlineFallback`,
+   *  so the requester settles `false` for bus-routed `insertInline`. */
   claimed?: boolean
   surfaceId: string | null
   target: ComposerTarget
@@ -549,10 +549,12 @@ if (typeof window !== 'undefined') {
 
 /** Hand a large plain-text paste to a composer's own `onAttachPastedText`,
  *  so paste-to-focus obeys the same `large-paste.ts` threshold as focused
- *  `handlePaste`. Resolves `true` when the target composer handled the paste
- *  (attached, dropped as >64 MiB after toast, or cancelled on a mid-flight
- *  session switch), and `false` when no surface took it or attaching failed
- *  so the caller falls back to an inline insert.
+ *  `handlePaste`. Resolves `true` when the target subscriber handled the paste
+ *  (attached, dropped as >64 MiB after toast or on a disabled `ChatBar`,
+ *  fell back synchronously via `onInlineFallback` on a missing/failed/rejected
+ *  attach, or cancelled on a mid-flight session switch), and `false` when no
+ *  surface claimed it or a hook without `onInlineFallback` declined so the
+ *  caller falls back to `requestComposerInsert`.
  *
  *  Targets `'active'` through the `'insert'` feature so a non-chat claim that
  *  owns typing/inserts (e.g. a group room) keeps its own paste and falls back

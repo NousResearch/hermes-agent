@@ -14,7 +14,8 @@ import {
   dismissRestoredDraftNotice,
   mainComposerScope,
   rotateFreshDraftKey,
-  stashSessionDraft
+  stashSessionDraft,
+  takeSessionDraft
 } from '@/store/composer'
 
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
@@ -494,5 +495,109 @@ describe('large focused paste handoff and cancellation', () => {
     })
 
     expect(composerPlainText(container.querySelectorAll<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)[1]!)).toBe('')
+  })
+
+  it('clears a stale new-session announcement on fresh rotation so a later chat cannot steal B’s draft or paste', async () => {
+    const freshKeyA = trackFreshKey()
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { container, rerender } = render(
+      <LargePasteHarness freshDraftKey={freshKeyA} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    // 1. Fresh chat A announces a handoff to stored-1, then user starts fresh chat B before it lands.
+    act(() => {
+      announceNewSessionDraftKey('stored-1')
+    })
+    const freshKeyB = trackFreshKey()
+    rerender(
+      <LargePasteHarness freshDraftKey={freshKeyB} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    // 2. User drafts private text and starts a large paste in fresh chat B.
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, 'private draft in B')
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    // 3. Opening stored-1 later must NOT inherit fresh chat B's draft or pending paste.
+    rerender(<LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />)
+
+    expect(capturedIsCurrent?.()).toBe(false)
+    expect(composerPlainText(editor)).toBe('')
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('')
+    expect(takeSessionDraft('stored-1').text).toBe('')
+  })
+
+  it('falls back inline when focused onAttachPastedText rejects', async () => {
+    const onAttachPastedText = vi.fn(async () => {
+      throw new Error('disk full')
+    })
+
+    const { container } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(composerPlainText(editor)).toContain(HUGE)
+  })
+
+  it('preserves focused large paste in the draft stash when the editor is detached mid-save', async () => {
+    let resolveAttach!: (value: boolean) => void
+    const onAttachPastedText = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveAttach = resolve
+        })
+    )
+
+    const { container, unmount } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    editor.remove()
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    unmount()
+
+    expect(takeSessionDraft('stored-1').text).toContain(HUGE)
   })
 })

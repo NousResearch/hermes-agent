@@ -120,7 +120,16 @@ function adoptScopeHandoff(
   nextScope: string | null,
   firstScopeRun: boolean
 ): { adoptedKey?: string; sameChatHandoff: boolean } {
+  const fromFresh = !previousScope || isFreshDraftScope(previousScope)
+
   if (!nextScope || isFreshDraftScope(nextScope)) {
+    // Rotating from one fresh chat to another abandons any pending fresh-to-stored
+    // handoff from the outgoing fresh lifecycle so it cannot leak the new fresh
+    // chat's draft or pending paste into that earlier stored session later.
+    if (!firstScopeRun && fromFresh && (previousScope ?? null) !== (nextScope ?? null)) {
+      adoptNewSessionDraft(null)
+    }
+
     // The reverse handoff: a session the user was typing into turned out
     // to be gone and the window dropped to a fresh draft (#111868). The
     // outgoing composer's cleanup has already stashed the live text under
@@ -129,8 +138,6 @@ function adoptScopeHandoff(
     // verdict announced it. No announcement or empty dead draft, no-op.
     return { sameChatHandoff: adoptGoneSessionDraft() }
   }
-
-  const fromFresh = !previousScope || isFreshDraftScope(previousScope)
 
   // A first run on any other session (a split pane, a preview tile) must not
   // consume an announcement meant for the restored chat's composer.

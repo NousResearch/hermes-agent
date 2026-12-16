@@ -990,6 +990,7 @@ export function ChatBar({
 
       void Promise.resolve()
         .then(() => onAttachPastedText(pastedText, isCurrent))
+        .catch(() => false)
         .then(attached => {
           if (!isCurrent()) {
             return
@@ -1001,21 +1002,19 @@ export function ChatBar({
             return
           }
 
+          const formatted = pathifyRefs(linkifyUrls(pastedText))
           const targetEditor = editor.isConnected ? editor : editorRef.current
 
-          if (!targetEditor?.isConnected) {
+          if (targetEditor?.isConnected) {
+            recordUndoPoint()
+            insertComposerContentsAtCaret(targetEditor, formatted, openDirectiveScope(targetEditor))
+            scheduleFlushEditorToDraft(targetEditor)
+
             return
           }
 
-          recordUndoPoint()
-          insertComposerContentsAtCaret(
-            targetEditor,
-            pathifyRefs(linkifyUrls(pastedText)),
-            openDirectiveScope(targetEditor)
-          )
-          scheduleFlushEditorToDraft(targetEditor)
+          appendExternalText(formatted, 'inline')
         })
-        .catch(() => undefined)
 
       return
     }

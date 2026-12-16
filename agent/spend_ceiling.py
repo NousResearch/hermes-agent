@@ -164,8 +164,12 @@ def stop_after_request(agent: Any, api_call_count: int, result: Optional[dict[st
     receipt that determines the CLI exit code.
     """
     stop = stop_before_call(agent, api_call_count)
-    if stop and result and result.get("failure_reason") == "content_policy_blocked":
-        result["spend_ceiling"] = stop[2]
+    if result and result.get("failure_reason") == "content_policy_blocked":
+        # A provider refusal bypasses the finalizer even below the ceiling.
+        if stop:
+            result["spend_ceiling"] = stop[2]
+        elif (report := tally(agent, api_call_count)) is not None:
+            result.setdefault("spend_ceiling", report)
         return None
     return stop
 

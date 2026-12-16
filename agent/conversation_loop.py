@@ -18,8 +18,8 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
-from agent.iteration_budget import allows_another_model_call
-from agent.spend_ceiling import stop_after_request, stop_before_call, tally as spend_tally
+from agent.iteration_budget import may_call_model
+from agent.spend_ceiling import stop_after_request
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1618,11 +1618,6 @@ def _request_iteration(agent: Any, s: _LoopState):
         s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
         return "break", None
     if early_result is not None:
-        if early_result.get("failure_reason") == "content_policy_blocked" and "spend_ceiling" not in early_result:
-            # A refusal under the ceiling returns without finalize_turn: carry the running total
-            # like every other ceilinged result, so the client's next turn starts from it.
-            if (report := spend_tally(agent, s.api_call_count)) is not None:
-                early_result["spend_ceiling"] = report
         return "return", early_result
 
     return _run_phase(apply_retry_restarts, agent, s).action, None
@@ -1634,20 +1629,6 @@ def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
         name: getattr(s, name)
         for name in inspect.signature(finalize_turn).parameters if name != "agent"
     })
-
-
-def _may_call_model(agent: Any, s: _LoopState) -> bool:
-    """The loop's gate for one more model call: ``allows_another_model_call``, unless this
-    invocation's spend ceiling (agent/spend_ceiling.py) stops the turn first. The stop becomes the
-    turn's final response and exit reason, and its report reaches ``finalize_turn`` so the saved
-    trajectory, ``on_session_end`` and the result all see a stopped, not completed, turn. At the turn
-    limit the finalizer applies the same ceiling before its summary call."""
-    if not allows_another_model_call(agent, s.api_call_count):
-        return False
-    stop = stop_before_call(agent, s.api_call_count)
-    if stop is not None:
-        s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
-    return stop is None
 
 
 def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optional[dict[str, Any]]:
@@ -1789,7 +1770,7 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and _may_call_model(agent, s):
+    while _prelude_action != "break" and may_call_model(agent, s):
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)

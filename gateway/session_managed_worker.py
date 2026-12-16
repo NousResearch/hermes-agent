@@ -167,6 +167,8 @@ def worker_producer_frame(frame):
     work its turn started, kept in the owner's memory, since the worker's ends with the turn. Taken only
     while the turn this owner bound is itself unbudgeted, so a frame can never unbind budgeted work."""
     from agent.spend_ceiling import current_producer, note_unbudgeted
+    if frame.get('type') != 'producer':
+        return False
     key = frame.get('key')
     if set(frame) != {'type', 'kind', 'key'} or frame['kind'] not in ('process', 'delegation') \
             or not isinstance(key, str) or not 0 < len(key) <= 256:
@@ -798,7 +800,7 @@ async def execute_managed(authority, ref, row, policy):
                 continue
             if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
                 continue
-            if kind == 'producer' and worker_producer_frame(frame):
+            if worker_producer_frame(frame):
                 continue
             if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
                 try:

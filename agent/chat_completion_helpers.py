@@ -37,7 +37,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
-from agent.spend_ceiling import stop_before_call
+from agent.iteration_budget import summary_attempts
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -2213,26 +2213,12 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     try:
         api_messages = _iteration_summary_api_messages(agent, messages)
         build_attempt = _SUMMARY_ATTEMPT_BUILDERS.get(agent.api_mode, _chat_summary_attempt)
-        started = time.time()
-
-        def _account(response) -> None:
-            # Metered like a loop reply (agent/turn_usage.py): the spend ceiling and session cost see it.
-            from agent.turn_usage import record_response_usage
-            record_response_usage(agent, response, messages=messages, api_call_count=api_call_count,
-                                  api_duration=time.time() - started, compression_attempts=0,
-                                  max_compression_attempts=0)
-
-        attempt = build_attempt(agent, api_messages, summary_api_request_id, _account)
-
-        # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
-        for retry_count in (0, 1):
-            # Each summary request is a paid model call: the invocation's spend ceiling gates it.
-            if (stop := stop_before_call(agent, api_call_count)) is not None:
-                final_response = stop[1]
+        for text, refusal in summary_attempts(agent, messages, api_call_count, build_attempt, api_messages,
+                                               summary_api_request_id):
+            if refusal is not None:
+                final_response = refusal
                 break
-            started = time.time()
-            text = attempt(retry_count)
             if not text:
                 continue
             if "<think>" in text:

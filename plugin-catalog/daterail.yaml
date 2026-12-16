@@ -1,0 +1,16 @@
+name: daterail
+repo: https://github.com/daterail/agent-plugin
+sha: 6229d20a870588b60b522493d9589e7218764aa6
+description: 'Add, change, list and remove gigs in a DateRail agenda (daterail.com) from plain chat text, with a preview and an explicit yes before anything is saved or deleted. Portable Agent Plugins v1 package: the DateRail MCP server (Streamable HTTP) plus the daterail-gigs skill.'
+maintainer: daterail
+tier: community
+category: tools
+docs_url: https://daterail.com/developers#hermes
+version: "1.0.0"
+title: DateRail
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

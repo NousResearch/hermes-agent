@@ -35,10 +35,10 @@ from hermes_cli.gateway_connections_ssh_transport import (
     build_exec_args,
     control_socket_path,
     default_control_dir,
-    login_shell_quote,
     pick_local_port,
     resolve_ssh_binary,
 )
+from terminal_backends.remote_common import login_shell_quote
 
 __all__ = ["SshReachError", "SshTarget", "close_all", "disconnect", "ensure_tunnel", "tunnel_status"]
 

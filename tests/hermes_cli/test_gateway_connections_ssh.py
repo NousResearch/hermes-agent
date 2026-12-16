@@ -44,13 +44,13 @@ from hermes_cli.gateway_connections_ssh_transport import (
     control_socket_path,
     default_control_dir,
     forward_spec,
-    login_shell_quote,
     redact_secrets,
     short_control_dir,
     validate_key_path,
     validate_ssh_target,
     with_remote_timeout,
 )
+from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
 from tests.waiting import wait_until
 
 OID = "0123456789abcdef0123456789abcdef"
@@ -300,6 +300,29 @@ def _kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shell", POSIX_SHELLS)
+@pytest.mark.parametrize("script", [
+    "uname -s; uname -m",
+    "printf '<%s>' 'a\\n\\\\b%z' \\\n  \"$(echo q)\" '$HOME' \"it's\"",
+    "if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent",
+    "printf 'no trailing newline'",
+    "echo out; echo err >&2; exit 3",
+    "x=1; [ ! -z \"$x\" ] && echo 'hi!' \"${x}!1\"",
+])
+def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(shell, script):
+    """A login shell that prints while starting (an ``echo`` in config.fish/.zshenv/.tcshrc) must
+    not reach the caller, and the payload must run byte for byte with its own exit status."""
+    direct = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, check=False)
+    # No trailing newline: a banner printed with printf must not join the begin line.
+    noisy = subprocess.run([shell, "-c", f"printf 'Welcome to the build box'; {posix_exec_command(script)}"],
+                           capture_output=True, text=True, timeout=30, check=False)
+    assert "\n" not in posix_exec_command(script)  # tcsh/csh refuse a newline inside quotes
+    assert unframe_exec_output(noisy.stdout) == direct.stdout
+    assert noisy.returncode == direct.returncode
+    assert unframe_exec_output("Linux\n") == "Linux\n"  # unframed (Windows) output passes through
 
 
 @pytest.mark.platforms("posix")

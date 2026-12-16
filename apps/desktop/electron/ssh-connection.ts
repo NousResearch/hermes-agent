@@ -326,6 +326,35 @@ function loginShellQuote(value: string) {
   return `'${String(value).replace(/['\\]/g, ch => (ch === `'` ? `'\\''` : `'\\\\'`))}'`
 }
 
+const EXEC_OUT_BEGIN = '__HERMES_SSH_OUT_BEGIN__'
+const EXEC_OUT_END = '__HERMES_SSH_OUT_END__'
+
+// The one line sshd hands the login shell for a POSIX `script`. tcsh/csh refuse a newline inside
+// quotes, so the script travels with `\` and newline escaped and `printf %b` restores it byte for
+// byte inside `sh`. `framed` brackets its stdout with EXEC_OUT_BEGIN/END (the begin line after a
+// newline, so a banner without one cannot join it) so whatever the login
+// shell prints while starting (an `echo` in config.fish, .zshenv, .tcshrc) can be cut away.
+function posixExecCommand(script: string, { framed = true }: { framed?: boolean } = {}) {
+  const body = framed
+    ? `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
+    : `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
+
+  // `!` goes as octal too: tcsh/csh run history substitution even inside single quotes.
+  const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/!/g, '\\0041')
+  const posixQuoted = `'${encoded.replace(/'/g, `'\\''`)}'`
+
+  return `sh -c ${loginShellQuote(`eval "$(printf %b ${posixQuoted})"`)}`
+}
+
+// The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is.
+function unframeExecOutput(stdout: string) {
+  const start = stdout.indexOf(`\n${EXEC_OUT_BEGIN}\n`)
+  const body = start + EXEC_OUT_BEGIN.length + 2
+  const end = stdout.lastIndexOf(`\n${EXEC_OUT_END}\n`)
+
+  return start < 0 || end < body ? stdout : stdout.slice(body, end)
+}
+
 function buildExecArgs(conn, remoteCommand, connectTimeoutMs?) {
   return [
     ...baseSshOptions(conn.controlPath, connectTimeoutMs),
@@ -1051,8 +1080,9 @@ class SshConnection {
   // One-shot remote command over the control connection. Resolves stdout;
   // rejects with a classified error on non-zero exit or timeout.
   //
-  // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh, so
-  // fish rejects `help="$(…)"`. On Linux/Darwin wrap in `sh -c`; Windows stays raw.
+  // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh (fish
+  // rejects `help="$(…)"`, tcsh a quoted newline), so Linux/Darwin remotes get them
+  // as posixExecCommand and only the payload's own stdout comes back; Windows stays raw.
   async exec(remoteCommand, { timeoutMs, stdinData }: any = {}) {
     if (this._posixRemote === null) {
       try {
@@ -1063,14 +1093,17 @@ class SshConnection {
         })
 
         if (probe.code !== 255) {
-          this._posixRemote = probe.code === 0 && /^(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
+          // The answer ends the output: anything the login shell printed while starting precedes it,
+          // with or without a newline of its own.
+          this._posixRemote = probe.code === 0 && /(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
         }
       } catch {
         // transport failure: leave uncached, send this payload raw
       }
     }
 
-    const command = this._posixRemote ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
+    const posix = Boolean(this._posixRemote)
+    const command = posix ? posixExecCommand(remoteCommand) : remoteCommand
     const args = buildExecArgs(this, command, this._connectTimeoutMs)
     let result
 
@@ -1089,7 +1122,7 @@ class SshConnection {
       throw this._fail(result)
     }
 
-    return result.stdout
+    return posix ? unframeExecOutput(result.stdout) : result.stdout
   }
 
   // One long-lived remote command whose stdin/stdout carry lines (`hermes gateway tickets --serve`),
@@ -1101,13 +1134,15 @@ class SshConnection {
       throw Object.assign(new Error('SSH connection is closed'), { kind: 'closed' })
     }
 
-    const command = this._posixRemote ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
+    // Lines before EXEC_OUT_BEGIN are the login shell's own startup output, never the command's.
+    const posix = Boolean(this._posixRemote)
+    const command = posix ? posixExecCommand(remoteCommand, { framed: false }) : remoteCommand
 
     const child = this._spawnFn(this.sshBinary, buildExecArgs(this, command, this._connectTimeoutMs), {
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
-    const stream = createChildLineStream(child)
+    const stream = createChildLineStream(child, posix ? { startMarker: EXEC_OUT_BEGIN } : {})
     this._lineStreams.add(stream)
     stream.onClose(() => this._lineStreams.delete(stream))
 
@@ -1476,9 +1511,11 @@ export {
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_EXEC_TIMEOUT_MS,
   DEFAULT_FORWARD_TIMEOUT_MS,
+  EXEC_OUT_BEGIN,
   forwardSpec,
   hostArgs,
   pickLocalPort,
+  posixExecCommand,
   redactSecrets,
   REMOTE_PROBE_TIMEOUT_SECS,
   resolveSshBudgetMs,
@@ -1488,6 +1525,7 @@ export {
   sshErrorMessage,
   stopTunnelChild,
   target,
+  unframeExecOutput,
   validateKeyPath,
   validateSshTarget,
   withRemoteTimeout

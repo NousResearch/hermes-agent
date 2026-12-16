@@ -941,6 +941,38 @@ class WebhookAdapter(BasePlatformAdapter):
                     receipt.filed.set()
         return response
 
+    async def _claim_before_dispatch(
+        self, delivery_identity: _WebhookDeliveryIdentity, route_config: dict, receipt: receipts.DeliveryReceipt, now: float,
+    ) -> Optional[web.Response]:  # ty: ignore[missing-union-attribute]
+        """Return an early answer for retries; otherwise reserve this delivery before any effect."""
+        route_name = delivery_identity.route
+        # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
+        # the ledger cannot dedupe a provider retry or a replayed signed delivery; the durable receipt
+        # claim is their replay defence, across restarts too (main dedupes every route here). A refused
+        # cron admission or a rejected direct delivery answers 5xx, and filing that answer releases the claim.
+        immediate_effect = route_config.get("deliver_only") or route_config.get("cron_job")
+        non_durable = bool(immediate_effect or isinstance(route_config.get("coalesce"), dict))
+        if route_config.get("deliver_only"):
+            receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"
+        if non_durable:
+            max_attempts = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)
+            claimed = await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type, max_attempts)
+            if isinstance(claimed, receipts.Exhausted):
+                logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_identity.delivery_id,
+                            route_name)
+                receipt.ref = receipts.GAVE_UP_REF
+                return self._gave_up_response(delivery_identity, claimed)
+            if not claimed:
+                return await self._replay_response(delivery_identity, route_name)
+        if immediate_effect:
+            # Both act outside the admission ledger: once the effect may have started, a cut-short
+            # request must never be retried into a second fire or send.
+            if not await self._hand_off([receipt.claim_row], "handed off"):
+                receipt.claim_row = None  # no longer this request's claim: never settle it
+                return await self._replay_response(delivery_identity, route_name)
+            receipt.effect_started = True
+        return None
+
     async def _process_webhook(self, request: web.Request) -> web.Response:  # ty: ignore[missing-union-attribute]
         route_name, route_config, profile, error_response = self._resolve_route(request)
         if error_response is None:
@@ -1008,31 +1040,9 @@ class WebhookAdapter(BasePlatformAdapter):
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
-        # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
-        # the ledger cannot dedupe a provider retry or a replayed signed delivery; the durable receipt
-        # claim is their replay defence, across restarts too (main dedupes every route here). A refused
-        # cron admission or a rejected direct delivery answers 5xx, and filing that answer releases the claim.
-        immediate_effect = route_config.get("deliver_only") or route_config.get("cron_job")
-        non_durable = bool(immediate_effect or isinstance(coalesce, dict))
-        if route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
-            receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"  # ty: ignore[missing-union-attribute]
-        if non_durable:
-            max_attempts = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)  # ty: ignore[missing-union-attribute]
-            claimed = await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type, max_attempts)
-            if isinstance(claimed, receipts.Exhausted):
-                logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_id,
-                            route_name)
-                receipt.ref = receipts.GAVE_UP_REF
-                return self._gave_up_response(delivery_identity, claimed)
-            if not claimed:
-                return await self._replay_response(delivery_identity, route_name)
-        if immediate_effect:
-            # Both act outside the admission ledger: once the effect may have started, a cut-short
-            # request must never be retried into a second fire or send.
-            if not await self._hand_off([receipt.claim_row], "handed off"):
-                receipt.claim_row = None  # no longer this request's claim: never settle it
-                return await self._replay_response(delivery_identity, route_name)
-            receipt.effect_started = True
+        early = await self._claim_before_dispatch(delivery_identity, route_config, receipt, now)  # ty: ignore[invalid-argument-type]
+        if early is not None:
+            return early
         if route_config.get("cron_job"):
             return await self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):

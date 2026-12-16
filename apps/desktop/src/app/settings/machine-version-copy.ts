@@ -1,5 +1,5 @@
-import { type BundledLocale, type Locale, type Translations, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type Locale, type Translations, useI18n } from '@/i18n'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** Copy for each machine's Hermes version (Settings ▸ Machines rows, About & Updates, the updates
  *  window and Update all). Redesign-only: "machine" is the redesign's noun for a Hermes backend. */
@@ -289,7 +289,7 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: BundledLocaleCopy<MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

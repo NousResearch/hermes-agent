@@ -1,5 +1,5 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { useI18n } from '@/i18n'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 import { RU_NOUN } from '@/i18n/ru_plural'
 
 /** Branched chat sidebar & transcript copy across all 9 bundled desktop locales. */
@@ -16,7 +16,7 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
-const COPY: Record<BundledLocale, PortalBranchCopy> = {
+const COPY: BundledLocaleCopy< PortalBranchCopy> = {
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,

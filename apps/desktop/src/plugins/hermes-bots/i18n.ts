@@ -1754,11 +1754,12 @@ export const BOTS_LOCALES: PluginLocaleBundles = {
   ja,
   zh,
   'zh-hant': zhHant,
-  ar: { canonical: CANONICAL_GROUP_LOCALES.ar, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ar, ...GROUP_SURFACE_AR },
-  ru: { canonical: CANONICAL_GROUP_LOCALES.ru, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru, ...GROUP_SURFACE_RU },
-  fr: { canonical: CANONICAL_GROUP_LOCALES.fr, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr, ...GROUP_SURFACE_FR },
-  de: { canonical: CANONICAL_GROUP_LOCALES.de, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de, ...GROUP_SURFACE_DE },
-  es: { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES }
+  ar: { canonical: CANONICAL_GROUP_LOCALES.ar as unknown as NonNullable<PluginLocaleBundles['en']>, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ar, ...GROUP_SURFACE_AR },
+  ru: { canonical: CANONICAL_GROUP_LOCALES.ru as unknown as NonNullable<PluginLocaleBundles['en']>, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru, ...GROUP_SURFACE_RU },
+  fr: { canonical: CANONICAL_GROUP_LOCALES.fr as unknown as NonNullable<PluginLocaleBundles['en']>, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr, ...GROUP_SURFACE_FR },
+  de: { canonical: CANONICAL_GROUP_LOCALES.de as unknown as NonNullable<PluginLocaleBundles['en']>, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de, ...GROUP_SURFACE_DE },
+  es: { canonical: CANONICAL_GROUP_LOCALES.es as unknown as NonNullable<PluginLocaleBundles['en']>, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES },
+  pl: { canonical: CANONICAL_GROUP_LOCALES.pl as unknown as NonNullable<PluginLocaleBundles['en']> }
 }
 
 export type BotsText = Bound<BotsMessages>

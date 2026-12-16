@@ -177,5 +177,22 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
     memberRollbackFailed: (connection, bot) =>
       `Miembros no guardados, y el cambio ya hecho para ${bot} en ${connection} no se pudo deshacer: puede que ${connection} todavía lo tenga. El chat de grupo muestra lo último que informó ${connection}; vuelve a conectarlo y revisa los miembros.`,
     selectionElsewhere: connection => `Todos estos bots están en ${connection}. Añade un bot de esta conexión o cambia a ${connection} para crear un grupo con sus bots.`
+  },
+  pl: {
+    gatewayPeer: (owner, local = false) => `Działa na ${local ? 'tym urządzeniu' : owner}, także po zamknięciu tego Desktop. Do botów na innych komputerach wysyłany jest tylko tekst.`,
+    pickBots: max => `Wybierz od 2 do ${max} botów.`,
+    gatewayMembership: 'Członkowie są zapisywani razem z tym czatem grupowym na jego komputerze.',
+    checkingPeers: 'Sprawdzanie, czy każdy komputer w tym czacie jest gotowy…',
+    peerCheckFailed: (connection, local = false) => `Nie udało się sprawdzić ${local ? 'tego urządzenia' : connection}. Upewnij się, że Hermes tam działa, potem spróbuj ponownie.`,
+    ownerUpdateRequired: place => `Hermes na ${place} jest zbyt stary, by prowadzić czaty grupowe. Zaktualizuj Hermesa tam, potem spróbuj ponownie.`,
+    ownerCannotSeatPeers: place => `Hermes na ${place} nie może jeszcze przyjmować botów z innych komputerów. Zaktualizuj Hermesa tam i uruchom jego bramę (hermes gateway run), potem spróbuj ponownie.`,
+    peerRouteMissing: 'Komputer wybranego bota nie jest połączony. Połącz go ponownie, potem spróbuj.',
+    peerGatewayChanged: place => `${place} uruchamia teraz inną instalację Hermesa niż ta, z której pochodzi bot. Połącz go ponownie, potem spróbuj.`,
+    groupsOffline: (connection, bot) => `${connection} jest rozłączony - połącz się ponownie, by zmienić grupy ${bot}.`,
+    memberOffline: (connection, bot) => `${connection} jest rozłączony - połącz się ponownie, by usunąć ${bot}.`,
+    memberSaveFailed: (connection, bot) => `Członkowie niezapisani: ${connection} nie przyjął zmiany dla ${bot}. Nic nie zmieniono; spróbuj ponownie, gdy będzie osiągalny.`,
+    memberRollbackFailed: (connection, bot) =>
+      `Członkowie niezapisani, a zmiana już wprowadzona dla ${bot} na ${connection} nie mogła zostać cofnięta: ${connection} może ją nadal mieć. Czat grupowy pokazuje ostatni raport z ${connection}; połącz się ponownie i sprawdź członków.`,
+    selectionElsewhere: connection => `Wszystkie te boty są na ${connection}. Dodaj bota z tego połączenia albo przełącz się na ${connection}, by utworzyć grupę z jego botami.`
   }
 } satisfies Record<string, CrossGatewayGroupMessages>

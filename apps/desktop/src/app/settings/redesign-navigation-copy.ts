@@ -1,5 +1,4 @@
-import type { BundledLocale } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** Destination names of the redesigned global Settings rail (Figma 856:1834). Classic keeps its own. */
 export interface RedesignNavigationCopy {
@@ -12,7 +11,7 @@ export interface RedesignNavigationCopy {
   agentSettingsDescription: string
 }
 
-const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
+const COPY: BundledLocaleCopy< RedesignNavigationCopy> = {
   en: {
     accountPlan: 'Account & Plan',
     models: 'Models',

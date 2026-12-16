@@ -1,6 +1,5 @@
 import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** The kinds of thing a chat makes or finds. */
 export type ChatItemKind = 'all' | 'artifacts' | 'files' | 'web'
@@ -185,7 +184,7 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: BundledLocaleCopy< ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const chatItemsCopy = redesignCopy('chatItems', COPY)
 

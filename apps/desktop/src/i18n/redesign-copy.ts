@@ -28,6 +28,9 @@ export interface RedesignCopy<T> {
   readonly namespace: string
 }
 
+/** A module can provide English and selected bundled translations; other languages use English. */
+export type BundledLocaleCopy<T> = Partial<Record<BundledLocale, T>> & { en: T }
+
 function mergeCopy<T>(base: T, layer: unknown): T {
   if (typeof base === 'function') {
     return (typeof layer === 'string' ? (...args: unknown[]) => formatPositional(layer, args) : base) as T
@@ -83,13 +86,13 @@ function packLayers(locale: string, namespace: string, english: unknown): Record
 /** A copy module's resolver: the bundled dictionary for `locale` (English otherwise), with
  *  registered packs layered on. Memoized per locale and registry version, so a render reading it
  *  once per row does no work until a pack arrives or leaves. */
-export function redesignCopy<D extends Record<BundledLocale, unknown>>(
+export function redesignCopy<T>(
   namespace: string,
-  dictionaries: D
-): RedesignCopy<D[BundledLocale]> {
-  const resolved = new Map<string, { value: D[BundledLocale]; version: number }>()
+  dictionaries: BundledLocaleCopy<T>
+): RedesignCopy<T> {
+  const resolved = new Map<string, { value: T; version: number }>()
 
-  const resolve = (locale: string): D[BundledLocale] => {
+  const resolve = (locale: string): T => {
     const version = $appLocaleVersion.get()
     const cached = resolved.get(locale)
 
@@ -97,9 +100,9 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
       return cached.value
     }
 
-    const base = dictionaries[isBundledLocale(locale) ? locale : 'en']
+    const base = (isBundledLocale(locale) ? dictionaries[locale] : undefined) ?? dictionaries.en
     // No pack for this language leaves the bundled dictionary itself, same object as before.
-    const value = packLayers(locale, namespace, dictionaries.en).reduce<D[BundledLocale]>(
+    const value = packLayers(locale, namespace, dictionaries.en).reduce<T>(
       (merged, layer) => mergeCopy(merged, layer),
       base
     )
@@ -109,5 +112,5 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
     return value
   }
 
-  return Object.assign(resolve, { english: dictionaries.en as D[BundledLocale], namespace })
+  return Object.assign(resolve, { english: dictionaries.en, namespace })
 }

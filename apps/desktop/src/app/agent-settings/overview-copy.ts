@@ -1,6 +1,5 @@
 import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** Copy for the agent page's Overview, its sheets, collection pages and Instructions page
  *  (HADESK-380). Every string lives in the module, all nine bundled locales together, the same
@@ -876,7 +875,7 @@ const copy = {
     needsSetupSummary: (name: string, more: number) =>
       more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`,
   }
-} satisfies Record<BundledLocale, AgentOverviewCopy>
+} satisfies BundledLocaleCopy< AgentOverviewCopy>
 
 export const agentOverviewCopy = redesignCopy('agentOverview', copy)
 

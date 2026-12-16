@@ -1,5 +1,5 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { useI18n } from '@/i18n'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** Redesigned sidebar projects copy (portal-agent-projects.tsx & portal-create-project-dialog.tsx). */
 export interface PortalProjectsCopy {
@@ -41,7 +41,7 @@ export interface PortalProjectsCopy {
   importNothing: string
 }
 
-const COPY: Record<BundledLocale, PortalProjectsCopy> = {
+const COPY: BundledLocaleCopy< PortalProjectsCopy> = {
   en: {
     newChat: 'New chat',
     newChatIn: project => `New chat in ${project}`,

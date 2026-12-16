@@ -4,6 +4,8 @@ import type { CanonicalGroupMessages } from './canonical-group-locales'
 import { useBots } from './i18n'
 
 export interface CanonicalGroupLabels extends CanonicalGroupMessages {
+  memberAdded: string
+  memberRemoved: string
   back: string
   cancel: string
   close: string
@@ -34,6 +36,8 @@ export function useCanonicalGroupLabels(): CanonicalGroupLabels {
 
   return {
     ...canonical,
+    memberAdded: canonical.memberAdded ?? 'Member added to the group chat',
+    memberRemoved: canonical.memberRemoved ?? 'Member removed from the group chat',
     back: t.common.back,
     cancel: t.common.cancel,
     close: t.common.close,

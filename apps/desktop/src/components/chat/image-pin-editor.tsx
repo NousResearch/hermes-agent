@@ -269,6 +269,10 @@ function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | 
   return session.invalidated ? copy.invalidated : null
 }
 
+function canAddPin(editor: ImagePinEditor) {
+  return Boolean(editor.draftKey && canPlacePins(editor.session) && editor.session.pins.length < MAX_IMAGE_PINS)
+}
+
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
 function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
   const [display, setDisplay] = useState('')
@@ -391,7 +395,7 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
       </p>
       <button
         className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-        disabled={!draftKey || !canPlacePins(session) || atPinLimit}
+        disabled={!canAddPin(editor)}
         onClick={editor.placeAtCenter}
         type="button"
       >

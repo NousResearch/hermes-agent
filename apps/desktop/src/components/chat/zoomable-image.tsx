@@ -142,6 +142,24 @@ export function ZoomableImage({
   )
 }
 
+function lightboxLayout(editing: boolean, panning: boolean, scale: number) {
+  return {
+    body: editing
+      ? 'grid h-[calc(100dvh-3rem)] grid-rows-[minmax(0,1fr)_auto_auto] items-center justify-items-center gap-2 overflow-hidden p-0 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-4'
+      : 'flex flex-col items-center gap-4 overflow-visible p-0',
+    shell: cn(
+      'border-0 bg-transparent! shadow-none!',
+      editing
+        ? 'w-[calc(100vw-2rem)] max-h-[calc(100dvh-3rem)] max-w-none'
+        : 'w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]'
+    ),
+    stage: editing
+      ? 'grid size-full min-h-0 min-w-0 place-items-center overflow-hidden [container-type:size]'
+      : 'contents',
+    cursor: panning ? 'grabbing' : editing ? 'crosshair' : scale > 1 ? 'grab' : 'zoom-out'
+  }
+}
+
 export function ImageLightbox({
   alt,
   copy,
@@ -223,22 +241,13 @@ export function ImageLightbox({
     onOpenChange(false)
   }
 
-  const cursor = panning ? 'grabbing' : editing ? 'crosshair' : scale > 1 ? 'grab' : 'zoom-out'
+  const layout = lightboxLayout(editing, panning, scale)
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
-        bodyClassName={
-          editing
-            ? 'grid h-[calc(100dvh-3rem)] grid-rows-[minmax(0,1fr)_auto_auto] items-center justify-items-center gap-2 overflow-hidden p-0 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-4'
-            : 'flex flex-col items-center gap-4 overflow-visible p-0'
-        }
-        className={cn(
-          'border-0 bg-transparent! shadow-none!',
-          editing
-            ? 'w-[calc(100vw-2rem)] max-h-[calc(100dvh-3rem)] max-w-none'
-            : 'w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]'
-        )}
+        bodyClassName={layout.body}
+        className={layout.shell}
         // The media-lightbox shell variant. styles.css paints every
         // [data-slot='dialog-content'] with the themed elevated background +
         // --shadow-md — fine for opaque dialogs, but this shell is meant to be
@@ -281,18 +290,12 @@ export function ImageLightbox({
         overlayClassName="media-lightbox-overlay bg-black/60"
         showCloseButton={false}
       >
-        <div
-          className={
-            editing
-              ? 'grid size-full min-h-0 min-w-0 place-items-center overflow-hidden [container-type:size]'
-              : 'contents'
-          }
-        >
+        <div className={layout.stage}>
           <div
             className="group/lightbox relative inline-block"
             onClick={onStageClick}
             ref={ref}
-            style={{ cursor, touchAction: 'none' }}
+            style={{ cursor: layout.cursor, touchAction: 'none' }}
             {...stageProps}
           >
             <img

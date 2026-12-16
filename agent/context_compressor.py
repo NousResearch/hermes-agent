@@ -1553,7 +1553,7 @@ def _sum_write_file(name, args, content, content_len, line_count):
 
 
 def _sum_search_files(name, args, content, content_len, line_count):
-    return search_stub(args, _json_dict(content))
+    return search_stub(args, content)
 
 
 def _sum_browser(name, args, content, content_len, line_count):

@@ -95,7 +95,8 @@ def _project_folder_rows(proj) -> list[tuple[str, bool]]:
 @_projects_method("projects.instructions")
 def _(rid, params, pdb, conn) -> dict:
     from hermes_cli.project_instructions import project_instructions
-    return _ok(rid, project_instructions(_project_folder_rows(_require_project(pdb, conn, params))))
+    folders = _project_folder_rows(_require_project(pdb, conn, params))
+    return _ok(rid, project_instructions(folders))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_projects_method("projects.save_instructions")
@@ -104,14 +105,14 @@ def _(rid, params, pdb, conn) -> dict:
     from hermes_cli import project_instructions as pi
     folder = str(params.get("path") or "")
     if folder not in {path for path, _ in _project_folder_rows(_require_project(pdb, conn, params))}:
-        return _err(rid, _E_INSTRUCTIONS_REFUSED, "not a folder of this project")
+        return _err(rid, _E_INSTRUCTIONS_REFUSED, "not a folder of this project")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     try:
         editable = pi.save_instructions(folder, str(params.get("content") or ""), str(params.get("revision") or ""))
     except pi.StaleRevision as e:
-        return _err(rid, _E_INSTRUCTIONS_STALE, str(e), {"revision": e.current})
+        return _err(rid, _E_INSTRUCTIONS_STALE, str(e), {"revision": e.current})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except PermissionError as e:
-        return _err(rid, _E_INSTRUCTIONS_REFUSED, str(e))
-    return _ok(rid, {"editable": editable})
+        return _err(rid, _E_INSTRUCTIONS_REFUSED, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _ok(rid, {"editable": editable})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_projects_method("projects.list")

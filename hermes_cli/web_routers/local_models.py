@@ -291,10 +291,15 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
 
 
 # ── runtime / router plumbing ────────────────────────────────
-def _refresh_runtime(skip_msg: str) -> None:
+def _refresh_runtime(skip_msg: str, profile: Optional[str] = None) -> None:
     """Bounce a running router so it rescans the models dir (it only scans at spawn).
     Never raises — the file operation already succeeded."""
-    _quiet(bootstrap.refresh_local_runtime, None, debug=skip_msg)
+    def refresh() -> None:
+        # A resumed download may finish on a different request's worker.
+        with _config_profile_scope(profile):
+            bootstrap.refresh_local_runtime()
+
+    _quiet(refresh, None, debug=skip_msg)
 
 
 def _router_request(endpoint: dict[str, Any], path: str, *, timeout: float, payload: dict | None = None) -> Any:
@@ -855,7 +860,7 @@ def local_models_download(body: ModelDownloadBody, profile: Optional[str] = None
     def _run():
         _run_download_plan(job, plan, entry.display_name, entry)
         _finish(job, f"{entry.display_name} ready")
-        _refresh_runtime("post-download runtime refresh skipped")
+        _refresh_runtime("post-download runtime refresh skipped", profile)
 
     _spawn_job(job, "lr-model-download", _run, fail_msg="model download failed: %s", resumable=True)
     return {"job_id": job["job_id"], "model_id": variant.model_id}

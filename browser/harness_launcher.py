@@ -1,5 +1,5 @@
 """The interpreter browser_exec runs the harness in: it holds the harness to the workspace files a person approved,
-installs Hermes's screenshot and tab helpers, then runs ``browser_harness.run``.
+installs Hermes's screenshot, tab and page-reading helpers, then runs ``browser_harness.run``.
 
 Two entry points, both called through :func:`bootstrap`:
 
@@ -23,6 +23,7 @@ import pathlib
 import runpy
 import subprocess
 import sys
+import types
 from typing import Callable, Optional
 
 # The approved workspace files, as {file name: sha256 of the bytes shown, or None when absent}
@@ -58,16 +59,23 @@ def run(shot_path: str, activate: str, pins: Pins, lease_path: Optional[str] = N
     if pins is not None:
         _pin_env(as_approved, harness_only=True)
         _pin_daemon(pins)
-    spec = importlib.util.spec_from_file_location("hermes_browser_use_shot", shot_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load the screenshot helpers from {shot_path}")
-    shot = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shot)
+    shot = _load_by_path("hermes_browser_use_shot", shot_path)
+    tree = _load_by_path("hermes_browser_use_tree", os.path.join(os.path.dirname(shot_path), "browser_use_tree.py"))
     import browser_harness.helpers
     import browser_harness.admin
     _require_read(pins, read)
     shot.install(browser_harness.helpers, activate=activate, lease_path=lease_path)
+    tree.install(browser_harness.helpers)
     runpy.run_module("browser_harness.run", run_name="__main__", alter_sys=True)
+
+
+def _load_by_path(name: str, path: str) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the browser helpers from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def daemon(pins: dict[str, Optional[str]]) -> None:

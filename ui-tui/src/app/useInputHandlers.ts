@@ -696,9 +696,12 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     overlay.subscription
 
   useInput((ch, key, event) => {
+    const navigateCompletions =
+      (key.upArrow || key.downArrow) && cState.completions.length && cState.input && cState.historyIdx === null
+
     // A local key can precede TextInput's batched onChange. Cancel a delayed
     // Enter now, before a paste or restore can send through that window.
-    if (!key.return && cRefs.inputGeneration) {
+    if (!key.return && cRefs.inputGeneration && (navigateCompletions || !shouldFallThroughForScroll(key))) {
       cRefs.inputGeneration.current++
     }
 
@@ -789,7 +792,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
     }
 
-    if (cState.completions.length && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
+    if (navigateCompletions) {
       const len = cState.completions.length
 
       cActions.setCompIdx(i => (key.upArrow ? (i - 1 + len) % len : (i + 1) % len))

@@ -206,8 +206,7 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
-# 413 detected from message text: proxies embed the status, or re-wrap Anthropic's
-# "request_too_large" type ("Request exceeds the maximum size") without one.
+# 413 from message text: proxies embed the status or re-wrap Anthropic's "request_too_large" without one.
 _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request entity too large", "payload too large", "error code: 413", "request_too_large",
     "request exceeds the maximum size",
@@ -227,7 +226,7 @@ _BYTE_SIZE_SUBJECT = re.compile(
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
     # OpenCode Go ("decoded body exceeds N bytes"), hosted 400 ("The message size (N bytes) exceeds 30.000MB limit."), NVIDIA NIM.
     r"|\b(?:decoded|request) body exceeds \d+ bytes"
-    r"|(?<!tool )(?<!image )message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
+    r"|\bthe message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
     r"|make sure your payload is below)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
@@ -235,6 +234,8 @@ _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
 _TOKEN_COUNT = re.compile(r"\(tpm\)|\b(?:\d[\d,]*[km]?\s*tokens?|tokens?\s*(?:per minute|/min)|prompt is too long|context length)\b")
 _NON_BYTE_MAX_SIZE = re.compile(r"maximum size (?:allowed for\b|of \d+\s+(?!bytes?\b|[kmg]i?b\b))")
 _REQUEST_WORDS = {"request", "requestsize", "byte", "bytes"}
+# A 413 naming bytes stays a byte cap even with token/throttle words ("error code: 413" rides on every proxied 413).
+_BYTE_QUANTITY = re.compile(r"\b\d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b")
 
 
 def _is_byte_size_limit_message(error_msg: str) -> bool:
@@ -1693,8 +1694,8 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
-    # 413 names a size, not which one: token wording compacts (incl. Groq 413 TPM), throttle backs off, else bytes.
-    413: lambda c: (_V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)
+    413: lambda c: (_V_PAYLOAD_TOO_LARGE if _BYTE_QUANTITY.search(c.msg) or any(p in c.msg for p in _PAYLOAD_TOO_LARGE_PATTERNS if p != "error code: 413")
+                    else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)  # token wording compacts (Groq 413 TPM)
                     else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,

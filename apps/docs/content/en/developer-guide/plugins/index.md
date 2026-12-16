@@ -693,7 +693,10 @@ token goes only to the origin of the Portal that issued it:
 (`HERMES_PORTAL_BASE_URL`) or by the stored sign-in. Any other URL, including
 production while the agent is signed in to another Portal, raises
 `PermissionError`. With no sign-in you get `ProviderNotSignedIn`, which names
-`hermes portal`.
+`hermes portal`. You get the same error when the stored sign-in came from a
+Portal Hermes only trusts through the override (a staging sign-in) and the
+override is no longer set: Hermes asks for a new sign-in rather than sending that
+token to production.
 
 `requires_auth` appears in `hermes plugins show <name>` and at install time, and
 a catalog re-pin that adds it asks the user before updating. Like capabilities,

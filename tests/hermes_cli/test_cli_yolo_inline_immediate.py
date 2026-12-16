@@ -71,11 +71,11 @@ def test_config_flags(cfg, immediate, inline):
     assert inline_yolo_enabled(cfg) is inline
 
 
-def test_defaults_ship_off():
+def test_defaults_enable_shortcuts_not_yolo():
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 
-    assert DEFAULT_CONFIG["approvals"]["yolo_immediate"] is False
-    assert DEFAULT_CONFIG["approvals"]["inline_yolo"] is False
+    assert DEFAULT_CONFIG["approvals"]["yolo_immediate"] is True
+    assert DEFAULT_CONFIG["approvals"]["inline_yolo"] is True
 
 
 # --- CLI behaviour ----------------------------------------------------------------------------
@@ -202,6 +202,23 @@ def test_submit_mid_turn_prompt_with_yolo_enables_and_routes_prompt():
 def test_submit_idle_prompt_with_yolo_is_applied_when_processed():
     stand, event = _submit_stand(BOTH, running=False)
     CLITuiMixin._tui_submit_buffer(stand, event, _Buf("do it /yolo"))
-    assert stand._pending_input.get_nowait() == "do it /yolo"
+    queued = stand._pending_input.get_nowait()
+    assert queued == "do it /yolo"
+    from hermes_cli.yolo_inline import ComposerPrompt
+    assert isinstance(queued, ComposerPrompt)
     assert not _yolo_on()  # applied by _tui_process_one_input when the prompt runs
     assert stand._apply_inline_yolo("do it /yolo") == "do it" and _yolo_on()
+
+def test_default_shortcuts_do_not_enable_session_until_requested():
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    stand = _cli(DEFAULT_CONFIG, running=True)
+    assert stand._apply_inline_yolo("ordinary prompt", require_busy=True) == "ordinary prompt"
+    assert not _yolo_on()
+    assert stand._apply_inline_yolo("build /yolo", require_busy=True) == "build"
+    assert _yolo_on()
+
+@pytest.mark.parametrize("text", ["!echo /yolo", "/help /yolo", "/yolo !echo unsafe", "/yolo /reset"])
+def test_token_never_promotes_local_commands(text):
+    stand = _cli(BOTH)
+    assert stand._apply_inline_yolo(text) == text
+    assert not _yolo_on()

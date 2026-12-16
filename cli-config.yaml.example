@@ -2357,10 +2357,10 @@ auth:
 approvals:
   # Apply a /yolo typed while the agent is running at once, instead of queueing it
   # until the current turn ends.
-  yolo_immediate: false
+  yolo_immediate: true
   # Let a standalone "/yolo" inside a prompt ("fix the build /yolo") switch YOLO on for
   # the session; the token is stripped before the prompt is sent. Code spans are ignored.
-  inline_yolo: false
+  inline_yolo: true
 
 
 # =============================================================================

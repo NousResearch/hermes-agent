@@ -542,7 +542,7 @@ class CLIInfoMixin:
         from hermes_cli.yolo_inline import yolo_immediate_enabled
         if not yolo_immediate_enabled(getattr(self, "config", None)):
             return False
-        return self._busy_inline_command(text, has_images, ("yolo",))
+        return text.strip().lower() == "/yolo" and self._busy_inline_command(text, has_images, ("yolo",))
 
     def _should_handle_stop_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares

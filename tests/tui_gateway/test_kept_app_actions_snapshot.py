@@ -4,6 +4,7 @@ shared snapshot carries the page and its entries but nothing its author can auth
 from __future__ import annotations
 
 import json
+from html.parser import HTMLParser
 
 from hermes_constants import get_hermes_home
 from tui_gateway import server
@@ -79,3 +80,47 @@ def test_snapshot_is_offline_read_only_and_carries_no_author_authority():
     stamp = json.loads(html.split('name="hermes-snapshot" content="')[1].split('"')[0]
                        .replace("&quot;", '"'))
     assert stamp["revision"] == 1 and stamp["live"] is False
+
+
+class _Outer(HTMLParser):
+    """The snapshot as the browser parses it: elements of the outer file, not the framed page."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags, self.frames, self.text = [], [], []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+        if tag == "iframe":
+            self.frames.append(dict(attrs))
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def test_snapshot_is_inert_whatever_the_page_runs_and_shows_entries_as_text():
+    hostile = ("<meta http-equiv=refresh content='0;url=https://example.invalid/r'>"
+               "<style>[data-hermes-snapshot]{display:none}</style><h1>Bugs</h1>"
+               "<script>document.querySelector('[data-hermes-snapshot]').remove();"
+               "location.href='https://example.invalid/'</script>"
+               "<img src=x onerror=\"fetch('https://example.invalid/')\">")
+    app = _call("apps.keep", {"title": "Bug <tracker>", "html": hostile, "upkeep": "stateful",
+                              "network": False, "source": "s:html:hostile"})["app"]
+    _call("apps.data.set", {"id": app["id"], "entries": {"bugs": '["Crash", "<b>x</b>"]',
+                                                         "note": "plain & text"}})
+    outer = _Outer()
+    outer.feed(_call("apps.snapshot", {"id": app["id"]})["html"])
+
+    # Nothing in the file runs or refreshes; the page lives only in a frame with no permissions.
+    tags = [tag for tag, _ in outer.tags]
+    assert "script" not in tags and not any(
+        name.startswith("on") for _, attrs in outer.tags for name in attrs)
+    assert not any(attrs.get("http-equiv") == "refresh" for tag, attrs in outer.tags if tag == "meta")
+    policy = next(a["content"] for t, a in outer.tags if a.get("http-equiv") == "Content-Security-Policy")
+    assert "script-src" not in policy and "default-src 'none'" in policy
+    assert len(outer.frames) == 1 and outer.frames[0]["sandbox"] in ("", None)
+    assert outer.frames[0]["srcdoc"] == hostile
+    # Provenance and entries are Hermes' own markup, readable without running the page.
+    text = "".join(outer.text)
+    assert "Snapshot of Bug <tracker>" in text and "2 saved entries" in text
+    assert '[\n  "Crash",\n  "<b>x</b>"\n]' in text and "plain & text" in text

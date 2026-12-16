@@ -265,45 +265,76 @@ def list_proposals(app_id: str) -> list[dict]:
 
 # -- Snapshots (DEV-059) -----------------------------------------------------------------------
 #
-# A snapshot is what a kept app showed at one moment, frozen for someone else to open: the page,
-# its saved entries inlined, no network, no actions, and a visible banner naming the source,
-# the profile it was taken from and when. Nothing the author's profile can authorize rides
-# along (approved actions, proposals), so opening a snapshot never acts or fetches as its author.
+# A snapshot is what a kept app showed at one moment, frozen for someone else to open. The file
+# is inert: nothing in it runs, fetches or navigates, and nothing the page's author wrote can
+# touch the provenance header (source, revision, profile, time taken). The page appears as its
+# markup and styles only, in a frame sandboxed with no permissions (no scripts, forms, popups,
+# top navigation or automatic refresh) under a policy that loads nothing off the file; the saved
+# entries are written out by Hermes as readable text beside it, never handed to the page's code.
+# Nothing the author's profile can authorize rides along (approved actions, proposals).
 
-_SNAPSHOT_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                    "img-src data:; font-src data:; media-src data:; connect-src 'none'; "
-                    "form-action 'none'")
+_SNAPSHOT_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                    "font-src data:; media-src data:; connect-src 'none'; form-action 'none'; "
+                    "base-uri 'none'")
+_SNAPSHOT_STYLE = (
+    "body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1c1917;background:#fafaf9}"
+    "header,section{padding:12px 16px}header{background:#fef3c7;color:#713f12}"
+    "h1{font-size:16px;margin:0 0 4px}h2{font-size:14px;margin:0 0 6px}h3{font-size:13px;"
+    "margin:12px 0 4px;font-family:ui-monospace,monospace}p{margin:4px 0}"
+    "iframe{display:block;width:100%;height:100%;border:0;background:#fff}"
+    ".frame{height:60vh;min-height:120px;resize:vertical;overflow:hidden;border:1px solid #a8a29e}"
+    "pre{margin:0;padding:8px;background:#fff;border:1px solid #e7e5e4;white-space:pre-wrap;"
+    "overflow-wrap:anywhere}")
 
 
-def _script_json(value: Any) -> str:
-    return json.dumps(value).replace("<", "\\u003c")
+def _entry_text(value: str) -> str:
+    """An entry as a person reads it: structured JSON indented, anything else verbatim."""
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    return json.dumps(parsed, indent=2, ensure_ascii=False) if isinstance(parsed, (dict, list)) else value
+
+
+def _entries_section(entries: dict[str, str]) -> str:
+    import html as _html
+    if not entries:
+        return "<p>This app had no saved entries.</p>"
+    return "".join(f"<h3>{_html.escape(key)}</h3><pre>{_html.escape(_entry_text(entries[key]))}</pre>"
+                   for key in sorted(entries))
 
 
 def export_snapshot(app_id: str) -> dict:
-    """The app as one offline HTML file plus what it carries (``panels``: source, identity,
-    taken-at), for the user to share. Entries are copied read-only into the file."""
+    """The app as one inert offline HTML file plus what it carries (``panels``: source,
+    identity, taken-at), for the user to share. Entries are copied read-only into the file."""
     import html as _html
+    from datetime import UTC, datetime
     got = get_app(app_id)
     app, entries = got["app"], got["data"]
     taken = int(time.time() * 1000)
     identity = _profile_name()
     stamp = {"source": app.get("title"), "revision": app.get("revision"), "identity": identity,
              "taken_at": taken, "live": False}
-    shim = ("<script>(function(){var d=" + _script_json(entries) + ";var s={getItem:function(k)"
-            "{return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(){},"
-            "removeItem:function(){},clear:function(){},key:function(i){return Object.keys(d)[i]"
-            "||null},get length(){return Object.keys(d).length}};Object.defineProperty(window,"
-            "'localStorage',{configurable:true,get:function(){return s}});})();</script>")
-    banner = (f'<div data-hermes-snapshot style="font:12px system-ui;padding:6px 10px;'
-              f'background:#fef3c7;color:#713f12">Snapshot of {_html.escape(str(app.get("title")))}'
-              f' (revision {app.get("revision")}) from profile {_html.escape(identity)}. '
-              f'Read-only: saved entries as of <time data-taken-at="{taken}"></time>; no live data, '
-              f'no actions.</div><script>document.querySelector("[data-taken-at]").textContent='
-              f'new Date({taken}).toLocaleString()</script>')
+    title = _html.escape(str(app.get("title")))
+    when = datetime.fromtimestamp(taken / 1000, tz=UTC)
+    count = f"{len(entries)} saved {'entry' if len(entries) == 1 else 'entries'}"
+    header = (f'<header data-hermes-snapshot><h1>Snapshot of {title}</h1>'
+              f'<p>Revision {app.get("revision")} from Hermes profile {_html.escape(identity)}, '
+              f'taken <time datetime="{when.isoformat()}">{when:%Y-%m-%d %H:%M} UTC</time>. '
+              f'Read-only copy with {count}: no live data, no buttons, nothing in this file runs '
+              f'or connects anywhere.</p></header>')
+    page = (f'<section><h2>The page, as kept</h2><p>Shown with its layout and styles but without '
+            f'its scripts, so anything the app draws or fills in while running (including from '
+            f'its saved entries) is missing here; the entries are listed in full below.</p>'
+            f'<div class="frame"><iframe sandbox title="{title}" referrerpolicy="no-referrer" '
+            f'srcdoc="{_html.escape(got["html"])}"></iframe></div></section>')
+    data = f'<section><h2>Saved entries ({count})</h2>{_entries_section(entries)}</section>'
     doc = (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv='
            f'"Content-Security-Policy" content="{_SNAPSHOT_POLICY}">'
-           f'<meta name="hermes-snapshot" content="{_html.escape(json.dumps(stamp))}">{shim}'
-           f'</head><body>{banner}{got["html"]}</body></html>')
+           f'<meta name="referrer" content="no-referrer">'
+           f'<meta name="hermes-snapshot" content="{_html.escape(json.dumps(stamp))}">'
+           f'<title>Snapshot of {title}</title><style>{_SNAPSHOT_STYLE}</style></head>'
+           f'<body>{header}{page}{data}</body></html>')
     return {"html": doc, "snapshot": stamp,
             "panels": [{"panel": "entries", **stamp, "keys": sorted(entries)}]}
 

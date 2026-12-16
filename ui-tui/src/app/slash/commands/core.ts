@@ -93,10 +93,12 @@ const STATUSBAR_SUBCOMMANDS: Record<string, SlashCommand> = { battery: batteryCo
 // A prompt can arrive while undo inspects checkpoints. Match rows by identity, not prompt text.
 const captureExchange = (ctx: SlashRunCtx) => {
   const rows = ctx.local.getHistoryItems()
-  const start = rows.findLastIndex(row => row.role === 'user')
+  const start = rows.findLastIndex(row => row.role === 'user' && !row.userSource)
   // A truncated transcript may show only the tail of the exchange. Keep notices and slash echoes.
   const target = new Set(
-    rows.slice(Math.max(0, start)).filter(row => row.role !== 'system' || row.kind === 'trail' || row.kind === 'image')
+    rows.slice(Math.max(0, start)).filter(row =>
+      row.role === 'system' ? row.kind === 'trail' || row.kind === 'image' : row.userSource !== 'shell'
+    )
   )
 
   return (current: Msg[]) => current.filter(row => !target.has(row))

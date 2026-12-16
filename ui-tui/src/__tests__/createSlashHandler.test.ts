@@ -10,6 +10,7 @@ import { findSlashCommand } from '../app/slash/registry.js'
 import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
+import { toTranscriptMessages } from '../domain/messages.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
@@ -89,6 +90,35 @@ describe('createSlashHandler', () => {
     const kept = update(rows)
     expect(kept).toEqual([previous, notice, echo, next])
     expect(kept.at(-1)).toBe(next)
+  })
+
+  it.each(['/undo', '/retry'])('%s removes clarification answers with the prompt but keeps shell output', async command => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    const content = JSON.stringify({
+      outcome: 'submitted',
+      responses: [{ question: 'Where?', status: 'answered', user_response: 'here' }]
+    })
+    const rows = toTranscriptMessages([
+      { role: 'user', text: 'earlier' },
+      { role: 'assistant', text: 'kept' },
+      { role: 'user', text: '!pwd' }, // Literal prompt, not the shell echo below.
+      { content, name: 'clarify', role: 'tool' },
+      { role: 'assistant', text: 'done' }
+    ])
+    const shell: Msg = { role: 'user', text: '!pwd', userSource: 'shell' }
+    const output: Msg = { role: 'system', text: '/work' }
+    const kept = [...rows.slice(0, 2), shell, output]
+    rows.push(shell, output)
+    ctx.local.getHistoryItems.mockReturnValue(rows)
+    ctx.local.getLastUserMsg.mockReturnValue('!pwd')
+    ctx.gateway.rpc.mockResolvedValue({ removed: 4 })
+
+    createSlashHandler(ctx)(command)
+    await new Promise(resolve => setImmediate(resolve))
+
+    const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
+    expect(update(rows)).toEqual(kept)
   })
 
   it('opens the unified sessions overlay for /resume', () => {

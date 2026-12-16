@@ -803,7 +803,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     # The server's own tool name, read back through the active profile's registry entry: sanitized registry
     # names collide across profiles (``meet_transcript`` / ``meet-transcript``) and cannot be parsed back.
-    _handler.mcp_tool_name = tool_name
+    _handler.__dict__["mcp_tool_name"] = tool_name
     return _handler
 
 

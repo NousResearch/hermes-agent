@@ -127,3 +127,17 @@ def test_entra_id_main_endpoint_probe_sends_no_leftover_key(gated_server):
     assert get_model_context_length("probe-model", base_url=configured, api_key="", provider="azure-foundry") != 123456
     probes = [auth for port, path, auth, _gw in seen if port == _port(configured) and path == "/v1/models"]
     assert probes and set(probes) == {""}
+
+
+def test_config_lookup_failure_omits_sensitive_details_from_probe_log(monkeypatch, caplog):
+    from agent.model_metadata_auth import probe_headers
+
+    def unavailable():
+        raise RuntimeError("config-error-marker")
+
+    monkeypatch.setattr("agent.model_metadata_auth.load_config", unavailable)
+    with caplog.at_level("DEBUG", logger="agent.model_metadata_auth"):
+        assert probe_headers("", "https://example.invalid/v1?token=query-marker") == {}
+    assert "Probe credential lookup failed" in caplog.text
+    assert "query-marker" not in caplog.text
+    assert "config-error-marker" not in caplog.text

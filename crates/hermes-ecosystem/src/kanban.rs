@@ -1,22 +1,34 @@
 //! Persistent JSON-backed Kanban board store and [`hermes_tools::Tool`] adapter.
 
 use std::fmt;
+use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope, ensure_private_dir};
+use hermes_security::Redactor;
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::support::{atomic_write_private, reject_symlink};
+use crate::support::{atomic_write_private, read_to_string_bounded, reject_symlink};
 
 /// Current Kanban board persistence schema version.
 pub const KANBAN_SCHEMA_VERSION: u32 = 1;
+
+const MAX_BOARD_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CARDS: usize = 256;
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_DESCRIPTION_CHARS: usize = 8_192;
+const MAX_ASSIGNEE_CHARS: usize = 128;
+const MAX_LABELS_PER_CARD: usize = 16;
+const MAX_LABEL_CHARS: usize = 64;
+const MAX_LIST_OUTPUT_BYTES: usize = 128 * 1024;
 
 /// Workflow column of a Kanban card.
 #[derive(
@@ -210,12 +222,15 @@ impl KanbanStore {
     pub fn open(path: impl Into<PathBuf>) -> HermesResult<Self> {
         let path = path.into();
         reject_symlink(&path)?;
-        let board = if path.exists() {
-            let raw = std::fs::read_to_string(&path)?;
-            serde_json::from_str::<KanbanBoard>(&raw)?
-        } else {
-            KanbanBoard::default()
+        let board = match read_to_string_bounded(&path, MAX_BOARD_FILE_BYTES, "kanban board") {
+            Ok(raw) => serde_json::from_str::<KanbanBoard>(&raw)?,
+            Err(HermesError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+                KanbanBoard::default()
+            }
+            Err(error) => return Err(error),
         };
+        validate_board(&board)?;
+        let _serialized = serialize_board(&board)?;
         Ok(Self {
             path,
             board: Arc::new(Mutex::new(board)),
@@ -263,16 +278,21 @@ impl KanbanStore {
             created_at: now,
             updated_at: now,
         };
-        let mut board = self.lock_board()?;
-        board.cards.push(card.clone());
-        self.persist_locked(&board)?;
+        validate_card(&card)?;
+        let mut guard = self.lock_board()?;
+        let mut next = guard.clone();
+        next.cards.push(card.clone());
+        validate_board(&next)?;
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(card)
     }
 
     /// Move an existing card to `column` and persist atomically.
     pub fn move_card(&self, id: &str, column: KanbanColumn) -> HermesResult<KanbanCard> {
-        let mut board = self.lock_board()?;
-        let card = board
+        let mut guard = self.lock_board()?;
+        let mut next = guard.clone();
+        let card = next
             .cards
             .iter_mut()
             .find(|card| card.id == id)
@@ -280,14 +300,17 @@ impl KanbanStore {
         card.column = column;
         card.updated_at = Utc::now();
         let updated = card.clone();
-        self.persist_locked(&board)?;
+        validate_board(&next)?;
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(updated)
     }
 
     /// Apply a [`KanbanCardPatch`] to an existing card and persist atomically.
     pub fn update_card(&self, id: &str, patch: KanbanCardPatch) -> HermesResult<KanbanCard> {
-        let mut board = self.lock_board()?;
-        let card = board
+        let mut guard = self.lock_board()?;
+        let mut next = guard.clone();
+        let card = next
             .cards
             .iter_mut()
             .find(|card| card.id == id)
@@ -321,20 +344,25 @@ impl KanbanStore {
         }
         card.updated_at = Utc::now();
         let updated = card.clone();
-        self.persist_locked(&board)?;
+        validate_board(&next)?;
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(updated)
     }
 
     /// Delete a card by ID, returning the removed card, and persist atomically.
     pub fn delete_card(&self, id: &str) -> HermesResult<KanbanCard> {
-        let mut board = self.lock_board()?;
-        let pos = board
+        let mut guard = self.lock_board()?;
+        let mut next = guard.clone();
+        let pos = next
             .cards
             .iter()
             .position(|card| card.id == id)
             .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
-        let removed = board.cards.remove(pos);
-        self.persist_locked(&board)?;
+        let removed = next.cards.remove(pos);
+        validate_board(&next)?;
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(removed)
     }
 
@@ -368,7 +396,9 @@ impl KanbanStore {
     }
 
     fn persist_locked(&self, board: &KanbanBoard) -> HermesResult<()> {
-        let bytes = serde_json::to_vec_pretty(board)?;
+        validate_board(board)?;
+        let bytes = serialize_board(board)?;
+        let _lock_file = lock_file(&self.path)?;
         atomic_write_private(&self.path, &bytes)
     }
 }
@@ -379,6 +409,230 @@ fn sanitize_labels(labels: Vec<String>) -> Vec<String> {
         .map(|label| label.trim().to_owned())
         .filter(|label| !label.is_empty())
         .collect()
+}
+
+fn validate_board(board: &KanbanBoard) -> HermesResult<()> {
+    if board.cards.len() > MAX_CARDS {
+        return Err(HermesError::Validation(format!(
+            "kanban board contains {} cards, exceeding the {MAX_CARDS}-card limit",
+            board.cards.len()
+        )));
+    }
+    for card in &board.cards {
+        validate_card(card)?;
+    }
+    Ok(())
+}
+
+fn validate_card(card: &KanbanCard) -> HermesResult<()> {
+    validate_chars("title", &card.title, MAX_TITLE_CHARS)?;
+    validate_chars("description", &card.description, MAX_DESCRIPTION_CHARS)?;
+    if let Some(assignee) = card.assignee.as_deref() {
+        validate_chars("assignee", assignee, MAX_ASSIGNEE_CHARS)?;
+    }
+    if card.labels.len() > MAX_LABELS_PER_CARD {
+        return Err(HermesError::Validation(format!(
+            "kanban card contains {} labels, exceeding the {MAX_LABELS_PER_CARD}-label limit",
+            card.labels.len()
+        )));
+    }
+    for label in &card.labels {
+        validate_chars("label", label, MAX_LABEL_CHARS)?;
+    }
+    Ok(())
+}
+
+fn validate_chars(field: &str, value: &str, max_chars: usize) -> HermesResult<()> {
+    let actual = value.chars().count();
+    if actual > max_chars {
+        return Err(HermesError::Validation(format!(
+            "kanban card {field} contains {actual} characters, exceeding the {max_chars}-character limit"
+        )));
+    }
+    Ok(())
+}
+
+fn serialize_board(board: &KanbanBoard) -> HermesResult<Vec<u8>> {
+    let bytes = serde_json::to_vec_pretty(board)?;
+    if bytes.len() > MAX_BOARD_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "serialized kanban board contains {} bytes, exceeding the {MAX_BOARD_FILE_BYTES}-byte limit",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn board_lock_path(path: &Path) -> (PathBuf, PathBuf) {
+    let parent = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    let file_name = path.file_name().unwrap_or(path.as_os_str());
+    let digest = Redactor::sha256_hex(file_name.as_encoded_bytes());
+    let lock_path = parent.join(format!(".kanban-{digest}.lock"));
+    (parent, lock_path)
+}
+
+fn lock_file(path: &Path) -> HermesResult<File> {
+    let (parent, lock_path) = board_lock_path(path);
+    if !parent.as_os_str().is_empty() {
+        ensure_private_dir(&parent)?;
+    }
+    reject_symlink(&lock_path)?;
+    let file = open_lock_file(&lock_path)?;
+    let link_metadata = std::fs::symlink_metadata(&lock_path)?;
+    if link_metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink kanban lock file '{}'",
+            lock_path.display()
+        )));
+    }
+    if !link_metadata.is_file() || !file.metadata()?.is_file() {
+        return Err(HermesError::Security(format!(
+            "kanban lock file '{}' is not a regular file",
+            lock_path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if link_metadata.dev() != metadata.dev() || link_metadata.ino() != metadata.ino() {
+            return Err(HermesError::Security(format!(
+                "kanban lock file '{}' changed during open",
+                lock_path.display()
+            )));
+        }
+    }
+    file.lock()?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(unix_lock_open_flags())
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+#[cfg(unix)]
+const fn unix_lock_open_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAGS: i32 = 0x8000 | 0x0800;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800;
+
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0080;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x4000;
+
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800;
+
+    #[cfg(all(target_os = "android", target_arch = "riscv64"))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800;
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+        all(
+            target_os = "android",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv64",
+            )
+        ),
+    )))]
+    compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
+
+    FLAGS
 }
 
 /// Hermes [`Tool`] exposing persistent Kanban CRUD operations (`list`, `create`, `move`,
@@ -406,6 +660,14 @@ impl KanbanTool {
 
     /// Execute one JSON Kanban action directly (also invoked by [`Tool::execute`]).
     pub fn execute_action(&self, args: &Value) -> HermesResult<ToolResult> {
+        self.execute_action_inner(args, None)
+    }
+
+    fn execute_action_inner(
+        &self,
+        args: &Value,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ToolResult> {
         let action = required_str(args, "action")?;
         match action {
             "list" => {
@@ -415,11 +677,11 @@ impl KanbanTool {
                 } else {
                     self.store.list_cards()?
                 };
-                json_tool_result(json!({
-                    "action": "list",
-                    "cards": cards,
-                    "count": cards.len(),
-                }))
+                let redacted: Vec<KanbanCard> = cards
+                    .into_iter()
+                    .map(|card| redact_card(card, secrets))
+                    .collect();
+                list_tool_result(&redacted)
             }
             "create" => {
                 let title = required_str(args, "title")?;
@@ -442,20 +704,14 @@ impl KanbanTool {
                     assignee,
                     labels,
                 )?;
-                json_tool_result(json!({
-                    "action": "create",
-                    "card": card,
-                }))
+                card_tool_result("create", card, secrets)
             }
             "move" => {
                 let id = required_str(args, "id")?;
                 let col_raw = required_str(args, "column")?;
                 let column = KanbanColumn::from_str(col_raw)?;
                 let card = self.store.move_card(id, column)?;
-                json_tool_result(json!({
-                    "action": "move",
-                    "card": card,
-                }))
+                card_tool_result("move", card, secrets)
             }
             "update" => {
                 let id = required_str(args, "id")?;
@@ -491,23 +747,30 @@ impl KanbanTool {
                         labels,
                     },
                 )?;
-                json_tool_result(json!({
-                    "action": "update",
-                    "card": card,
-                }))
+                card_tool_result("update", card, secrets)
             }
             "delete" => {
                 let id = required_str(args, "id")?;
                 let card = self.store.delete_card(id)?;
-                json_tool_result(json!({
-                    "action": "delete",
-                    "card": card,
-                }))
+                card_tool_result("delete", card, secrets)
             }
             other => Err(HermesError::Validation(format!(
                 "unsupported kanban action '{other}' (expected list, create, move, update, or delete)"
             ))),
         }
+    }
+
+    async fn execute_with_secrets(
+        &self,
+        args: Value,
+        secrets: Arc<SecretScope>,
+    ) -> HermesResult<ToolResult> {
+        let tool = self.clone();
+        tokio::task::spawn_blocking(move || {
+            tool.execute_action_inner(&args, Some(secrets.as_ref()))
+        })
+        .await
+        .map_err(|error| HermesError::Tool(format!("kanban task failed: {error}")))?
     }
 }
 
@@ -556,8 +819,9 @@ impl Tool for KanbanTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
-        self.execute_action(&args)
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        self.execute_with_secrets(args, Arc::clone(&ctx.secrets))
+            .await
     }
 }
 
@@ -598,11 +862,420 @@ fn optional_string_list(args: &Value, key: &str) -> HermesResult<Option<Vec<Stri
     }
 }
 
+fn list_json(cards: &[KanbanCard], total_cards: usize, truncated: bool) -> Value {
+    if truncated {
+        json!({
+            "action": "list",
+            "cards": cards,
+            "count": cards.len(),
+            "truncated": true,
+            "total_cards": total_cards,
+        })
+    } else {
+        json!({
+            "action": "list",
+            "cards": cards,
+            "count": cards.len(),
+        })
+    }
+}
+
+fn redact_card(mut card: KanbanCard, secrets: Option<&SecretScope>) -> KanbanCard {
+    card.id = Redactor::redact_text(&card.id, secrets);
+    card.title = Redactor::redact_text(&card.title, secrets);
+    card.description = Redactor::redact_text(&card.description, secrets);
+    if let Some(assignee) = card.assignee.as_mut() {
+        *assignee = Redactor::redact_text(assignee, secrets);
+    }
+    for label in &mut card.labels {
+        *label = Redactor::redact_text(label, secrets);
+    }
+    card
+}
+
+fn card_tool_result(
+    action: &str,
+    card: KanbanCard,
+    secrets: Option<&SecretScope>,
+) -> HermesResult<ToolResult> {
+    let card = redact_card(card, secrets);
+    json_tool_result(json!({
+        "action": action,
+        "card": card,
+    }))
+}
+
+fn list_tool_result(cards: &[KanbanCard]) -> HermesResult<ToolResult> {
+    let total_cards = cards.len();
+    let full_value = list_json(cards, total_cards, false);
+    let full_output = serde_json::to_string(&full_value)?;
+    if full_output.len() <= MAX_LIST_OUTPUT_BYTES {
+        return Ok(ToolResult {
+            output: full_output,
+            is_error: false,
+            metadata: full_value,
+        });
+    }
+
+    let mut low = 0_usize;
+    let mut high = total_cards.saturating_sub(1);
+    let mut best = None;
+    while low <= high {
+        let mid = low + (high - low) / 2;
+        let value = list_json(&cards[..mid], total_cards, true);
+        let output = serde_json::to_string(&value)?;
+        if output.len() <= MAX_LIST_OUTPUT_BYTES {
+            best = Some((value, output));
+            low = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            high = mid - 1;
+        }
+    }
+
+    if let Some((metadata, output)) = best {
+        return Ok(ToolResult {
+            output,
+            is_error: false,
+            metadata,
+        });
+    }
+    json_tool_result(list_json(&[], total_cards, true))
+}
+
 fn json_tool_result(value: Value) -> HermesResult<ToolResult> {
-    let output = serde_json::to_string_pretty(&value)?;
+    let output = serde_json::to_string(&value)?;
+    if output.len() > MAX_LIST_OUTPUT_BYTES {
+        return Err(HermesError::Validation(format!(
+            "kanban tool output contains {} bytes, exceeding the {MAX_LIST_OUTPUT_BYTES}-byte limit",
+            output.len()
+        )));
+    }
     Ok(ToolResult {
         output,
         is_error: false,
         metadata: value,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use hermes_core::{HermesError, SecretScope};
+    use serde_json::{Value, json};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn fixture_card(index: usize) -> KanbanCard {
+        let now = Utc::now();
+        KanbanCard {
+            id: format!("card-{index:03}"),
+            title: format!("Card {index}"),
+            description: String::new(),
+            column: KanbanColumn::Backlog,
+            priority: KanbanPriority::Medium,
+            assignee: None,
+            labels: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn fixture_board(card_count: usize) -> KanbanBoard {
+        KanbanBoard {
+            cards: (0..card_count).map(fixture_card).collect(),
+            ..KanbanBoard::default()
+        }
+    }
+
+    fn write_board(path: &Path, board: &KanbanBoard) {
+        std::fs::write(path, serde_json::to_vec_pretty(board).unwrap()).unwrap();
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn assert_validation<T>(result: HermesResult<T>) {
+        assert!(
+            matches!(result, Err(HermesError::Validation(_))),
+            "expected a kanban validation error"
+        );
+    }
+
+    fn assert_rollback<F>(store: &KanbanStore, before: &KanbanBoard, operation: F)
+    where
+        F: FnOnce() -> HermesResult<()>,
+    {
+        std::fs::remove_file(store.path()).unwrap();
+        std::fs::create_dir(store.path()).unwrap();
+        assert!(operation().is_err(), "persist collision must fail");
+        assert_eq!(&store.board().unwrap(), before);
+        std::fs::remove_dir(store.path()).unwrap();
+        store.persist_locked(before).unwrap();
+    }
+
+    #[test]
+    fn create_and_update_enforce_field_caps() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+
+        assert_validation(store.create_card(
+            "é".repeat(MAX_TITLE_CHARS + 1),
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            Vec::new(),
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "x".repeat(MAX_DESCRIPTION_CHARS + 1),
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            Vec::new(),
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            Some("a".repeat(MAX_ASSIGNEE_CHARS + 1)),
+            Vec::new(),
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            vec!["label".to_owned(); MAX_LABELS_PER_CARD + 1],
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            vec!["x".repeat(MAX_LABEL_CHARS + 1)],
+        ));
+        assert_eq!(store.board().unwrap().cards, Vec::new());
+
+        let card = store
+            .create_card(
+                "valid",
+                "description",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                Some("alice".to_owned()),
+                vec!["label".to_owned()],
+            )
+            .unwrap();
+        let before = store.board().unwrap();
+        let patches = [
+            KanbanCardPatch {
+                title: Some("é".repeat(MAX_TITLE_CHARS + 1)),
+                ..KanbanCardPatch::default()
+            },
+            KanbanCardPatch {
+                description: Some("x".repeat(MAX_DESCRIPTION_CHARS + 1)),
+                ..KanbanCardPatch::default()
+            },
+            KanbanCardPatch {
+                assignee: Some(Some("a".repeat(MAX_ASSIGNEE_CHARS + 1))),
+                ..KanbanCardPatch::default()
+            },
+            KanbanCardPatch {
+                labels: Some(vec!["label".to_owned(); MAX_LABELS_PER_CARD + 1]),
+                ..KanbanCardPatch::default()
+            },
+            KanbanCardPatch {
+                labels: Some(vec!["x".repeat(MAX_LABEL_CHARS + 1)]),
+                ..KanbanCardPatch::default()
+            },
+        ];
+        for patch in patches {
+            assert_validation(store.update_card(&card.id, patch));
+            assert_eq!(store.board().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn card_count_cap_is_enforced_on_create_and_open() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        write_board(&path, &fixture_board(MAX_CARDS));
+        let store = KanbanStore::open(&path).unwrap();
+        assert_validation(store.create_card(
+            "one too many",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            Vec::new(),
+        ));
+        assert_eq!(store.board().unwrap().cards.len(), MAX_CARDS);
+
+        write_board(&path, &fixture_board(MAX_CARDS + 1));
+        assert_validation(KanbanStore::open(&path));
+    }
+
+    #[test]
+    fn board_byte_cap_is_enforced_on_load_and_persist() {
+        let dir = tempdir().unwrap();
+        let oversized = dir.path().join("oversized.json");
+        std::fs::write(&oversized, vec![b' '; MAX_BOARD_FILE_BYTES + 1]).unwrap();
+        assert!(KanbanStore::open(&oversized).is_err());
+
+        let store = KanbanStore::open(dir.path().join("persist.json")).unwrap();
+        let board = KanbanBoard {
+            name: "x".repeat(MAX_BOARD_FILE_BYTES),
+            ..KanbanBoard::default()
+        };
+        assert_validation(store.persist_locked(&board));
+        assert_eq!(store.board().unwrap(), KanbanBoard::default());
+    }
+
+    #[test]
+    fn every_mutation_rolls_back_when_persistence_fails() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "original",
+                "original description",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let before = store.board().unwrap();
+
+        assert_rollback(&store, &before, || {
+            store
+                .create_card(
+                    "new card",
+                    "",
+                    KanbanColumn::Backlog,
+                    KanbanPriority::Medium,
+                    None,
+                    Vec::new(),
+                )
+                .map(|_| ())
+        });
+        assert_rollback(&store, &before, || {
+            store.move_card(&card.id, KanbanColumn::Done).map(|_| ())
+        });
+        assert_rollback(&store, &before, || {
+            store
+                .update_card(
+                    &card.id,
+                    KanbanCardPatch {
+                        title: Some("changed".to_owned()),
+                        ..KanbanCardPatch::default()
+                    },
+                )
+                .map(|_| ())
+        });
+        assert_rollback(&store, &before, || store.delete_card(&card.id).map(|_| ()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_symlink_board() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        write_board(&target, &KanbanBoard::default());
+        let symlink = dir.path().join("kanban.json");
+        std::os::unix::fs::symlink(target, &symlink).unwrap();
+        assert!(matches!(
+            KanbanStore::open(symlink),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn list_output_is_compact_valid_json_and_bounded() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let mut board = fixture_board(20);
+        for card in &mut board.cards {
+            card.description = "x".repeat(MAX_DESCRIPTION_CHARS);
+        }
+        write_board(&path, &board);
+        let tool = KanbanTool::open(path).unwrap();
+        let result = tool.execute_action(&json!({"action": "list"})).unwrap();
+        assert!(result.output.len() <= MAX_LIST_OUTPUT_BYTES);
+        assert!(!result.output.contains('\n'));
+
+        let parsed: Value = serde_json::from_str(&result.output).unwrap();
+        assert_eq!(parsed["action"], "list");
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["total_cards"], 20);
+        let returned = parsed["count"].as_u64().unwrap();
+        assert!(returned < 20);
+        assert_eq!(
+            u64::try_from(parsed["cards"].as_array().unwrap().len()).unwrap(),
+            returned
+        );
+        assert_eq!(parsed, result.metadata);
+    }
+
+    #[tokio::test]
+    async fn execution_path_redacts_registered_secret() {
+        let dir = tempdir().unwrap();
+        let tool = KanbanTool::open(dir.path().join("kanban.json")).unwrap();
+        let secret = "hs10-secret-value";
+        let quoted_secret = "hs10-secret-\"quoted\"\\value";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("KANBAN_TEST_SECRET", secret).unwrap();
+        secrets.set("KANBAN_QUOTED_SECRET", quoted_secret).unwrap();
+        let secrets = Arc::new(secrets);
+
+        let result = tool
+            .execute_with_secrets(
+                json!({
+                    "action": "create",
+                    "title": secret,
+                    "description": format!("secret = {secret} and {quoted_secret}"),
+                    "assignee": quoted_secret,
+                    "labels": [format!("tok-{secret}"), quoted_secret],
+                }),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert!(!result.output.contains(secret));
+        assert!(!result.output.contains("quoted"));
+        assert!(result.output.contains("[REDACTED]"));
+        let parsed: Value = serde_json::from_str(&result.output).unwrap();
+        assert_eq!(parsed, result.metadata);
+        let metadata_str = serde_json::to_string(&result.metadata).unwrap();
+        assert!(!metadata_str.contains(secret));
+        assert!(!metadata_str.contains("quoted"));
+
+        let listed = tool
+            .execute_with_secrets(json!({"action": "list"}), secrets)
+            .await
+            .unwrap();
+        assert!(listed.output.len() <= MAX_LIST_OUTPUT_BYTES);
+        assert!(!listed.output.contains(secret));
+        assert!(!listed.output.contains("quoted"));
+        let listed_parsed: Value = serde_json::from_str(&listed.output).unwrap();
+        assert_eq!(listed_parsed, listed.metadata);
+    }
+
+    #[test]
+    fn board_lock_path_hashes_basename_only() {
+        let (_, bare) = board_lock_path(Path::new("kanban.json"));
+        let (_, dot_rel) = board_lock_path(Path::new("./kanban.json"));
+        let (_, abs) = board_lock_path(Path::new("/tmp/some/dir/kanban.json"));
+        let (_, other) = board_lock_path(Path::new("/tmp/some/dir/other.json"));
+        assert_eq!(bare.file_name(), dot_rel.file_name());
+        assert_eq!(bare.file_name(), abs.file_name());
+        assert_ne!(abs.file_name(), other.file_name());
+    }
 }

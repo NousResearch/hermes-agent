@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -329,6 +331,8 @@ pub struct SkillManager {
     home_skills_dir: PathBuf,
     /// Stat-keyed parsed records shared by registry clones.
     file_cache: Arc<Mutex<SkillFileCache>>,
+    /// Serializes create, install, and remove across registry clones.
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl SkillManager {
@@ -343,6 +347,7 @@ impl SkillManager {
             roots,
             home_skills_dir,
             file_cache: Arc::new(Mutex::new(SkillFileCache::new(FILE_CACHE_MAX_ENTRIES))),
+            write_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -364,6 +369,12 @@ impl SkillManager {
                 cache
             }
         }
+    }
+
+    fn write_lock(&self) -> MutexGuard<'_, ()> {
+        self.write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn cached_record_from_file(
@@ -630,21 +641,49 @@ impl SkillManager {
         frontmatter::validate_ingested_document(&rendered)?;
         let parsed = frontmatter::parse_skill_markdown(&rendered)?;
         frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
-        let skill_dir = self
+        let category = category_dir_name(fm)?;
+        let record_target = self
             .home_skills_dir
-            .join(category_dir_name(fm)?)
-            .join(&fm.name);
-        let target = skill_dir.join(SKILL_FILE);
-        if self.has_user_skill(&fm.name)? || std::fs::symlink_metadata(&target).is_ok() {
-            return Err(HermesError::from(SkillError::Conflict(format!(
-                "skill '{}' already exists at {}",
-                fm.name,
-                target.display()
-            ))));
+            .join(&category)
+            .join(&fm.name)
+            .join(SKILL_FILE);
+        {
+            let _write_guard = self.write_lock();
+            ensure_private_dir(&self.home_skills_dir)?;
+            let home_root = effective_root(&self.home_skills_dir);
+            let target = home_root.join(&category).join(&fm.name).join(SKILL_FILE);
+            if self.has_user_skill(&fm.name)? {
+                return Err(HermesError::from(SkillError::Conflict(format!(
+                    "skill '{}' already exists at {}",
+                    fm.name,
+                    record_target.display()
+                ))));
+            }
+            let policy = PathPolicy::new(&home_root)?;
+            #[cfg(unix)]
+            let _parent_fd = policy.ensure_dir_and_open_parent(&target, true)?;
+            ensure_target_absent(&target, &fm.name)?;
+            policy
+                .write_new_atomic(&target, rendered.as_bytes(), true)
+                .map_err(|err| match err {
+                    HermesError::Io(io_err)
+                        if io_err.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        HermesError::from(SkillError::Conflict(format!(
+                            "skill '{}' already exists at {}",
+                            fm.name,
+                            record_target.display()
+                        )))
+                    }
+                    err => err,
+                })?;
         }
-        write_file_confined(&self.home_skills_dir, &target, rendered.as_bytes())?;
         tracing::info!(skill = %fm.name, "created user skill");
-        Ok(record_from_parsed(SkillSource::UserHome, target, &parsed))
+        Ok(record_from_parsed(
+            SkillSource::UserHome,
+            record_target,
+            &parsed,
+        ))
     }
 
     /// Patch a user skill by replacing exactly one occurrence of `old_text`.
@@ -741,6 +780,7 @@ impl SkillManager {
     ///
     /// Returns a [`HermesError`] on refusal or filesystem failure.
     pub fn remove(&self, name: &str) -> HermesResult<bool> {
+        let _write_guard = self.write_lock();
         let Some(record) = self.discover()?.into_iter().find(|r| r.name == name) else {
             return Ok(false);
         };
@@ -788,21 +828,11 @@ impl SkillManager {
         let parsed = frontmatter::parse_skill_markdown(raw)?;
         frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
         let category = category_dir_name(&parsed.frontmatter)?;
-        let target_root = self
+        let target_skill_md = self
             .home_skills_dir
             .join(&category)
-            .join(&parsed.frontmatter.name);
-        let target_skill_md = target_root.join(SKILL_FILE);
-        if self.has_user_skill(&parsed.frontmatter.name)? {
-            return Err(HermesError::from(SkillError::Conflict(format!(
-                "skill '{}' already exists at {}",
-                parsed.frontmatter.name,
-                target_skill_md.display()
-            ))));
-        }
-        ensure_target_absent(&target_root, &parsed.frontmatter.name)?;
-        ensure_target_absent(&target_skill_md, &parsed.frontmatter.name)?;
-
+            .join(&parsed.frontmatter.name)
+            .join(SKILL_FILE);
         let mut total_bytes = skill_md.len() as u64;
         let mut files = vec![(PathBuf::from(SKILL_FILE), skill_md)];
         for entry in WalkDir::new(&src_root).follow_links(false) {
@@ -883,13 +913,29 @@ impl SkillManager {
         skill_name: &str,
         files: &[(PathBuf, Vec<u8>)],
     ) -> HermesResult<()> {
+        let _write_guard = self.write_lock();
+        self.install_staged_files_locked(category, skill_name, files)
+    }
+
+    fn install_staged_files_locked(
+        &self,
+        category: &str,
+        skill_name: &str,
+        files: &[(PathBuf, Vec<u8>)],
+    ) -> HermesResult<()> {
         ensure_private_dir(&self.home_skills_dir)?;
         let home_root = effective_root(&self.home_skills_dir);
         let policy = PathPolicy::new(&home_root)?;
         let category_dir = home_root.join(category);
         let target_root = category_dir.join(skill_name);
+        if self.has_user_skill(skill_name)? {
+            return Err(HermesError::from(SkillError::Conflict(format!(
+                "skill '{skill_name}' already exists at {}",
+                target_root.join(SKILL_FILE).display()
+            ))));
+        }
         #[cfg(unix)]
-        let _ = policy.ensure_dir_and_open_parent(&target_root, true)?;
+        let (category_fd, _) = policy.ensure_dir_and_open_parent(&target_root, true)?;
         #[cfg(not(unix))]
         {
             let checked = policy.check_write(&target_root)?;
@@ -899,19 +945,22 @@ impl SkillManager {
             policy.check_write(&target_root)?;
         }
         ensure_target_absent(&target_root, skill_name)?;
+        #[cfg(unix)]
+        let mut guard = create_staging_dir(&home_root, &category_dir, &policy, &category_fd)?;
+        #[cfg(not(unix))]
         let mut guard = create_staging_dir(&home_root, &category_dir, &policy)?;
         for (relative, bytes) in files {
             let destination = guard.staging_dir.join(relative);
             policy.write_atomic(&destination, bytes, true)?;
         }
-        // On Unix `rename` over an empty directory replaces it, so verify the target
-        // is still absent immediately before renaming; non-empty targets fail with
-        // `EEXIST`/`ENOTEMPTY` and `guard` cleans up the staging directory.
-        ensure_target_absent(&target_root, skill_name)?;
+        #[cfg(not(unix))]
         policy.check_write(&target_root)?;
         #[cfg(unix)]
-        let _ = policy.open_dir(&category_dir)?;
-        if let Err(err) = std::fs::rename(&guard.staging_dir, &target_root) {
+        let publish_result =
+            PathPolicy::rename_noreplace_at(&category_fd, &guard.staging_name, skill_name);
+        #[cfg(not(unix))]
+        let publish_result = std::fs::rename(&guard.staging_dir, &target_root);
+        if let Err(err) = publish_result {
             return match err.kind() {
                 std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty => {
                     Err(HermesError::from(SkillError::Conflict(format!(
@@ -1170,16 +1219,13 @@ fn category_dir_name(fm: &SkillFrontmatter) -> Result<String, SkillError> {
     }
 }
 
-/// Atomically write beneath `root`, creating every missing parent with
-/// descriptor-relative `O_NOFOLLOW` operations.
-fn write_file_confined(root: &Path, target: &Path, contents: &[u8]) -> HermesResult<()> {
-    ensure_private_dir(root)?;
-    PathPolicy::new(root)?.write_atomic(target, contents, true)
-}
-
 struct StagingDirGuard {
     home_root: PathBuf,
     staging_dir: PathBuf,
+    #[cfg(unix)]
+    staging_name: String,
+    #[cfg(unix)]
+    _staging_fd: OwnedFd,
     committed: bool,
 }
 
@@ -1221,9 +1267,8 @@ fn create_staging_dir(
     home_root: &Path,
     category_dir: &Path,
     policy: &PathPolicy,
+    #[cfg(unix)] category_fd: &OwnedFd,
 ) -> HermesResult<StagingDirGuard> {
-    #[cfg(unix)]
-    let _ = policy.open_dir(category_dir)?;
     #[cfg(not(unix))]
     {
         let meta = std::fs::symlink_metadata(category_dir)?;
@@ -1237,22 +1282,34 @@ fn create_staging_dir(
     let pid = std::process::id();
     for _ in 0..1_024 {
         let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = category_dir.join(format!("{STAGING_DIR_PREFIX}{seq}-{pid}"));
-        policy.check_write(&candidate)?;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(false);
+        let staging_name = format!("{STAGING_DIR_PREFIX}{seq}-{pid}");
+        let candidate = category_dir.join(&staging_name);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&candidate) {
+        let result = PathPolicy::mkdir_private_at(category_fd, &staging_name);
+        #[cfg(not(unix))]
+        let result = {
+            policy.check_write(&candidate)?;
+            std::fs::DirBuilder::new()
+                .recursive(false)
+                .create(&candidate)
+        };
+        match result {
             Ok(()) => {
                 #[cfg(unix)]
-                let _ = policy.open_dir(&candidate)?;
+                let staging_fd = match policy.open_dir(&candidate) {
+                    Ok((fd, _)) => fd,
+                    Err(err) => {
+                        let _ = policy.remove_dir_recursive(&candidate);
+                        return Err(err);
+                    }
+                };
                 return Ok(StagingDirGuard {
                     home_root: home_root.to_path_buf(),
                     staging_dir: candidate,
+                    #[cfg(unix)]
+                    staging_name,
+                    #[cfg(unix)]
+                    _staging_fd: staging_fd,
                     committed: false,
                 });
             }
@@ -1517,6 +1574,27 @@ mod tests {
         let raw =
             format!("---\nname: {name}\ndescription: {description}\ntags: [original]\n---\nbody\n");
         std::fs::write(path, raw).unwrap_or_else(|error| panic!("skill write: {error}"));
+    }
+
+    fn empty_manager() -> (tempfile::TempDir, SkillManager, PathBuf) {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        (
+            directory,
+            SkillManager::new(&home, Vec::new()),
+            home.skills_dir(),
+        )
+    }
+
+    fn assert_skill_conflict(error: &HermesError) {
+        assert!(
+            matches!(
+                &error,
+                HermesError::Validation(message) if message.starts_with("skill conflict:")
+            ),
+            "expected skill conflict, got {error:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -2007,6 +2085,213 @@ mod tests {
                 .unwrap_or_else(|error| panic!("remove keep: {error}"))
         );
         assert!(!keep_dir.exists());
+    }
+
+    #[test]
+    fn concurrent_create_succeeds_once_across_categories() {
+        use std::sync::Barrier;
+
+        const WORKERS: usize = 8;
+
+        let (_directory, manager, skills_root) = empty_manager();
+        let barrier = Arc::new(Barrier::new(WORKERS));
+        let mut handles = Vec::with_capacity(WORKERS);
+        for index in 0..WORKERS {
+            let manager = manager.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let fm = SkillFrontmatter {
+                    name: "raced".to_owned(),
+                    description: format!("writer {index}"),
+                    category: Some(format!("category-{}", index % 3)),
+                    ..Default::default()
+                };
+                barrier.wait();
+                manager.create(&fm, "body\n")
+            }));
+        }
+        let results = handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("create worker panicked"))
+            })
+            .collect::<Vec<_>>();
+        let success_count = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(success_count, 1, "create results: {results:?}");
+        for error in results.into_iter().filter_map(Result::err) {
+            assert_skill_conflict(&error);
+        }
+
+        let skill_file_count = WalkDir::new(&skills_root)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_type().is_file() && entry.file_name() == OsStr::new(SKILL_FILE)
+            })
+            .count();
+        assert_eq!(
+            skill_file_count, 1,
+            "duplicate skill directories left behind"
+        );
+    }
+
+    #[test]
+    fn create_allows_existing_empty_dir_and_refuses_existing_skill_md() {
+        let (_directory, manager, skills_root) = empty_manager();
+        let target = skills_root.join("custom/empty-create");
+        std::fs::create_dir_all(&target).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let fm = SkillFrontmatter {
+            name: "empty-create".to_owned(),
+            description: "created in existing directory".to_owned(),
+            ..Default::default()
+        };
+
+        let created = manager
+            .create(&fm, "body\n")
+            .unwrap_or_else(|error| panic!("create in existing directory: {error}"));
+        let skill_md = target.join(SKILL_FILE);
+        assert_eq!(created.path, skill_md);
+        let original = std::fs::read(&skill_md).unwrap_or_else(|error| panic!("read: {error}"));
+        assert!(String::from_utf8_lossy(&original).contains("body"));
+
+        let second_create = manager
+            .create(&fm, "replacement body\n")
+            .err()
+            .unwrap_or_else(|| panic!("expected second create to conflict"));
+        assert_skill_conflict(&second_create);
+        assert_eq!(
+            std::fs::read(&skill_md).unwrap_or_else(|error| panic!("read: {error}")),
+            original
+        );
+
+        let occupied_dir = skills_root.join("custom/occupied-create");
+        std::fs::create_dir_all(&occupied_dir).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let occupied_md = occupied_dir.join(SKILL_FILE);
+        std::fs::write(&occupied_md, b"do not overwrite")
+            .unwrap_or_else(|error| panic!("write existing skill: {error}"));
+        let occupied_fm = SkillFrontmatter {
+            name: "occupied-create".to_owned(),
+            description: "must not overwrite".to_owned(),
+            ..Default::default()
+        };
+        let occupied_error = manager
+            .create(&occupied_fm, "replacement body\n")
+            .err()
+            .unwrap_or_else(|| panic!("expected existing SKILL.md to conflict"));
+        assert_skill_conflict(&occupied_error);
+        assert_eq!(
+            std::fs::read(&occupied_md).unwrap_or_else(|error| panic!("read: {error}")),
+            b"do not overwrite"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = tempdir().unwrap_or_else(|error| panic!("outside: {error}"));
+            let victim = outside.path().join("victim");
+            std::fs::write(&victim, b"outside unchanged")
+                .unwrap_or_else(|error| panic!("write victim: {error}"));
+            let linked_dir = skills_root.join("custom/linked-create");
+            std::fs::create_dir_all(&linked_dir).unwrap_or_else(|error| panic!("mkdir: {error}"));
+            let linked_md = linked_dir.join(SKILL_FILE);
+            symlink(&victim, &linked_md).unwrap_or_else(|error| panic!("symlink: {error}"));
+            let linked_fm = SkillFrontmatter {
+                name: "linked-create".to_owned(),
+                description: "must not follow".to_owned(),
+                ..Default::default()
+            };
+            let linked_error = manager
+                .create(&linked_fm, "replacement body\n")
+                .err()
+                .unwrap_or_else(|| panic!("expected symlinked SKILL.md to conflict"));
+            assert_skill_conflict(&linked_error);
+            assert_eq!(
+                std::fs::read(&victim).unwrap_or_else(|error| panic!("read victim: {error}")),
+                b"outside unchanged"
+            );
+            assert!(
+                std::fs::symlink_metadata(&linked_md)
+                    .unwrap_or_else(|error| panic!("stat linked skill: {error}"))
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        assert_eq!(
+            staging_entries(&skills_root.join("custom")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn staged_install_refuses_existing_empty_target_directory() {
+        let (_directory, manager, skills_root) = empty_manager();
+        let target = skills_root.join("custom/empty-install");
+        std::fs::create_dir_all(&target).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let files = [(
+            PathBuf::from(SKILL_FILE),
+            b"---\nname: empty-install\ndescription: must not overwrite\n---\nbody\n".to_vec(),
+        )];
+
+        let error = manager
+            .install_staged_files("custom", "empty-install", &files)
+            .err()
+            .unwrap_or_else(|| panic!("expected existing empty target to conflict"));
+
+        assert_skill_conflict(&error);
+        assert!(target.is_dir());
+        assert!(!target.join(SKILL_FILE).exists());
+        assert_eq!(
+            staging_entries(&skills_root.join("custom")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_and_staged_install_refuse_symlinked_category() {
+        use std::os::unix::fs::symlink;
+
+        let (_directory, manager, skills_root) = empty_manager();
+        let outside = tempdir().unwrap_or_else(|error| panic!("outside: {error}"));
+        std::fs::create_dir_all(&skills_root).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        let category = skills_root.join("linked");
+        symlink(outside.path(), &category).unwrap_or_else(|error| panic!("symlink: {error}"));
+        let fm = SkillFrontmatter {
+            name: "create-link".to_owned(),
+            description: "must stay confined".to_owned(),
+            category: Some("linked".to_owned()),
+            ..Default::default()
+        };
+
+        let create_error = manager
+            .create(&fm, "body\n")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlinked category refusal"));
+        assert!(
+            matches!(&create_error, HermesError::Security(_)),
+            "expected security refusal, got {create_error:?}"
+        );
+
+        let files = [(
+            PathBuf::from(SKILL_FILE),
+            b"---\nname: install-link\ndescription: must stay confined\n---\nbody\n".to_vec(),
+        )];
+        let install_error = manager
+            .install_staged_files("linked", "install-link", &files)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlinked category refusal"));
+        assert!(
+            matches!(&install_error, HermesError::Security(_)),
+            "expected security refusal, got {install_error:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(outside.path()).map_or(0, Iterator::count),
+            0
+        );
     }
 
     #[test]

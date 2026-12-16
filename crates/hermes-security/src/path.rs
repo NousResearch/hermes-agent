@@ -16,14 +16,12 @@ use std::ffi::OsStr;
 #[cfg(unix)]
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
-use std::io::Write;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(unix)]
@@ -36,6 +34,8 @@ use rustix::fs::{
     AtFlags, CWD, Dir, FileType as RustixFileType, Mode, OFlags, fchmod, fstat, mkdirat, openat,
     renameat, statat, unlinkat,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use rustix::fs::{RenameFlags, renameat_with};
 #[cfg(unix)]
 use rustix::io::Errno;
 
@@ -366,6 +366,134 @@ impl PathPolicy {
             .map_err(std::io::Error::from)?,
         };
         Ok((parent_fd, file_name))
+    }
+
+    /// Create a mode-0700 directory with one validated name beneath `parent_fd`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `name` is not a single normal path component or if
+    /// the descriptor-relative directory creation fails.
+    #[cfg(unix)]
+    pub fn mkdir_private_at(parent_fd: &OwnedFd, name: &str) -> std::io::Result<()> {
+        validate_at_file_name(name, "directory name")?;
+        mkdirat(parent_fd, name, Mode::from_bits_truncate(0o700)).map_err(std::io::Error::from)
+    }
+
+    /// Rename one directory entry beneath `parent_fd` without replacing `new_name`.
+    ///
+    /// Linux and macOS use `RENAME_NOREPLACE` as one atomic operation. Other Unix
+    /// targets first require a no-follow target lookup to return `ENOENT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either name is not a single normal path component, if
+    /// the target already exists, or if the descriptor-relative rename fails.
+    #[cfg(unix)]
+    pub fn rename_noreplace_at(
+        parent_fd: &OwnedFd,
+        old_name: &str,
+        new_name: &str,
+    ) -> std::io::Result<()> {
+        validate_at_file_name(old_name, "old rename name")?;
+        validate_at_file_name(new_name, "new rename name")?;
+        rename_noreplace_os_at(
+            parent_fd.as_fd(),
+            OsStr::new(old_name),
+            OsStr::new(new_name),
+        )
+    }
+
+    /// Create a previously absent file at `path` without overwriting an existing entry.
+    ///
+    /// On Unix, bytes are synced to a unique sibling temporary file and published
+    /// with a no-replace rename. Other platforms use an exclusive `create_new` open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`std::io::ErrorKind::AlreadyExists`] wrapped in [`HermesError::Io`]
+    /// if the target is an existing regular file or appears before publication.
+    /// Symlinked parents, symlink targets, and other non-regular targets are refused.
+    pub fn write_new_atomic(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        create_parents: bool,
+    ) -> HermesResult<PathBuf> {
+        #[cfg(unix)]
+        {
+            let (stack, file_name, resolved) =
+                self.open_write_parent(path, create_parents, "write target")?;
+            let parent_fd = stack
+                .last()
+                .map_or_else(|| self.root_dir.as_fd(), |(_, fd)| fd.as_fd());
+            if inspect_write_target_at(parent_fd, &file_name, &resolved)?.is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("write target '{}' already exists", resolved.display()),
+                )
+                .into());
+            }
+            let (temp_name, mut file) =
+                create_unique_temp_at(parent_fd, Mode::from_raw_mode(0o644))?;
+            let result = (|| -> HermesResult<()> {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                drop(file);
+                rename_noreplace_os_at(parent_fd, &temp_name, &file_name)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = unlinkat(parent_fd, &temp_name, AtFlags::empty());
+            }
+            result.map(|()| resolved)
+        }
+        #[cfg(not(unix))]
+        {
+            validate_raw_path(path, true, "write target")?;
+            let resolved = self.check_write(path)?;
+            match std::fs::symlink_metadata(&resolved) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(SecurityViolation::PathEscape(format!(
+                        "write target '{}' is a symlink",
+                        resolved.display()
+                    ))
+                    .into());
+                }
+                Ok(meta) if meta.is_file() => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("write target '{}' already exists", resolved.display()),
+                    )
+                    .into());
+                }
+                Ok(_) => {
+                    return Err(SecurityViolation::PathEscape(format!(
+                        "write target '{}' is not a regular file",
+                        resolved.display()
+                    ))
+                    .into());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            if create_parents {
+                let parent = resolved.parent().ok_or_else(|| {
+                    SecurityViolation::PathEscape(format!(
+                        "write target '{}' has no parent",
+                        resolved.display()
+                    ))
+                })?;
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&resolved)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(resolved)
+        }
     }
 
     /// Atomically write `bytes` to `path` inside the pinned workspace root.
@@ -982,6 +1110,67 @@ impl PathPolicy {
 }
 
 #[cfg(unix)]
+fn validate_at_file_name(name: &str, label: &str) -> std::io::Result<()> {
+    let mut components = Path::new(name).components();
+    let valid = !name.as_bytes().contains(&b'/')
+        && !name.as_bytes().contains(&0)
+        && matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        );
+    if valid {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{label} '{name}' must be one normal file name"),
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn rename_noreplace_os_at(
+    parent_fd: BorrowedFd<'_>,
+    old_name: &OsStr,
+    new_name: &OsStr,
+) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        renameat_with(
+            parent_fd,
+            old_name,
+            parent_fd,
+            new_name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(rename_noreplace_error)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        match statat(parent_fd, new_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "rename target already exists",
+                ));
+            }
+            Err(Errno::NOENT) => {}
+            Err(err) => return Err(std::io::Error::from(err)),
+        }
+        renameat(parent_fd, old_name, parent_fd, new_name).map_err(rename_noreplace_error)
+    }
+}
+
+#[cfg(unix)]
+fn rename_noreplace_error(err: Errno) -> std::io::Error {
+    match err {
+        Errno::EXIST => std::io::Error::new(std::io::ErrorKind::AlreadyExists, err),
+        Errno::NOTEMPTY => std::io::Error::new(std::io::ErrorKind::DirectoryNotEmpty, err),
+        _ => std::io::Error::from(err),
+    }
+}
+
+#[cfg(unix)]
 const REMOVE_DIR_BATCH_SIZE: usize = 256;
 
 #[cfg(unix)]
@@ -1402,7 +1591,6 @@ fn next_temp_file_name() -> String {
 #[cfg(not(unix))]
 fn atomic_write_fallback(path: &Path, contents: &[u8], create_parents: bool) -> HermesResult<()> {
     use std::fs::OpenOptions;
-    use std::io::Write;
 
     let parent = path.parent().ok_or_else(|| {
         SecurityViolation::PathEscape(format!("write target '{}' has no parent", path.display()))
@@ -1445,4 +1633,55 @@ fn atomic_write_fallback(path: &Path, contents: &[u8], create_parents: bool) -> 
         let _ = std::fs::remove_file(&temporary);
     }
     result.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn mkdir_private_and_rename_noreplace_at() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let parent_fd = openat(
+            CWD,
+            directory.path(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap_or_else(|error| panic!("open temporary directory: {error}"));
+        for name in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(
+                PathPolicy::mkdir_private_at(&parent_fd, name).is_err(),
+                "accepted invalid directory name {name:?}"
+            );
+        }
+
+        PathPolicy::mkdir_private_at(&parent_fd, "source")
+            .unwrap_or_else(|error| panic!("create private directory: {error}"));
+        let source = directory.path().join("source");
+        let mode = std::fs::metadata(&source)
+            .unwrap_or_else(|error| panic!("stat private directory: {error}"))
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let target = directory.path().join("target");
+        std::fs::create_dir(&target)
+            .unwrap_or_else(|error| panic!("create rename target: {error}"));
+        let error = PathPolicy::rename_noreplace_at(&parent_fd, "source", "target")
+            .err()
+            .unwrap_or_else(|| panic!("rename replaced an existing directory"));
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(source.is_dir());
+
+        PathPolicy::rename_noreplace_at(&parent_fd, "source", "renamed")
+            .unwrap_or_else(|error| panic!("rename to absent target: {error}"));
+        assert!(!source.exists());
+        assert!(directory.path().join("renamed").is_dir());
+    }
 }

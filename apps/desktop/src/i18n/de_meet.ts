@@ -108,6 +108,8 @@ export const deMeet = {
     untitled: 'Ein Anruf beginnt',
     detail: (source: string) => `Gemeldet von ${source}. Besprechungsnotizen öffnen?`,
     openNotes: 'Notizen öffnen',
-    decline: 'Nicht jetzt'
+    decline: 'Nicht jetzt',
+    unsupported: 'Dieses Gateway kann keine Anruferinnerungen zustellen. Aktualisiere Hermes dort, um sie zu nutzen.',
+    failed: 'Anruferinnerungen konnten nicht aktiviert werden. Hermes versucht es erneut, wenn das Gateway sich wieder verbindet.'
   }
 } satisfies MeetCopy

@@ -108,6 +108,8 @@ export const enMeet: MeetCopy = {
     untitled: 'A call is starting',
     detail: (source: string) => `Reported by ${source}. Open Meeting notes?`,
     openNotes: 'Open notes',
-    decline: 'Not now'
+    decline: 'Not now',
+    unsupported: 'This Hermes can\'t deliver call reminders yet. Update it to use them.',
+    failed: 'Couldn\'t turn on call reminders. Hermes tries again when it reconnects.'
   }
 }

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { MeetingAudioReadiness } from '@/app/meet/audio-readiness'
 import { MeetingAudioReadinessPanel } from '@/app/meet/audio-readiness-panel'
 import {
+  $callReminderDelivery,
   $callReminderOptInVersion,
   callRemindersEnabled,
   reminderScope,
@@ -471,12 +472,16 @@ function useForeignComposerAgent(profile: string): null | string {
  *  or calendar plugin reports this agent's call starting. Opens notes only. */
 function CallReminderOptIn({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
   const version = useStore($callReminderOptInVersion)
+  const delivery = useStore($callReminderDelivery)
   const scope = reminderScope(owner)
+  const enabled = callRemindersEnabled(scope, version)
+  // Never imply reminders work when the gateway refused or lacks the subscription.
+  const problem = enabled && delivery.scope === scope ? delivery.state : null
 
   return (
     <label className="flex items-start gap-2 text-sm" data-meet-call-reminder-opt-in>
       <Switch
-        checked={callRemindersEnabled(scope, version)}
+        checked={enabled}
         className="mt-0.5"
         onCheckedChange={checked => setCallRemindersEnabled(scope, checked)}
         size="xs"
@@ -484,6 +489,11 @@ function CallReminderOptIn({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
       <span className="flex flex-col gap-0.5">
         {m.reminder.optIn}
         <span className="text-muted-foreground text-xs">{m.reminder.optInDetail}</span>
+        {problem === 'unsupported' || problem === 'failed' ? (
+          <span className="text-xs text-destructive" data-meet-call-reminder-delivery={problem} role="status">
+            {problem === 'unsupported' ? m.reminder.unsupported : m.reminder.failed}
+          </span>
+        ) : null}
       </span>
     </label>
   )

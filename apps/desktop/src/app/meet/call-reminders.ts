@@ -17,16 +17,22 @@
  *   its prompt, whichever alias the ending report names.
  * - Events for another profile or another connection are ignored, and a prompt
  *   is retired when the window switches to another owner.
+ * - The gateway delivers nothing until the window asks: while opted in, the
+ *   active socket holds `meeting.call_reminders.subscribe {profile, enabled}`
+ *   for the shown profile, dropped on opt-out or owner switch and re-sent after
+ *   a reconnect (the gateway forgets it on disconnect). A gateway without the
+ *   method reports `unsupported`, never a live subscription.
  */
 
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, JsonRpcGatewayError } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { onGatewayEvent } from '@/contrib/events'
-import { activeGatewayConnectionId } from '@/store/gateway'
+import type { HermesGateway } from '@/hermes'
+import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
 import { currentMeetOwner, type MeetOwner, meetOwnerKey } from '@/store/meet'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $connection } from '@/store/session'
+import { $connection, $gatewayState } from '@/store/session'
 
 export const CALL_STATE_EVENT_RE = /^plugin\.([a-z0-9_-]{1,64})\.meeting\.call_state$/
 export const REMINDER_OPT_IN_PREFIX = 'hermes.meet.callReminders.v1:'
@@ -354,6 +360,108 @@ export function onCallStateGatewayEvent(event: GatewayEvent): void {
   }
 }
 
+/** What the active gateway does with this window's opt-in for the scope it names.
+ *  `on` only after the gateway acknowledged the subscribe on the live socket. */
+export type CallReminderDelivery = 'failed' | 'off' | 'on' | 'pending' | 'unsupported'
+
+export const $callReminderDelivery = atom<{ scope: string; state: CallReminderDelivery }>({ scope: '', state: 'off' })
+
+const SUBSCRIBE_METHOD = 'meeting.call_reminders.subscribe'
+
+interface HeldSubscription {
+  gateway: HermesGateway
+  profile: string
+  link: number
+}
+
+// Bumped when a socket stops being open: the gateway forgets its subscriptions
+// on disconnect, so a hold from an older link is already gone server-side.
+const socketLinks = new WeakMap<HermesGateway, number>()
+const linkOf = (gateway: HermesGateway): number => socketLinks.get(gateway) ?? 0
+
+let held: HeldSubscription | null = null
+let queue: Promise<void> = Promise.resolve()
+
+/** The subscription this window should hold right now, else null (default). */
+function wantedSubscription(): (HeldSubscription & { scope: string }) | null {
+  const gateway = $gateway.get()
+  const owner = currentMeetOwner()
+  const scope = reminderScope(owner)
+
+  if (!installs || !gateway || !owner.profile || $gatewayState.get() !== 'open' || !callRemindersEnabled(scope)) {
+    return null
+  }
+
+  return { gateway, profile: owner.profile, link: linkOf(gateway), scope }
+}
+
+function sameHold(a: HeldSubscription, b: HeldSubscription): boolean {
+  return a.gateway === b.gateway && a.profile === b.profile && a.link === b.link
+}
+
+function deliveryFailure(error: unknown): CallReminderDelivery {
+  return error instanceof JsonRpcGatewayError && error.code === -32601 ? 'unsupported' : 'failed'
+}
+
+/** One reconcile step. Steps run strictly in order and each reads the CURRENT
+ *  wanted state, so a reply landing after the owner moved on is undone by the
+ *  step queued behind it rather than trusted. */
+async function reconcileSubscription(): Promise<void> {
+  const want = wantedSubscription()
+  const scope = want?.scope ?? reminderScope(currentMeetOwner())
+
+  if (held && !(want && sameHold(held, want))) {
+    const old = held
+    held = null
+
+    // A hold from a dropped link is already gone; otherwise opt out on THAT socket.
+    if (old.link === linkOf(old.gateway)) {
+      await old.gateway.request(SUBSCRIBE_METHOD, { profile: old.profile, enabled: false }).catch(() => undefined)
+    }
+  }
+
+  if (!want) {
+    $callReminderDelivery.set({ scope, state: 'off' })
+
+    return
+  }
+
+  if (held) {
+    return
+  }
+
+  $callReminderDelivery.set({ scope, state: 'pending' })
+
+  try {
+    await want.gateway.request(SUBSCRIBE_METHOD, { profile: want.profile, enabled: true })
+    held = { gateway: want.gateway, profile: want.profile, link: want.link }
+    const now = wantedSubscription()
+    $callReminderDelivery.set({ scope, state: now && sameHold(held, now) ? 'on' : 'pending' })
+  } catch (error) {
+    // A reply for a socket that has since dropped says nothing about the next one.
+    if (want.link === linkOf(want.gateway)) {
+      $callReminderDelivery.set({ scope, state: deliveryFailure(error) })
+    }
+  }
+}
+
+/** Queue a reconcile; resolves once it (and everything before it) ran. */
+export function syncCallReminderSubscription(): Promise<void> {
+  queue = queue.then(reconcileSubscription, reconcileSubscription)
+
+  return queue
+}
+
+function noteGatewayState(state: string): void {
+  const gateway = $gateway.get()
+
+  if (gateway && state !== 'open') {
+    socketLinks.set(gateway, linkOf(gateway) + 1)
+  }
+
+  void syncCallReminderSubscription()
+}
+
 let installs = 0
 let dispose: (() => void) | null = null
 
@@ -362,14 +470,24 @@ export function installCallReminders(): () => void {
   installs += 1
 
   if (!dispose) {
-    const retire = () => retireForeignCallReminder(currentMeetOwner())
+    const sync = () => void syncCallReminderSubscription()
+
+    const retire = () => {
+      retireForeignCallReminder(currentMeetOwner())
+      sync()
+    }
+
     const offs = [
       onGatewayEvent('*', onCallStateGatewayEvent),
       $activeGatewayProfile.listen(retire),
-      $connection.listen(retire)
+      $connection.listen(retire),
+      $gateway.listen(sync),
+      $gatewayState.listen(noteGatewayState),
+      $callReminderOptInVersion.listen(sync)
     ]
 
     dispose = () => offs.forEach(off => off())
+    sync()
   }
 
   return () => {
@@ -378,6 +496,8 @@ export function installCallReminders(): () => void {
     if (installs === 0) {
       dispose?.()
       dispose = null
+      // Nobody listens any more: release the gateway-side opt-in too.
+      void syncCallReminderSubscription()
     }
   }
 }
@@ -386,4 +506,7 @@ export function installCallReminders(): () => void {
 export function resetCallRemindersForTests(): void {
   scopes.clear()
   $callReminder.set(null)
+  held = null
+  queue = Promise.resolve()
+  $callReminderDelivery.set({ scope: '', state: 'off' })
 }

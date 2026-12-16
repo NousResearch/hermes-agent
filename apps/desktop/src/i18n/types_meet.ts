@@ -108,5 +108,9 @@ export interface MeetCopy {
     detail: (source: string) => string
     openNotes: string
     decline: string
+    /** Opted in, but the gateway lacks the delivery subscription (older Hermes). */
+    unsupported: string
+    /** Opted in, but the gateway refused the subscription; retried on reconnect. */
+    failed: string
   }
 }

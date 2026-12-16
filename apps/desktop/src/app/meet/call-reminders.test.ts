@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesGateway } from '@/hermes'
+import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $gatewayState } from '@/store/session'
 
 import {
   $callReminder,
+  $callReminderDelivery,
   acceptCallReminder,
   callRemindersEnabled,
   declineCallReminder,
@@ -14,8 +19,10 @@ import {
   parseCallStateEvent,
   reminderScope,
   resetCallRemindersForTests,
-  setCallRemindersEnabled
+  setCallRemindersEnabled,
+  syncCallReminderSubscription
 } from './call-reminders'
+import pythonFrames from './python-call-state-frames.json'
 
 const gateway = vi.hoisted(() => ({ active: null as null | string }))
 
@@ -194,6 +201,142 @@ describe('call reminders', () => {
       expect(handleCallStateReport(frame('cal', { call_id: 'e1', state: 'started' }), self)).toBeNull()
       // Control: a different call on the returned owner still prompts.
       expect(handleCallStateReport(frame('cal', { call_id: 'e2', state: 'started' }), self)).not.toBeNull()
+    } finally {
+      off()
+    }
+  })
+
+  it('replays real Python adapter frames: one untitled prompt per occurrence across sources', () => {
+    // Written by tests/speech/test_meeting_call_state.py from speech.meetings.call_state itself.
+    const frames = pythonFrames
+
+    $activeGatewayProfile.set('work')
+    const workOwner = { profile: 'work', gateway: '' }
+    const replay = (index: number) => onCallStateGatewayEvent(frames[index] as never)
+
+    replay(1)
+    expect($callReminder.get()).toBeNull() // off by default
+
+    setCallRemindersEnabled(reminderScope(workOwner), true)
+    replay(0) // scheduled
+    expect($callReminder.get()).toBeNull()
+    replay(1) // starting
+    const first = $callReminder.get()
+    expect(first).toMatchObject({ source: 'calendar', title: null }) // the prompt falls back to "A call is starting"
+    replay(2) // the meeting app, matched only by the opaque join-link token
+    expect($callReminder.get()).toBe(first)
+    replay(3) // ended
+    expect($callReminder.get()).toBeNull()
+    replay(4) // next week's occurrence of the same call
+    expect($callReminder.get()).toMatchObject({ source: 'calendar', title: null })
+    expect($callReminder.get()?.call).not.toBe(first?.call)
+  })
+})
+
+describe('call reminder gateway subscription', () => {
+  const METHOD = 'meeting.call_reminders.subscribe'
+  const workOwner = { profile: 'work', gateway: '' }
+
+  function fakeGateway(reply: (params: Record<string, unknown>) => Promise<unknown> = async () => ({})) {
+    const request = vi.fn((_method: string, params: Record<string, unknown>) => reply(params))
+
+    return { gateway: { request } as unknown as HermesGateway, request }
+  }
+
+  const calls = (request: ReturnType<typeof fakeGateway>['request']) =>
+    request.mock.calls.map(([method, params]) => [method, params.profile, params.enabled])
+
+  beforeEach(() => {
+    $activeGatewayProfile.set('work')
+    $gatewayState.set('open')
+  })
+
+  afterEach(() => {
+    $gateway.set(null)
+    $gatewayState.set('idle')
+  })
+
+  it('subscribes only after opt-in, drops it on opt-out and owner switch, resubscribes after reconnect', async () => {
+    const a = fakeGateway()
+    const b = fakeGateway()
+    $gateway.set(a.gateway)
+    const off = installCallReminders()
+
+    try {
+      await syncCallReminderSubscription()
+      expect(a.request).not.toHaveBeenCalled() // default off
+
+      setCallRemindersEnabled(reminderScope(workOwner), true)
+      await syncCallReminderSubscription()
+      expect(calls(a.request)).toEqual([[METHOD, 'work', true]])
+      expect($callReminderDelivery.get()).toEqual({ scope: reminderScope(workOwner), state: 'on' })
+
+      $activeGatewayProfile.set('home') // not opted in there
+      await syncCallReminderSubscription()
+      $activeGatewayProfile.set('work')
+      await syncCallReminderSubscription()
+      expect(calls(a.request).slice(1)).toEqual([
+        [METHOD, 'work', false],
+        [METHOD, 'work', true]
+      ])
+
+      // The gateway forgets a subscription on disconnect: nothing to undo, re-send on reopen.
+      $gatewayState.set('closed')
+      await syncCallReminderSubscription()
+      $gatewayState.set('open')
+      await syncCallReminderSubscription()
+      expect(calls(a.request).slice(3)).toEqual([[METHOD, 'work', true]])
+
+      // Another socket becomes active: opt out on the old one, in on the new one.
+      $gateway.set(b.gateway)
+      await syncCallReminderSubscription()
+      expect(calls(a.request).slice(4)).toEqual([[METHOD, 'work', false]])
+      expect(calls(b.request)).toEqual([[METHOD, 'work', true]])
+
+      setCallRemindersEnabled(reminderScope(workOwner), false)
+      await syncCallReminderSubscription()
+      expect(calls(b.request).slice(1)).toEqual([[METHOD, 'work', false]])
+      expect($callReminderDelivery.get().state).toBe('off')
+    } finally {
+      off()
+    }
+
+    await syncCallReminderSubscription()
+    expect(a.request).toHaveBeenCalledTimes(5)
+    expect(b.request).toHaveBeenCalledTimes(2)
+  })
+
+  it('undoes a subscribe acknowledged after the owner already moved on', async () => {
+    let ack!: () => void
+    const pending = fakeGateway(params => (params.enabled ? new Promise(resolve => (ack = () => resolve({}))) : Promise.resolve({})))
+    $gateway.set(pending.gateway)
+    setCallRemindersEnabled(reminderScope(workOwner), true)
+    const off = installCallReminders()
+
+    try {
+      await vi.waitFor(() => expect(pending.request).toHaveBeenCalled())
+      $activeGatewayProfile.set('home') // switched while the subscribe is in flight
+      ack()
+      await syncCallReminderSubscription()
+      expect(calls(pending.request)).toEqual([
+        [METHOD, 'work', true],
+        [METHOD, 'work', false]
+      ])
+      expect($callReminderDelivery.get()).toEqual({ scope: reminderScope({ ...workOwner, profile: 'home' }), state: 'off' })
+    } finally {
+      off()
+    }
+  })
+
+  it('reports a gateway without the method as unsupported, never as on', async () => {
+    const old = fakeGateway(() => Promise.reject(new JsonRpcGatewayError('unknown method', { code: -32601 })))
+    $gateway.set(old.gateway)
+    setCallRemindersEnabled(reminderScope(workOwner), true)
+    const off = installCallReminders()
+
+    try {
+      await syncCallReminderSubscription()
+      expect($callReminderDelivery.get()).toEqual({ scope: reminderScope(workOwner), state: 'unsupported' })
     } finally {
       off()
     }

@@ -107,6 +107,8 @@ export const zhHantMeet = {
     untitled: '通話即將開始',
     detail: (source: string) => `由 ${source} 回報。開啟會議筆記？`,
     openNotes: '開啟筆記',
-    decline: '暫不'
+    decline: '暫不',
+    unsupported: '此閘道無法傳送通話提醒。請更新該閘道上的 Hermes 後再使用。',
+    failed: '無法開啟通話提醒。閘道重新連線後 Hermes 會重試。'
   }
 } satisfies MeetCopy

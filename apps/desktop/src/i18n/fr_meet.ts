@@ -108,6 +108,8 @@ export const frMeet = {
     untitled: 'Un appel commence',
     detail: (source: string) => `Signalé par ${source}. Ouvrir les notes de réunion ?`,
     openNotes: 'Ouvrir les notes',
-    decline: 'Pas maintenant'
+    decline: 'Pas maintenant',
+    unsupported: 'Cette passerelle ne peut pas envoyer de rappels d\'appel. Mettez Hermes à jour sur celle-ci pour les utiliser.',
+    failed: 'Impossible d\'activer les rappels d\'appel. Hermes réessaiera à la reconnexion de la passerelle.'
   }
 } satisfies MeetCopy

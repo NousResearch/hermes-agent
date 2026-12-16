@@ -107,6 +107,8 @@ export const zhMeet = {
     untitled: '通话即将开始',
     detail: (source: string) => `由 ${source} 报告。打开会议笔记？`,
     openNotes: '打开笔记',
-    decline: '暂不'
+    decline: '暂不',
+    unsupported: '此网关无法发送通话提醒。请更新该网关上的 Hermes 后再使用。',
+    failed: '无法开启通话提醒。网关重新连接后 Hermes 会重试。'
   }
 } satisfies MeetCopy

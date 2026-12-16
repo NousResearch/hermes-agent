@@ -108,6 +108,8 @@ export const jaMeet = {
     untitled: '通話が始まります',
     detail: (source: string) => `${source} からの通知。会議メモを開きますか？`,
     openNotes: 'メモを開く',
-    decline: '後で'
+    decline: '後で',
+    unsupported: 'このゲートウェイは通話リマインダーを配信できません。利用するにはゲートウェイの Hermes を更新してください。',
+    failed: '通話リマインダーをオンにできませんでした。ゲートウェイの再接続時に Hermes が再試行します。'
   }
 } satisfies MeetCopy

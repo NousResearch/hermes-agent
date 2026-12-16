@@ -108,6 +108,8 @@ export const arMeet = {
     untitled: 'مكالمة تبدأ الآن',
     detail: (source: string) => `أبلغ عنها ${source}. فتح ملاحظات الاجتماع؟`,
     openNotes: 'فتح الملاحظات',
-    decline: 'ليس الآن'
+    decline: 'ليس الآن',
+    unsupported: 'لا تستطيع هذه البوابة إرسال تذكيرات المكالمات. حدّث Hermes عليها لاستخدامها.',
+    failed: 'تعذّر تشغيل تذكيرات المكالمات. سيعيد Hermes المحاولة عند إعادة اتصال البوابة.'
   }
 } satisfies MeetCopy

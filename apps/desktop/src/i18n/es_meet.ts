@@ -108,6 +108,8 @@ export const esMeet = {
     untitled: 'Está empezando una llamada',
     detail: (source: string) => `Informado por ${source}. ¿Abrir notas de reunión?`,
     openNotes: 'Abrir notas',
-    decline: 'Ahora no'
+    decline: 'Ahora no',
+    unsupported: 'Esta pasarela no puede enviar recordatorios de llamadas. Actualiza Hermes en ella para usarlos.',
+    failed: 'No se pudieron activar los recordatorios de llamadas. Hermes lo reintentará cuando la pasarela se reconecte.'
   }
 } satisfies MeetCopy

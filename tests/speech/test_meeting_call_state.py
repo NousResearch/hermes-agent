@@ -3,6 +3,7 @@ manager, reports through the real gateway broadcast; only connections that opted
 reporting profile receive a frame, and that frame carries no title, UID or join link."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -128,3 +129,53 @@ def test_malformed_reports_are_refused_before_emit():
         build_call_state_payload("cal", call_id=" ", state="started", profile="p")
     with pytest.raises(ValueError):
         build_call_state_payload("cal", call_id="x", state="started", scheduled_start=float("nan"), profile="p")
+
+
+DESKTOP_FIXTURE = Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src" / "app" / "meet" / "python-call-state-frames.json"
+WEEK = 7 * 24 * 3600
+
+
+def _frames_from_real_adapter(home):
+    """What a calendar plugin and a meeting app emit for two weekly occurrences of one call, after
+    the gateway's allowlist: the frames Desktop's call-reminders.test.ts replays."""
+    from speech.meetings.call_state import build_call_state_payload, sanitize_wire_payload
+    start = 1_767_000_000.0
+    reports = [
+        ("calendar", dict(call_id="evt-1", state="scheduled", scheduled_start=start, ical_uid="Week@Cal", join_url=JOIN)),
+        ("calendar", dict(call_id="evt-1", state="starting", scheduled_start=start, ical_uid="week@cal", join_url=JOIN)),
+        # The meeting app never saw the calendar: own call id, no start, the link without its passcode.
+        ("meeting-app", dict(call_id="m-77", state="started", join_url="https://MEET.example.com/abc-defg/")),
+        ("calendar", dict(call_id="evt-1", state="ended", scheduled_start=start, ical_uid="week@cal")),
+        ("calendar", dict(call_id="evt-1", state="starting", scheduled_start=start + WEEK, ical_uid="week@cal", join_url=JOIN)),
+    ]
+    out = []
+    for source, report in reports:
+        payload = build_call_state_payload(source, title="Board sync", profile="work", home=home, **report)
+        event = f"plugin.{source}.meeting.call_state"
+        out.append({"type": event, "payload": sanitize_wire_payload(event, payload)})
+    return out
+
+
+def _shape(frames):
+    """Frames with each token replaced by the order it first appeared: equal tokens stay equal."""
+    seen = {}
+    def norm(value):
+        if isinstance(value, str) and value.startswith("cs1_"):
+            return f"token-{seen.setdefault(value, len(seen))}"
+        return value
+    return [{"type": f["type"], "payload": {k: norm(v) for k, v in f["payload"].items()}} for f in frames]
+
+
+def test_desktop_fixture_is_what_the_python_adapter_emits(tmp_path):
+    """Desktop's reminder tests replay real adapter output, not hand-written payloads. Regenerate
+    with HERMES_REGEN_CALL_STATE_FIXTURE=1 after changing the adapter."""
+    from speech.meetings.call_state import TOKEN_RE
+    frames = _frames_from_real_adapter(tmp_path)
+    if os.environ.get("HERMES_REGEN_CALL_STATE_FIXTURE") == "1":
+        DESKTOP_FIXTURE.write_text(json.dumps(frames, indent=2) + "\n", encoding="utf-8")
+    committed = json.loads(DESKTOP_FIXTURE.read_text(encoding="utf-8"))
+    assert _shape(committed) == _shape(frames)
+    for frame in committed:
+        assert frame["payload"]["title"] is None
+        assert all(TOKEN_RE.match(frame["payload"][k]) for k in ("call_id", "ical_uid", "join_url")
+                   if frame["payload"][k] is not None)

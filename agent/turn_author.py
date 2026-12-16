@@ -89,6 +89,10 @@ def parse_turn_author(raw: Any) -> Optional[dict[str, Any]]:
 SESSION_WAKEUP_AUTHOR_ID = "hermes:session-wakeup"
 
 
+def is_session_wakeup_author(author: Optional[dict[str, Any]]) -> bool:
+    return isinstance(author, dict) and author.get("is_bot") is True and author.get("id") == SESSION_WAKEUP_AUTHOR_ID
+
+
 def session_wakeup_author() -> dict[str, Any]:
     """Stable memory peer for Hermes-generated prompts in a live session."""
     return {"id": SESSION_WAKEUP_AUTHOR_ID, "name": "Hermes session wakeup", "is_bot": True}

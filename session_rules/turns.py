@@ -410,6 +410,14 @@ PRE_LLM_BLOCK_WITHHELD_PROMPT = "[Message withheld: a pre_llm_call policy hook b
 # from the injection.
 TYPED_ASK = "typed_ask"
 
+# Session wakeups have the user role, but are not the person's previous message.
+SESSION_WAKEUP = "session_wakeup"
+
+
+def is_session_wakeup(msg: Mapping[str, Any]) -> bool:
+    metadata = msg.get("display_metadata")
+    return isinstance(metadata, Mapping) and metadata.get(SESSION_WAKEUP) is True
+
 
 def _display_metadata_str(message: Any, key: str) -> Optional[str]:
     """*message*'s ``display_metadata[key]`` when it is a string, else None."""
@@ -1672,6 +1680,9 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))
             and bool(prev.get("observed")) == bool(msg.get("observed"))
+            # As for /steer, leave the join to the API copy. A single durable row
+            # cannot say which part was the human ask after an interrupted wakeup.
+            and is_session_wakeup(prev) == is_session_wakeup(msg)
         ):
             prev_content, new_content = prev.get("content", ""), msg.get("content", "")
             merged_content = (

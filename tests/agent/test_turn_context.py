@@ -1,5 +1,7 @@
 """Unit tests for the extracted turn prologue (``agent/turn_context.py``).
 
+Regression for #170686: session wakeups must not replace the last human ask.
+
 These exercise ``build_turn_context`` against a lightweight fake agent to
 confirm the prologue produces the right ``TurnContext`` and applies the
 ``agent`` side effects the loop relies on — without spinning up a real
@@ -282,6 +284,33 @@ def test_turn_author_is_normalized_then_reaches_on_turn_start_and_the_agent_stas
 
 _PREVIOUS = "Add the ShapeIndex encoder."
 _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "content": "Done."}]
+
+
+def test_previous_message_skips_a_session_wakeup_but_not_identical_human_text() -> None:
+    from agent.turn_author import session_wakeup_author
+
+    agent, mm = _agent_with_memory_manager()
+    text = "Check the build."
+    wake = _build(agent, user_message=text, conversation_history=_PRIOR_TURN, turn_author=session_wakeup_author())
+    reply = {"role": "assistant", "content": "Done."}
+    human = _build(agent, user_message=text, conversation_history=[*wake.messages, reply])
+    assert mm.on_turn_start.call_args.kwargs["previous_message"] == _PREVIOUS
+
+    _build(agent, user_message="What next?", conversation_history=[*human.messages, reply])
+    assert mm.on_turn_start.call_args.kwargs["previous_message"] == text
+
+
+def test_unanswered_wakeup_does_not_swallow_the_next_human_ask() -> None:
+    from agent.turn_author import session_wakeup_author
+    from session_rules.turns import repair_message_sequence
+
+    agent, mm = _agent_with_memory_manager()
+    wake = _build(agent, user_message="Scheduled work", conversation_history=_PRIOR_TURN,
+                  turn_author=session_wakeup_author())
+    human = _build(agent, user_message="My new ask", conversation_history=wake.messages)
+    repair_message_sequence(agent, human.messages)
+    _build(agent, conversation_history=[*human.messages, {"role": "assistant", "content": "OK"}])
+    assert mm.on_turn_start.call_args.kwargs["previous_message"] == "My new ask"
 
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:

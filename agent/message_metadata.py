@@ -7,6 +7,7 @@ from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeV
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
+    SESSION_WAKEUP, is_session_wakeup,
     INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
     withheld_prompt_text,
 )
@@ -238,6 +239,10 @@ def is_unread_excerpt(msg: Mapping[str, Any]) -> bool:
     return isinstance(metadata, Mapping) and metadata.get(UNREAD_EXCERPT) is True
 
 
+def mark_session_wakeup(msg: MutableMapping[str, Any]) -> None:
+    _set_display_metadata_key(msg, SESSION_WAKEUP, True)
+
+
 def scaffolding_replay_fields(msg: Mapping[str, Any]) -> dict:
     """The compaction-provenance fields replay keeps (summary flag, restatement flag), else ``{}``. A proactive
     prune re-persists the replayed view, so a dropped flag would get the row stamped on the next replay."""
@@ -256,9 +261,10 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
-    """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    """Keep scaffolding and the provenance and typed ask needed by ``previous_message``."""
     fields = scaffolding_replay_fields(msg)
+    if is_session_wakeup(msg):
+        mark_session_wakeup(fields)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     return fields

@@ -4383,11 +4383,13 @@ Write only the summary body. Do not include any preamble or prefix."""
             )
 
         last_visible_role = _last_template_visible_role(compressed)
-        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
-        from session_rules.turns import message_uid_or_none, record_absorbed_message
+        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, mark_session_wakeup, typed_ask_fields
+        from session_rules.turns import is_session_wakeup, message_uid_or_none, record_absorbed_message
         if self._has_merged_inflight_replay(inflight):
-            # Never copy a summary carrier (its metadata marks it synthetic): a plain user row, keeping only the ask stamp.
+            # Rebuild the ask without the summary flags, keeping its provenance.
             replay = {"role": "user", "content": task_text, "display_metadata": typed_ask_fields(inflight)}
+            if is_session_wakeup(inflight):
+                mark_session_wakeup(replay)
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)
@@ -4450,19 +4452,16 @@ Write only the summary body. Do not include any preamble or prefix."""
                 last_visible_role = _last_template_visible_role(compressed)
 
         if last_visible_role == "user":
-            # Alternation is judged on template-visible rows only (tool_calls /
-            # tool rows are exempt), so a user-pinned summary followed by a
-            # tool tail still "ends on user": a standalone user row would break
-            # the Mistral-style pre-flight check (#58753). Merge onto the
-            # carrier instead — its own metadata marks it synthetic, and the
-            # header after its end marker lets _has_merged_inflight_replay
-            # (used by _ensure_compressed_has_user_turn) see intent as present
-            # instead of inserting a second copy of the same request.
+            # Tool rows don't count for alternation: a standalone user would break
+            # Mistral's check (#58753). Merge after the carrier's end marker so
+            # _has_merged_inflight_replay recognizes it and prevents a second copy.
             restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
             carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
             carry_summary_into_replay_sidecars(carrier, suffix=restated)
             # The carrier absorbed a durable user turn: record its uid (merge witness).
             record_absorbed_message(carrier, inflight)
+            if is_session_wakeup(inflight):
+                mark_session_wakeup(carrier)
             return compressed
 
         compressed.append(replay)

@@ -88,6 +88,6 @@ export const arMeet = {
     },
     dismissWarning: 'إغلاق ملاحظات الاجتماع يتجاهل هذا التسجيل. لا يُحفظ شيء.',
     discardedNotice: 'تم تجاهل التسجيل عند إغلاق ملاحظات الاجتماع. لم يُحفظ أو يُرسل شيء.',
-    ownerLocked: (profile: string) => `هذا التسجيل يخص الملف الشخصي ${profile} على اتصال آخر. عُد إليه لرؤيته.`
+    ownerLocked: (profile: string) => `لمراجعة التسجيل، عُد إلى الملف الشخصي ${profile} على الاتصال الأصلي.`
   }
 } satisfies MeetCopy

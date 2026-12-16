@@ -88,6 +88,6 @@ export const enMeet: MeetCopy = {
     },
     dismissWarning: 'Closing Meeting notes discards this recording. Nothing is saved.',
     discardedNotice: 'The recording was discarded when Meeting notes closed. Nothing was saved or sent.',
-    ownerLocked: profile => `This recording belongs to the ${profile} agent on another connection. Switch back to it to see it.`
+    ownerLocked: profile => `To review this recording, switch back to the ${profile} agent on the original connection.`
   }
 }

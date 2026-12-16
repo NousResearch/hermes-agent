@@ -87,6 +87,6 @@ export const zhHantMeet = {
     },
     dismissWarning: '關閉會議筆記將捨棄此錄音，不會儲存任何內容。',
     discardedNotice: '關閉會議筆記時已捨棄錄音，未儲存或傳送任何內容。',
-    ownerLocked: (profile: string) => `此錄音屬於另一連線上的設定檔 ${profile}。切換回去即可檢視。`
+    ownerLocked: (profile: string) => `若要查看這段錄音，請切換回原連線上的 ${profile} 設定檔。`
   }
 } satisfies MeetCopy

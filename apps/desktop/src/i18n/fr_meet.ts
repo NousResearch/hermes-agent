@@ -88,6 +88,6 @@ export const frMeet = {
     },
     dismissWarning: 'Fermer Notes de réunion supprime cet enregistrement. Rien n’est sauvegardé.',
     discardedNotice: 'L’enregistrement a été supprimé à la fermeture de Notes de réunion. Rien n’a été sauvegardé ni envoyé.',
-    ownerLocked: (profile: string) => `Cet enregistrement appartient au profil ${profile} sur une autre connexion. Revenez-y pour le voir.`
+    ownerLocked: (profile: string) => `Pour consulter cet enregistrement, revenez au profil ${profile} sur la connexion d’origine.`
   }
 } satisfies MeetCopy

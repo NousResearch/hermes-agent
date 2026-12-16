@@ -88,6 +88,6 @@ export const jaMeet = {
     },
     dismissWarning: '会議メモを閉じるとこの録音は破棄されます。何も保存されません。',
     discardedNotice: '会議メモを閉じたため録音を破棄しました。何も保存・送信されていません。',
-    ownerLocked: (profile: string) => `この録音は別の接続のプロファイル ${profile} のものです。表示するには切り替えてください。`
+    ownerLocked: (profile: string) => `この録音を確認するには、元の接続でプロファイル ${profile} に戻ってください。`
   }
 } satisfies MeetCopy

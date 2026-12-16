@@ -88,6 +88,6 @@ export const deMeet = {
     },
     dismissWarning: 'Schließen der Besprechungsnotizen verwirft diese Aufnahme. Nichts wird gespeichert.',
     discardedNotice: 'Die Aufnahme wurde beim Schließen der Besprechungsnotizen verworfen. Nichts wurde gespeichert oder gesendet.',
-    ownerLocked: (profile: string) => `Diese Aufnahme gehört zum Profil ${profile} über eine andere Verbindung. Wechsle zurück, um sie zu sehen.`
+    ownerLocked: (profile: string) => `Wechsle zum Profil ${profile} auf der ursprünglichen Verbindung zurück, um diese Aufnahme anzusehen.`
   }
 } satisfies MeetCopy

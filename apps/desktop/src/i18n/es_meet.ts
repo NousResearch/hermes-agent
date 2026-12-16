@@ -88,6 +88,6 @@ export const esMeet = {
     },
     dismissWarning: 'Al cerrar Notas de reunión se descarta esta grabación. No se guarda nada.',
     discardedNotice: 'La grabación se descartó al cerrar Notas de reunión. No se guardó ni envió nada.',
-    ownerLocked: (profile: string) => `Esta grabación pertenece al perfil ${profile} en otra conexión. Vuelve a él para verla.`
+    ownerLocked: (profile: string) => `Para revisar la grabación, vuelve al perfil ${profile} en la conexión original.`
   }
 } satisfies MeetCopy

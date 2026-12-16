@@ -87,6 +87,6 @@ export const zhMeet = {
     },
     dismissWarning: '关闭会议笔记将丢弃此录音，不会保存任何内容。',
     discardedNotice: '关闭会议笔记时已丢弃录音，未保存或发送任何内容。',
-    ownerLocked: (profile: string) => `此录音属于另一连接上的配置文件 ${profile}。切换回去即可查看。`
+    ownerLocked: (profile: string) => `要查看这段录音，请切换回原连接上的 ${profile} 配置文件。`
   }
 } satisfies MeetCopy

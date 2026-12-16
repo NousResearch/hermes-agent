@@ -293,6 +293,11 @@ def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
     head = embedded or _git_stdout(["rev-parse", "HEAD"], cwd=root, git=git)
     current_branch = None if embedded else _git_stdout(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, git=git)
     origin = "" if embedded else (_git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
+    if not embedded:
+        from hermes_cli.update_source import configured_repo_url
+
+        # The next `hermes update` re-points origin at updates.repo_url; check against it now.
+        origin = configured_repo_url() or origin
     match = _GITHUB_ORIGIN.fullmatch(origin)
     repository = OFFICIAL_REPOSITORY if embedded else (match[1] if match else None)
     dirty = False if embedded else bool(_git_stdout(["status", "--porcelain"], cwd=root, git=git))
@@ -544,6 +549,11 @@ def _branch_remote(co: _Checkout, selected_branch: str) -> str:
                     and co.origin.lower().startswith(("git@", "ssh://")))
     # The public official repo does not require the user's SSH credentials.
     # Forks must keep their own origin, including its authentication.
+    if not co.embedded:
+        from hermes_cli.update_source import configured_repo_url
+
+        if configured_repo_url():  # updates.repo_url is the source even before origin follows it
+            return co.origin
     return (f"https://github.com/{OFFICIAL_REPOSITORY}.git"
             if co.embedded or (official_ssh and selected_branch != "main") else "origin")
 

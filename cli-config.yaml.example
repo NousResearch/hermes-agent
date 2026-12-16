@@ -2376,6 +2376,13 @@ updates:
   #             installs where local source edits should not persist
   non_interactive_local_changes: "stash"
 
+  # Repository `hermes update` pulls from. Empty = this checkout's own origin (a fork's
+  # main is also synced with NousResearch/hermes-agent). Accepts owner/repo, an https://
+  # or ssh:// URL, or git@host:path. When set, origin is re-pointed at it, releases are
+  # read from it, and no upstream sync runs.
+  # repo_url: "your-name/hermes-agent"
+  repo_url: ""
+
 
 # =============================================================================
 # Web Dashboard

@@ -33,6 +33,8 @@ export interface ImagePinTarget {
 export interface ImagePinRoute {
   connectionId?: string
   profile: string
+  /** Untagged local-pool route only: the machine it was confirmed on. Never sent; a switch refuses. */
+  servedBy?: string
 }
 
 export type ImagePinUnsupportedReason =

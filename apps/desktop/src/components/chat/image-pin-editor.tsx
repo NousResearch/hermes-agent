@@ -16,7 +16,7 @@ import {
   type ImagePinSourceRef,
   resolveImagePinEditCapability
 } from '@/lib/image-pins/adapter'
-import { imagePinApiAdapter } from '@/lib/image-pins/api-adapter'
+import { imagePinApiAdapter, imagePinResultSrc } from '@/lib/image-pins/api-adapter'
 import {
   addImagePin,
   applySourceHash,
@@ -32,7 +32,6 @@ import {
   updateImagePinNote
 } from '@/lib/image-pins/pins'
 import { hashImageSource, type ImageBytesReader } from '@/lib/image-pins/source-hash'
-import { resolveMediaDisplaySrc } from '@/lib/media'
 import { cn } from '@/lib/utils'
 import { $imagePinSessions, updateImagePinSession } from '@/store/image-pins'
 
@@ -236,7 +235,7 @@ function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: st
 
   useEffect(() => {
     let live = true
-    void resolveMediaDisplaySrc(image, route).then(
+    void imagePinResultSrc(image, route).then(
       src => live && setDisplay(src),
       () => live && setDisplay('')
     )

@@ -1,6 +1,6 @@
-import { capabilityScoped, hermesApi } from '@/api/client'
+import { ambientOwnerConnectionId, capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
-import { filePathFromMediaPath } from '@/lib/media'
+import { filePathFromMediaPath, resolveMediaDisplaySrc } from '@/lib/media'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 
 import type {
@@ -50,25 +50,45 @@ export function imagePinSourcePath(path: string): null | string {
   return /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(native) ? native : null
 }
 
+/** The machine an untagged request lands on right now ('' = legacy/unknown primary). */
+const servingMachine = () => ambientOwnerConnectionId() ?? ''
+
+/**
+ * Bind the chat owner to ONE gateway for target, submit and preview. A tagged owner keeps
+ * its connection. An untagged owner (bare profile) is the profile on whichever machine was
+ * active when it resolved: a registry tag is pinned explicitly; the local pool stays untagged
+ * (an explicit 'local' would bypass legacy per-profile overrides) and records `servedBy` so a
+ * later machine switch refuses instead of silently landing on another gateway's same-name profile.
+ */
 async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
   const scope = profileScopeForSessionOwner(await resolveSessionOwner(sessionId))
-
-  if (typeof scope === 'string') {
-    return scope.trim() ? { profile: scope.trim() } : null
-  }
-
-  const profile = scope?.profile?.trim()
+  const profile = (typeof scope === 'string' ? scope : scope?.profile)?.trim()
 
   if (!profile) {
     return null
   }
 
-  const connectionId = scope?.connectionId?.trim()
+  const connectionId = (typeof scope === 'object' ? scope?.connectionId : null)?.trim() || getApiRequestConnection()
 
-  return connectionId ? { connectionId, profile } : { profile }
+  return connectionId ? { connectionId, profile } : { profile, servedBy: servingMachine() }
+}
+
+/** False when an untagged route's machine is no longer the one untagged requests reach. */
+export function imagePinRouteIsCurrent(route: ImagePinRoute): boolean {
+  return Boolean(route.connectionId) || (getApiRequestConnection() === null && route.servedBy === servingMachine())
+}
+
+class ImagePinRouteChanged extends Error {
+  constructor() {
+    super('The active machine changed since this edit target was confirmed.')
+  }
 }
 
 function request<T>(route: ImagePinRoute, path: string, init: { body?: unknown; method?: string } = {}) {
+  if (!imagePinRouteIsCurrent(route)) {
+    return Promise.reject(new ImagePinRouteChanged())
+  }
+
   const sep = path.includes('?') ? '&' : '?'
 
   return hermesApi<T>({
@@ -76,6 +96,15 @@ function request<T>(route: ImagePinRoute, path: string, init: { body?: unknown; 
     ...init,
     path: `${path}${sep}profile=${encodeURIComponent(route.profile)}`
   })
+}
+
+/** Display source for the edited image, read from the gateway the edit ran on. */
+export function imagePinResultSrc(image: string, route?: ImagePinRoute): Promise<string> {
+  if (route && !imagePinRouteIsCurrent(route)) {
+    return Promise.reject(new ImagePinRouteChanged())
+  }
+
+  return resolveMediaDisplaySrc(image, route && { connectionId: route.connectionId, profile: route.profile })
 }
 
 /** `"409: {...}"` from either transport (an IPC hop may prefix it) → status and `detail`. */
@@ -171,6 +200,10 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
 
       return { image: result.image, notice: result.notice, ok: true, route }
     } catch (error) {
+      if (error instanceof ImagePinRouteChanged) {
+        return { code: 'stale_target', error: error.message, ok: false }
+      }
+
       const { detail, message } = readImagePinFailure(error)
       const code = typeof detail.code === 'string' ? detail.code : undefined
       const text = [detail.message, detail.error].find(value => typeof value === 'string' && value) as string | undefined

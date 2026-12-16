@@ -106,7 +106,13 @@ describe('ComposerWorkspaceControls', () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
 
-    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+    await waitFor(() =>
+      expect(setApprovalModeForOwner).toHaveBeenCalledWith(
+        expect.any(Function),
+        { connectionId: null, profile: 'ops' },
+        'smart'
+      )
+    )
   })
 
   it('labels an agent whose mode has not been read Unknown, never Smart', () => {
@@ -144,7 +150,9 @@ describe('ComposerWorkspaceControls', () => {
     $currentCwd.set('')
     const onChangeCwd = vi.fn(async () => {})
 
-    render(<ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />)
+    render(
+      <ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />
+    )
 
     const trigger = screen.getByTestId('composer-project-pill')
     expect(trigger.textContent).toContain('Home')

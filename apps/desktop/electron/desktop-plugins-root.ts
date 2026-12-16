@@ -495,7 +495,6 @@ export async function materializeDesktopHalf(
   return target
 }
 
-
 /** What `publishDesktopTree` copies. `plainWithin` names the clone or installed package the tree must
  *  stay inside as plain files and folders; `null` only for a development checkout the user linked in. */
 export interface DesktopTreeSource {

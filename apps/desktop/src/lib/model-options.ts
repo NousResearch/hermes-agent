@@ -183,7 +183,11 @@ function catalogHeld(query: object) {
   return pendingCatalogs.has(query) || queuedCatalogs.has(query)
 }
 
-export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }, after?: number) {
+export function queueCatalogPick(
+  query: object | undefined,
+  pick?: { model: string; provider: string },
+  after?: number
+) {
   if (!query) {
     return
   }

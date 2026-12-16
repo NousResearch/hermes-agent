@@ -597,14 +597,7 @@ test('installed launcher backend uses --run-module and quotes Windows .cmd comma
 
   expect(inv.command).toBe(`"${cmdPath}"`)
   expect(inv.shell).toBe(true)
-  expect(inv.args).toEqual([
-    '--run-module',
-    'hermes_cli.default_plugins',
-    'ensure',
-    '--json',
-    '--timeout',
-    '120'
-  ])
+  expect(inv.args).toEqual(['--run-module', 'hermes_cli.default_plugins', 'ensure', '--json', '--timeout', '120'])
   expect(inv.env.HERMES_HOME).toBe('C:\\Users\\John Doe\\.hermes')
   expect(inv.env.HERMES_RUNTIME_DIR).toBe('C:\\tools')
 })
@@ -641,7 +634,13 @@ console.log(JSON.stringify(out))
     HERMES_HOME: '/wrong-inherited-home'
   }
 
-  const backend = { kind: 'command', command: dumpBin, args: ['gateway', 'ensure', '--json'], env: backendEnv, shell: false }
+  const backend = {
+    kind: 'command',
+    command: dumpBin,
+    args: ['gateway', 'ensure', '--json'],
+    env: backendEnv,
+    shell: false
+  }
 
   const preflight = await runDefaultPluginsPreflight(backend, { cwd: tmpDir, home, parentEnv })
   const gateway = await runGatewayEnsure(backend, tmpDir, home, parentEnv)
@@ -812,10 +811,20 @@ test('a settled preflight is not paid again by later starts in the same app run 
   await boot(true) // a gateway that outlived `hermes update` is restarted
 
   expect(order).toEqual([
-    'before', 'preflight:2', 'after', 'ensure',
-    'before', 'preflight:0', 'after', 'ensure',
-    'after', 'ensure',
-    'before', 'preflight:0', 'after', 'ensure'
+    'before',
+    'preflight:2',
+    'after',
+    'ensure',
+    'before',
+    'preflight:0',
+    'after',
+    'ensure',
+    'after',
+    'ensure',
+    'before',
+    'preflight:0',
+    'after',
+    'ensure'
   ])
 })
 
@@ -835,7 +844,16 @@ test('a preflight skipped by policy is run again by the next start, once install
       const exitCode = exitCodes.shift() ?? 0
       ran.push(exitCode)
 
-      return { skipped: false, exitCode, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null }
+      return {
+        skipped: false,
+        exitCode,
+        timedOut: false,
+        aborted: false,
+        elapsedMs: 1,
+        payload: null,
+        error: null,
+        logLine: null
+      }
     }
   })
 

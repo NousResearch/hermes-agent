@@ -626,9 +626,7 @@ describe.each([
     $shellChoice.set(redesign)
     $notifications.set([])
     checkHermesUpdate.mockImplementation((force, owner) =>
-      owner?.connectionId === 'homelab'
-        ? Promise.reject(new Error('ECONNREFUSED'))
-        : fleetCheck(force, owner)
+      owner?.connectionId === 'homelab' ? Promise.reject(new Error('ECONNREFUSED')) : fleetCheck(force, owner)
     )
     const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
     Object.assign(window.hermesDesktop.connections!, { updateAll })
@@ -657,7 +655,14 @@ describe.each([
     const updateAll = vi.fn().mockResolvedValue({
       ok: true,
       results: [
-        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+        {
+          connectionId: 'homelab',
+          kind: 'remote',
+          label: 'Homelab',
+          ok: false,
+          reason: 'target-changed',
+          skipped: true
+        }
       ]
     })
     Object.assign(window.hermesDesktop.connections!, { updateAll })

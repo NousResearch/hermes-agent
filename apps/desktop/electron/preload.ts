@@ -257,6 +257,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // Main cannot invoke the primary renderer, so it receives this ack (#85590).
     ackSubmit: (correlationId, result) => ipcRenderer.send('hermes:quick-entry:ack', { correlationId, result }),
     dismiss: () => ipcRenderer.send('hermes:quick-entry:dismiss'),
+    // Quick window only: other apps' windows by name, capture of the one picked,
+    // and dropping a captured image the user removed before sending.
+    listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
+    captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
+    releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
@@ -387,7 +392,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)
   },
-  readFileText: filePath => ipcRenderer.invoke('hermes:readFileText', filePath),
+  readFileText: (filePath, options) => ipcRenderer.invoke('hermes:readFileText', filePath, options),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),

@@ -190,6 +190,42 @@ class _LimitedWhenSlow(_ScriptedModel):
         return child
 
 
+@pytest.mark.parametrize("mixed, auto", [(False, True), (True, True), (True, False)])
+def test_session_stop_keeps_late_results_without_a_retry_or_parent_wake(mixed, auto):
+    from agent.subagents import auto_resume, background, resumable
+    from agent.subagents.spawn import delegate_task
+
+    _enable(auto_resume=auto, independent_completions=False, worktree_isolation=False, max_concurrent_children=3)
+    parent = _parent()
+    original = resumable.record_stop
+    stops = []
+
+    def stop_before_write(run, entry):
+        if entry and entry.get("failure_reason") == "rate_limit":
+            # Race an already-built promise, or an early failure notice when retries are off.
+            count = auto_resume.supersede_for_session(parent_session_id=parent.session_id, reason="stop_command")
+            stops.append((bool(entry.get("auto_resume")), count))
+        return original(run, entry)
+
+    tasks = [{"goal": "slow: write the tests"}]
+    if mixed:
+        tasks.insert(0, {"goal": "write the parser"})
+    with patch.object(resumable, "record_stop", stop_before_write), patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
+        out = json.loads(delegate_task(tasks=tasks, background=True, parent_agent=parent))
+        unit = out["delegation_id"]
+        wait_until(lambda: not background.has_live_for_session(parent_session_id=parent.session_id), what="unit completion")
+    assert stops == [(auto, 0)]
+    assert _db_rows(parent)[out["subagent_ids"][-1]][0] == "superseded"
+    stored = background.get_durable_delegation(unit)
+    assert stored is not None and stored["delivery_state"] == "dropped"
+    assert not _events(unit)
+    results = stored["result"]["results"]
+    assert results[-1]["failure_reason"] == "rate_limit" and "auto_resume" not in results[-1]
+    assert results[-1]["status"] != "waiting_to_resume"
+    if mixed:
+        assert results[0]["status"] == "completed" and results[0]["summary"]
+
+
 def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_waiting_one(tmp_path):
     """One child completes, one is limit-stopped and promised a resume: no early per-task failure notice for the
     waiting one; the batch's own completion carries the finished child, and the give-up its own row and ack."""

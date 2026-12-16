@@ -60,6 +60,48 @@ def _endpoint_scope(entries: list, endpoint_url: Optional[str]) -> Optional[str]
     return endpoint_url if _serving(entries, endpoint_url) else None
 
 
+def sole_credential(entries: list[PooledCredential]) -> bool:
+    """DEAD entries never re-enter rotation; at most one other row leaves nothing to rotate to."""
+    from agent.credential_pool import STATUS_DEAD
+
+    return sum(1 for e in entries if e.last_status != STATUS_DEAD) <= 1
+
+
+def active_exhaustion(entry: PooledCredential, *, now: float, sole: bool) -> bool:
+    """Use the runtime's absolute reset or status-specific TTL without clearing it."""
+    from agent.credential_pool import _exhausted_until
+
+    until = _exhausted_until(entry, sole_credential=sole)
+    return until is not None and now < until
+
+
+def eligible_pool_entries(entries: list[PooledCredential], *, model: Optional[str] = None,
+                          ids: Optional[set[str]] = None) -> list[PooledCredential]:
+    """Read-only selection from hydrated rows. Never prune, clear a cooldown or refresh a grant."""
+    from agent.credential_pool import (
+        AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, STATUS_DEAD, model_cooldown_until)
+    now, sole = time.time(), sole_credential(entries)
+
+    def fit(entry: PooledCredential) -> bool:
+        if entry.last_status == STATUS_DEAD or model_cooldown_until(entry, model) is not None:
+            return False
+        if active_exhaustion(entry, now=now, sole=sole):
+            return False
+        if entry.auth_type == AUTH_TYPE_API_KEY:
+            return bool(entry.runtime_api_key)
+        return entry.auth_type != AUTH_TYPE_OAUTH or bool((entry.access_token or "").strip())
+    return [e for e in entries if (ids is None or e.id in ids) and fit(e)]
+
+
+def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledCredential:
+    from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
+    if strategy == STRATEGY_RANDOM:
+        return random.choice(available)
+    if strategy == STRATEGY_LEAST_USED and len(available) > 1:
+        return min(available, key=lambda e: e.request_count)
+    return available[0]
+
+
 def borrowed_pool_root(provider: str) -> Optional[Path]:
     """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
@@ -348,21 +390,7 @@ class CredentialPoolSelectionMixin:
         A write can take the store's newer order and a peer's newer row (a rotated pair, with the status it was given
         there), so rows that passed the availability checks before it are checked again: no refresh, no clearing.
         """
-        from agent.credential_pool import (
-            AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, model_cooldown_until)
-        now, sole = time.time(), self._is_sole_credential()  # ty: ignore[missing-attribute]
-
-        def fit(entry: PooledCredential) -> bool:
-            if entry.last_status == STATUS_DEAD or model_cooldown_until(entry, model) is not None:
-                return False
-            if entry.last_status == STATUS_EXHAUSTED:
-                until = _exhausted_until(entry, sole_credential=sole)
-                if until is not None and now < until:
-                    return False
-            if entry.auth_type == AUTH_TYPE_API_KEY:
-                return bool(entry.runtime_api_key)
-            return entry.auth_type != AUTH_TYPE_OAUTH or bool((entry.access_token or "").strip())
-        return [e for e in self._entries if e.id in ids and fit(e)]
+        return eligible_pool_entries(self._entries, model=model, ids=ids)
 
     def _persist_loaded(self, removed_ids: list[str], *, reordered: bool) -> None:
         """``load_pool``'s write of what loading changed (a new seed, a pruned seeded row, normalized priorities).
@@ -499,12 +527,7 @@ class CredentialPoolSelectionMixin:
         return frozenset(), None
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
-        from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
-        if self._strategy == STRATEGY_RANDOM:
-            return random.choice(available)
-        if self._strategy == STRATEGY_LEAST_USED and len(available) > 1:
-            return min(available, key=lambda e: e.request_count)
-        return available[0]
+        return pick_pool_entry(available, self._strategy)
 
     def _record_pick(self, entry: PooledCredential, available: list[PooledCredential], *, count: bool = True) -> PooledCredential:
         from agent.credential_pool import STRATEGY_ROUND_ROBIN

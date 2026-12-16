@@ -218,6 +218,32 @@ def drop_other_access(path: Path) -> None:
         pass
 
 
+_WRITE_LOCK_HOLDERS: dict[str, threading.local] = {}
+_WRITE_LOCK_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def path_write_lock(target_path: Path, label: str = "environment"):
+    """Serialize a local read-modify-write. Order: CONFIG_MUTATION_LOCK → _CONFIG_LOCK → config → env.
+
+    Each canonical lock file has its own reentrancy tracker: a nested save may target another profile.
+    """
+    from hermes_cli.auth import _file_lock
+    from hermes_cli.auth_store_paths import _resolved_key, store_lock_path
+
+    for _ in range(3):
+        lock_path = store_lock_path(target_path, append_suffix=True)
+        key = _resolved_key(lock_path)
+        with _WRITE_LOCK_GUARD:
+            holder = _WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
+        with _file_lock(lock_path, holder, 15.0, f"Timed out waiting for the {label} file lock ({target_path})"):
+            # Publication can replace a symlink while we wait on its old target.
+            if _resolved_key(store_lock_path(target_path, append_suffix=True)) == key:
+                yield
+                return
+    raise OSError(f"The {label} lock path kept changing ({target_path})")
+
+
 class FileBackend:
     """The user layer is ``<home>/config.yaml`` on local disk."""
 
@@ -299,7 +325,11 @@ class FileBackend:
             f.read(1)
 
     def write_changes(self, home: Path, changes: Changes) -> None:
-        self.write_path(self.config_path(home), changes)
+        path = self.config_path(home)
+        if changes.document is None and not changes.set and not path.exists():
+            return  # deleting an absent key must not create a home or lock file
+        with path_write_lock(path, "config") if path.name == CONFIG_FILENAME else contextlib.nullcontext():
+            self.write_path(path, changes)
 
     def locked(self, home: Path, dotted: str) -> Optional[str]:
         return None  # a local file has no levels; the managed scope is a separate overlay

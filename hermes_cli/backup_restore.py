@@ -701,11 +701,15 @@ def _default_new_file_mode() -> Optional[int]:
     return 0o666 & ~current
 
 
+_before_member_publish: ContextVar[Callable[[Path, Path], None] | None] = ContextVar("before_member_publish", default=None)
+
+
 def _extract_member_atomically(
     zf: zipfile.ZipFile,
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
+    *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
 
@@ -767,10 +771,15 @@ def _extract_member_atomically(
                     os.chmod(tmp_name, mode)
             # Stream instead of ``src.read()``: a multi-gigabyte state.db member
             # must not be held in memory in one piece.
-            with zf.open(member) as src:
-                shutil.copyfileobj(src, dst)
+            if content is not None:
+                dst.write(content)
+            else:
+                with zf.open(member) as src:
+                    shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
+        if before := _before_member_publish.get():
+            before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))
         _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:

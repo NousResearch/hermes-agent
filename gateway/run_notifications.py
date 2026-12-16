@@ -30,6 +30,7 @@ from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
 from gateway import run_notifications_ledger as _ledger
+from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -1037,10 +1038,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if evt_type in {"watch_match", "watch_disabled", "heartbeat"} and evt.get("event_id"):
             return (evt_type, str(evt["session_id"]), str(evt["event_id"]))
         if evt_type == "completion":
-            producer_id = str(evt.get("session_id") or "")
-            started_at = evt.get("started_at")
-            if producer_id and started_at is not None:
-                return (evt_type, producer_id, started_at)
+            return process_completion_identity(str(evt.get("session_id") or ""), evt.get("started_at"))
         return None
 
     def _mark_completions_delivered_locked(self, identities) -> None:

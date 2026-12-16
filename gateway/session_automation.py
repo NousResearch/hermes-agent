@@ -16,7 +16,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
-from session_rules.automation import automation_descriptor as _descriptor
+from session_rules.automation import admits_identity, automation_descriptor as _descriptor
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,7 @@ def completion_admission(runner, event):
     identity = producer_identity(runner, event)
     rows = authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry), pending_only=False)
     for row in rows:
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in descriptor.get('identities', [descriptor.get('identity')]):
+        if admits_identity(row.payload, identity):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None

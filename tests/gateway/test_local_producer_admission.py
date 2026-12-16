@@ -263,6 +263,68 @@ async def test_a_messaging_chat_gets_its_ticks_folded_and_none_after_the_complet
     assert _tick_output(folded) == 'proc_job/1\nproc_job/2\n'
 
 
+def _poll_retained(event, *, notify=True):
+    from gateway.session_context import scoped_current_session_id
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    from terminal_backends.process_registry_results import save_completed_result
+
+    session = ProcessSession(id=event['session_id'], command=event['command'], session_key=event['session_key'],
+                             parent_session_id=event['parent_session_id'], started_at=event['started_at'],
+                             exited=True, exit_code=event['exit_code'], notify_on_complete=notify)
+    save_completed_result(session)
+    registry = ProcessRegistry()
+    with scoped_current_session_id(session.parent_session_id):
+        result = registry.poll(session.id)
+    assert result['exit_code'] == session.exit_code and registry.completion_queue.empty()
+    return result
+
+
+def test_retained_exit_without_a_session_store_remains_inspectable(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    event = dict(session_id='proc_missing', command='job', parent_session_id='parent',
+                 session_key='route', started_at=1.0, exit_code=7)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+    assert not (tmp_path / 'state.db').exists()
+
+
+@pytest.mark.asyncio
+async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    db, runner, root = messaging.authority.persistence, messaging.runner, messaging.owner
+    child = root + '-child'
+    db.lineage.publish_compression_child(root, CompressionChild(session_id=child, source='discord'),
+                                         [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                         require_compression_lease=False)
+    assert runner.session_store.advance_compression_session(messaging.route, root, child) is not None
+    events = [messaging.event('completion', session_id=process, parent_session_id=child, exit_code=7, output='done')
+              for process in ('proc_one', 'proc_two')]
+    accepted = await asyncio.gather(*(runner._enqueue_process_completion_notification('done', e) for e in events))
+    assert accepted == [True, True]
+    for event in events:
+        assert _poll_retained(event)['completion_handoff'] == {
+            'parent_session_id': child, 'producer_identity': ('completion', event['session_id'], 1.0),
+            'admission': 'recorded'}
+    assert _poll_retained(dict(events[0], session_key='other'))['completion_handoff']['admission'] == 'unknown'
+    assert len(db.admissions.list(session_id=root, pending_only=False)) == 2  # human + one batch
+
+
+@pytest.mark.asyncio
+async def test_retained_exit_matches_only_the_settled_local_process_incarnation(gateway):
+    from gateway.session_authorities import owner_scope
+
+    primary, sid = gateway.primary, gateway.launch.session_id
+    event = gateway.process_event(primary, sid, 'completion', exit_code=7)
+    assert await gateway.runner._deliver_completion_notification('[job finished]', event) is True
+    await gateway.settled(primary, sid, 1)
+    with owner_scope(primary):
+        assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+        assert _poll_retained(dict(event, started_at=2.0))['completion_handoff']['admission'] == 'unknown'
+        assert 'completion_handoff' not in _poll_retained(event, notify=False)
+    assert len(gateway.rows(primary, sid)) == 1
+
+
 async def _drain_one(runner, event):
     waiting = queue.Queue()
     waiting.put(event)

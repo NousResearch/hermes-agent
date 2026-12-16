@@ -130,19 +130,80 @@ export function ensureNoConsoleGitScript(dir = os.tmpdir()) {
   return scriptPath
 }
 
-export function windowsGitHost(isWindows = process.platform === 'win32'): NoConsoleGitHost | null {
+// The MSIX package ships a real python next to the bundled git. A process
+// outside the package tree cannot CreateProcess a binary inside it (WinError 5),
+// so when the git binary lives under /windowsapps/ the host python must come
+// from the same package tree. gitBin looks like
+// <pkgRoot>/app/resources/agent-payload/tools/git-<ver>/cmd/git.exe, so the
+// tools dir is three levels up and the python is a sibling under python-*.
+export function bundledPayloadPythonFor(
+  gitBin: string,
+  fileExists = fs.existsSync,
+  readdir = fs.readdirSync
+): string | null {
+  const normalized = gitBin.replace(/\\/g, '/').toLowerCase()
+  if (!normalized.includes('/windowsapps/')) {
+    return null
+  }
+
+  let toolsDir = gitBin
+  for (let i = 0; i < 3; i += 1) {
+    toolsDir = path.win32.dirname(toolsDir)
+  }
+
+  let entries: string[]
+  try {
+    entries = readdir(toolsDir)
+  } catch {
+    return null
+  }
+
+  for (const entry of entries) {
+    if (!entry.toLowerCase().startsWith('python-')) {
+      continue
+    }
+    const candidate = path.win32.join(toolsDir, entry, 'python.exe')
+    try {
+      if (fileExists(candidate)) {
+        return candidate
+      }
+    } catch {
+      continue
+    }
+  }
+
+  return null
+}
+
+export function windowsGitHost(
+  isWindows = process.platform === 'win32',
+  gitBin?: string | null,
+  {
+    bundledPythonFor = bundledPayloadPythonFor,
+    resolvePython = () => resolveNoConsolePython({ isWindows: true }),
+    ensureScript = ensureNoConsoleGitScript
+  }: {
+    bundledPythonFor?: (gitBin: string) => string | null
+    resolvePython?: () => string | null
+    ensureScript?: () => string
+  } = {}
+): NoConsoleGitHost | null {
   if (!isWindows) {
     return null
   }
 
-  const pythonBin = resolveNoConsolePython({ isWindows: true })
+  // When the git binary lives inside the MSIX package tree, the host python
+  // must come from the same tree: a python outside the package cannot
+  // CreateProcess a binary inside it (WinError 5).
+  const bundledPython = gitBin ? bundledPythonFor(gitBin) : null
+  const pythonBin = bundledPython || resolvePython()
 
   if (!pythonBin) {
     return null
   }
 
   try {
-    return { isWindows: true, pythonBin, scriptPath: ensureNoConsoleGitScript() }
+    return { isWindows: true, pythonBin, scriptPath: ensureScript() }
   } catch {
     return null
   }
@@ -219,7 +280,7 @@ export function hiddenGitSpawnSpec(
   options: SpawnOptions & { isWindows?: boolean } = {}
 ) {
   const isWindows = options.isWindows ?? process.platform === 'win32'
-  const host = isWindows ? windowsGitHost(true) : null
+  const host = isWindows ? windowsGitHost(true, gitBin) : null
 
   const plan = planNoConsoleGitSpawn({
     gitBin,

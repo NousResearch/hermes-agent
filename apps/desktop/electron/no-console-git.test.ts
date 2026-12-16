@@ -9,12 +9,14 @@ import { expect, test, vi } from 'vitest'
 
 import {
   CREATE_NO_WINDOW,
+  bundledPayloadPythonFor,
   execGit,
   killTimedGitChildren,
   NO_CONSOLE_GIT_SCRIPT,
   planNoConsoleGitSpawn,
   resolveNoConsolePython,
-  simpleGitBinary
+  simpleGitBinary,
+  windowsGitHost
 } from './no-console-git'
 
 const gitArgs = ['-c', 'windows.appendAtomically=false', 'merge-base', '--is-ancestor', 'origin/main', 'HEAD']
@@ -232,6 +234,76 @@ test('python resolver skips pythonw and the WindowsApps stub', () => {
       env: { HERMES_DESKTOP_PYTHON: 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe' },
       roots: [],
       fileExists: () => true
+    }),
+    null
+  )
+})
+
+test('bundled payload python is found next to an in-package git binary', () => {
+  const gitBin =
+    'C:\\Program Files\\WindowsApps\\NousResearchInc.HermesAgent_1.0_x64__abc\\app\\resources\\agent-payload\\tools\\git-2.56.1+1-win32-x64\\cmd\\git.exe'
+  const toolsDir = path.win32.dirname(path.win32.dirname(path.win32.dirname(gitBin)))
+  const pythonBin = path.win32.join(toolsDir, 'python-3.14.9+20261021-win32-x64', 'python.exe')
+
+  assert.equal(
+    bundledPayloadPythonFor(
+      gitBin,
+      candidate => candidate === pythonBin,
+      () => ['git-2.56.1+1-win32-x64', 'python-3.14.9+20261021-win32-x64', 'node-26.12.1-win32-x64']
+    ),
+    pythonBin
+  )
+})
+
+test('bundled payload python is null for a git binary outside the package', () => {
+  assert.equal(
+    bundledPayloadPythonFor('C:\\Program Files\\Git\\cmd\\git.exe', () => true, () => ['python-3.12']),
+    null
+  )
+})
+
+test('bundled payload python is null when no python sibling ships next to git', () => {
+  const gitBin = 'C:\\Program Files\\WindowsApps\\pkg\\app\\resources\\agent-payload\\tools\\git-2.56\\cmd\\git.exe'
+  assert.equal(
+    bundledPayloadPythonFor(gitBin, () => true, () => ['git-2.56', 'node-26']),
+    null
+  )
+})
+
+test('windows git host uses the in-package python when the git binary is in-package', () => {
+  const gitBin = 'C:\\Program Files\\WindowsApps\\pkg\\app\\resources\\agent-payload\\tools\\git-2.56\\cmd\\git.exe'
+  const bundled = 'C:\\Program Files\\WindowsApps\\pkg\\app\\resources\\agent-payload\\tools\\python-3.14\\python.exe'
+
+  const host = windowsGitHost(true, gitBin, {
+    bundledPythonFor: () => bundled,
+    resolvePython: () => 'C:\\Users\\me\\AppData\\Local\\hermes\\venv\\Scripts\\python.exe',
+    ensureScript: () => 'C:\\tmp\\hermes-no-console-git.py'
+  })
+
+  assert.deepEqual(host, {
+    isWindows: true,
+    pythonBin: bundled,
+    scriptPath: 'C:\\tmp\\hermes-no-console-git.py'
+  })
+})
+
+test('windows git host falls back to the venv python for an out-of-package git binary', () => {
+  const venv = 'C:\\Users\\me\\AppData\\Local\\hermes\\venv\\Scripts\\python.exe'
+  const host = windowsGitHost(true, 'C:\\Program Files\\Git\\cmd\\git.exe', {
+    bundledPythonFor: () => null,
+    resolvePython: () => venv,
+    ensureScript: () => 'C:\\tmp\\hermes-no-console-git.py'
+  })
+
+  assert.equal(host?.pythonBin, venv)
+})
+
+test('windows git host is null off windows', () => {
+  assert.equal(
+    windowsGitHost(false, 'C:\\git.exe', {
+      bundledPythonFor: () => 'x',
+      resolvePython: () => 'y',
+      ensureScript: () => 'z'
     }),
     null
   )

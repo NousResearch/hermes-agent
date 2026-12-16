@@ -38,59 +38,6 @@ from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
-# Codex OAuth's ``-900k`` picker variants opt a session into the account catalog's larger window. The
-# account catalog decides: a slug whose row publishes ``max_context_window`` > ``context_window`` gets one,
-# budget min(900K verified cap, catalog max) (#157241). The allowlist below is only the OFFLINE fallback
-# (no catalog, or a row without both windows) so saved ``-900k`` picks still resolve; there only a stale-band
-# advertisement (>= 272K, below the cap) is bumped. Live: 6-astra 920,043 OK / 1,000,043 rejected; 6.1-terra,
-# 6.2-sol/astra 860,021 OK / ~1M rejected, catalog max 872K (2026-12-04); gpt-5.5 and 5.4-mini reject >272K.
-CODEX_EXTENDED_CONTEXT_CAP = 900_000
-_CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the offline bump may override
-CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent on the wire
-# Offline allowlist: exact routable slugs, no family prefixing (it would synthesize dead ``-pro`` variants);
-# dated snapshots of the 5.6 / gpt-6 tier bases also qualify. gpt-daybreak-blue-latest is a verified Sol alias.
-_CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
-_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra",
-                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"})
-_CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _bare_codex_slug(model: Optional[str]) -> str:
-    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``)."""
-    return (model or "").strip().lower().rsplit("/", 1)[-1]
-
-
-def _allowlisted_900k_base(slug: str) -> bool:
-    return slug in _CODEX_900K_ELIGIBLE_BASES or any(
-        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES)
-
-
-def codex_extended_window(slug: Optional[str], ctx: Any = None, max_ctx: Any = None) -> Optional[int]:
-    """THE ``-900k`` rule (picker synthesis and context budget both use it): the extended window for
-    ``slug`` given its catalog ``context_window``/``max_context_window``, or None when it has none.
-    Both windows published: min(cap, max) when that exceeds ``ctx``, else None — the catalog is
-    authoritative. Otherwise (offline, or a row missing/malforming either) only the allowlist qualifies."""
-    if type(ctx) is int and type(max_ctx) is int and ctx > 0 and max_ctx > 0:
-        window = min(CODEX_EXTENDED_CONTEXT_CAP, max_ctx)
-        return window if window > ctx else None
-    if not _allowlisted_900k_base(_bare_codex_slug(slug)):
-        return None
-    stale = type(ctx) is not int or _CODEX_OAUTH_STALE_ADVERTISED_FLOOR <= ctx < CODEX_EXTENDED_CONTEXT_CAP
-    return CODEX_EXTENDED_CONTEXT_CAP if stale else None
-
-
-# Snapshot for callers inspecting this constant; prefix routing queries the registry live.
-try:
-    from providers import list_providers as _list_providers
-except Exception:
-    def _list_providers():
-        return []
-
-_PROVIDER_PREFIXES: frozenset[str] = frozenset(
-    value.lower()
-    for profile in _list_providers()
-    for value in (profile.name, *profile.aliases)
-)
 _OLLAMA_TAG_PATTERN = re.compile(r"^(\d+\.?\d*b|latest|stable|q\d|fp?\d|instruct|chat|coder|vision|text)", re.IGNORECASE)
 # Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet Ollama
 # reached over Tailscale must count as local (timeout auto-bumps).
@@ -503,15 +450,6 @@ _URL_TO_PROVIDER: dict[str, str] = {
     "tokenhub.tencentmaas.com": "tencent-tokenhub", "api.lkeap.cloud.tencent.com": "tencent-tokenplan",
     "ollama.com": "ollama-cloud",
 }
-
-# Auto-extend with provider-profile hostnames not already mapped.
-try:
-    for _pp in _list_providers():
-        _host = _pp.get_hostname()
-        if _host and _host not in _URL_TO_PROVIDER:
-            _URL_TO_PROVIDER[_host] = _pp.name
-except Exception:
-    pass
 
 
 def _infer_provider_from_url(base_url: str) -> Optional[str]:
@@ -1710,6 +1648,47 @@ _CODEX_OAUTH_CONTEXT_FALLBACK: dict[str, int] = {
     "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-daybreak-blue-latest": 272_000,
     "gpt-5.5": 272_000, "gpt-5.4": 272_000, "gpt-5.2": 272_000, "gpt-5": 272_000,
 }
+# Codex OAuth's ``-900k`` picker variants opt a session into the account catalog's larger window. The
+# account catalog decides: a slug whose row publishes ``max_context_window`` > ``context_window`` gets one,
+# budget min(900K verified cap, catalog max) (#157241). The allowlist below is only the OFFLINE fallback
+# (no catalog, or a row without both windows) so saved ``-900k`` picks still resolve; there only a stale-band
+# advertisement (>= 272K, below the cap) is bumped. Live: 6-astra 920,043 OK / 1,000,043 rejected; 6.1-terra,
+# 6.2-sol/astra 860,021 OK / ~1M rejected, catalog max 872K (2026-12-04); gpt-5.5 and 5.4-mini reject >272K.
+CODEX_EXTENDED_CONTEXT_CAP = 900_000
+_CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the offline bump may override
+CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent on the wire
+# Offline allowlist: exact routable slugs, no family prefixing (it would synthesize dead ``-pro`` variants);
+# dated snapshots of the 5.6 / gpt-6 tier bases also qualify. gpt-daybreak-blue-latest is a verified Sol alias.
+_CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
+_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra",
+                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"})
+_CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _bare_codex_slug(model: Optional[str]) -> str:
+    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``)."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1]
+
+
+def _allowlisted_900k_base(slug: str) -> bool:
+    return slug in _CODEX_900K_ELIGIBLE_BASES or any(
+        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES)
+
+
+def codex_extended_window(slug: Optional[str], ctx: Any = None, max_ctx: Any = None) -> Optional[int]:
+    """THE ``-900k`` rule (picker synthesis and context budget both use it): the extended window for
+    ``slug`` given its catalog ``context_window``/``max_context_window``, or None when it has none.
+    Both windows published: min(cap, max) when that exceeds ``ctx``, else None — the catalog is
+    authoritative. Otherwise (offline, or a row missing/malforming either) only the allowlist qualifies."""
+    if type(ctx) is int and type(max_ctx) is int and ctx > 0 and max_ctx > 0:
+        window = min(CODEX_EXTENDED_CONTEXT_CAP, max_ctx)
+        return window if window > ctx else None
+    if not _allowlisted_900k_base(_bare_codex_slug(slug)):
+        return None
+    stale = type(ctx) is not int or _CODEX_OAUTH_STALE_ADVERTISED_FLOOR <= ctx < CODEX_EXTENDED_CONTEXT_CAP
+    return CODEX_EXTENDED_CONTEXT_CAP if stale else None
+
+
 def is_codex_900k_base(model: Optional[str]) -> bool:
     """Whether ``model`` is on the offline allowlist (the token-free answer: /model validation without a catalog,
     offline picker hints). Offering and budgets read the session's own catalog via :func:`codex_extended_window`."""
@@ -2579,3 +2558,24 @@ def _estimate_tools_tokens_rough(tools: list[dict[str, Any]]) -> int:
         _TOOLS_TOKENS_CACHE.pop(next(iter(_TOOLS_TOKENS_CACHE)), None)
     _TOOLS_TOKENS_CACHE[key] = (*signature, tokens)
     return tokens
+
+# Discover providers after module definitions; prefix lookups still use the live registry.
+try:
+    from providers import list_providers as _list_providers
+except Exception:  # health: allow BLE001 -- missing registry keeps the existing empty snapshot
+    def _list_providers():
+        return []
+
+_PROVIDER_PREFIXES: frozenset[str] = frozenset(
+    value.lower()
+    for profile in _list_providers()
+    for value in (profile.name, *profile.aliases)
+)
+# Auto-extend with provider-profile hostnames not already mapped.
+try:
+    for _pp in _list_providers():
+        _host = _pp.get_hostname()
+        if _host and _host not in _URL_TO_PROVIDER:
+            _URL_TO_PROVIDER[_host] = _pp.name
+except Exception:
+    logger.debug("Could not augment the provider hostname snapshot", exc_info=True)

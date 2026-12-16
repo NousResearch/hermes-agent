@@ -77,6 +77,15 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
                 assert len(markers(chat)) == 1, command  # marked before the content returns, never duplicated
             assert len(markers()) == 2
 
+            # After /new the slash marks the transcript the turn lands in, never the old conversation.
+            logical = await create('reset-chat')
+            reset = await rpc(ws, 'session.mutate', session_id=logical, request_id='reset', expected_revision=0,
+                              expected_generation=0, operation='reset', payload={})
+            target = reset['result']['target_session_id']
+            assert target != logical, reset
+            assert '# Meeting Action Items' in await slash(logical, 'meeting-action-items')
+            assert (len(markers(target)), markers(logical)) == (1, [])
+
             # A tag write that fails after the creation committed: neither the exact request_id retry nor a
             # resume may serve the frozen preload untagged; once the store accepts the tag, the retry tags it.
             with sqlite3.connect(home / 'state.db') as db:

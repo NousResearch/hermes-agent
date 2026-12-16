@@ -531,8 +531,11 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
+            from gateway.session_local_recovery import stored_transcript_target
+            # The transcript the turn lands in: after /new the logical id still names the old conversation.
+            target = stored_transcript_target(authority, ref, live)
             with _profile_runtime_scope(home), _session_workspace(authority.runner, live.source):
-                return _skill_directive(name, arg, live.route, ref.session_id, authority.persistence)
+                return _skill_directive(name, arg, live.route, target, authority.persistence)
         return await asyncio.to_thread(build)
 
     if canonical in _INFO_READS:

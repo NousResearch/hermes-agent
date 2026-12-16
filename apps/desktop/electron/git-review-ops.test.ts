@@ -1067,6 +1067,28 @@ test('resolveRenamePath: brace rename collapsing a segment', () => {
   assert.equal(resolveRenamePath('src/{lib => }/file.ts'), 'src/file.ts')
 })
 
+test('a review row whose name looks like a glob acts on that file only', async () => {
+  const dir = makeRepo()
+  const target = path.join(dir, 'weird[1].txt')
+  const decoy = path.join(dir, 'weird1.txt')
+
+  fs.writeFileSync(target, 'base\n')
+  fs.writeFileSync(decoy, 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'pair'], { cwd: dir })
+  fs.appendFileSync(target, 'target edit\n')
+  fs.appendFileSync(decoy, 'decoy edit\n')
+
+  assert.doesNotMatch(await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git'), /decoy edit/)
+  await reviewStage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean), ['weird[1].txt'])
+  await reviewUnstage(dir, 'weird[1].txt', 'git')
+  await reviewRevert(dir, 'weird[1].txt', 'git')
+
+  assert.equal(fs.readFileSync(target, 'utf8'), 'base\n')
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'base\ndecoy edit\n')
+})
+
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {
   const dir = makeRepo()
   const nested = path.join(dir, 'generated', 'deep')

@@ -2,6 +2,7 @@ import type { ProjectInstructionFolder, ProjectInstructionsResult } from '@herme
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
 import type * as ProjectInstructionsStore from '@/store/project-instructions'
 import { closeProjectInstructions, openProjectInstructions } from '@/store/project-instructions'
 
@@ -164,7 +165,7 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
 
   const work = { connectionId: 'box', profile: 'work' }
 
-  const open = async (id: string, path: string, owner?: typeof work) => {
+  const open = async (id: string, path: string, owner?: ProjectInstructionsStore.ProjectInstructionsOwner) => {
     act(() => openProjectInstructions({ id, name: id }, owner))
     await waitFor(() => expect(editorFor(path)).toBeTruthy())
   }
@@ -245,5 +246,46 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     await open('p_rev', '/x', work)
     expect(textareaFor('/y').value).toBe('y outside')
     expect(editorFor('/y').querySelector('[data-slot="instructions-stale"]')).toBeNull()
+  })
+
+  it('a deleted or recreated agent and a replaced connection never reopen old drafts, even from editors still open', async () => {
+    const home = { connectionId: 'box', profile: 'home' }
+    disk['home:p_keep'] = result(folder('/keep', 'home rules', 'k1'))
+    disk['work:p_life'] = result(folder('/life', 'old agent rules', 'l1'))
+    renderDialog()
+    await open('p_keep', '/keep', home)
+    type('/keep', 'home draft')
+    await open('p_life', '/life', work)
+    type('/life', 'old agent draft')
+
+    // The agent is deleted and created again under the same name while its editor is still open;
+    // a keystroke (or any late callback) from that editor must not keep text for the new agent.
+    disk['work:p_life'] = result(folder('/life', 'new agent rules', 'n1'))
+    forgetInstructionDrafts('box', 'work')
+    type('/life', 'late old agent text')
+    act(() => closeProjectInstructions())
+    await open('p_life', '/life', work)
+    expect(textareaFor('/life').value).toBe('new agent rules')
+    expect(editorFor('/life').querySelector('[data-slot="instructions-stale"]')).toBeNull()
+
+    // Another agent's draft is untouched, and the new agent keeps drafts as usual.
+    type('/life', 'new agent draft')
+    await open('p_keep', '/keep', home)
+    expect(textareaFor('/keep').value).toBe('home draft')
+    await open('p_life', '/life', work)
+    expect(textareaFor('/life').value).toBe('new agent draft')
+
+    // The connection is removed or pointed elsewhere: every agent's drafts on it go, the local
+    // machine's stay.
+    disk['work:p_local'] = result(folder('/local', 'local rules', 'x1'))
+    await open('p_local', '/local', { connectionId: null, profile: 'work' })
+    type('/local', 'local draft')
+    forgetInstructionDrafts('box')
+    await open('p_keep', '/keep', home)
+    expect(textareaFor('/keep').value).toBe('home rules')
+    await open('p_life', '/life', work)
+    expect(textareaFor('/life').value).toBe('new agent rules')
+    await open('p_local', '/local', { connectionId: 'local', profile: 'work' })
+    expect(textareaFor('/local').value).toBe('local draft')
   })
 })

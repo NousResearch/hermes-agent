@@ -1,4 +1,5 @@
 import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
+import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -34,17 +35,26 @@ export function getConnectionServedProfiles(connectionId: string): Promise<{ gat
 // seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
 export const PROFILE_CREATE_TIMEOUT_MS = 300_000
 
-export function createProfile(
+export async function createProfile(
   body: ProfileCreatePayload,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
-  return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
+  const created = await hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     method: 'POST',
     body,
     timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
+
+  if (created.ok) {
+    // A fresh agent under a name that may have existed before (deleted elsewhere, or by an older
+    // window): nothing the old one left unsaved belongs to it.
+    const agent = deviceAgent(created.name || body.name, scope)
+    forgetInstructionDrafts(agent.connectionId, agent.profile)
+  }
+
+  return created
 }
 
 // Explicit (connection, profile) pin for a profile that lives on a gateway
@@ -79,6 +89,7 @@ export async function renameProfile(
   })
 
   if (renamed.ok) {
+    forgetInstructionDrafts(owner.connectionId, owner.profile)
     updateTransferOwner(transfer, renamed.name || newName)
     await forgetUserDeviceAgent(owner, renamed.name || newName)
   }
@@ -107,6 +118,7 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   })
 
   if (deleted.ok) {
+    forgetInstructionDrafts(owner.connectionId, owner.profile)
     updateTransferOwner(transfer)
     await forgetUserDeviceAgent(owner)
   }

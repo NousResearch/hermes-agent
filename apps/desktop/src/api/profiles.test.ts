@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import { instructionDraftSlot, keepInstructionDraft, readInstructionDraft } from '@/store/project-instruction-drafts'
 
 import { setApiRequestConnection, setApiRequestLocalMode } from './client'
 import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile } from './profiles'
@@ -142,5 +143,35 @@ describe('createProfile request timeout', () => {
         timeoutMs: PROFILE_CREATE_TIMEOUT_MS
       })
     )
+  })
+})
+
+describe('profile lifecycle and unsaved project instructions', () => {
+  const original = window.hermesDesktop
+  const draft = { base: { content: 'disk', revision: 'r1' }, content: 'unsaved' }
+  const slot = (connectionId: null | string, profile: string) => instructionDraftSlot({ connectionId, profile }, 'p', '/f')
+
+  afterEach(() => {
+    window.hermesDesktop = original
+  })
+
+  it.each(['delete', 'create', 'rename'])('%s forgets only that agent drafts', async action => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
+    keepInstructionDraft(slot('box', 'work'), draft)
+    keepInstructionDraft(slot('box', 'home'), draft)
+    keepInstructionDraft(slot('local', 'work'), draft)
+    const scope = { connectionId: 'box', profile: 'work' }
+
+    if (action === 'delete') {
+      await deleteProfile('work', scope)
+    } else if (action === 'create') {
+      await createProfile({ name: 'work' }, scope)
+    } else {
+      await renameProfile('work', 'renamed', scope)
+    }
+
+    expect(readInstructionDraft(slot('box', 'work'))).toBeUndefined()
+    expect(readInstructionDraft(slot('box', 'home'))).toEqual(draft)
+    expect(readInstructionDraft(slot(null, 'work'))).toEqual(draft)
   })
 })

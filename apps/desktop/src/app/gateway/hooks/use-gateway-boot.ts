@@ -94,6 +94,7 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
+import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -1530,6 +1531,9 @@ export function useGatewayBoot({
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
+      // Removed, or now pointing at another endpoint: unsaved project instructions were written
+      // against files over there, never against what the id reaches next.
+      forgetInstructionDrafts(payload.connectionId)
 
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact

@@ -11,6 +11,12 @@ import type { ProjectInstructionsTranslations } from '@/i18n/types_project_instr
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import {
+  dropInstructionDraft,
+  instructionDraftSlot,
+  keepInstructionDraft,
+  readInstructionDraft
+} from '@/store/project-instruction-drafts'
+import {
   $projectInstructionsDialog,
   closeProjectInstructions,
   isStaleInstructionsError,
@@ -18,13 +24,6 @@ import {
   type ProjectInstructionsOwner,
   saveProjectInstructions
 } from '@/store/project-instructions'
-
-import {
-  dropInstructionDraft,
-  instructionDraftKey,
-  keepInstructionDraft,
-  readInstructionDraft
-} from './project-instruction-drafts'
 
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 
@@ -196,8 +195,10 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
   const { t } = useI18n()
   const file = folder.editable!
   // Unsaved work from an earlier editor for this exact owner, project and folder (closed with
-  // Escape, switched away from, or remounted). It keeps the revision it was edited from.
-  const draftKey = instructionDraftKey(owner, projectId, folder.path)
+  // Escape, switched away from, or remounted). It keeps the revision it was edited from. The slot is
+  // pinned at mount: once its owner is forgotten (agent deleted or recreated, connection replaced)
+  // nothing this editor does can keep text for the new owner of that name.
+  const [draftKey] = useState(() => instructionDraftSlot(owner, projectId, folder.path))
   const [kept] = useState(() => readInstructionDraft(draftKey))
   const [draft, setDraft] = useState(kept?.content ?? file.content)
   // The disk text and revision the draft was edited from. A refresh (another folder's save, a reload)

@@ -11,6 +11,7 @@ import logging
 import threading
 from typing import Optional
 
+from hermes_constants import OPENROUTER_PRESET_MARKER
 from utils import atomic_yaml_write
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,15 @@ def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
         _write_context_cache(cache, confirmed)
     except Exception:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
+
+
+def read_persisted_context_length(requested: str, model: str, base_url: str) -> tuple[str, Optional[int]]:
+    """``(cache id, window)``. A preset can route to a smaller-window endpoint than its base model and
+    provider-reported limits are saved under the full id, so that row wins over the base one."""
+    from agent.model_metadata import get_cached_context_length  # facade seam: tests patch it there
+    if OPENROUTER_PRESET_MARKER in requested and (cached := get_cached_context_length(requested, base_url)) is not None:
+        return requested, cached
+    return model, get_cached_context_length(model, base_url)
 
 
 def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:

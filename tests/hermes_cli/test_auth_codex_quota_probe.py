@@ -432,6 +432,8 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
                 resolve()
             assert err.value.relogin_required == (retry_status == 401)
             assert ("429" in str(err.value)) == (retry_status in (429, "refresh-429"))
+            if retry_status == 429:
+                assert err.value.retry_after and err.value.retry_after > 0
     assert rotations == ["rf-old"]
     expected = [old] if retry_status == "refresh-429" else [old, fresh]
     assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {token}" for token in expected]
@@ -494,16 +496,19 @@ def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, m
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     refresh_calls: list = []
     _fake_refresh(monkeypatch, _jwt({"exp": now + 3600}), refresh_calls)
-    probed: list = []
-    monkeypatch.setattr(auth_codex, "_probe_codex_quota_restored",
-                        lambda token, **kw: probed.append(token) and None)
-
-    auth_codex._probe_codex_pool_entry_quota_restored(entry)
+    calls = _patch_httpx(monkeypatch, _StubResponse(401, {}))
+    # The peer's replacement already spent the retry. Its own rejection cannot spend another grant.
+    with pytest.raises(AuthError) as error:
+        auth_codex._probe_codex_pool_entry_quota_restored(entry)
+    assert error.value.relogin_required
+    with pytest.raises(AuthError):
+        resolve_codex_runtime_credentials()
 
     row = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["openai-codex"][0]
     assert refresh_calls == []
     assert (row["access_token"], row["refresh_token"]) == (newer, "rf-other")
-    assert probed == [newer] and entry["access_token"] == newer
+    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {newer}"]
+    assert entry["access_token"] == newer
 
 
 def test_borrowed_pool_probe_refresh_survives_the_profile_gaining_its_own_rows(tmp_path, monkeypatch):

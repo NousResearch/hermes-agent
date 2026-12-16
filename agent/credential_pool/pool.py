@@ -1390,10 +1390,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     if clear_expired and self._codex_probe_needs_grant(entry):
                         pending_refresh.append(entry)
                         continue
-                    if not (clear_expired and self._codex_quota_restored_upstream(entry)):
-                        # A live 401 can invalidate a token before its advertised expiry.
-                        if clear_expired and self._codex_probe_needs_grant(entry):
-                            pending_refresh.append(entry)
+                    if not (clear_expired and self._codex_quota_restored_upstream(entry, pending_refresh)):
                         continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the

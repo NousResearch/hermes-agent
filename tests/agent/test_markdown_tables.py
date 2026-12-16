@@ -84,6 +84,8 @@ def test_split_contractions_beside_glued_code_with_any_whitespace_around_pipes()
     for sep in (" ", "\t", "\u00a0", "\u3000"):
         row = "| " + f"{sep}|{sep}".join(cells) + " |"
         assert split_table_row(row) == cells, repr(sep)
+        padded = f"执行` ls{sep}|{sep}grep py `即可"
+        assert split_table_row(f"| 命令 | {padded} | OK |") == ["命令", padded, "OK"]
         rendered = realign_markdown_tables("| a | b | c |\n| --- | --- | --- |\n" + row)
         assert split_table_row(rendered.splitlines()[-1]) == cells, repr(sep)
         assert split_table_row(f"| we`ll{sep}|{sep}|{sep}`| sort`{sep}|{sep}I`m |") == ["we`ll", "", "`| sort`", "I`m"]

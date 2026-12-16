@@ -117,6 +117,7 @@ def _model_flow_local(config, current_model=""):
     """Pick a catalog model sized for this machine (or one already on disk) and make it the default,
     installing the pinned engine and downloading the model as needed."""
     del config, current_model
+    from hermes_cli.config import is_managed, managed_error
     from hermes_cli.main_provider_setup import _prompt_provider_choice
     from hermes_cli.setup import prompt_yes_no
     from hermes_cli.web_routers import local_models as lm
@@ -155,6 +156,11 @@ def _model_flow_local(config, current_model=""):
     idx = _prompt_provider_choice(labels, default=default, title="Select a local model (★ recommended for this machine):")
     if idx is None or idx == len(labels) - 1:
         print("No change.")
+        return
+
+    # Recovery bypasses the dashboard's write check and can install an engine before activation.
+    if is_managed():
+        managed_error("activate a local model")
         return
 
     if idx < len(choices):

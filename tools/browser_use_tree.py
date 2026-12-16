@@ -16,6 +16,7 @@ helpers module, looked up at call time so a wrapped ``cdp`` (target tracking) is
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import os
 from typing import Any
@@ -90,13 +91,21 @@ def tree_lines(nodes: list[dict], interactive: bool = True) -> list[str]:
 
 
 def tree_diff(old: list[str], new: list[str]) -> str:
-    """What changed between two reads of one page: added lines with ``+``, removed with ``-``."""
-    old_set, new_set = set(old), set(new)
-    added = [line for line in new if line not in old_set]
-    removed = [line for line in old if line not in new_set]
+    """What changed between two reads of one page, by ordered line sequence (a moved row or one more copy of
+    a repeated line counts): added lines with ``+``, removed with ``-``."""
+    added: list[str] = []
+    removed: list[str] = []
+    unchanged = 0
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+        if op == "equal":
+            unchanged += i2 - i1
+            continue
+        removed.extend(old[i1:i2])
+        added.extend(new[j1:j2])
     if not added and not removed:
-        return f"(unchanged since the last read_tree() of this page: {len(new)} lines; read_tree(full=True) prints them)"
-    head = (f"(changes since the last read_tree() of this page; {len(new) - len(added)} lines unchanged; "
+        return (f"(unchanged since the last read_tree() of this page: {len(new)} lines; "
+                "read_tree(full=True) prints them)")
+    head = (f"(changes since the last read_tree() of this page; {unchanged} lines unchanged; "
             "read_tree(full=True) prints all)")
     return "\n".join([head] + ["+ " + line for line in added] + ["- " + line.strip() for line in removed])
 
@@ -193,19 +202,23 @@ def make_helpers(h: Any) -> dict[str, Any]:
     return {"read_tree": read_tree, "click_ref": click_ref, "fill_ref": fill_ref}
 
 
+# Containment walks out of shadow roots (``parentNode`` or the root's ``host``): a control whose hit test lands
+# on its own shadow content is not covered, nor is an input under its own <label>.
 _DESCRIBE_COVER_JS = (
-    "function(t){if(this.contains(t)||t.contains(this))return '';const l=t.closest&&t.closest('label');"
+    "function(t){const inside=(a,b)=>{for(let n=a;n;n=n.parentNode||n.host)if(n===b)return true;return false};"
+    "if(inside(t,this)||inside(this,t))return '';const l=t.closest&&t.closest('label');"
     "if(l&&l.control===this)return '';"
     "const c=typeof t.className==='string'&&t.className.trim()?'.'+t.className.trim().split(/\\s+/).join('.'):'';"
     "return (t.tagName||'').toLowerCase()+(t.id?'#'+t.id:'')+c}"
 )
-# The native value setter, so framework-managed inputs (React, Vue) see the change.
+# The native value setter, so framework-managed inputs (React, Vue) see the change; composed events reach a
+# listener on a shadow host or the document.
 _FILL_JS = (
     "function(v){this.focus();const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this),'value');"
     "if(!d||!d.set){if(this.isContentEditable){this.textContent=v;"
-    "this.dispatchEvent(new InputEvent('input',{bubbles:true}));return 'ok'}return 'not a text field'}"
-    "d.set.call(this,v);this.dispatchEvent(new Event('input',{bubbles:true}));"
-    "this.dispatchEvent(new Event('change',{bubbles:true}));return 'ok'}"
+    "this.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true}));return 'ok'}return 'not a text field'}"
+    "d.set.call(this,v);this.dispatchEvent(new Event('input',{bubbles:true,composed:true}));"
+    "this.dispatchEvent(new Event('change',{bubbles:true,composed:true}));return 'ok'}"
 )
 
 

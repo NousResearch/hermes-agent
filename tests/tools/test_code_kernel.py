@@ -97,7 +97,10 @@ class TestSessionStatePersistence(unittest.TestCase):
             (first_dir / "lib" / "hermes_tools.py").write_text("SHADOW = True\n", encoding="utf-8")
             for directory in (first_dir, second_dir):  # the empty component is the cwd itself
                 (directory / "atroot.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
-            pythonpath = os.pathsep.join(["lib", str(first_dir / "lib"), ""])
+            (second_dir / "other").mkdir()
+            (second_dir / "other" / "precedence.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (first_dir / "lib" / "precedence.py").write_text("VALUE = 1\n", encoding="utf-8")
+            pythonpath = os.pathsep.join(["lib", "other", str(first_dir / "lib"), ""])
             try:
                 with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
                     record_session_cwd("kernel-test", str(first_dir))
@@ -105,7 +108,7 @@ class TestSessionStatePersistence(unittest.TestCase):
                                  "assert not hasattr(hermes_tools, 'SHADOW')\nprint(os.getpid())")
                     self.assertEqual(first["status"], "success", first)
                     record_session_cwd("kernel-test", str(second_dir))
-                    imported = _run("import where, only_first, atroot\n"
+                    imported = _run("import where, only_first, atroot, precedence\nassert precedence.VALUE == 2\n"
                                     "print(where.VALUE, only_first.VALUE, atroot.VALUE, '/cell/added' in sys.path)")
                     self.assertEqual(imported["output"].strip(), "second 11 second True", imported)
                     for directory, expected in ((second_dir, "second"), (first_dir, "first")):

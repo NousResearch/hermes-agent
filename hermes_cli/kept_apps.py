@@ -314,11 +314,13 @@ def _snapshot_page(source: str) -> str:
         return source
     parser = _SnapshotLinks(source)
     try:
-        parser.feed(source)
+        # HTMLParser decodes numeric references inside attributes even with
+        # convert_charrefs=False. We only need tag offsets: mask the introducer
+        # at equal width for parsing, then slice the untouched original below.
+        parser.feed(source.replace("&#", "__"))
         parser.close()
     except (ValueError, AssertionError):
-        # HTMLParser can reject malformed declarations or oversized numeric
-        # references in unrelated attributes. Never use a partial set of spans.
+        # Never use a partial set of spans from a malformed declaration.
         return _LINK_TAG.sub("&lt;", source)
     pieces = []
     cursor = 0

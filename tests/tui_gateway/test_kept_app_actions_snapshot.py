@@ -148,4 +148,4 @@ def test_snapshot_survives_an_overlong_character_reference_next_to_a_link():
     outer = _Outer()
     outer.feed(_call("apps.snapshot", {"id": app["id"]})["html"])
     framed = outer.frames[0]["srcdoc"]
-    assert "<link" not in framed and framed.endswith(page[page.index("<p"):])
+    assert framed == page[page.index("<p"):]

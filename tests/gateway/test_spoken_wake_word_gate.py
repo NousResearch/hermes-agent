@@ -76,6 +76,29 @@ async def test_telegram_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_telegram_spoken_gate_omits_mount_from_retry_logs(tmp_path, monkeypatch, caplog):
+    from plugins.platforms.telegram import telegram_media_fetch
+
+    monkeypatch.setattr(telegram_media_fetch, "FETCH_RETRY_DELAYS", (0, 0))
+    adapter = _telegram(True)
+    mount = tmp_path / "private-mount"
+    adapter.config.extra["local_bot_api_root"] = str(mount)
+    path = mount / "voice/file_1.oga"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(OGG)
+    msg = _voice_note()
+    msg.voice.get_file = AsyncMock(return_value=SimpleNamespace(file_path="/server/123:example/voice/file_1.oga"))
+    with patch("pathlib.Path.read_bytes", side_effect=PermissionError(13, "Permission denied", str(path))):
+        await adapter._handle_media_message(SimpleNamespace(message=msg, update_id=1), SimpleNamespace())
+
+    assert msg.voice.get_file.await_count == 3
+    assert caplog.text.count("fetch failed on attempt") == 2
+    assert mount.name not in caplog.text
+    assert path.name not in caplog.text
+    assert caplog.text.count("PermissionError") == 3
+
+
+@pytest.mark.asyncio
 async def test_telegram_spoken_gate_reads_mounted_voice_note(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     adapter = _telegram(True)

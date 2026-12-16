@@ -43,49 +43,42 @@ def _fills_cell(row: str, start: int, end: int) -> bool:
             and (right == len(row) or (row[right] == "|" and right > end)))
 
 
-# A suffix alone also matches inline code (use`re.I | re.M`here, run`ll | grep`now).
-# Check the stem for multi-letter endings; possessives can follow any name.
-_CONTRACTION_TAIL_RE = re.compile(r"(?:[stdm]|ll|re|ve)(?![a-z])", re.IGNORECASE | re.ASCII)
-_CONTRACTION_STEM_RE = re.compile(
-    r"\b(?:i|you|he|she|it|we|they|who|what|where|when|why|how|that|there|these|those|this|"
-    r"could|would|should|might|must)\Z", re.IGNORECASE | re.ASCII,
-)
+# The letters an English contraction leaves after its apostrophe (don`t, it`s, we`ll, you`re).
+_CONTRACTION_TAIL_RE = re.compile(r"(?:[stdm]|ll|re|ve)(?![A-Za-z])", re.IGNORECASE)
 
 
 def _is_apostrophe(row: str, start: int, end: int) -> bool:
-    """Check only a bounded neighborhood of this tick, even in long rows."""
-    if end - start != 1 or not start or not row[start - 1].isascii() or not row[start - 1].isalpha():
-        return False
-    tail = _CONTRACTION_TAIL_RE.match(row, end)
-    if not tail:
-        return False
-    if tail.end() == end + 1:
-        return True
-    return _CONTRACTION_STEM_RE.search(row, max(0, start - 6), start) is not None
+    """``row[start:end]`` is one backtick typed for an apostrophe inside an ASCII word (``don`t``)."""
+    return (end - start == 1 and start > 0 and row[start - 1].isascii() and row[start - 1].isalpha()
+            and _CONTRACTION_TAIL_RE.match(row, end) is not None)
 
 
 def _is_space(row: str, pos: int) -> bool:
     return pos < 0 or pos >= len(row) or row[pos].isspace()
 
 
-def _not_a_code_span(row: str, opener: int, opener_end: int, closing_end: int) -> bool:
-    """A backtick pair that crosses a spaced pipe without being code: an opener typed as an
-    apostrophe (``don`t | it`s``: code never opens mid-contraction), an opener ending the word
-    before it (``foo` | ``), a closer starting the word after it (`` | `x``), or both runs alone in
-    their cells (`` `` | x | `` ``). Code glued to the text outside it (``运行`ls | grep`即可``,
-    ``run`ls | grep x`now``) is still code: only ASCII contraction tails count as apostrophes."""
+def _not_a_code_span(row: str, opener: int, opener_end: int, closing_end: int, starts_next_span: bool) -> bool:
+    """Resolve ambiguous ticks across a spaced pipe using both ends, not a list of English stems."""
     closer = closing_end - (opener_end - opener)
-    # Matched padding inside glued code (执行` ls | grep `即可) is not a
-    # word ending in one cell and another starting in the next.
-    if (row[opener_end] == row[closer - 1] == " "
-            and opener > 0 and closing_end < len(row)
-            and all(row[i] != "|" and not row[i].isspace()
-                    for i in (opener - 1, opener_end + 1, closer - 2, closing_end))):
+    if _fills_cell(row, opener, opener_end) and _fills_cell(row, closer, closing_end):
+        return True
+    # Symmetric padding is legal inside a span. Exclude ticks beside cell boundaries.
+    left, right = opener_end, closer - 1
+    while left < closer and row[left].isspace():
+        left += 1
+    while right >= opener_end and row[right].isspace():
+        right -= 1
+    if (left > opener_end and right < closer - 1 and left < right
+            and row[left] != "|" and row[right] != "|"):
         return False
-    return (_is_apostrophe(row, opener, opener_end)
-            or (_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
-            or (_is_space(row, closer - 1) and not _is_space(row, closing_end))
-            or (_fills_cell(row, opener, opener_end) and _fills_cell(row, closer, closing_end)))
+    if _is_apostrophe(row, opener, opener_end):
+        # don`t | it`s, or don`t | run`ls | grep`now. With only one pair,
+        # a non-contraction closer glued to prose supports code (run`ll | grep`now).
+        return (starts_next_span or _is_apostrophe(row, closer, closing_end)
+                or _is_space(row, closing_end) or row[closing_end] == "|"
+                or _is_space(row, closer - 1))
+    return ((_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
+            or (_is_space(row, closer - 1) and not _is_space(row, closing_end)))
 
 
 def split_table_row(row: str) -> list[str]:
@@ -132,7 +125,12 @@ def split_table_row(row: str) -> list[str]:
             if closing_end is not None:
                 edge = bisect_left(cell_edges, end)
                 within_cell = edge == len(cell_edges) or cell_edges[edge] >= closing_end - (end - i)
-                if within_cell or not _not_a_code_span(row, i, end, closing_end):
+                # A contraction may precede a real span in the next cell. Do not
+                # steal its opener, but do not treat a later contraction as its closer.
+                following = matching_ends.get(closing_end - (end - i))
+                starts_next_span = following is not None and not _is_apostrophe(
+                    row, following - (end - i), following)
+                if within_cell or not _not_a_code_span(row, i, end, closing_end, starts_next_span):
                     i = closing_end
                     continue
             i = end  # unmatched or cross-cell backticks are literal

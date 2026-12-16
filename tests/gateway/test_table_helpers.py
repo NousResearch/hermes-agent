@@ -10,12 +10,17 @@ from gateway.platforms.helpers import (
 class TestConvertTableToBullets:
 
     def test_inline_flags_do_not_displace_the_last_column(self):
-        for flags in ("use`re.I\u00a0|\u00a0re.M`here", "run`ll\t|\tgrep py`now"):
+        for flags in ("use`re.I\u00a0|\u00a0re.M`here", "run`ll\t|\tgrep py`now",
+                      "use`s.isalpha()\u00a0|\u00a0s.isdigit()`here", "run`  ls | wc -l  `now"):
             table = ("| Name | Flags | Status |\n| --- | --- | --- |\n"
                      f"| One | plain | ok |\n| Two | {flags} | KEEP |")
             rendered = convert_table_to_bullets(table)
             assert f"• Flags: {flags}" in rendered
             assert "• Status: KEEP" in rendered
+
+        labeled = ("| Flags | Status |\n| --- | --- |\n"
+                   "| Sam`ll attend | we`ll see | ok |\n| Two | plain | KEEP |")
+        assert "• Status: KEEP" in convert_table_to_bullets(labeled)
 
     def test_basic_table(self):
         text = (

@@ -644,7 +644,10 @@ def _validate_child_output_schema(
         # unmarked turn is misread as the dispatcher-owned worker by every HERMES_KANBAN_* gate.
         from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
-        with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+        from tools.web_search_allowance import child_scope
+        # The retry spends the counter the child's run bound (held per child agent), never a fresh one.
+        with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")), \
+                child_scope(child, None, rebuilt=True):
             _retry_result = child.run_conversation(
                 user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
                 task_id=child_task_id,
@@ -1076,8 +1079,10 @@ class _ChildRun:
             worker_thread_holder["t"] = threading.current_thread()
             from agent.delegation_context import delegated_child_context
             from agent.subagents.routes import child_profile_scope
+            from tools.web_search_allowance import child_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
-            with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+            with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")), \
+                    child_scope(child, self.subagent_id, rebuilt=bool(resume)):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )

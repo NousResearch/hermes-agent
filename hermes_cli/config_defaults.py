@@ -392,11 +392,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # key; "paid" = always keyed (missing key = error; vendor excluded from the ring); unset =
         # keyed when the key is present, else the ring.
         "provider_tier": {},
-        # TTL caching for web_search + web_extract: repeat searches (same query + provider) within
-        # the TTL come from an in-process memo; repeat extracts from the cache/web store. Concurrent
-        # identical searches coalesce into one vendor request. Only successes cached.
+        # TTL caching for web_search + web_extract: repeat searches (same query + provider) within the TTL come from an
+        # in-process memo, repeat extracts from the cache/web store; identical searches coalesce. Only successes cached.
         "cache_enabled": True,
         "cache_ttl_minutes": 20,
+        "search_allowance": 0,  # paid web_search requests per message, shared with its subagents; 0 = off
         # Hosts always fetched live, never from the extract cache (staging deploys, tunnel URLs,
         # preview builds). Entries match exactly, as "*.wildcard", or as a domain suffix
         # ("mysite.dev" also covers "preview.mysite.dev"). localhost/private IPs always exempt.

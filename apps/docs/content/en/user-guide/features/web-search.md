@@ -104,6 +104,25 @@ web:
 
 If you're researching genuinely live data (scores, prices, breaking news) and need every call fresh, lower the TTL or set `web.cache_enabled: false`.
 
+## Search allowance for a run and its subagents
+
+A research request that fans out to several subagents can send many paid searches at once. `web.search_allowance` caps how many paid `web_search` requests one message may send, counted across the agent **and every subagent it spawns** for that message:
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  search_allowance: 10   # default 0 = no allowance (unlimited)
+```
+
+- Only real requests to the search provider count. A cached result, or a worker asking the same question another worker is already searching, is free and shows up as a cache hit.
+- When two workers want the last remaining search, exactly one of them gets it.
+- A search refused because the allowance is used up says so (`allowance_exhausted`), so the agent cannot mistake it for a search that found nothing. The agent is told to finish with what it has and list the open questions, or ask you whether to continue.
+- Every message you send starts a fresh allowance. Replying "continue" grants another full allowance; two separate chats each have their own.
+- Nothing else refills it. When a background subagent finishes and the agent picks its result back up, or a stopped subagent is resumed automatically (`delegation.auto_resume`), they keep spending what your message opened. If that allowance is gone because Hermes restarted in between, the resumed work gets no paid searches until your next message.
+- A subagent that runs in another profile with its own allowance, started from a chat with none, gets that allowance once for its whole task: its structured-output retry, and any continue or automatic resume of it, spend the same count. If that count is gone after a restart, the subagent gets no more paid searches; start a new task for it.
+- Search that runs inside the model provider (Grok's built-in search, or `web.search_backend: openai-native`) cannot be counted. While an allowance is set, Grok uses Hermes's own `web_search` tool instead, and the `openai-native` backend refuses with `allowance_unsupported` and asks you to pick a client-side backend or turn the allowance off.
+- While an allowance is set, each search result carries `search_allowance` (`paid_used`, `limit`, `remaining`, `cache_hits`).
+
 ---
 
 ## Setup

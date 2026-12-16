@@ -40,6 +40,7 @@ from agent.model_metadata import (
 )
 from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
+from tools.web_search_allowance import open_turn as open_search_allowance
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 
@@ -1304,6 +1305,8 @@ def build_turn_context(
     _bot_chain_turn_start(agent, turn_author, persist_user_display_kind, persist_user_message or user_message)
     # Set every turn so a cached agent never carries a wake turn's kind into the human turn after it.
     agent._turn_display_kind = persist_user_display_kind
+    # web.search_allowance: a user message opens one; automatic turns and children spend from it.
+    open_search_allowance(display_kind=persist_user_display_kind, session_id=agent.session_id)
 
     # Tag log records on this thread with the session ID for ``hermes logs``; bind the
     # skill write-origin ContextVar; restore the primary runtime after a fallback turn.

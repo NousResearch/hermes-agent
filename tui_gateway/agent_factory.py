@@ -750,7 +750,7 @@ def _make_agent(
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)
-    if not meeting_preload_cleared(agent.session_id, preloaded_skills, agent=agent):
+    if preloaded_skills and not meeting_preload_cleared(getattr(agent, "session_id", None), preloaded_skills, agent=agent):
         # No turn has run yet: re-render without the meeting skills before the prompt is ever sent.
         from tools.meeting_ingest import loads_meeting_skill
         withheld = {name for name in preloaded_skills if loads_meeting_skill([name])}

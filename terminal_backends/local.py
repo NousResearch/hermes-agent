@@ -1313,13 +1313,34 @@ def _kill_known_pids(proc, descendants) -> None:
             target.kill()
 
 
+# Windows reports NUL as a character device, so CPython 3.13+ takes ``python -`` with a NUL stdin
+# for an interactive console; its pyrepl then fails to size the absent console and retries forever
+# at 100% CPU. An already-closed pipe gives the same immediate EOF and ``isatty()`` is False.
+_EMPTY_STDIN = subprocess.PIPE if _IS_WINDOWS else subprocess.DEVNULL
+
+
+def _close_empty_stdin(proc) -> None:
+    """Close the parent end of the ``_EMPTY_STDIN`` pipe so the child reads EOF."""
+    if _IS_WINDOWS and getattr(proc, "stdin", None) is not None:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+
+
 def _kill_process_windows(proc) -> None:
-    """Identity-checked terminate (start time guards against PID reuse), else kill."""
+    """Identity-checked tree terminate (start time guards against PID reuse), else kill; then
+    kill any descendant from the pre-kill snapshot that survived (psutil re-checks identity).
+
+    ``taskkill /T`` walks parent PIDs at kill time, so once the shell is gone (killed by the
+    ``proc.kill()`` fallback, or exited on its own) its children are unreachable by tree."""
+    descendants = _snapshot_descendants(proc.pid)
     try:
         from gateway.status import get_process_start_time, terminate_pid
         terminate_pid(proc.pid, force=True, expected_start_time=get_process_start_time(proc.pid))
     except Exception:
         proc.kill()
+    for child in descendants:
+        with contextlib.suppress(Exception):
+            child.kill()
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout=2.0)
 
@@ -1641,7 +1662,7 @@ class LocalEnvironment(BaseEnvironment):
             proc = subprocess.Popen(
                 scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                stdin=subprocess.PIPE if stdin_data is not None else _EMPTY_STDIN,
                 # detached-spawn: ok — owned via own_process_groups right below
                 start_new_session=True, cwd=self._spawn_cwd(),
                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
@@ -1674,6 +1695,8 @@ class LocalEnvironment(BaseEnvironment):
             proc._hermes_scope_unit = scope_unit
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
+        else:
+            _close_empty_stdin(proc)
         return proc
 
     def _wait_for_process(self, proc, *args, **kwargs) -> dict:

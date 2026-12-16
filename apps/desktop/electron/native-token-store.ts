@@ -46,6 +46,8 @@ export interface NativeTokenStoreIo {
   readStoreText: () => string
   /** Persist the store-file text (main.ts writes mode 0600 under userData). */
   writeStoreText: (text: string) => void
+  /** Throws on conflict or unverifiable ownership. False means verified but not persisted. */
+  commitRefresh?: (url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) => boolean
   rememberLog?: (message: string) => void
 }
 
@@ -190,8 +192,40 @@ export function listNativeTokenStoreUrls(io: NativeTokenStoreIo): string[] {
  */
 export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl: (url: string) => string) {
   const memory = new Map<string, NativeTokenSet>()
+  // A rotation can survive a failed replacement in memory. Keep its disk
+  // predecessor tied to that exact set, even if a watcher evicts the URL.
+  const predecessors = new WeakMap<NativeTokenSet, NativeTokenSet | null>()
+  const commit = io.commitRefresh
+
+  function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    const baseline = expected && predecessors.has(expected) ? predecessors.get(expected)! : expected
+    let persisted: boolean
+
+    try {
+      persisted = commit!(url, baseline, next)
+    } catch (error) {
+      if (error instanceof NativeAuthChangedError) {
+        memory.delete(url)
+      }
+
+      throw error
+    }
+
+    memory.delete(url)
+
+    if (next && next.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
+      if (persisted) {
+        predecessors.delete(next)
+      } else {
+        predecessors.set(next, baseline)
+      }
+
+      memory.set(url, next)
+    }
+  }
 
   return {
+    commitRefresh: commit ? commitRefresh : undefined,
     load(rawUrl: string): NativeTokenSet | null {
       const baseUrl = normalizeBaseUrl(rawUrl)
       const cached = memory.get(baseUrl)

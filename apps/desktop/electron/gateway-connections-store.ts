@@ -56,7 +56,7 @@ import {
   uniqueLabel
 } from './connection-registry'
 import { NativeAuthChangedError } from './native-access-token'
-import type { NativeTokenSet } from './native-oauth'
+import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -974,7 +974,70 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       return out
     }
 
+    // Use the import lock order. Neither the watcher cache nor lastRead
+    // describes the sign-in that started a network round trip.
+    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+      return withStoreLockSync(file, registryOurs => withStoreLockSync(tokensFile, tokensOurs => {
+        const registry = readDoc<StoreDoc>(file).doc
+        const read = readDoc<TokensDoc>(tokensFile)
+
+        if (!Array.isArray(registry?.connections) || read.corrupt) {
+          throw new Error('Cannot verify the saved gateway sign-in')
+        }
+
+        const current = normalizeRegistry(registry)
+        const id = connectionIdForUrl(current, url)
+        const entry = current.connections.find(row => row.id === id)
+        const doc = emptyTokens(read.doc)
+        const bound = id && doc.tokens[id]
+        const usable = bound && boundSet(bound, entry)
+        let stored = usable || doc.unbound[url]
+
+        if (!stored && doc.undecrypted[url]) {
+          stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
+        }
+
+        if (
+          !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
+          (next && !matchesMachine(next, entry))
+        ) {
+          throw new NativeAuthChangedError()
+        }
+
+        delete doc.unbound[url]
+        delete doc.undecrypted[url]
+
+        if (id) {
+          delete doc.tokens[id]
+        }
+
+        if (next && id) {
+          doc.tokens[id] = { ...next, baseUrl: url }
+        } else if (next) {
+          doc.unbound[url] = next
+        }
+
+        doc.revision += 1
+        const ownsBoth = () => registryOurs() && tokensOurs()
+
+        try {
+          replaceDoc(tokensFile, doc, false, ownsBoth)
+
+          return true
+        } catch (error) {
+          if (!ownsBoth()) {
+            throw error
+          }
+
+          log?.(`[native-oauth] failed to persist tokens: ${(error as Error).message}`)
+
+          return false
+        }
+      }))
+    }
+
     return {
+      commitRefresh,
       encrypt: plainSecretEnvelope,
       decrypt: secret =>
         (secret as SecretEnvelope)?.encoding === 'plain'

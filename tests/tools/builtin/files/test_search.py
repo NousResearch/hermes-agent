@@ -17,7 +17,6 @@ from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.search import (
     _extract_unreadable_paths,
     _is_permission_only_error,
-    _parse_search_context_line,
 )
 from tools.builtin.files import tool as file_tool
 from tools.builtin.files.tool import search_tool
@@ -238,7 +237,7 @@ def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch
     ctx_dir.mkdir()
     (ctx_dir / "a.py").write_text("before\nhit\nafter\n", encoding="utf-8")
     ctx = _j(search_tool(pattern="hit", path=str(ctx_dir), context=1, task_id=task))
-    assert ctx["complete"].startswith("Complete: 3 result rows in 1 files")  # 1 hit + 2 context rows
+    assert ctx["complete"].startswith("Complete: 1 matching lines in 1 files")
     assert [m["content"] for m in ctx["matches"]] == ["before", "hit", "after"]
 
 
@@ -423,9 +422,6 @@ def test_find_and_rg_budget_timeout_sigpipe_and_engine_errors(tmp_path):
     # Invalid file order errors cleanly.
     assert ShellFileOperations(LocalEnvironment(cwd=str(tmp_path))).search("*.py", path=str(tmp_path), target="files", order="bogus").error
 
-    # Context line parser handles dash-digits in filename.
-    parsed = _parse_search_context_line("dir/file-12-name.py-8-context here")
-    assert parsed == ("dir/file-12-name.py", 8, "context here")
 
 
 def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path):

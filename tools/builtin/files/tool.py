@@ -21,7 +21,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, GUARDRAIL_REFUSAL_KEY
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
@@ -1297,9 +1297,26 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
                                   task_id=task_id)
-        return json.dumps(result_dict, ensure_ascii=False)
+        raw = json.dumps(result_dict, ensure_ascii=False)
+        if context and len(raw) > DEFAULT_RESULT_SIZE_CHARS and not is_programmatic_read():
+            return _compact_search_context(result, result_dict, raw)
+        return raw
     except Exception as e:
         return tool_error(str(e))
+
+
+def _compact_search_context(result, result_dict: dict, raw: str) -> str:
+    """Keep the match page inline when its surrounding lines alone exhaust the budget."""
+    hits = [m for m in result.matches if not m.is_context]
+    omitted = len(result.matches) - len(hits)
+    if not omitted:
+        return raw
+    result.matches = hits
+    for key in ("matches", "matches_text", "matches_format"):
+        result_dict.pop(key, None)
+    result_dict.update(result.to_dict(densify=True))
+    result_dict["context_rows_omitted"] = omitted
+    return json.dumps(result_dict, ensure_ascii=False)
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,
@@ -1319,7 +1336,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
         visible, shown = set(result.files), ""
     else:
         visible = {m.path for m in result.matches}
-        shown = f"{result.total_count} result rows in "  # context rows count as rows
+        shown = f"{result.total_count} matching lines in "
     note = f"Complete: {shown}{len(visible)} files in the requested search scope under {path}"
     try:
         everywhere = file_ops.hidden_match_counts(pattern, path, file_glob)

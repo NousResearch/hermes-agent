@@ -180,6 +180,8 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
         if row_mark:
             (payload.append(line[len(row_mark):]) if line.startswith(row_mark) else diagnostics.append(line))
         # Prefix check first: a match path can contain "-<digit>" (".../pytest-686/...").
+        elif _CONTEXT_ROW_RE.match(line):
+            payload.append(line)
         elif line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
             diagnostics.append(line)
         elif line == "--" or _SEARCH_OUTPUT_RE.match(line):
@@ -396,20 +398,6 @@ def _drain_stderr_capped(pipe, chunks: list[bytes], omitted: list[int]) -> None:
         kept += len(raw)
 
 
-def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
-    """Parse a ``path-line-content`` context line using the RIGHTMOST numeric
-    separator (filenames may contain ``-<digits>-`` segments):
-    ``dir/file-12-name.py-8-context`` → (``dir/file-12-name.py``, 8, ``context``)."""
-    if not line or line == "--":
-        return None
-    match = None
-    for candidate in re.finditer(r'-(\d+)-', line):
-        match = candidate
-    if match is None or match.start() == 0:
-        return None
-    return line[:match.start()], int(match.group(1)), line[match.end():]
-
-
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
 
 
@@ -443,6 +431,7 @@ def _maybe_warn_line_oriented_newline_pattern(result: SearchResult, pattern: str
 
 # Match lines are "file:lineno:content". Windows paths carry a drive letter
 # ("C:\path"), so a naive split(":") breaks — the regex handles both.
+_CONTEXT_ROW_RE = re.compile(r'^([^\0]+)\0([1-9][0-9]*)([:-])(.*)$')
 _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
 
 # Output-mode → engine flag (identical for rg and grep).
@@ -475,6 +464,26 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
         return None
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
     return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
+
+
+def _page_search_matches(entries: list[SearchMatch], limit: int, offset: int, context: int) -> list[SearchMatch]:
+    """The ``offset``/``limit`` page counted in real matches, with the context lines
+    around its first and last match. Rows stay contiguous, so a context line shared
+    with a match on the neighbouring page appears on both pages."""
+    positions = [i for i, entry in enumerate(entries) if not entry.is_context]
+    page = positions[offset:offset + limit]
+    if not page:
+        return []
+
+    def _surrounds(entry: SearchMatch, match: SearchMatch) -> bool:
+        return entry.is_context and entry.path == match.path and abs(entry.line_number - match.line_number) <= context
+
+    start, end = page[0], page[-1]
+    while start > 0 and _surrounds(entries[start - 1], entries[page[0]]):
+        start -= 1
+    while end + 1 < len(entries) and _surrounds(entries[end + 1], entries[page[-1]]):
+        end += 1
+    return entries[start:end + 1]
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -518,7 +527,7 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     if skipped_warning:
         warning = skipped_warning if not warning else f"{skipped_warning} {warning}"
     # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim it.
-    rows = payload if output_mode == "files_only" else payload.strip()
+    rows = payload if output_mode == "files_only" or context else payload.strip()
     lines = [ln for ln in rows.split('\n') if ln]
     # The pipeline fetches one row past the page, so a longer list means more exist.
     if output_mode == "files_only":
@@ -541,22 +550,18 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             warning=warning, **skip)
     matches = []
     for line in lines:
-        if line == "--":
-            continue
-        m = _MATCH_LINE_RE.match(line)
-        if m:
-            matches.append(SearchMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
-            ))
-            continue
-        # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
-            parsed = _parse_search_context_line(line)
-            if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
-    total = len(matches)
+            framed = _CONTEXT_ROW_RE.match(line)
+            if framed:
+                path, number, separator, content = framed.groups()
+                matches.append(SearchMatch(path, int(number), content[:_PREVIEW_CHARS], is_context=separator == "-"))
+        else:
+            m = _MATCH_LINE_RE.match(line)
+            if m:
+                matches.append(SearchMatch((m[1] or "") + m[2], int(m[3]), m[4][:_PREVIEW_CHARS]))
+    total = sum(not m.is_context for m in matches)
     return SearchResult(
-        matches=matches[offset:offset + limit], total_count=total,
+        matches=_page_search_matches(matches, limit, offset, context), total_count=total,
         truncated=total > offset + limit or bool(limit_reason), limit_reason=limit_reason, warning=warning,
         **skip,
     )
@@ -927,7 +932,8 @@ class Searcher:
         else:
             merged, children = SearchResult(), []
             for root in existing:
-                sub = self._search_content(pattern, root, file_glob, limit, offset, output_mode, context)
+                sub_limit, sub_offset = (offset + limit, 0) if output_mode == "content" else (limit, offset)
+                sub = self._search_content(pattern, root, file_glob, sub_limit, sub_offset, output_mode, context)
                 if sub.error:
                     return sub
                 children.append(sub)
@@ -936,7 +942,9 @@ class Searcher:
                 merged.counts.update(sub.counts)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
-            merged.matches = merged.matches[:limit]
+            if output_mode == "content":
+                merged.matches = _page_search_matches(merged.matches, limit, offset, context)
+                merged.truncated |= merged.total_count > offset + limit
             merged.files = merged.files[:limit]
         note = f"path contained {len(parts)} entries; searched {len(existing)} that exist"
         if missing:
@@ -1437,13 +1445,14 @@ class Searcher:
                              offset: int, context: int, warning: Optional[str] = None,
                              line_cap: bool = False) -> SearchResult:
         """Run ``cmd_parts | head -n <fetch_limit>`` under pipefail and parse. Extra
-        rows report the true total (context mode also emits "--" separators, so
-        grab 200 more). pipefail keeps the engine's exit 2 alive across ``| head``
+        rows allow for neighboring context and group separators for each hit. pipefail keeps the engine's exit 2 alive across ``| head``
         (a truncating head makes rg exit 0 / grep 141, which the ==2 guard ignores).
         ``line_cap`` appends ``| cut -c1-2000`` for engines without --max-columns
         (grep): bounds giant single-line matches at the pipe layer; skipped for
         files_only/count where lines are paths/counts."""
-        fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
+        fetch_limit = limit + offset + 1
+        if context > 0 and output_mode == "content":
+            fetch_limit *= 2 * context + 2
         row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
             parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
@@ -1476,6 +1485,8 @@ class Searcher:
             cmd_parts.append("--multiline")
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
+            if output_mode == "content":
+                cmd_parts.append("--null")
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
@@ -1533,6 +1544,8 @@ class Searcher:
             parts.append("-i")
         if context > 0:
             parts.extend(["-C", str(context)])
+            if output_mode == "content":
+                parts.append("--null")
         if file_glob:
             parts.extend(["--include", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:

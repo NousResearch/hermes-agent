@@ -226,7 +226,7 @@ import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
-import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
+import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
   createDesktopProfilePreferences,
   DESKTOP_PROFILE_NAME_RE,
@@ -473,7 +473,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
-import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
+import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -618,6 +618,7 @@ import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
+import { requireTransferRoute } from './transfer-destination'
 import {
   applyWindowsBackdrop,
   defaultTranslucencyState,
@@ -1663,7 +1664,7 @@ const MEDIA_MIME_TYPES = {
 const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
 const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
-const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
+const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 const PREVIEW_LANGUAGE_BY_EXT = {
   '.c': 'c',
@@ -11465,8 +11466,12 @@ const minimizeToTray = createMinimizeToTray({
 })
 registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBackend, cwd: resolveHermesCwd, home: HERMES_HOME,
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
-  remoteRouteFor: profile => resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
-    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() }) })
+  remoteRouteFor })
+
+function remoteRouteFor(profile) {
+  return resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
+    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() })
+}
 
 function focusWindow(win) {
   if (!win || win.isDestroyed()) {
@@ -13679,6 +13684,7 @@ ipcMain.handle('hermes:local-backend:probe', async () => {
 
   return { bootstrapNeeded: backend?.kind === 'bootstrap-needed' }
 })
+ipcMain.handle('hermes:transfer-source', async (_event, profile) => backupSource(profile, profileRouteOptions, remoteRouteFor))
 ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
   sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile)
 )
@@ -15106,6 +15112,9 @@ async function dispatchRegistryApiRequest(
 
   const authHost = nousAuthHostRequest(request, registryConnectionId)
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
+    expectedTransferSource: request?.expectedTransferSource,
+    expectedTransferUrl: request?.expectedTransferUrl,
+    savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
       : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
@@ -15168,6 +15177,7 @@ async function handleHermesApiRequest(request) {
 
 // Every request the launched-profile host does not answer itself.
 async function forwardHermesApiRequest(request, registryConnectionId) {
+  requireTransferRoute(request?.expectedTransferUrl, registryConnectionId)
   if (registryConnectionId) {
     if (isAllProfilesSessionListRequest(request?.method, request?.path)) {
       const aggregate = await interceptSessionRequestForRemote(request, registryConnectionId)
@@ -15229,7 +15239,10 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     const sent = await sendProfileApiRequest({
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
-      fetch: (current, reqPath, fetchOpts) => fetchJsonForBackend(current, reqPath, fetchOpts),
+      fetch: (current, reqPath, fetchOpts) => {
+        checkTransferBackend(request?.expectedTransferSource, current)
+        return fetchJsonForBackend(current, reqPath, fetchOpts)
+      },
       forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
       method: request?.method,
       passive: request?.passive,
@@ -15263,20 +15276,6 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   }
 
   return response
-}
-
-// Format an api-request failure for desktop.log. The renderer only ever sees
-// the invoke rejection; the real stack lives here in main, so persist it
-// before rethrowing. Clamp: paths and error detail must not bloat the log.
-function formatApiRequestFailure(
-  request: { method?: string; path?: string } | null | undefined,
-  error: unknown
-): string {
-  const method = String(request?.method ?? 'GET').toUpperCase()
-  const path = String(request?.path ?? '(no path)').slice(0, 500)
-  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
-
-  return `[hermes:api ${method} ${path}] ${detail}`.slice(0, 6000)
 }
 
 ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
@@ -15436,7 +15435,7 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
   }
 })
 
-ipcMain.handle('hermes:readFileText', async (_event, filePath) => {
+ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
     const { resolvedPath, stat } = await resolveReadableFileForIpc(resolveIpcFileReadPath(filePath), {
       maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
@@ -15444,9 +15443,9 @@ ipcMain.handle('hermes:readFileText', async (_event, filePath) => {
     })
 
     const ext = path.extname(resolvedPath).toLowerCase()
+    const readLimit = options?.full === true ? TEXT_PREVIEW_SOURCE_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
     const handle = await fs.promises.open(resolvedPath, 'r')
-    const bytesToRead = Math.min(stat.size, TEXT_PREVIEW_MAX_BYTES)
-
+    const bytesToRead = Math.min(stat.size, readLimit)
     try {
       const buffer = Buffer.alloc(bytesToRead)
       const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0)
@@ -15458,7 +15457,7 @@ ipcMain.handle('hermes:readFileText', async (_event, filePath) => {
         mimeType: mimeTypeForPath(resolvedPath),
         path: resolvedPath,
         text: buffer.subarray(0, bytesRead).toString('utf8'),
-        truncated: stat.size > TEXT_PREVIEW_MAX_BYTES
+        truncated: stat.size > readLimit
       }
     } finally {
       await handle.close()
@@ -15479,7 +15478,7 @@ ipcMain.handle('hermes:readFileText', async (_event, filePath) => {
 
 // Runtime desktop plugins load their FULL source through this door.
 // `hermes:readFileText` is the *preview* read and silently truncates at
-// TEXT_PREVIEW_MAX_BYTES (512 KiB) — for a plugin that means evaluating half a
+// TEXT_PREVIEW_MAX_BYTES (8 MiB) — for a plugin that means evaluating half a
 // file. Dedicated generous cap, full read, and a hard EFBIG (via maxBytes)
 // instead of truncation when the source exceeds it.
 const PLUGIN_SOURCE_MAX_BYTES = 16 * 1024 * 1024

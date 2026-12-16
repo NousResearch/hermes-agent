@@ -155,10 +155,15 @@ class PruneCandidate:
 
 @dataclass(frozen=True, slots=True)
 class PruneResult:
-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
+    """Outcome of ``prune_sessions``: committed deletes and completion state.
+
+    ``incomplete`` means lock contention deferred a later batch or final cleanup.
+    The next pass must retry even when there are no remaining candidates.
+    """
 
     count: int
     deleted_ids: tuple[SessionId, ...] = ()
+    incomplete: bool = False
 
 
 @dataclass(frozen=True, slots=True)

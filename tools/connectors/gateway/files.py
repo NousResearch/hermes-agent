@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from tools.user_device.transfer import device_transfers_available
 from tools.user_device.transfer import device_transfer
-from tools.connectors.gateway.client import return_to_args
+from tools.connectors.gateway.client import agent_off, agent_off_result, return_to_args
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
@@ -223,8 +223,12 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
+    off = agent_off()
     with ExitStack() as stack:
         for slot, plan in enumerate(planned):
+            if plan.connector.lower() in off:
+                results[slot] = agent_off_result(plan)  # refused before any file is staged or the call is sent
+                continue
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))
             except _FAILURES as exc:

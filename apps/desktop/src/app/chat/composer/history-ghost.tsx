@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import type { HermesGateway } from '@/hermes'
 import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
+import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
 import { completionOwner } from './hooks/completion-route'
 import { loadPromptHistory, promptHistoryEntries, rememberPrompt, suggestFromHistory } from './prompt-history'
@@ -93,15 +94,17 @@ export function useHistorySuggestion({
   // Read per call: the session's owner can resolve after mount, and this chat's
   // newest prompts lead (they may not have reached the shared file yet).
   const candidates = useCallback((): readonly string[] => {
-    const { gateway: gw, profile: p, sessionId: sid } = argsRef.current
-    const owner = completionOwner(sid)
+    const owner = completionOwner(sessionId)
 
-    if (gw) {
-      loadPromptHistory(gw, owner, p)
+    if (gateway) {
+      loadPromptHistory(gateway, owner, profile)
     }
 
-    return [...deriveUserHistory(scope.$messages.get(), chatMessageText), ...promptHistoryEntries(owner, p)]
-  }, [scope])
+    return [
+      ...deriveUserHistory(scope.$messages.get(), chatMessageText),
+      ...promptHistoryEntries(owner, profile, gateway)
+    ]
+  }, [gateway, profile, scope, sessionId])
 
   const remember = useCallback((text: string) => {
     const { gateway: gw, profile: p, sessionId: sid } = argsRef.current
@@ -172,6 +175,11 @@ export function HistoryGhost({
     }
 
     const observer = new MutationObserver(schedule)
+    const offSocket = $gatewaySocketStates.listen(() => {
+      if (document.activeElement === editor) {
+        schedule()
+      }
+    })
 
     // On the editor itself, so it runs before the composer's own (root-delegated)
     // key handling, which then never sees an accepted key. The suggestion is
@@ -199,6 +207,7 @@ export function HistoryGhost({
     schedule()
 
     return () => {
+      offSocket()
       observer.disconnect()
       editor.removeEventListener('keydown', accept)
       document.removeEventListener('selectionchange', schedule)

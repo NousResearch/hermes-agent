@@ -204,6 +204,18 @@ function listContentColumn(indent: number, marker: RegExpMatchArray, rest: strin
   return indent + marker[1].length + (gap === 0 || gap > 4 || !rest.trim() ? 1 : gap)
 }
 
+function closesFence(line: string, fence: string) {
+  const close = line.match(FENCE_CLOSE_RE)?.[1]
+
+  return close && close[0] === fence[0] && close.length >= fence.length
+}
+
+function quotedLine(line: string) {
+  const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? ''
+
+  return { body: line.slice(quote.length), depth: (quote.match(/>/g) ?? []).length }
+}
+
 /** Which lines are code: fenced blocks (fence lines included) and indented
  *  blocks. An indented block runs from a line four columns past its container
  *  (the document, a blockquote, or a list item's content) after a blank line,
@@ -219,9 +231,7 @@ export function markdownCodeLines(lines: string[]): boolean[] {
 
   return lines.map(line => {
     if (fence) {
-      const close = line.match(FENCE_CLOSE_RE)
-
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) {
+      if (closesFence(line, fence)) {
         fence = null
         previousBlank = false
       }
@@ -229,9 +239,7 @@ export function markdownCodeLines(lines: string[]): boolean[] {
       return true
     }
 
-    const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? ''
-    const depth = (quote.match(/>/g) ?? []).length
-    const body = line.slice(quote.length)
+    const { body, depth } = quotedLine(line)
 
     if (depth !== quoteDepth) {
       // A deeper quote opens fresh blocks; a shallower line may be a lazy continuation.

@@ -25,6 +25,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -218,6 +219,97 @@ def test_local_stream_patience_is_independent_of_run_budget(monkeypatch, tmp_pat
     agent._run_budget_started_at = time.time() - 800
     call._resolve_stale_timeout()
     assert call._stream_stale_timeout == without_clock == 900.0
+
+
+# A call starts before the 80% wrap-up notice. Waiting for its whole tool
+# timeout would strand the agent inside the call until the harness kills it.
+@pytest.mark.parametrize(("budget", "elapsed", "requested", "expected"), [
+    (100, 75, 60, 20),
+    (100, 75, None, 20),
+    (100, 75, 3, 3),
+    (10, 4, 60, 5),
+    (100, 95, 60, None),
+    (None, 75, 60, 60),
+    (100, None, 60, 60),
+])
+def test_foreground_command_leaves_time_to_finish(
+    monkeypatch, tmp_path, budget, elapsed, requested, expected,
+):
+    from unittest.mock import Mock
+    from tests.agent.test_run_agent import _mock_assistant_msg, _mock_tool_call
+    from tools import terminal_tool
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=budget, enabled_toolsets=["terminal"])
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    agent._run_budget_started_at = None if elapsed is None else time.time() - elapsed
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "180")
+    env = Mock(host_cwd=None, cwd=str(tmp_path))
+    env.execute.return_value = {"output": "partial", "returncode": 124, "hermes_timed_out": True}
+    monkeypatch.setattr(terminal_tool, "_acquire_env", lambda *_: env)
+    args = {"command": "echo partial"}
+    if requested is not None:
+        args["timeout"] = requested
+    call = _mock_tool_call("terminal", json.dumps(args))
+    messages = []
+    agent._execute_tool_calls_sequential(_mock_assistant_msg(tool_calls=[call]), messages, "budget-test")
+
+    assert terminal_tool.cap_tool_wait(60) == 60  # the batch restored the caller's context
+    if expected is None:
+        env.execute.assert_not_called()
+        assert "run budget" in messages[-1]["content"].lower()
+    else:
+        assert env.execute.call_args.kwargs["timeout"] == expected
+        content = messages[-1]["content"]
+        assert "partial" in content
+        if expected < (requested or 180):
+            assert "run budget" in content
+            assert "Raise timeout" not in content
+
+
+@pytest.mark.parametrize(("elapsed", "requested", "expected"), [
+    (75, None, 20),
+    (75, 50, 20),
+    (75, 3, 3),
+    (96, None, 0),
+    (105, 60, 0),
+])
+def test_process_wait_returns_partial_output_within_run_budget(
+    monkeypatch, tmp_path, elapsed, requested, expected,
+):
+    from types import SimpleNamespace
+    from terminal_backends import process_registry as pr
+    from tests.agent.test_run_agent import _mock_assistant_msg, _mock_tool_call
+    from tools import process_registry_wait_policy
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=100, enabled_toolsets=["terminal"])
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    agent._run_budget_started_at = time.time() - elapsed
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "60")
+    session = pr.ProcessSession(id="proc_budget", command="build", task_id="budget-test", output_buffer="partial")
+    monkeypatch.setitem(pr.process_registry._running, session.id, session)
+    monkeypatch.setattr(process_registry_wait_policy, "_state", {})
+    # Advance only the registry's clock, so a broken cap never stalls the suite.
+    waited = 0.0
+
+    def advance(timeout):
+        nonlocal waited
+        waited += timeout
+
+    monkeypatch.setattr(pr, "time", SimpleNamespace(monotonic=lambda: waited, time=time.time))
+    monkeypatch.setattr(session._completion_event, "wait", advance)
+    args = {"action": "wait", "session_id": session.id}
+    if requested is not None:
+        args["timeout"] = requested
+    call = _mock_tool_call("process_manage", json.dumps(args))
+    messages = []
+    agent._execute_tool_calls_concurrent(_mock_assistant_msg(tool_calls=[call]), messages, "budget-test")
+
+    assert waited == expected
+    assert "partial" in messages[-1]["content"]
+    assert "process_running" in messages[-1]["content"]
+    if expected < (requested or 60):
+        assert "run budget" in messages[-1]["content"]
+    assert not session.exited
 
 
 # ── wrap-up injection one-time-ness ────────────────────────────────────────

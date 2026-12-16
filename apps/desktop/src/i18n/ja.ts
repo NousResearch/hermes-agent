@@ -49,6 +49,7 @@ export const jaOverrides = {
     goToParagraph: '段落へ移動',
     fetched: 'このチャットで読み込み:',
     notFetched: 'このチャットではこのアドレスを読み込んでいません。',
+    chatNotLoaded: 'このアドレスの読み込みを見るには、このレポートのチャットを開いてください。',
     read: '読み取り',
     failed: '失敗',
     pending: '読み込み中',

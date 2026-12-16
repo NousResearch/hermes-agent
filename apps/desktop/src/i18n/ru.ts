@@ -47,6 +47,7 @@ export const ruOverrides = {
     goToParagraph: 'К абзацу',
     fetched: 'Прочитано в этом чате:',
     notFetched: 'В этом чате этот адрес не читался.',
+    chatNotLoaded: 'Откройте чат этого отчёта, чтобы увидеть его чтения этого адреса.',
     read: 'Прочитано',
     failed: 'ошибка',
     pending: 'загрузка',

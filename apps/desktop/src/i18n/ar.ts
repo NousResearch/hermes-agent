@@ -28,6 +28,7 @@ export const arOverrides = {
     goToParagraph: 'انتقل إلى الفقرة',
     fetched: 'قُرئ في هذه المحادثة:',
     notFetched: 'لا توجد في هذه المحادثة قراءة لهذا العنوان.',
+    chatNotLoaded: 'افتح محادثة هذا التقرير لرؤية قراءاتها لهذا العنوان.',
     read: 'تمت القراءة',
     failed: 'فشل',
     pending: 'جارٍ التحميل',

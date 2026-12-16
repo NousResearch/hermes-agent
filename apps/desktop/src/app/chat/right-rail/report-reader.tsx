@@ -127,10 +127,19 @@ function formatTime(at: number): string {
   return new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
-/** Which of this chat's page loads reached a source, or an honest "none". */
-function SourceRetrievals({ retrievals }: { retrievals: Retrieval[] }) {
+/** Which of this chat's page loads reached a source, an honest "none", or,
+ *  when the owning chat's transcript isn't loaded, no claim either way. */
+function SourceRetrievals({ retrievals }: { retrievals: null | Retrieval[] }) {
   const { t } = useI18n()
   const copy = t.reportReader
+
+  if (!retrievals) {
+    return (
+      <span className="text-[0.7rem] text-muted-foreground" data-slot="report-retrievals" data-state="unavailable">
+        {copy.chatNotLoaded}
+      </span>
+    )
+  }
 
   if (retrievals.length === 0) {
     return (
@@ -168,7 +177,7 @@ function SectionEvidence({
   section,
   sources
 }: {
-  retrievals: Map<string, Retrieval[]>
+  retrievals: Map<string, Retrieval[]> | null
   section: ReportSection
   sources: Map<string, CitationSource | null>
 }) {
@@ -193,7 +202,7 @@ function SectionEvidence({
             {source.excerpt && (
               <span className="border-l-2 border-border/70 ps-2 leading-snug italic">“{source.excerpt}”</span>
             )}
-            <SourceRetrievals retrievals={retrievals.get(id) ?? []} />
+            <SourceRetrievals retrievals={retrievals && (retrievals.get(id) ?? [])} />
             <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground">
               {t.reportReader.citedIn}
               {section.citing
@@ -248,7 +257,7 @@ function CitedReport({
 }) {
   const { t } = useI18n()
   const messages = useOwnerMessages(sessionId)
-  const retrievals = useMemo(() => retrievalsBySource(messages, sources), [messages, sources])
+  const retrievals = useMemo(() => messages && retrievalsBySource(messages, sources), [messages, sources])
   const docRef = useRef<HTMLDivElement | null>(null)
   const [sections, setSections] = useState<ReportSection[]>([])
   const [selectedId, setSelectedId] = useState<null | string>(null)

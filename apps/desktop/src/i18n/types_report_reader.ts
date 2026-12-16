@@ -14,6 +14,8 @@ export interface ReportReaderCopy {
   fetched: string
   /** Shown when this chat has no page read of a source's address. */
   notFetched: string
+  /** Shown instead when the chat that owns the report isn't loaded, so its reads are unknown. */
+  chatNotLoaded: string
   /** Chip for a page read with the page-reading tool. */
   read: string
   /** Appended to a chip whose page load failed. */

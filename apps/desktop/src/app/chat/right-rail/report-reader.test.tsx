@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages/types'
-import { $messages } from '@/store/session'
+import { $rotatedSessionIds } from '@/store/preview-ownership'
+import { $messages, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 import { MarkdownPreview } from './preview-file'
@@ -54,6 +56,10 @@ afterEach(() => {
   cleanup()
   $messages.set([])
   $sessionStates.set({})
+  $selectedStoredSessionId.set(null)
+  $rotatedSessionIds.set(new Map())
+  $activeTreeGroup.set(null)
+  $layoutTree.set(null)
 })
 
 describe('ReportReader', () => {
@@ -164,6 +170,75 @@ describe('ReportReader', () => {
     expect(
       [...evidence.querySelectorAll<HTMLElement>('[data-retrieval-status]')].map(chip => chip.dataset.retrievalStatus)
     ).toEqual(['ok'])
+  })
+
+  it('follows the drawer that shows it: an unowned tab reads the focused tile, a rotated owner its new tip, an unloaded owner claims nothing', async () => {
+    const failed = { content: '', error: 'HTTP 500', url: 'https://example.org/density' }
+    const loaded = { content: 'tables', error: null, url: 'https://example.org/density' }
+
+    const turn = (id: string, result: unknown) =>
+      ({
+        id,
+        parts: [
+          {
+            args: { urls: ['https://example.org/density'] },
+            result: JSON.stringify({ results: [result] }),
+            toolCallId: id,
+            toolName: 'web_extract',
+            type: 'tool-call'
+          }
+        ],
+        role: 'assistant'
+      }) as unknown as ChatMessage
+
+    const statuses = async (container: HTMLElement) => {
+      const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+      fireEvent.click(within(nav).getAllByRole('button', { name: 'Findings' })[1])
+
+      const entry = container.querySelector<HTMLElement>('[data-slot="report-evidence"] [data-citation-id="2"]')!
+      const slot = entry.querySelector<HTMLElement>('[data-slot="report-retrievals"]')!
+
+      return (
+        slot.dataset.state ??
+        [...slot.querySelectorAll<HTMLElement>('[data-retrieval-status]')].map(c => c.dataset.retrievalStatus).join(',')
+      )
+    }
+
+    // The primary chat failed the read; the focused side tile (whose drawer shows
+    // the unowned pinned tab) read it.
+    $selectedStoredSessionId.set('primary-1')
+    $messages.set([turn('p', failed)])
+    $sessionStates.set({
+      'runtime-p': { messages: [turn('p', failed)], storedSessionId: 'primary-1' },
+      'runtime-t': { messages: [turn('t', loaded)], storedSessionId: 'tile-2' }
+    } as never)
+    $layoutTree.set({
+      active: 'session-tile:tile-2',
+      id: 'g-tile',
+      panes: ['session-tile:tile-2'],
+      type: 'group'
+    } as never)
+    $activeTreeGroup.set('g-tile')
+
+    const pinned = renderReader(REPORT)
+
+    fireEvent.click(pinned.container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+    expect(await statuses(pinned.container)).toBe('ok')
+    cleanup()
+
+    // An owner whose transcript is not loaded anywhere has unknown reads, not none.
+    const unloaded = renderReader(REPORT, 'closed-9')
+
+    fireEvent.click(unloaded.container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+    expect(await statuses(unloaded.container)).toBe('unavailable')
+
+    // Compression rotates the owner after mount: the evidence follows the new tip.
+    act(() => {
+      $sessionStates.set({ 'runtime-n': { messages: [turn('n', loaded)], storedSessionId: 'tip-10' } } as never)
+      $rotatedSessionIds.set(new Map([['closed-9', 'tip-10']]))
+    })
+    expect(await statuses(unloaded.container)).toBe('ok')
   })
 
   it('credits each cited source only with its own page entry in this chat, never the page text', async () => {

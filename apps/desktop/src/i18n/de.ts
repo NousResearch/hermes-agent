@@ -57,6 +57,7 @@ export const deOverrides = {
     goToParagraph: 'Zu Absatz',
     fetched: 'Gelesen in diesem Chat:',
     notFetched: 'In diesem Chat wurde diese Adresse nicht gelesen.',
+    chatNotLoaded: 'Öffne den Chat dieses Berichts, um seine Abrufe dieser Adresse zu sehen.',
     read: 'Gelesen',
     failed: 'fehlgeschlagen',
     pending: 'lädt',

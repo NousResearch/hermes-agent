@@ -57,6 +57,7 @@ export const frOverrides = {
     goToParagraph: 'Aller au paragraphe',
     fetched: 'Lu dans cette discussion :',
     notFetched: 'Cette discussion n’a pas lu cette adresse.',
+    chatNotLoaded: 'Ouvrez le chat de ce rapport pour voir ses lectures de cette adresse.',
     read: 'Lu',
     failed: 'échec',
     pending: 'chargement',

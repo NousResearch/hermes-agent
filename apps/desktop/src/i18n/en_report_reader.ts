@@ -8,6 +8,7 @@ export const enReportReader: ReportReaderCopy = {
   goToParagraph: 'Go to paragraph',
   fetched: 'Read in this chat:',
   notFetched: 'This chat has no read of this address.',
+  chatNotLoaded: "Open this report's chat to see its reads of this address.",
   read: 'Read',
   failed: 'failed',
   pending: 'loading',

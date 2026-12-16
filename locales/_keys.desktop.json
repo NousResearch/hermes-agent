@@ -4355,6 +4355,7 @@
     "redesign.voiceKinds.ready",
     "redesign.voiceKinds.readyNous",
     "remoteDisplayBanner.message",
+    "reportReader.chatNotLoaded",
     "reportReader.citedIn",
     "reportReader.evidence",
     "reportReader.failed",

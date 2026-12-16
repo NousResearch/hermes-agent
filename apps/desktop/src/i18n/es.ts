@@ -57,6 +57,7 @@ export const esOverrides = {
     goToParagraph: 'Ir al párrafo',
     fetched: 'Leído en este chat:',
     notFetched: 'Este chat no leyó esta dirección.',
+    chatNotLoaded: 'Abre el chat de este informe para ver sus lecturas de esta dirección.',
     read: 'Leído',
     failed: 'falló',
     pending: 'cargando',

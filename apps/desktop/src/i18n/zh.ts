@@ -48,6 +48,7 @@ export const zhOverrides = {
     goToParagraph: '转到段落',
     fetched: '本对话中读取:',
     notFetched: '本对话未读取此地址。',
+    chatNotLoaded: '打开此报告的聊天以查看其对该地址的读取。',
     read: '已读取',
     failed: '失败',
     pending: '加载中',

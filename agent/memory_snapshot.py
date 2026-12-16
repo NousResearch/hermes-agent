@@ -32,16 +32,25 @@ def _side(body: Optional[str]) -> dict[str, Any]:
 _UNKNOWN_SIDE = {"loaded": "unknown", "entries": None, "chars": None, "fingerprint": None}
 
 
-def block_bodies(text: str) -> dict[str, str]:
+def block_bodies(text: str) -> dict[str, Optional[str]]:
     """``{scope: body}`` for each built-in memory block in *text* (a system prompt or a rendered block).
     The header states the body's exact length, so the body is sliced by it, not by a guessed boundary."""
     titles = {title: scope for scope, title in MEMORY_BLOCK_HEADERS.items()}
-    found: dict[str, str] = {}
+    found: dict[str, Optional[str]] = {}
+    end = 0
     for match in _HEADER.finditer(text or ""):
         scope = titles.get(match.group("title"))
-        if scope is None or scope in found:
+        if scope is None or match.start() < end:
+            continue  # A header quoted inside a memory entry is not another block.
+        raw = match.group("chars")
+        digits = raw.replace(",", "")
+        size = int(digits) if digits and len(digits) <= len(str(len(text))) else 0
+        if not size or raw != f"{size:,}" or match.end() + size > len(text):
+            found.setdefault(scope, None)
             continue
-        found[scope] = text[match.end():match.end() + int(match.group("chars").replace(",", ""))]
+        end = match.end() + size
+        # A prompt may quote a complete example. Don't attribute it to the chat.
+        found[scope] = None if scope in found else text[match.end():end]
     return found
 
 
@@ -64,7 +73,7 @@ def compare(system_prompt: Optional[str], current: dict[str, str]) -> dict[str, 
     scopes = []
     for scope in SCOPES:
         now = _side(current.get(scope))
-        if not known:
+        if not known or (scope in chat and chat[scope] is None):
             scopes.append({"scope": scope, "status": "unknown", "chat": dict(_UNKNOWN_SIDE), "current": now})
             continue
         was = _side(chat.get(scope))

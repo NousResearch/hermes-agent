@@ -331,3 +331,15 @@ async def test_memory_snapshot_reports_the_chats_loaded_version_without_content(
     assert changed['stale'] and changed['fresh_chat_recommended'] and user['status'] == 'changed'
     assert user['chat'] == same['scopes'][1]['chat'] and user['current']['fingerprint'] != user['chat']['fingerprint']
     assert not any(word in repr(changed) for word in ('Portland', 'Seattle', 'metric'))
+
+
+def test_snapshot_does_not_guess_from_ambiguous_or_incomplete_headers():
+    from agent.memory_snapshot import compare
+    from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
+
+    sep = '═' * 46
+    block = f"{sep}\n{MEMORY_BLOCK_HEADERS['user']} [1% — 4/500 chars]\n{sep}\nJune"
+    for prompt in (block.replace('4/', ',/'), block[:-1], block + '\n' + block.replace('June', 'July')):
+        receipt = compare(prompt, {'user': 'July'})
+        assert receipt['scopes'][1]['status'] == 'unknown'
+        assert receipt['scopes'][0]['status'] == 'same' and not receipt['stale']

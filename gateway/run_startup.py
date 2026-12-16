@@ -1435,6 +1435,45 @@ class GatewayStartupMixin:
             logger.warning(_line)
         return False, connected_count
 
+    async def _start_secondary_profiles_deferred(
+        self, connected_count: int, enabled_platform_count: int,
+        _multiplex_skipped_platforms: list, startup_retryable_errors: list,
+        startup_nonretryable_errors: list,
+    ) -> None:
+        """The ``_start_secondary_profiles`` fleet build, run as a background task after running
+        mode is entered (deferred_secondary_fleet). Building ~90 profile runtimes takes minutes on
+        a cold VM (each loads its config, plugins and store), and awaiting that inside
+        ``runner.start()`` held protocol readiness hostage: the desktop app's
+        ``gateway_starting:deadline`` (4513) expired before "Gateway running" on every
+        VM-bouncing update. The primary's platforms and every listener are already up when this
+        runs; the served set simply fills in a few minutes later, covered as always by the
+        reconcile watcher."""
+        try:
+            if await self._abort_startup_if_shutdown_requested():
+                return
+            _aborted, connected_count = await self._start_secondary_profiles(
+                connected_count, _multiplex_skipped_platforms
+            )
+            if _aborted:
+                return
+            # The primary connected at least one platform when this deferral was chosen, so the
+            # fatal no-connections verdict can only trigger on secondary-side evidence anyway;
+            # run the shared degrade/park logic once the fleet build settles.
+            self._start_handle_no_connections(
+                connected_count, enabled_platform_count, startup_retryable_errors, startup_nonretryable_errors
+            )
+        except Exception:
+            logger.error("Deferred secondary-profile startup failed", exc_info=True)
+        finally:
+            try:
+                self._update_runtime_status(self._serving_state())
+            except Exception:
+                logger.debug("Deferred fleet: runtime status refresh failed", exc_info=True)
+        logger.info(
+            "Deferred fleet build finished (%d secondary profile(s) served)",
+            max(len(getattr(self, "_profile_adapters", {}) or {}) - 1, 0),
+        )
+
     def _start_handle_no_connections(
         self, connected_count: int, enabled_platform_count: int, startup_retryable_errors: list,
         startup_nonretryable_errors: list,
@@ -1738,15 +1777,27 @@ class GatewayStartupMixin:
         )
         if await self._abort_startup_if_shutdown_requested():
             return True
-        _aborted, connected_count = await self._start_secondary_profiles(
-            connected_count, _multiplex_skipped_platforms
-        )
-        if _aborted:
-            return True
-        if self._start_handle_no_connections(
-            connected_count, enabled_platform_count, startup_retryable_errors, startup_nonretryable_errors
-        ):
-            return True
+        # deferred_secondary_fleet: under multiplex the secondary fleet build runs AFTER running
+        # mode is entered (see _start_secondary_profiles_deferred) so protocol readiness is not
+        # gated on minutes of per-profile runtime builds. Single-profile gateways keep the inline
+        # await: their build is one profile and its result gates the fatal no-connections check.
+        if self._multiplex_on():
+            self._deferred_secondary_fleet_task = asyncio.create_task(
+                self._start_secondary_profiles_deferred(
+                    connected_count, enabled_platform_count, _multiplex_skipped_platforms,
+                    list(startup_retryable_errors), list(startup_nonretryable_errors),
+                )
+            )
+        else:
+            _aborted, connected_count = await self._start_secondary_profiles(
+                connected_count, _multiplex_skipped_platforms
+            )
+            if _aborted:
+                return True
+            if self._start_handle_no_connections(
+                connected_count, enabled_platform_count, startup_retryable_errors, startup_nonretryable_errors
+            ):
+                return True
         if await self._abort_startup_if_shutdown_requested():
             return True
         self.delivery_router.adapters = self.adapters

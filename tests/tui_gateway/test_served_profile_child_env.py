@@ -168,7 +168,8 @@ def test_model_driving_children_carry_the_served_profiles_provider_key(mux_homes
         assert env.get("A_MARKER") is None and env.get("TELEGRAM_BOT_TOKEN") is None, key
 
 
-def test_a_dashboard_chat_for_another_profile_starts_from_that_profiles_secrets(mux_homes, monkeypatch):
+def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_profiles_keys(mux_homes, monkeypatch):
+    # The chat is Hermes for that profile: it loads the profile's own .env and sources itself.
     import hermes_cli.main_tui_launch as tui_launch
     import hermes_cli.web_server_profiles as web_profiles
     from hermes_cli.web_server_chat import _resolve_chat_argv
@@ -179,8 +180,7 @@ def test_a_dashboard_chat_for_another_profile_starts_from_that_profiles_secrets(
 
     _argv, _cwd, env = _resolve_chat_argv(profile="b")
 
-    assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("B_MARKER")) == (str(b), "b-fc", "b")
-    assert env.get("A_MARKER") is None and env.get("BROWSER_USE_API_KEY") == "b-bu"
+    assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("BROWSER_USE_API_KEY")) == (str(b), None, None)
 
 
 @pytest.mark.parametrize("bound", [False, True])
@@ -208,3 +208,36 @@ def test_an_unscoped_model_driving_child_under_multiplex_is_the_launch_profiles(
     from terminal_backends.local import served_model_cli_env
 
     assert served_model_cli_env().get("FIRECRAWL_API_KEY") == "a-fc"
+
+
+def test_a_scope_stamped_for_another_profile_names_the_home_without_an_override(mux_homes):
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from terminal_backends.local import served_model_cli_env
+
+    _a, b = mux_homes
+    token = set_secret_scope(build_profile_secret_scope(b), profile_home=str(b))
+    try:
+        env = served_model_cli_env()
+    finally:
+        reset_secret_scope(token)
+
+    assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("A_MARKER")) == (str(b), "b-fc", None)
+
+
+def test_the_acp_help_probe_runs_with_the_acp_childs_env(mux_homes, monkeypatch):
+    import agent.acp_client as acp
+    from gateway.run import _profile_runtime_scope
+
+    _a, b = mux_homes
+    seen = {}
+
+    def _run(argv, *, env=None, **_kw):
+        seen["env"] = env
+        return subprocess.CompletedProcess(argv, 0, stdout="--acp", stderr="")
+
+    monkeypatch.setattr(acp.subprocess, "run", _run)
+    monkeypatch.setattr(acp, "_ACP_PROBE_CACHE", {})
+    with _profile_runtime_scope(b, hydrate_secrets=False):
+        assert acp._acp_supported("fake-cli", ["--acp"]) is True
+
+    assert (seen["env"].get("FIRECRAWL_API_KEY"), seen["env"].get("A_MARKER")) == ("b-fc", None)

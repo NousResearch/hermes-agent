@@ -12,7 +12,10 @@ summary if the messages it covers are still the same messages: same session,
 same head boundary, and the same message structure (roles, tool call and result ids) up to that boundary, each
 message vouched for by its durable ``message_uid``. The text of a persisted
 message is not compared: plugins rewrite text in place, and a summary written
-before such a rewrite still summarises the same messages. Only a message that
+before such a rewrite still summarises the same messages. A redaction is the exception: a row whose content
+was replaced to remove what it said carries a redaction revision (``session_rules.turns.redaction_revision``:
+marked on the replayed copy, or persisted in ``display_metadata``), and a summary prepared before that revision never splices, restored
+ones included, so the redacted text cannot come back through it. Only a message that
 has no uid on one side (caller-supplied history that is never persisted) is
 compared by text, since nothing else can tell it from a different message. A summary no smaller than the
 messages it would replace never splices either (the window it was planned on was smaller than the one
@@ -94,6 +97,8 @@ _SAVED_VERSION = 1
 
 # Per message: (structure, durable uid or None, text digest).
 _Identity = tuple[str, Optional[str], str]
+# Joins a redacted message's structure with its redaction revision (session_rules.turns.mark_redacted).
+_REDACTED = "\x1fredacted:"
 # Why a compaction stopped waiting on a running pass; the pass then records it as its cancel reason.
 _WAIT_CANCEL_REASONS = frozenset({"wait_timeout", "host_cancelled"})
 
@@ -169,15 +174,17 @@ class _PendingPass:
 def _message_identity(msg: Any) -> _Identity:
     """Role, tool call ids/names and tool result ids; the durable ``message_uid`` when the message has
     been persisted; and a digest of its text for messages no uid vouches for. Tool arguments and result
-    bodies are left out: the no-LLM prune rewrites them in place."""
+    bodies are left out: the no-LLM prune rewrites them in place. A redaction is not harmless stubbing:
+    its revision joins the structure, so a summary of the text before it never splices."""
     if not isinstance(msg, dict):
         return "?", None, ""
-    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
+    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none, redaction_revision
 
     role = str(msg.get("role") or "")
     uid = message_uid_or_none(msg)
+    redacted = f"{_REDACTED}{revision}" if (revision := redaction_revision(msg)) else ""
     if role == "tool":
-        return f"tool\x1f{msg.get('tool_call_id') or ''}", uid, ""
+        return f"tool\x1f{msg.get('tool_call_id') or ''}{redacted}", uid, ""
     # Normalised the way a SessionDB round trip normalises it.
     text = sanitize_context(flatten_message_text(msg.get("content"))).strip()
     digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
@@ -188,7 +195,7 @@ def _message_identity(msg: Any) -> _Identity:
             parts.append(f"{tc.get('id', '')}:{fn.get('name', '') if isinstance(fn, dict) else ''}")
         else:
             parts.append(f"{getattr(tc, 'id', '')}:{getattr(getattr(tc, 'function', None), 'name', '')}")
-    return "\x1f".join(parts), uid, digest
+    return "\x1f".join(parts) + redacted, uid, digest
 
 
 def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identity, ...]:
@@ -208,6 +215,8 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
     for idx, ((structure, uid, digest), msg) in enumerate(zip(window.identities, messages)):
         now_structure, now_uid, now_digest = _message_identity(msg)
         if now_structure != structure:
+            if now_structure.partition(_REDACTED)[0] == structure.partition(_REDACTED)[0]:
+                return _Miss("text_changed", f"message {idx} was redacted after the summary was prepared")
             return _Miss("shape_changed", f"message {idx} changed shape")
         if uid and now_uid:
             if uid != now_uid:

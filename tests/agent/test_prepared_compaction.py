@@ -6,7 +6,7 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
 * one pass per compaction: the candidate splices at its own boundary and every message after it, however
   many, stays verbatim in the tail, wherever the fresh plan would cut;
-* in-place text rewrites (plugins, the no-LLM prune, blank-echo drop) keep the candidate; a changed message
+* in-place text rewrites (plugins, the no-LLM prune, blank-echo drop) keep the candidate; a redaction, a changed message
   structure, a rewound transcript, a moved head or another session's transcript never splices;
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
@@ -334,6 +334,57 @@ def test_in_place_text_rewrite_of_summarised_messages_keeps_the_candidate():
     compressed = cc.compress(live, current_tokens=cc.threshold_tokens + 1)
     assert [c["worker"] for c in cc.calls] == [True]
     assert entry.summary in _summary_row(compressed)["content"]
+
+
+@pytest.mark.parametrize("candidate", ["live", "restored"])
+@pytest.mark.parametrize("rewrite", ["redacted", "stubbed"])
+def test_a_redaction_after_preparation_refuses_the_summary_but_stubbing_still_splices(candidate, rewrite):
+    """A stale dangerous confirmation is redacted in place on replay, keeping its uid. A summary prepared from
+    the confirmation (held, or saved by a closed chat and restored) must not splice it back; an ordinary
+    in-place rewrite of the same row still does."""
+    import json
+
+    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+
+    cc = _compressor()
+    msgs = _messages(30)
+    for i, msg in enumerate(msgs):
+        msg["message_uid"], msg["timestamp"] = f"uid-{i}", 1_000.0
+    _working, _, start, _end = cc._plan_compaction_window(msgs)
+    row = start + 1 if msgs[start + 1]["role"] == "user" else start + 2
+    msgs[row]["content"] = "yes, delete everything SECRET-MARKER-555 " + "z" * 1200
+    entry = _prepare(cc, msgs)
+    assert entry.compress_start < row < entry.compress_end
+    if candidate == "restored":
+        restored = pc._from_saved_row(json.loads(json.dumps(pc._saved_row(entry))))
+        cc.prepared_compaction = PreparedCompaction()
+        cc.prepared_compaction._entry, cc.prepared_compaction._restored_for = restored, "S1"
+    live = copy.deepcopy(msgs)
+    cached = copy.deepcopy(live)
+    if rewrite == "redacted":
+        live = strip_stale_dangerous_confirmations(live, now=1_000.0 + 3600)
+        assert live is not None and live[row]["content"] != msgs[row]["content"]
+        assert live[row]["message_uid"] == msgs[row]["message_uid"]
+    else:
+        live[row]["content"] = "rewritten by a plugin " + "z" * 1200
+    assert cached == msgs, "the redaction copies the row; the cached history is untouched"
+
+    compressed = cc.compress(live, current_tokens=cc.threshold_tokens + 1)
+
+    expected = [True, False] if rewrite == "redacted" else [True]
+    assert [c["worker"] for c in cc.calls] == expected
+    assert ("Summary v2" if rewrite == "redacted" else entry.summary) in _summary_row(compressed)["content"]
+
+
+def test_a_redaction_revision_survives_a_session_db_round_trip(tmp_path):
+    db = storage_handle(tmp_path)
+    seed_session(db, "S1", "cli")
+    redacted = {"role": "user", "content": "[redacted]", "display_metadata": {"redaction_revision": 1}}
+    seed_messages(db, "S1", {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, redacted)
+    replayed = conversation(db, "S1")
+    plain = pc.prefix_identities([{**m, "display_metadata": None} for m in replayed], 3)
+    assert pc.prefix_identities(replayed, 2) == plain[:2]
+    assert "redacted" in pc._mismatch(pc._Window("S1", 0, 3, plain), replayed, "S1", 0)
 
 
 def _drop_pair_and_regrow(cc, live, start):

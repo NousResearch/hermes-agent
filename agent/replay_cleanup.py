@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
-from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.turns import drop_stale_api_content, drop_typed_ask, mark_redacted
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -242,5 +242,6 @@ def strip_stale_dangerous_confirmations(
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)
         drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+        mark_redacted(redacted)  # a summary prepared from the confirmation must not splice it back
         cleaned.append(redacted)
     return cleaned

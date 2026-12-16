@@ -2497,6 +2497,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    restart_interrupted: bool = False,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2519,9 +2520,19 @@ def mark_job_run(
     it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
     consumed fire when the provider reopens; manual runs retain the natural schedule
     (cron/quota_hold.py, #89376).
+
+    ``restart_interrupted``: the gateway's shutdown sweep is booking a scheduled run it cut short
+    (``mark_running_jobs_interrupted``). Recurring jobs get a bounded automatic re-run shortly after
+    the gateway is back (cron/restart_retry.py); any other booking resets that ladder. A later
+    booking of the same ``execution_id`` (canonical journal recovery) is a no-op, except that a
+    recovered success drops the re-run it no longer needs.
     """
+    from cron import restart_retry
+
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
+            if success and restart_retry.cancel_for_completed(job, execution_id, _hermes_now()):
+                save_jobs(jobs)
             return True
         if expected_fire_owner is not None:
             claim = job.get("fire_claim")
@@ -2550,6 +2561,10 @@ def mark_job_run(
         else:
             # Any run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
+        if restart_interrupted and not success and not extra and not is_terminal_job(job):
+            restart_retry.plan_retry(job, execution_id=execution_id)
+        else:
+            restart_retry.clear_state(job)
         if not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
         else:
@@ -3080,13 +3095,16 @@ def _reanchor_stale_cron(d: _DueJob) -> bool:
     the current expr, so this converges). Some instants are off the lattice on purpose and
     authorize one fire instead: an offset-representation migration that would otherwise swallow
     a never-fired occurrence, and the failure-path planners' parked instants (a quota recovery
-    before a sparse cron's next natural occurrence, an unreachable-model retry rung). All fall
+    before a sparse cron's next natural occurrence, an unreachable-model retry rung, the re-run
+    of a fire a gateway restart interrupted). All fall
     through to fire ONCE (at-most-once holds: completion rewrites the instant)."""
     stale_class = _classify_stale_cron_next_run(d.schedule, d.raw_next_run_dt, d.next_run_dt)
     if stale_class == STALE_CRON_EXPR_EDIT:
+        from cron import restart_retry
         from cron.quota_hold import is_recovery_fire
         from cron.unreachable_retry import is_retry_fire
-        if is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run):
+        if (is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run)
+                or restart_retry.is_retry_fire(d.job, d.next_run)):
             logger.info(
                 "cron.off_lattice_fire job='%s' id=%s expr=%r at=%s",
                 d.label, d.job.get("id"), d.schedule.get("expr"), d.next_run)

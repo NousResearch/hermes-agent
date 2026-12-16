@@ -202,11 +202,15 @@ def is_retry_fire(job: dict[str, Any], next_run: str) -> bool:
 def is_retry_run(job: dict[str, Any]) -> bool:
     """True when this dispatch snapshot fired the ladder instant parked by ``plan_retry``: a
     re-run of an occurrence that already counted toward ``repeat``, so it must not count again.
-    Manual runs carry no ``_scheduled_instant`` and always count."""
+    Manual runs carry no ``_scheduled_instant`` and always count. A re-run of a fire the gateway
+    stop interrupted (``cron/restart_retry.py``) is a ladder re-run too."""
+    from cron import restart_retry
     from cron.occurrences import scheduled_instant
 
     instant = job.get("_scheduled_instant")
-    return instant is not None and scheduled_instant((job.get(STATE_KEY) or {}).get("at")) == instant
+    if instant is None:
+        return False
+    return scheduled_instant((job.get(STATE_KEY) or {}).get("at")) == instant or restart_retry.is_retry_run(job)
 
 
 def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> bool:

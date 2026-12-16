@@ -644,6 +644,29 @@ _INFLIGHT_MIN_ALLOWANCE_MINUTES = 30.0
 # same job ID (recurring jobs reuse the ID every fire) must not inherit the stale flag.
 _interrupted_job_ids: set = set()
 
+# Execution token -> extra ``mark_job_run`` kwargs the shutdown sweep books the interrupted run
+# with, read from the run's dispatch snapshot (the store record no longer names the occurrence):
+# ``restart_interrupted`` for a scheduled occurrence (cron/restart_retry.py re-runs it),
+# ``ladder_rung`` for a re-run, and the canonical ``execution_id`` so journal recovery of the same
+# attempt cannot book it a second time. Popped once booked, so the final-cleanup sweep is a no-op.
+_running_fire_bookings: dict[object, dict] = {}
+
+
+def _interrupt_booking(job: dict) -> dict:
+    """``mark_job_run`` kwargs for booking *job*'s run as interrupted by the gateway stopping."""
+    from cron import extra_fire
+    from cron.unreachable_retry import is_retry_run
+
+    booking: dict = {}
+    if job.get("execution_id") and not job.get("no_agent"):
+        booking["execution_id"] = str(job["execution_id"])
+    if is_retry_run(job):
+        booking["ladder_rung"] = True
+    if (job.get("_scheduled_instant") and not job.get("manual_run_prompt")
+            and not extra_fire.is_extra(job)):
+        booking["restart_interrupted"] = True
+    return booking
+
 
 def get_running_job_ids() -> frozenset[str]:
     """Thread-safe snapshot of executing job IDs (dispatch until ``_process_job`` returns). Read by
@@ -1117,8 +1140,10 @@ def mark_running_jobs_interrupted(
             token if token is not None else key
             for token, key, _owner, _profile_home in active_fires
         )
+        bookings = {token: _running_fire_bookings.pop(token, None) or {}
+                    for token, _key, owner, _home in active_fires if token is not None and owner}
     marked = []
-    for _token, key, fire_owner, profile_home in active_fires:
+    for token, key, fire_owner, profile_home in active_fires:
         job_id = key[1]
         if not fire_owner:
             logger.warning(
@@ -1133,7 +1158,8 @@ def mark_running_jobs_interrupted(
         try:
             with use_cron_store(profile_home):
                 if mark_job_run(
-                    job_id, False, reason, expected_fire_owner=fire_owner):
+                    job_id, False, reason, expected_fire_owner=fire_owner,
+                    **bookings.get(token, {})):
                     marked.append(job_id)
         except Exception as e:
             logger.warning("Failed to mark job %s interrupted: %s", job_id, e)
@@ -2702,7 +2728,7 @@ def run_one_job(
                     False,
                     error,
                     delivery_error=delivery_error,
-                    **({"expected_fire_owner": owner} if owner else {}),
+                    **({"expected_fire_owner": owner} if owner else {}),  # ty: ignore[invalid-argument-type]
                     # A ladder re-run's occurrence already counted toward repeat.
                     **({"ladder_rung": True} if is_retry_run(job) else {}),
                 )
@@ -2727,9 +2753,11 @@ def run_one_job(
     execution_token = object()
     profile_home = _get_hermes_home().resolve()
     _fire_key = _inflight_key(job["id"])
+    booking = _interrupt_booking(job)
     with _running_lock:
         _running_fire_owners.setdefault(_fire_key, {})[execution_token] = (
             fire_owner or None, profile_home)
+        _running_fire_bookings[execution_token] = booking
     try:
         with self_removal_delivery_scope(job["id"]):
             return _run_with_fire_claim_heartbeat(
@@ -2745,6 +2773,7 @@ def run_one_job(
                     execution_token=execution_token))
     finally:
         with _running_lock:
+            _running_fire_bookings.pop(execution_token, None)
             executions = _running_fire_owners.get(_fire_key)
             if executions is not None:
                 executions.pop(execution_token, None)
@@ -2952,6 +2981,13 @@ def _save_compose_deliver(
             d.should_deliver = False
             logger.info(
                 "Job '%s': suppressing failure notice — automatic re-run pending", job["id"])
+    if d.should_deliver and not d.success and _interrupted_run_rerun_pending(job, execution_token):
+        # The gateway stop that cut this run short parked its re-run (cron/restart_retry.py); the
+        # re-run delivers the real result. The shutdown's own interrupted notice already told the owner.
+        d.should_deliver = False
+        logger.info(
+            "Job '%s': suppressing interrupted-run notice — automatic re-run after the restart pending",
+            job["id"])
     # Not a substring check: bare "SILENT"/"NO_REPLY" or a report quoting "[SILENT]" must
     # not be swallowed; bracketed-prefix / trailing-line tolerance is kept.
     if d.should_deliver and d.success and _is_cron_silence_response(deliver_content):
@@ -3007,6 +3043,26 @@ def _save_compose_deliver(
             raise
         d.delivery_error = str(de)
         logger.error("Delivery failed for job %s: %s", job["id"], de)
+
+
+def _interrupted_run_rerun_pending(job: dict, execution_token) -> bool:
+    """True when the gateway stop booked THIS run interrupted and its re-run is still parked: the
+    in-process firer is told by its interrupted token, journal recovery by the attempt's id."""
+    from cron import restart_retry
+    from cron.jobs import get_job
+
+    interrupted = execution_token is not None and _is_interrupted(job["id"], execution_token)
+    execution_id = job.get("execution_id")
+    if not interrupted and not execution_id:
+        return False
+    try:
+        current = get_job(job["id"])
+    except Exception:  # an unreadable store must not block the notice: deliver it
+        logger.debug("Job '%s': re-run state unreadable", job["id"], exc_info=True)
+        return False
+    if current is None or not restart_retry.pending(current):
+        return False
+    return interrupted or (current.get(restart_retry.STATE_KEY) or {}).get("execution_id") == str(execution_id)
 
 
 def _deliver_crash_failure(
@@ -3314,7 +3370,7 @@ def _run_one_job_body(
                 if is_retry_run(job):
                     # A crashed ladder re-run: its occurrence already counted toward repeat.
                     mark_kwargs["ladder_rung"] = True
-                mark_job_run(job["id"], False, _err_text, **mark_kwargs)
+                mark_job_run(job["id"], False, _err_text, **mark_kwargs)  # ty: ignore[invalid-argument-type]
         except Exception as record_err:
             # Never let bookkeeping mask the original interruption.
             logger.error("Failed to record interrupted run for job %s: %s", job["id"], record_err)

@@ -194,7 +194,7 @@ class TestRunningFireOwnerRegistry:
             release.wait(timeout=2)
             return True
 
-        def mark(_job_id, _success, _reason, *, expected_fire_owner):
+        def mark(_job_id, _success, _reason, *, expected_fire_owner, **_booking):
             marked_owners.append(expected_fire_owner)
             return True
 

@@ -162,6 +162,20 @@ def test_cancelled_revision_invalidates_old_approval_and_empty_files_survive_rel
     assert rules.read_bytes() == b"Use tests"
 
 
+def test_remote_review_cannot_read_or_save_a_controller_rule(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    agent = SimpleNamespace(session_id="ssh-review")
+    token = learn_review_turn.begin_turn(agent, "[/learn:propose] ...")
+    try:
+        assert "local workspace" in (learn_review_turn.unsupported_runtime_message(agent) or "")
+        scope = learn_review_turn.ProposalScope("ssh-review", str(tmp_path / "home"), str(tmp_path))
+        with pytest.raises(learn_review_turn.ProposalError, match="local workspace"):
+            learn_review_turn._reader(scope)(learn_review_turn.LessonKind.RULE, "AGENTS.md")
+    finally:
+        learn_review_turn.end_turn(agent, token)
+
+
 def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_path, monkeypatch):
     """Propose and revise write nothing; a stale version or a target edited since review is refused;
     approving the current version saves exactly the reviewed text (record shared via HERMES_HOME)."""

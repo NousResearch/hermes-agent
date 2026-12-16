@@ -111,9 +111,21 @@ def suppresses_learning_side_effects(agent: Any) -> bool:
     return active_mode(agent) is not None
 
 
+_LOCAL_ONLY = "/learn proposals require a local workspace. No project or skill files were changed."
+
+
+def _local_workspace() -> bool:
+    from terminal_backends.terminal_scope import terminal_env
+    return terminal_env("TERMINAL_ENV", "local") == "local"
+
+
 def unsupported_runtime_message(agent: Any) -> Optional[str]:
     """A review turn on a runtime whose tool loop Hermes does not own is refused, not run."""
-    if active_mode(agent) is not None and getattr(agent, "api_mode", "") == "codex_app_server":
+    if active_mode(agent) is None:
+        return None
+    if not _local_workspace():
+        return _LOCAL_ONLY
+    if getattr(agent, "api_mode", "") == "codex_app_server":
         return (
             "/learn --propose cannot run on the codex app-server runtime: its own shell and file "
             "tools run outside Hermes, so the proposal turn could not be kept read-only. Switch to "
@@ -137,6 +149,8 @@ def _store() -> ProposalStore:
 def _project_root() -> str:
     """The session's project, through the same cwd ladder the file tools and context files read (a
     gateway's process cwd and env are not the session's workspace)."""
+    if not _local_workspace():
+        return "<non-local>"  # withdraw any prior approval without inspecting controller paths
     from agent.runtime_cwd import resolve_agent_cwd
     from agent.skill_utils import find_project_root
     return str(find_project_root() or resolve_agent_cwd().resolve())
@@ -144,6 +158,8 @@ def _project_root() -> str:
 
 def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
     """Trusted resolution of a model-chosen destination; anything else is refused."""
+    if not _local_workspace() or scope.project == "<non-local>":
+        raise ProposalError(_LOCAL_ONLY)
     if kind is LessonKind.RULE and destination in RULE_FILES:
         return Path(scope.project) / destination
     if kind is LessonKind.SKILL and _SKILL_NAME.fullmatch(destination):
@@ -204,6 +220,8 @@ def render_review(agent: Any, answer: Any) -> Any:
 
 def approve_command(session_id: str, arg: str) -> str:
     """``/learn --approve v<N> <digest>``: the user's consent to save exactly the reviewed version."""
+    if not _local_workspace():
+        return _LOCAL_ONLY
     match = _APPROVE_RE.fullmatch(arg.strip())
     if not match:
         return "Usage: /learn --approve v<N> <digest> (both are printed under the proposal)."

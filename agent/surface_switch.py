@@ -66,14 +66,14 @@ def _last_announced_surface(conversation_history: Any) -> str:
     is the last thing the model was told it runs on.  Reading it back is also what keeps a fresh
     AIAgent per turn (the gateway shape) from stacking one copy of the note per turn."""
     # One tool-heavy turn can push the only notice outside a fixed row window.
-    # Check sidecars and multimodal parts without copying every row's visible text.
     for msg in reversed(conversation_history or []):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
+        # Image turns carry the note in a text part, replayed as plain text without a sidecar.
         text = msg.get("api_content")
-        if not text and isinstance(msg.get("content"), list):
-            text = flatten_message_text(msg["content"])
-        if isinstance(text, str) and _SURFACE_SWITCH_NOTE_PREFIX in text:
+        if not isinstance(text, str) or not text:
+            text = flatten_message_text(msg.get("content"))
+        if _SURFACE_SWITCH_NOTE_PREFIX in text:
             tail = text.rsplit(_SURFACE_SWITCH_NOTE_PREFIX, 1)[1]
             return tail.split(_SURFACE_NAME_END, 1)[0].strip()
     return ""

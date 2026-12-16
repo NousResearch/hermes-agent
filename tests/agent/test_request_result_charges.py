@@ -138,3 +138,72 @@ def test_a_cleared_result_is_charged_to_the_two_requests_that_carried_it_and_sha
     from tests.fixtures.storage_holder import raw_holder
     rows = raw_holder(store)._read_all("SELECT * FROM request_result_spans")
     assert rows and not any("xxxx" in str(tuple(r)) or "skill body" in str(tuple(r)) for r in rows)
+
+
+_TOOLS = [{"type": "function", "function": {"name": "web_extract", "parameters": {"type": "object"}}}]
+_CHECKPOINT = {"type": "compaction", "id": "cmp_1", "encrypted_content": "blob"}
+
+
+def _charges(store) -> dict:
+    assert store.usage.flush_usage()
+    return {r["name"]: r["requests"] for r in InsightsEngine(None, persistence=store).generate(days=1)["result_charges"]["dimensions"]["tool"]}
+
+
+def _queue(store, request) -> None:
+    store.usage.queue_usage("s1", UsageDelta(tokens=TokenCounts(input_tokens=10), api_call_count=1, estimated_cost_usd=1.0,
+                                             route=BillingRoute("m-a", "p-1"), request=request))
+
+
+def test_a_result_native_responses_conversion_drops_behind_a_checkpoint_stops_being_charged(store, opted_in):
+    from agent.codex_responses_adapter import _chat_messages_to_responses_input
+    seed_session(store, session_id="s1", source="cli", model="m-a")
+    messages = [{"role": "user", "content": "go"},
+                {"role": "assistant", "content": "", "tool_calls": [_call("c1", "web_extract", urls=["u"])]},
+                _tool("c1", BIG)]
+
+    def send(eligible: bool) -> None:
+        payload = {"tools": _TOOLS, "input": _chat_messages_to_responses_input(messages, native_compaction_eligible=eligible)}
+        _queue(store, request_record(messages, payload))
+
+    send(False)  # 1: c1 rides the wire
+    messages += [{"role": "assistant", "content": "compacted", "codex_reasoning_items": [_CHECKPOINT]},
+                 {"role": "user", "content": "next"},
+                 {"role": "assistant", "content": "", "tool_calls": [_call("c2", "read_file", path="p")]},
+                 _tool("c2", "y" * 500)]
+    send(True)  # 2: the server-side checkpoint replaces everything before it; c1 is not in the input
+    send(True)  # 3
+    # c1 is charged to the one request whose wire carried it; c2 (after the checkpoint) to both later ones.
+    assert _charges(store) == {"web_extract": 1, "read_file": 2}
+
+
+def test_an_evicted_screenshot_is_not_charged_on_the_wire_that_carried_its_placeholder(store, opted_in):
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+    from agent.context_compressor import evict_stale_outbound_tool_images
+    seed_session(store, session_id="s1", source="cli", model="m-a")
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 400}}
+    messages: list[dict] = [{"role": "user", "content": "drive"}]
+    for n in range(24):  # an unreadable image holds the request to the strict 20-image ceiling
+        messages += [{"role": "assistant", "content": "", "tool_calls": [_call(f"s{n}", "browser_vision")]},
+                     {"role": "tool", "tool_call_id": f"s{n}", "content": [{"type": "text", "text": "Screenshot taken"}, image]}]
+    retired: set[str] = set()
+    chat = [dict(m) for m in messages]
+    evict_stale_outbound_tool_images(chat, retired)
+    assert retired and len(retired) < 24
+    # Chat Completions: the send path's latched retire set is the record of the replacement.
+    _queue(store, request_record(chat, {"tools": _TOOLS, "messages": chat}, retired))
+    # Anthropic: the converter evicts on its own; its placeholder in the final payload names the replacement.
+    _system, anthropic = convert_messages_to_anthropic([dict(m) for m in messages])
+    _queue(store, request_record(messages, {"tools": _TOOLS, "messages": anthropic}))
+    # Control: nothing evicted, every screenshot counts.
+    _queue(store, request_record(messages[:21], {"tools": _TOOLS, "messages": messages[:21]}))
+    assert store.usage.flush_usage()
+    from tests.fixtures.storage_holder import raw_holder
+    spans = {r[0]: (r[1], r[2]) for r in raw_holder(store)._read_all(
+        "SELECT tool_call_id, first_seq, last_seq FROM request_result_spans WHERE session_id = 's1'")}
+    for n in range(24):
+        sid = f"s{n}"
+        if sid in retired:
+            # Never charged by requests 1-2; the control request (3) carries the image again and opens a span there.
+            assert spans.get(sid) in (None, (3, 3)), (sid, spans.get(sid))
+        else:
+            assert spans[sid][0] == 1, (sid, spans[sid])

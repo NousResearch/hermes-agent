@@ -12,7 +12,10 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.image_eviction_policy import (
+    IMAGE_STRIPPED_TEXT, SCREENSHOT_RETIRED_TEXT, SCREENSHOT_SUMMARY_PREFIX, images_all_within_many_image_limit,
+    latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids,
+)
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
 from agent.compression_marker import (
     ELISION_MARKER_MAX_LEN,
@@ -1373,9 +1376,9 @@ def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]
     """Copy of a tool message with image payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
     content = msg.get("content")
     if isinstance(content, dict) and content.get("_multimodal"):
-        summary = content.get("text_summary") or "[screenshot removed to save context]"
-        return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
-    stripped = _replace_image_parts(content, "[screenshot removed to save context]")
+        summary = content.get("text_summary") or SCREENSHOT_RETIRED_TEXT
+        return _rewritten(msg, f"{SCREENSHOT_SUMMARY_PREFIX}{str(summary)[:200]}")
+    stripped = _replace_image_parts(content, SCREENSHOT_RETIRED_TEXT)
     return None if stripped is None else _rewritten(msg, stripped)
 
 
@@ -1489,7 +1492,7 @@ def _content_has_images(content: Any) -> bool:
 
 def _strip_images_from_content(content: Any) -> Any:
     """``content`` with image parts replaced by placeholders; unchanged (same object) when none."""
-    stripped = _replace_image_parts(content, "[Attached image — stripped after compression]")
+    stripped = _replace_image_parts(content, IMAGE_STRIPPED_TEXT)
     return content if stripped is None else stripped
 
 

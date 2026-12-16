@@ -144,16 +144,26 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _ledger_record(agent: Any, request_messages: Optional[list], request_payload: Any) -> Any:
+    """The ledger detail of this request: results the final payload carried, minus the ones the
+    send path retired (its latched retire set is the explicit record of that replacement)."""
+    if request_messages is None:
+        return None
+    from agent.image_eviction_policy import outbound_retired_image_ids
+    return request_record(request_messages, request_payload, outbound_retired_image_ids(agent))
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
-    request_messages: Optional[list[dict[str, Any]]] = None,
+    request_messages: Optional[list[dict[str, Any]]] = None, request_payload: Any = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). No-usage responses only
     consume a pending compaction verdict. Returns the loop-visible outcome.
     *request_messages* (the messages the request actually sent) adds the call's request-ledger
-    row with the tool results it carried (``agent/request_ledger.py``); without them none is kept."""
+    row with the tool results it carried (``agent/request_ledger.py``); without them none is kept.
+    *request_payload* (the final provider kwargs) decides which of those results the wire carried."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
@@ -358,7 +368,7 @@ def record_response_usage(
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",
-                request=request_record(request_messages) if request_messages is not None else None,
+                request=_ledger_record(agent, request_messages, request_payload),
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

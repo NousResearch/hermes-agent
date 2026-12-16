@@ -40,6 +40,12 @@ import struct
 from typing import Any, Iterable, Optional, Sequence
 
 OUTBOUND_IMAGE_LIMIT = 20
+# The text an evicted image becomes. The request ledger reads these as the explicit mark that a
+# tool result was replaced, so every eviction pass writes these constants, never its own literal.
+SCREENSHOT_RETIRED_TEXT = "[screenshot removed to save context]"
+IMAGE_STRIPPED_TEXT = "[Attached image — stripped after compression]"
+SCREENSHOT_SUMMARY_PREFIX = "[screenshot removed] "
+REPLACEMENT_TEXTS = frozenset({SCREENSHOT_RETIRED_TEXT, IMAGE_STRIPPED_TEXT})
 # Hard per-request image count on 200K-context Claude models; the ceiling once the many-image
 # stricter cap is provably not live (see module docstring). Deliberately not 600 — the byte
 # budget below binds first for a 200K-context transcript, and the byte ceiling needs no context

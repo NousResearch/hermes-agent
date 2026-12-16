@@ -14,10 +14,11 @@ drops its result), a skill is named only when ``skill_view`` did not report a fa
 a failed call names nothing it loaded), and naming stops at :data:`_RESULTS_MAX` results or
 :data:`_METADATA_BUDGET` encoded bytes. The request's counters, route and cost are recorded either way.
 
-The size is what keeps a cleared result from being charged for every later turn: context management
-replaces old bodies in place (the pruned placeholder, the duplicate marker, a one-line summary or an
-excerpt), always smaller than the body first sent, and the store skips a result carried smaller than
-the body its spans first recorded. The rule lives in the store, so it holds across a resumed process.
+What a request carried is read from the final provider payload, not the message list: a result
+counts only when the wire carries its call id (a native Responses checkpoint or a conversion can
+drop it) and its body there is not a placeholder its owner wrote (an evicted screenshot, the pruned
+output: :func:`carried_as_sent`), and not one the send path retired (its latched retire set). The
+store's size rule stays behind that for history summaries and excerpts carried in place.
 
 Naming the results is an explicit opt-in (``privacy.local_request_attribution`` in the profile's own
 config.yaml, default off): with it off every request still records its counters, route and cost, and
@@ -151,6 +152,81 @@ def included_results(messages: list[dict]) -> tuple[IncludedResult, ...]:
     return tuple(carried)
 
 
+def _wire_tool_bodies(payload: Any) -> Optional[dict[str, Any]]:
+    """``wire call id -> body`` of every tool result the final provider payload carries, or ``None``
+    when the payload shape is not one this reader knows (the caller then trusts the message list).
+
+    Only a payload that declares tools is read: a tools-free request may flatten tool history into
+    plain text (``agent/tool_history_as_text.py``), where no carrier names a call id."""
+    if not isinstance(payload, dict) or not (payload.get("tools") or payload.get("toolConfig")):
+        return None
+    items = payload.get("input")
+    if isinstance(items, list):  # Responses: function_call_output items
+        return {i.get("call_id"): i.get("output") for i in items
+                if isinstance(i, dict) and i.get("type") == "function_call_output" and isinstance(i.get("call_id"), str)}
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return None
+    bodies: dict[str, Any] = {}
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "tool" and isinstance(msg.get("tool_call_id"), str):  # Chat Completions
+            bodies.setdefault(msg["tool_call_id"], msg.get("content"))
+        elif isinstance(msg.get("content"), list):  # Anthropic: tool_result blocks inside a user turn
+            for block in msg["content"]:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                    bodies.setdefault(block["tool_use_id"], block.get("content"))
+                elif isinstance(block.get("toolResult"), dict):  # Bedrock Converse
+                    result = block["toolResult"]
+                    if isinstance(result.get("toolUseId"), str):
+                        bodies.setdefault(result["toolUseId"], result.get("content"))
+    return bodies
+
+
+def _wire_ids(call_id: str) -> tuple[str, ...]:
+    """The ids a stored call id can take on a wire, from each converter's own id mapping."""
+    from agent.anthropic_message_convert import _sanitize_tool_id
+    from agent.codex_responses_adapter import _clamp_responses_call_id, _split_responses_tool_id
+    responses_id = _split_responses_tool_id(call_id)[0] or call_id
+    return (call_id, _sanitize_tool_id(call_id), _clamp_responses_call_id(responses_id))
+
+
+def _is_replacement(body: Any) -> bool:
+    """Whether a carried body is a context-management stand-in, named by the placeholder its owner wrote."""
+    from agent.context_compressor import _PRUNED_TOOL_PLACEHOLDER
+    from agent.image_eviction_policy import REPLACEMENT_TEXTS, SCREENSHOT_SUMMARY_PREFIX
+    if isinstance(body, str):
+        return body == _PRUNED_TOOL_PLACEHOLDER or body.startswith(SCREENSHOT_SUMMARY_PREFIX)
+    if isinstance(body, list):
+        return any(isinstance(p, dict) and p.get("text") in REPLACEMENT_TEXTS for p in body)
+    return False
+
+
+def carried_as_sent(results: Iterable[IncludedResult], payload: Any, replaced_ids: Iterable[str] = ()) -> tuple[IncludedResult, ...]:
+    """The *results* the final provider *payload* actually carries as first sent: a result whose
+    call id the payload does not carry (dropped in conversion) or whose body there is a placeholder
+    (an evicted screenshot, a cleared output), or that a send-path pass retired (*replaced_ids*), is
+    not carried."""
+    bodies = _wire_tool_bodies(payload)
+    retired = set(replaced_ids)
+    kept = []
+    for result in results:
+        if result.tool_call_id in retired:
+            continue
+        if bodies is not None:
+            wire = next((bodies[w] for w in _wire_ids(result.tool_call_id) if w in bodies), _MISSING)
+            if wire is _MISSING or _is_replacement(wire):
+                continue
+        kept.append(result)
+    return tuple(kept)
+
+
+_MISSING = object()
+
+
 def attribution_enabled() -> bool:
     """Whether this profile opted in to naming the tool results each request carried (default off)."""
     try:
@@ -161,8 +237,11 @@ def attribution_enabled() -> bool:
     return isinstance(privacy, dict) and privacy.get("local_request_attribution") is True
 
 
-def request_record(messages: Optional[list[dict]]) -> RequestRecord:
+def request_record(messages: Optional[list[dict]], payload: Any = None, replaced_ids: Iterable[str] = ()) -> RequestRecord:
     """The request-ledger detail of a main-loop request sent with *messages*, recorded now; it names
-    the carried results only when the profile opted in (:func:`attribution_enabled`)."""
-    results = included_results(list(messages or ())) if attribution_enabled() else ()
+    the carried results only when the profile opted in (:func:`attribution_enabled`), and only those
+    the final provider *payload* carried as first sent (:func:`carried_as_sent`)."""
+    results: tuple[IncludedResult, ...] = ()
+    if attribution_enabled():
+        results = carried_as_sent(included_results(list(messages or ())), payload, replaced_ids)
     return RequestRecord(recorded_at=time.time(), results=results)

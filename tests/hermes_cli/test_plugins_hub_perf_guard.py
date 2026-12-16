@@ -5,6 +5,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import web_server
 import hermes_cli.config as _cfg_mod
 import hermes_cli.web_routers.dashboard_ui as _rt_dashboard_ui
@@ -192,6 +194,7 @@ def test_plugin_install_endpoint_invalidates_hub_cache(monkeypatch):
     assert calls["discover"] == 2
 
 
+@pytest.mark.platforms("windows")
 def test_plugins_hub_skips_filesystem_probes_for_entrypoint_plugins(monkeypatch, tmp_path):
     """Entry-point plugins store ``module:attr`` rather than a path; on Windows
     passing that colon-bearing value to manifest or Path probes raises WinError 123 (#170767)."""

@@ -159,6 +159,43 @@ def test_a_read_spilled_by_the_turn_budget_counts_and_a_relative_read_before_a_c
     assert paths == [str(big), str(tmp_path / "later.txt")]
 
 
+def test_a_source_names_the_file_and_machine_each_read_used_after_a_cd_a_spill_and_a_backend_change(
+        tmp_path, monkeypatch):
+    from tools import terminal_tool
+    from tools.calls import handle_function_call
+    from tools.results import BudgetConfig, enforce_turn_budget
+
+    first, moved = tmp_path / "first", tmp_path / "moved"
+    for directory, text in ((first, "Desk 4\n" * 400), (moved, "a different notes file\n")):
+        directory.mkdir()
+        (directory / "notes.txt").write_text(text, encoding="utf-8")
+    cwd_key = terminal_tool.session_cwd_key("task-1")
+    terminal_tool.record_session_cwd(cwd_key, str(first))
+    served = handle_function_call("read_file", {"path": "notes.txt"}, task_id="task-1", tool_call_id="c0",
+                                  session_id="chat-a")
+    assert "Desk 4" in served
+    plan = first / "plan.txt"
+    plan.write_text("Plan A\n", encoding="utf-8")
+    plan_read = handle_function_call("read_file", {"path": str(plan)}, task_id="task-1", tool_call_id="c1",
+                                     session_id="chat-a")
+    spilled, = enforce_turn_budget([{"role": "tool", "tool_call_id": "c0", "content": served}],
+                                   config=BudgetConfig(turn_budget=1000))
+    assert spilled["content"].startswith("<persisted-output>")
+    messages = _turn("remember my desk", ("notes.txt", spilled["content"]), (str(plan), plan_read))
+    messages[-3]["tool_calls"].append({"id": "t", "type": "function", "function": {"name": "terminal",
+                                                                                   "arguments": "{}"}})
+    # After the read: the terminal moved the session and the task now plans another backend.
+    terminal_tool.record_session_cwd(cwd_key, str(moved))
+    monkeypatch.setattr(terminal_tool, "_planned_backends", lambda task_id: frozenset({"docker"}))
+    _save("chat-a", messages, "Desk is 4.")
+
+    assert _source_of("Desk is 4.")["source"]["sources"][1:] == [
+        {"kind": "file", "path": str(first / "notes.txt"), "available": True},
+        {"kind": "file", "path": str(plan), "available": True}]  # read on this host, not the backend planned now
+    # The model-visible result carries no recorded path.
+    assert str(first) not in json.loads(served)["content"] and "files_on" not in served
+
+
 @pytest.mark.platforms("posix")
 def test_open_time_reports_a_blocked_directory(tmp_path):
     import os

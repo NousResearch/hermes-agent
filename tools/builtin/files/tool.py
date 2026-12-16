@@ -21,6 +21,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from agent.memory_provenance import note_read
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -665,7 +666,20 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
 
 
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
-    """Read a file with pagination and line numbers.
+    """Read a file with pagination and line numbers (``_read_file``). A successful read also notes,
+    for memory sources, which file it resolved to and through which backend, as of this call."""
+    resolved: list[str] = []
+    result = _read_file(path, offset, limit, task_id, resolved)
+    if resolved:
+        try:
+            note_read(path, resolved[0], task_id, result, _get_file_ops(task_id))
+        except Exception:
+            logger.debug("memory source read note failed", exc_info=True)
+    return result
+
+
+def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: list[str]) -> str:
+    """``read_file_tool``'s body; appends the path the read resolved to to *resolved_out*.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
     device-path blocklist (no I/O) → stat-based special-file guard (host only)
@@ -693,6 +707,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 "block or produce infinite output.")
 
         _resolved = PurePosixPath(path) if unanchored else _resolve_path_for_task(path, task_id)
+        resolved_out.append(str(_resolved))
 
         # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
         if _file_ops_uses_host_paths(_get_file_ops(task_id)):

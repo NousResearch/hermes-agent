@@ -21,6 +21,8 @@ import json
 import logging
 import os
 import stat
+import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -39,6 +41,13 @@ _READ_TOOLS = frozenset({"read_file"})
 # Tools that can move the session's working directory: a relative read made before one of them
 # no longer resolves to the file it read, so it is not named at all rather than named wrongly.
 _CWD_TOOLS = frozenset({"terminal"})
+# Recent successful reads by tool call id, captured when each read ran: ``(session id, path as
+# written, path it resolved to, backend it read through)``. Process-local and never shown to the
+# model; a save looks its turn's reads up here, so neither a later ``cd`` nor a spilled result nor a
+# backend change since the read decides which file a source names.
+_READS_CAP = 512
+_reads: OrderedDict[str, tuple[str, str, str, str]] = OrderedDict()
+_reads_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -49,14 +58,14 @@ class WriteSource:
     origin: str
     session_id: str = ""
     files: tuple[str, ...] = ()
-    # The backend the files were read through when it is not this machine (``docker``, ``ssh``,
-    # ``hosted``...); empty for the host. Their availability can only be checked on the host.
-    files_on: str = ""
+    # Per file, the backend it was read through when it is not this machine (``docker``, ``ssh``,
+    # ``device``, ``hosted``...); empty for the host. Only host files can be checked on the host.
+    files_on: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """The source as JSON, carried on a staged write so its replay is attributed to it."""
         return {"origin": self.origin, "session_id": self.session_id, "files": list(self.files),
-                **({"files_on": self.files_on} if self.files_on else {})}
+                **_files_on_field(self.files_on)}
 
     @classmethod
     def from_dict(cls, data: Any) -> Optional[WriteSource]:
@@ -65,9 +74,26 @@ class WriteSource:
             return None
         files = data.get("files") if isinstance(data.get("files"), list) else []
         session_id, files_on = data.get("session_id"), data.get("files_on")
+        files = tuple(f for f in files if isinstance(f, str))[:_FILES_CAP]
         return cls(origin=data["origin"], session_id=session_id if isinstance(session_id, str) else "",
-                   files=tuple(f for f in files if isinstance(f, str))[:_FILES_CAP],
-                   files_on=files_on if isinstance(files_on, str) else "")
+                   files=files, files_on=_backends_for(files, files_on))
+
+
+def _backends_for(files: Any, files_on: Any) -> tuple[str, ...]:
+    """One backend per file from a stored ``files_on``: a string covers every file (records written
+    before reads were captured one by one), a list names each file's own."""
+    count = len(files) if isinstance(files, (list, tuple)) else 0
+    if isinstance(files_on, list):
+        return tuple((b if isinstance(b, str) else "unknown") for b in files_on[:count]) + ("unknown",) * (
+            count - len(files_on[:count]))
+    return (files_on if isinstance(files_on, str) else "",) * count
+
+
+def _files_on_field(backends: tuple[str, ...]) -> dict[str, Any]:
+    """``files_on`` as stored: omitted for host-only files, one string when every file shares it."""
+    if not any(backends):
+        return {}
+    return {"files_on": backends[0] if len(set(backends)) == 1 else list(backends)}
 
 
 # Private key a store closure adds to its extra fields: ``{entry after the write: the entry it was
@@ -134,9 +160,40 @@ def _read_succeeded(content: Any) -> bool:
     return _served(data)
 
 
-def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
-    """Files read with a read tool since the turn's user message whose result came back and
-    succeeded, oldest first, deduped. A failed, refused or still-running read is no evidence."""
+def note_read(raw: str, resolved: str, task_id: str, result: Any, file_ops: Any = None) -> None:
+    """Capture, as the read runs, which file a successful ``read_file`` call read and through which
+    backend, keyed by its tool call id. Nothing is added to the result the model sees."""
+    from approval.context import _approval_session_id, _approval_tool_call_id
+
+    call_id = _approval_tool_call_id.get()
+    if not call_id or not isinstance(raw, str) or not _read_succeeded(result):
+        return
+    entry = (_approval_session_id.get(), raw.strip(), resolved, _files_backend(task_id, file_ops))
+    with _reads_lock:
+        _reads.pop(call_id, None)
+        _reads[call_id] = entry
+        while len(_reads) > _READS_CAP:
+            _reads.popitem(last=False)
+
+
+def _read_at_call_time(call: dict, session_id: str, raw: str) -> Optional[tuple[str, str]]:
+    """``(resolved path, backend)`` captured when *call* ran, or None when it was not captured (an
+    earlier process, an evicted entry) or the capture is another session's call under the same id."""
+    from session_rules.turns import tool_call_id_variants
+
+    with _reads_lock:
+        for call_id in tool_call_id_variants(call):
+            entry = _reads.get(call_id)
+            if entry is not None and entry[:2] == (session_id, raw):
+                return entry[2], entry[3]
+    return None
+
+
+def _turn_reads(messages: Optional[list], session_id: str, resolve, backend) -> list[tuple[str, str]]:
+    """``(path, backend)`` per file read with a read tool since the turn's user message whose result
+    came back and succeeded, oldest first, deduped. A failed, refused or still-running read is no
+    evidence. Each read is named as captured when it ran; one that was not captured is resolved now
+    (``resolve``/``backend``), except a relative read a later call may have moved away from."""
     calls: list[dict] = []
     results: dict[str, Any] = {}
     for message in reversed(messages or []):
@@ -148,7 +205,7 @@ def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
             calls[:0] = [c for c in message.get("tool_calls") or [] if isinstance(c, dict)]
         elif message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str):
             results[message["tool_call_id"]] = message.get("content")
-    paths: list[str] = []
+    reads: dict[str, str] = {}
     names = [(c.get("function") or {}).get("name") for c in calls]
     for index, call in enumerate(calls):
         fn = call.get("function") or {}
@@ -160,13 +217,15 @@ def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
             continue
         raw = (args.get("path") if isinstance(args, dict) else None) or ""
         raw = raw.strip() if isinstance(raw, str) else ""
-        relative = raw and not os.path.isabs(os.path.expanduser(raw))
-        if not raw or (relative and _CWD_TOOLS.intersection(names[index + 1:])):
-            continue  # resolving it now could name a different file than the one it read
-        path = resolve(raw)
-        if path not in paths:
-            paths.append(path)
-    return tuple(paths[-_FILES_CAP:])
+        if not raw:
+            continue
+        seen = _read_at_call_time(call, session_id, raw)
+        if seen is None:
+            if not os.path.isabs(os.path.expanduser(raw)) and _CWD_TOOLS.intersection(names[index + 1:]):
+                continue  # resolving it now could name a different file than the one it read
+            seen = (resolve(raw), backend())
+        reads.setdefault(*seen)
+    return list(reads.items())[-_FILES_CAP:]
 
 
 def source_from_turn(*, origin: str, session_id: str, messages: Optional[list], task_id: str) -> WriteSource:
@@ -178,20 +237,29 @@ def source_from_turn(*, origin: str, session_id: str, messages: Optional[list], 
         except (OSError, ValueError, RuntimeError):  # an unresolvable path is still worth naming as read
             return os.path.expanduser(raw)
 
-    files = _turn_read_paths(messages, _resolve)
+    reads = _turn_reads(messages, session_id or "", _resolve, lambda: _files_backend(task_id))
     return WriteSource(origin=origin or "assistant_tool", session_id=session_id or "",
-                       files=files, files_on=_files_backend(task_id) if files else "")
+                       files=tuple(p for p, _ in reads), files_on=tuple(b for _, b in reads))
 
 
-def _files_backend(task_id: str) -> str:
-    """Where *task_id*'s file tools read: empty for this machine, else the backend name. Only the
-    local backend reads the host's disk; an undeterminable backend is not assumed to be it."""
+def _files_backend(task_id: str, file_ops: Any = None) -> str:
+    """Where *task_id*'s file tools read: empty for this machine, else the backend name. With the
+    *file_ops* a read used, its environment decides; otherwise the task's planned backend. Only the
+    host's own files are empty; an undeterminable backend is not assumed to be the host."""
     try:
         from terminal_backends.hosted_scope import hosted_scope
-        from tools.terminal_tool import _planned_backends
 
         if hosted_scope() is not None:
             return "hosted"
+        if file_ops is not None:
+            from tools.builtin.files.tool import _file_ops_uses_host_paths
+
+            if _file_ops_uses_host_paths(file_ops):
+                return ""
+            tag = getattr(getattr(file_ops, "env", None), "env_type", None)
+            return tag if isinstance(tag, str) and tag else "unknown"
+        from tools.terminal_tool import _planned_backends
+
         backends = _planned_backends(task_id)
     except (ImportError, OSError, ValueError, RuntimeError, KeyError):
         logger.debug("memory source backend lookup failed", exc_info=True)
@@ -223,7 +291,7 @@ def _now() -> str:
 
 def _record_for(source: WriteSource) -> dict[str, Any]:
     record = {"origin": source.origin, "session_id": source.session_id, "files": list(source.files),
-              "files_on": source.files_on, "saved_at": _now()}
+              **_files_on_field(source.files_on), "saved_at": _now()}
     return {k: v for k, v in record.items() if v not in ("", [])}
 
 
@@ -311,10 +379,10 @@ def _open_file(path: str, backend: str = "") -> dict[str, Any]:
 
 
 def _open_record(record: dict[str, Any]) -> dict[str, Any]:
-    location = record.get("files_on")
-    backend = location if isinstance(location, str) else ""
+    files = record.get("files") if isinstance(record.get("files"), list) else []
     sources = ([_open_chat(record["session_id"])] if record.get("session_id") else []) + [
-        _open_file(p, backend) for p in record.get("files") or [] if isinstance(p, str)]
+        _open_file(p, backend) for p, backend in zip(files, _backends_for(files, record.get("files_on")))
+        if isinstance(p, str)]
     return {"origin": record.get("origin") or "unrecorded", "saved_at": record.get("saved_at"), "sources": sources}
 
 

@@ -71,6 +71,7 @@ class FieldSpec:
     min_value: Optional[int | float] = None
     max_value: Optional[int | float] = None
     clamp_min: bool = False  # clamp < min_value to min_value (still records a warning)
+    allow_digit_separators: bool = False  # accept single '_' between digits in string ints
     hint: str = ""
 
 
@@ -199,7 +200,10 @@ def _parse_field_value(
     if spec.false_as_none and raw is False:
         return None
 
-    parsed = _parse_kind(spec.kind, raw, strict_type=spec.strict_type)
+    value = raw
+    if spec.allow_digit_separators and isinstance(raw, str):
+        value = re.sub(r"(?<=[0-9])_(?=[0-9])", "", raw)
+    parsed = _parse_kind(spec.kind, value, strict_type=spec.strict_type)
     if parsed is _BAD:
         dotted = ".".join((*section_path, spec.name))
         fallback, action = _fallback_for(spec)
@@ -236,18 +240,10 @@ def _parse_field_value(
         if spec.min_value is not None and parsed < spec.min_value:
             dotted = ".".join((*section_path, spec.name))
             if spec.clamp_min:
-                clamped = int(spec.min_value) if spec.kind is FieldKind.INT else float(spec.min_value)
-                problems.append(
-                    SchemaProblem(
-                        path=dotted,
-                        expected=f">= {spec.min_value}",
-                        found=_freeze(raw),
-                        message=f"{dotted} must be >= {spec.min_value}, got {raw!r}; clamping to {clamped!r}",
-                        hint=spec.hint or f"Set {dotted} to a number >= {spec.min_value}",
-                    )
-                )
-                return clamped
-            fallback, action = _fallback_for(spec)
+                fallback = int(spec.min_value) if spec.kind is FieldKind.INT else float(spec.min_value)
+                action = f"clamping to {fallback!r}"
+            else:
+                fallback, action = _fallback_for(spec)
             problems.append(
                 SchemaProblem(
                     path=dotted,
@@ -489,6 +485,7 @@ class ToolOutputSection(SectionSchema):
             "max_bytes",
             50_000,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=1,
             hint="Set tool_output.max_bytes to a positive integer.",
         ),
@@ -496,6 +493,7 @@ class ToolOutputSection(SectionSchema):
             "max_lines",
             2000,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=1,
             hint="Set tool_output.max_lines to a positive integer.",
         ),
@@ -503,6 +501,7 @@ class ToolOutputSection(SectionSchema):
             "max_line_length",
             2000,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=1,
             hint="Set tool_output.max_line_length to a positive integer.",
         ),
@@ -519,6 +518,7 @@ class PrivacySection(SectionSchema):
             "redact_pii",
             False,
             FieldKind.BOOL,
+            aliases=(("1", True), ("0", False)),
             hint="Set privacy.redact_pii to true or false.",
         ),
     )
@@ -542,6 +542,7 @@ class HumanDelaySection(SectionSchema):
             "min_ms",
             800,
             FieldKind.INT,
+            allow_digit_separators=True,
             aliases=(("", None),),
             min_value=0,
             hint="Set human_delay.min_ms to a non-negative integer.",
@@ -550,6 +551,7 @@ class HumanDelaySection(SectionSchema):
             "max_ms",
             2500,
             FieldKind.INT,
+            allow_digit_separators=True,
             aliases=(("", None),),
             min_value=0,
             hint="Set human_delay.max_ms to a non-negative integer.",
@@ -567,6 +569,7 @@ class GoalsSection(SectionSchema):
             "max_turns",
             250,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=1,
             hint="Set goals.max_turns to a positive integer.",
         ),
@@ -581,6 +584,7 @@ class LoopsSection(SectionSchema):
             "min_interval_seconds",
             30,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=5,
             clamp_min=True,
             hint="Set loops.min_interval_seconds to an integer >= 5.",
@@ -589,6 +593,7 @@ class LoopsSection(SectionSchema):
             "max_ticks",
             100,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=0,
             clamp_min=True,
             hint="Set loops.max_ticks to a non-negative integer (0 = unlimited).",
@@ -597,6 +602,7 @@ class LoopsSection(SectionSchema):
             "self_paced_floor_seconds",
             60,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=10,
             clamp_min=True,
             hint="Set loops.self_paced_floor_seconds to an integer >= 10.",
@@ -605,6 +611,7 @@ class LoopsSection(SectionSchema):
             "self_paced_ceiling_seconds",
             900,
             FieldKind.INT,
+            allow_digit_separators=True,
             min_value=10,
             clamp_min=True,
             hint="Set loops.self_paced_ceiling_seconds to an integer >= 10.",

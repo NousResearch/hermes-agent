@@ -217,9 +217,24 @@ def test_wave2_sections_defaults_parsing_and_validation(tmp_path):
     ):
         assert DEFAULT_CONFIG[key] == cls.defaults()
 
-    # Privacy handles YAML string booleans accurately (never bool("false") == True).
+    # Privacy handles YAML/env string booleans & numeric switches accurately (never bool("false") == True).
     assert PrivacySection.from_config({"privacy": {"redact_pii": "false"}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "0"}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": 0}}).redact_pii is False
     assert PrivacySection.from_config({"privacy": {"redact_pii": "yes"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "1"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": 1}}).redact_pii is True
+
+    # Wave 2 integer fields preserve single-underscore digit separators from quoted/env strings,
+    # while rejecting malformed separators (_1200, 1__200, 1200_).
+    assert LoopsSection.from_config({"loops": {"min_interval_seconds": "1_200"}}).min_interval_seconds == 1200
+    assert ToolOutputSection.from_config({"tool_output": {"max_bytes": "1_200"}}).max_bytes == 1200
+    assert HumanDelaySection.from_config({"human_delay": {"mode": "custom", "min_ms": "1_200"}}).min_ms == 1200
+    assert GoalsSection.from_config({"goals": {"max_turns": "1_200"}}).max_turns == 1200
+    for bad_sep in ("_1200", "1__200", "1200_"):
+        bad_view = LoopsSection.from_config({"loops": {"min_interval_seconds": bad_sep}})
+        assert bad_view.min_interval_seconds == 30
+        assert len(bad_view.problems) == 1
 
     # Parity with leaf-layer constants that cannot import hermes_cli.
     from session_rules.automation import DEFAULT_MAX_TICKS, DEFAULT_MAX_TURNS

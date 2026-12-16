@@ -228,3 +228,18 @@ def test_adjacent_user_rows_keep_their_own_expiry_on_resume():
         text = " ".join(m["content"] for m in replay)
         assert "Iris" in text and "EXPIRED" in text and "confirm reboot" not in text
         assert canonicalize_replay_history(replay, now=300) == replay
+
+
+def test_stale_confirmation_expires_in_an_ordinary_image_turn_without_mutating_it():
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    text = {"type": "text", "text": "confirm reboot"}
+    row: dict = {"role": "user", "content": [image, text, "Project Iris"], "timestamp": 100,
+           "api_content": [text], "display_metadata": {"typed_ask": text["text"]}}
+    assert canonicalize_replay_history([row], now=101) == [row]
+    expired, = canonicalize_replay_history([row], now=200)
+    assert "EXPIRED" in expired["content"][1]["text"]
+    assert expired["content"][0] == image and expired["content"][2] == "Project Iris"
+    assert "api_content" not in expired and "typed_ask" not in expired.get("display_metadata", {})
+    assert row["content"][1]["text"] == "confirm reboot" and row["api_content"] == [text]

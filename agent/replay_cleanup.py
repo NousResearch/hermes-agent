@@ -329,9 +329,15 @@ def strip_stale_dangerous_confirmations(
             # every confirmation it quotes is at least as old. Only the handoff and a user's own carried
             # confirmation expire; the rest of the carrier is untouched.
             cleaned.append(_expire_summary_carrier(msg) or msg)
-        elif msg.get("role") == "user" and isinstance(content, str):
-            logger.debug("Redacting stale dangerous-confirmation text in user message: %r", str(content)[:80])
-            cleaned.append(_expired_copy(msg, _EXPIRED_CONFIRMATION_SENTINEL))
+        elif msg.get("role") == "user":
+            logger.debug("Redacting stale dangerous-confirmation text in user message")
+            # Live image turns use content parts. Preserve images and unrelated text blocks.
+            replacement = [
+                _with_part_text(part, _EXPIRED_CONFIRMATION_SENTINEL)
+                if is_dangerous_confirmation(_part_text(part)) else part
+                for part in content
+            ] if isinstance(content, list) else _EXPIRED_CONFIRMATION_SENTINEL
+            cleaned.append(_expired_copy(msg, replacement))
         else:
             cleaned.append(msg)
     return cleaned

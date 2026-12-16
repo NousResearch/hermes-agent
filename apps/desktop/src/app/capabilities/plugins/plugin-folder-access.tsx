@@ -28,7 +28,8 @@ type FolderAccessCopy = ReturnType<typeof useI18n>['t']['skills']['plugins']['fo
 function GrantExclusions({ copy, folderId, pluginId }: { copy: FolderAccessCopy; folderId: string; pluginId: string }) {
   const door = window.hermesDesktop?.pluginFiles
 
-  const { data, isError } = useQuery({
+  const { t } = useI18n()
+  const { data, isError, isFetching, refetch } = useQuery({
     enabled: Boolean(door?.exclusions),
     queryFn: () => door!.exclusions!(pluginId, folderId),
     queryKey: [...grantsKey(pluginId), 'exclusions', folderId],
@@ -42,7 +43,14 @@ function GrantExclusions({ copy, folderId, pluginId }: { copy: FolderAccessCopy;
   const caption = 'text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
 
   if (isError || !data?.ok) {
-    return <span className={caption}>{copy.excludedLoadFailed}</span>
+    return (
+      <div className="flex items-center gap-2">
+        <span className={caption}>{copy.excludedLoadFailed}</span>
+        <Button disabled={isFetching} onClick={() => void refetch()} size="xs" variant="text">
+          {t.common.retry}
+        </Button>
+      </div>
+    )
   }
 
   const shown = data.excluded.slice(0, EXCLUDED_SHOWN)

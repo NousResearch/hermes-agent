@@ -6,20 +6,25 @@ Under normal operation either every file ends up holding exactly the reviewed te
 1. **Gate.** Skill targets pass the same content checks ``skill_manage`` applies (user lock,
    frontmatter, size, description budget). When ``skills.write_approval`` is on, the save is refused
    whole: that gate stages skill writes for ``/skills approve`` and is not ours to skip.
-2. **Prepare.** Each target is re-read as raw bytes and must still be the reviewed text; the new
+2. **Prepare.** Each target is re-read as raw bytes and must still be the reviewed text, resolve to
+   the reviewed location and hold the reviewed raw bytes (:func:`bind`); the new
    bytes (the reviewed ``after``, plus the file's own BOM if it had one, no newline translation) are
    written to a fsynced temp file beside it. A failure here (permissions, full disk) touches no target.
-3. **Commit.** Just before each rename the target must still hold the bytes read in step 2; creates
+3. **Commit.** Just before each rename the target must still resolve to the same location and hold
+   the bytes read in step 2; creates
    never clobber a file that appeared meanwhile. A failure rolls back every rename already done.
 4. **Scan.** Skills then get the agent-created security scan; a block rolls everything back.
-5. **History.** Saved skills go to the skill ledger and usage records as a ``skill_manage``
+5. **History.** Captured before step 2, recorded once the recovery copies are gone: saved skills
+   go to the skill ledger and usage records as a ``skill_manage``
    create/edit would (:func:`skill_md_path` resolves the same skill dirs it does).
 
-:func:`read_current` is the matching reader: strict UTF-8, BOM stripped, line endings kept.
+:func:`bind` is the matching reader: strict UTF-8, BOM stripped, line endings kept, plus the
+fully resolved path and a hash of the raw bytes, which the proposal stores and its digest covers.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from contextlib import ExitStack, suppress
@@ -27,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from agent.learn.proposal import ProposalError
+from agent.learn.proposal import Current, ProposalError
 
 _BOM = b"\xef\xbb\xbf"
 
@@ -49,10 +54,20 @@ def _decode(raw: bytes, path: Path) -> str:
         raise ProposalError(f"{path} is not UTF-8 text") from exc
 
 
-def read_current(path: Path) -> Optional[str]:
-    """Current text exactly as it would be rewritten (only a leading BOM is set aside)."""
+def _location(path: Path) -> str:
+    """The file a write to *path* would reach: every symlinked parent resolved."""
+    return os.path.realpath(path)
+
+
+def _state(raw: Optional[bytes]) -> str:
+    return "absent" if raw is None else "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def bind(path: Path) -> Current:
+    """Current text exactly as it would be rewritten (only a leading BOM is set aside), bound to
+    the resolved location and the raw bytes (BOM included) it was read from."""
     raw = _read_bytes(path)
-    return None if raw is None else _decode(raw, path)
+    return Current(None if raw is None else _decode(raw, path), _location(path), _state(raw))
 
 
 @dataclass
@@ -63,6 +78,8 @@ class Target:
     before: str
     after: str
     creates: bool
+    location: str  # from :func:`bind` at review time
+    state: str
     skill: Optional[str] = None
     _raw: Optional[bytes] = field(default=None, repr=False)
     _tmp: Optional[Path] = field(default=None, repr=False)
@@ -120,7 +137,8 @@ def _skill_gate(target: Target) -> None:
 def _prepare(target: Target) -> None:
     raw = _read_bytes(target.path)
     current = None if raw is None else _decode(raw, target.path)
-    if (current is not None) if target.creates else (current != target.before):
+    if ((current is not None) if target.creates else (current != target.before)) or (
+            (_location(target.path), _state(raw)) != (target.location, target.state)):
         raise ProposalError(f"target changed since the proposal was made: {target.path}")
     target._raw = raw
     missing = [p for p in [target.path.parent, *target.path.parent.parents] if not p.exists()]
@@ -147,7 +165,7 @@ def _prepare(target: Target) -> None:
 
 
 def _commit(target: Target) -> None:
-    if _read_bytes(target.path) != target._raw:
+    if _location(target.path) != target.location or _read_bytes(target.path) != target._raw:
         raise ProposalError(f"target changed while saving: {target.path}")
     tmp = target._tmp
     assert tmp is not None, "commit before prepare"
@@ -208,13 +226,12 @@ def apply_all(targets: list[Target], session_id: Optional[str] = None) -> None:
             if skills:
                 from tools.skill_manager_tool import _skill_mutation_locks
                 locks.enter_context(_skill_mutation_locks(skills))
+            history = _capture_history(targets)  # before any temp file exists beside a skill
             for target in targets:
                 _prepare(target)
-            history = _capture_history(targets)
             for target in targets:
                 _commit(target)
             _scan(targets)
-            _record_history(targets, history, session_id)
         except BaseException as exc:
             failures = []
             for target in reversed(targets):
@@ -233,3 +250,4 @@ def apply_all(targets: list[Target], session_id: Optional[str] = None) -> None:
             raise
         for target in targets:
             _discard_backup(target)
+        _record_history(targets, history, session_id)  # best-effort, after the recovery copies are gone

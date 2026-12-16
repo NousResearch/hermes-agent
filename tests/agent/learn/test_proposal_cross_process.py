@@ -22,7 +22,7 @@ CHILD = textwrap.dedent(
     import json, os, sys
     from tests.waiting import wait_until
     from pathlib import Path
-    from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
+    from agent.learn.proposal import Current, LessonKind, ProposalError, ProposalScope, ProposalStore
 
     op, state, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     scope = ProposalScope("s1", "default", "/repo")
@@ -35,7 +35,9 @@ CHILD = textwrap.dedent(
         if op in ("approve", "stage"):
             wait_until(lambda: len(list(work.glob("entered-" + op + "-*"))) == 2,
                        timeout=20, what="both contenders started")
-        return "old\\n" if destination == "AGENTS.md" else None
+        if destination != "AGENTS.md":
+            return Current(None, "/repo/" + destination, "absent")
+        return Current("old\\n", "/repo/AGENTS.md", "old")
 
     def payload(after):
         return {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e",
@@ -97,7 +99,7 @@ def _wait_file(path: Path) -> None:
 
 
 def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
-    from agent.learn.proposal import ProposalScope, ProposalStore
+    from agent.learn.proposal import Current, ProposalScope, ProposalStore
 
     state, work = tmp_path / "proposals", tmp_path / "work"
     work.mkdir()
@@ -105,7 +107,7 @@ def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
         ProposalScope("s1", "default", "/repo"),
         {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e", "reason": "r",
                       "before": "old\n", "after": "v1\n"}]},
-        lambda k, d: "old\n")
+        lambda k, d: Current("old\n", "/repo/AGENTS.md", "old"))
     (work / "view.json").write_text(json.dumps({"version": view.version, "digest": view.digest}))
     approvers = [_spawn("approve", state, work, name) for name in ("cli", "gateway")]
     for child in approvers:
@@ -125,7 +127,7 @@ def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
 
 
 def test_newer_turn_or_approval_window_never_resurrects_a_stale_revision(tmp_path):
-    from agent.learn.proposal import ProposalScope, ProposalStore
+    from agent.learn.proposal import Current, ProposalScope, ProposalStore
 
     state, work = tmp_path / "proposals", tmp_path / "work"
     work.mkdir()
@@ -133,14 +135,15 @@ def test_newer_turn_or_approval_window_never_resurrects_a_stale_revision(tmp_pat
     store = ProposalStore(state)
     v1 = store.stage(scope, {"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "e",
                                           "reason": "r", "before": "old\n", "after": "v1\n"}]},
-                     lambda k, d: "old\n")
+                     lambda k, d: Current("old\n", "/repo/AGENTS.md", "old"))
 
     old_turn = _spawn("turn", state, work, "old")  # gateway: /learn --revise starts a model turn
     _wait_file(work / "began-old")
     # While that turn is thinking, no lock is held and the reviewed v1 is already withdrawn.
     assert store.pending(scope) is None
     try:
-        store.approve(scope, v1.version, v1.digest, lambda k, d: "old\n", lambda c: None)
+        store.approve(scope, v1.version, v1.digest, lambda k, d: Current("old\n", "/repo/AGENTS.md", "old"),
+                      lambda c: None)
         raise AssertionError("v1 approved while a revision was in flight")
     except Exception as exc:
         assert "no pending" in str(exc)

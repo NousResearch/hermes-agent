@@ -47,7 +47,8 @@ def test_rollback_keeps_the_original_when_an_editor_changes_the_file(tmp_path):
 
     path = tmp_path / "AGENTS.md"
     path.write_bytes(b"original\r\n")
-    target = save.Target(path, "original\r\n", "approved", False)
+    bound = save.bind(path)
+    target = save.Target(path, "original\r\n", "approved", False, bound.location, bound.state)
     save._prepare(target)
     save._commit(target)
     path.write_bytes(b"another editor")
@@ -81,10 +82,15 @@ def test_a_write_failure_on_a_later_file_leaves_every_file_untouched(env):
 def test_a_target_edited_after_verification_aborts_the_whole_save(env):
     """The writer re-checks each target itself: a stale second file keeps the first one unwritten too."""
     _, repo, scope, _ = env
+    from agent.learn import save
+
     (repo / "AGENTS.md").write_text("# A\n", encoding="utf-8")
+    (repo / "CLAUDE.md").write_text("# C\n", encoding="utf-8")
+    reviewed = {name: save.bind(repo / name) for name in ("AGENTS.md", "CLAUDE.md")}
     (repo / "CLAUDE.md").write_text("# C edited meanwhile\n", encoding="utf-8")
-    changes = (StagedChange(LessonKind.RULE, "AGENTS.md", "# A\n", "# A2\n", False),
-               StagedChange(LessonKind.RULE, "CLAUDE.md", "# C\n", "# C2\n", False))
+    changes = tuple(StagedChange(LessonKind.RULE, name, text, text.replace("\n", "2\n"), False,
+                                 reviewed[name].location, reviewed[name].state)
+                    for name, text in (("AGENTS.md", "# A\n"), ("CLAUDE.md", "# C\n")))
     with pytest.raises(ValueError, match="changed"):
         review_turn._applier(scope)(changes)
     assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# A\n"
@@ -149,3 +155,37 @@ def test_an_approved_skill_save_lands_in_the_skill_history(env):
     ledger = home / "skills" / ".curator_ledger.jsonl"
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8-sig").splitlines()] if ledger.exists() else []
     assert [(r.get("action"), r.get("skill")) for r in rows] == [("edit", "deploy-notes")], rows
+    assert ".learn_" not in ledger.read_text(encoding="utf-8-sig")  # no save temp file enters the history
+
+
+@pytest.mark.parametrize("change", ["same_skill_in_earlier_root", "redirected_parent", "bom_added", "bom_removed"])
+def test_approval_refuses_a_target_that_now_resolves_or_reads_differently(env, tmp_path, change):
+    """Same text is not enough: approval needs the reviewed resolved file and its exact raw bytes."""
+    home, repo, scope, _ = env
+    shared = tmp_path / "shared"
+    (home / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {shared}\n", encoding="utf-8")
+    skill_md = shared / "deploy-notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text(SKILL, encoding="utf-8")
+    rules = repo / "AGENTS.md"
+    rules.write_bytes(b"\xef\xbb\xbf# Rules\n" if change == "bom_removed" else b"# Rules\n")
+    lessons = [_lesson("rule", "AGENTS.md", "# Rules\n", "# Rules\n- new\n"),
+               _lesson("skill", "deploy-notes", SKILL, SKILL + "- new\n")]
+    view = review_turn._store().stage(scope, {"lessons": lessons}, review_turn._reader(scope))
+    elsewhere = tmp_path / "elsewhere"
+    if change == "same_skill_in_earlier_root":  # identical bytes, but a different skill wins lookup now
+        (home / "skills" / "deploy-notes").mkdir()
+        (home / "skills" / "deploy-notes" / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    elif change == "redirected_parent":  # the reviewed skill dir now links to an identical copy
+        (elsewhere / "deploy-notes").mkdir(parents=True)
+        (elsewhere / "deploy-notes" / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        skill_md.parent.rename(tmp_path / "reviewed")
+        skill_md.parent.symlink_to(elsewhere / "deploy-notes", target_is_directory=True)
+    else:
+        rules.write_bytes(b"\xef\xbb\xbf# Rules\n" if change == "bom_added" else b"# Rules\n")
+    before = _snapshot(repo, home / "skills", shared, *([elsewhere] if elsewhere.exists() else []))
+
+    result = review_turn.approve_command("s1", f"v{view.version} {view.digest[:12]}")
+
+    assert result.startswith("Not saved") and "changed" in result, result
+    assert _snapshot(repo, home / "skills", shared, *([elsewhere] if elsewhere.exists() else [])) == before

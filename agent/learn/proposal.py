@@ -15,8 +15,13 @@ Model JSON (parsed by the caller, validated here)::
 Trust model:
 
 - ``destination`` is an opaque model string. The caller's ``reader(kind, destination)``
-  resolves it with trusted logic and returns the current full text, ``None`` when the target
-  does not exist yet, or raises (any exception) to refuse it. This module never opens paths.
+  resolves it with trusted logic and returns a :class:`Current`: the full text (``None`` when
+  the target does not exist yet), the exact resolved ``location`` and the raw byte ``state``;
+  or raises (any exception) to refuse it. This module never opens paths.
+- Location and state are stored with each change and covered by the digest; approval re-reads
+  every target and refuses unless all three still match, so the same text reached through a
+  different resolution (another skill root, a redirected parent dir) or different raw bytes
+  (a BOM added or removed) never approves.
 - The pending record lives only inside :class:`ProposalStore`, keyed by
   :class:`ProposalScope` (session, profile, project). Approval inputs are only
   ``(scope, version, digest)``; the applied changes always come from the stored record.
@@ -101,6 +106,15 @@ class Lesson:
 
 
 @dataclass(frozen=True)
+class Current:
+    """What the trusted resolver found for one destination: text plus what it is bound to."""
+
+    text: str | None  # None: the target does not exist yet
+    location: str  # the exact resolved target (opaque here)
+    state: str  # the raw byte state the text was read from (opaque here)
+
+
+@dataclass(frozen=True)
 class StagedChange:
     """One verified write the caller's gated writer may perform (never a ``skip``)."""
 
@@ -109,6 +123,8 @@ class StagedChange:
     before: str
     after: str
     creates: bool
+    location: str
+    state: str
 
 
 @dataclass(frozen=True)
@@ -121,7 +137,7 @@ class ProposalView:
     changes: tuple[StagedChange, ...]
 
 
-Reader = Callable[[LessonKind, str], "str | None"]
+Reader = Callable[[LessonKind, str], Current]
 Applier = Callable[[tuple[StagedChange, ...]], object]
 
 
@@ -171,34 +187,38 @@ def parse_lessons(payload: object) -> tuple[Lesson, ...]:
     return lessons
 
 
-def _read_current(reader: Reader, kind: LessonKind, destination: str) -> str | None:
+def _read_current(reader: Reader, kind: LessonKind, destination: str) -> Current:
     try:
         current = reader(kind, destination)
     except Exception as exc:  # the trusted resolver refused this destination
         raise ProposalError(f"destination refused: {kind.value} {destination!r}") from exc
-    if current is not None and not isinstance(current, str):
-        raise ProposalError(f"reader returned a non-text value for {destination!r}")
+    if not (isinstance(current, Current) and isinstance(current.location, str) and current.location
+            and isinstance(current.state, str) and (current.text is None or isinstance(current.text, str))):
+        raise ProposalError(f"reader returned no bound text for {destination!r}")
     return current
 
 
 def _verify(change: StagedChange, reader: Reader) -> None:
     current = _read_current(reader, change.kind, change.destination)
-    matches = current is None if change.creates else current == change.before
-    if not matches:
+    if (current.location, current.state) != (change.location, change.state):
+        raise ProposalError(f"target changed since the proposal was made: {change.destination!r} was "
+                            f"{change.location} ({change.state}), now {current.location} ({current.state})")
+    if (current.text is not None) if change.creates else (current.text != change.before):
         raise ProposalError(f"target changed since the proposal was made: {change.destination!r}")
 
 
 def _to_change(lesson: Lesson, reader: Reader) -> StagedChange:
     current = _read_current(reader, lesson.kind, lesson.destination)
-    if lesson.before == "" and current is None:
+    if lesson.before == "" and current.text is None:
         creates = True
-    elif current is not None and current == lesson.before:
+    elif current.text is not None and current.text == lesson.before:
         creates = False
     else:
         raise ProposalError(f"'before' is not the exact current text of {lesson.destination!r}")
     if lesson.after == lesson.before:
         raise ProposalError(f"lesson for {lesson.destination!r} changes nothing")
-    return StagedChange(lesson.kind, lesson.destination, lesson.before, lesson.after, creates)
+    return StagedChange(lesson.kind, lesson.destination, lesson.before, lesson.after, creates,
+                        current.location, current.state)
 
 
 def exact_diff(change: StagedChange) -> str:
@@ -223,6 +243,7 @@ def _digest(scope: ProposalScope, version: int, nonce: str, lessons: tuple[Lesso
         "version": version,
         "nonce": nonce,
         "creates": [c.creates for c in changes],
+        "bound": [[c.location, c.state] for c in changes],
         "lessons": [[x.kind.value, x.destination, x.evidence, x.reason, x.before, x.after] for x in lessons],
     }
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -300,12 +321,15 @@ class ProposalStore:
             return None
         try:
             lessons = parse_lessons({"lessons": data["lessons"]})
-            creates = data["creates"]
+            creates, bound = data["creates"], data["bound"]
             if not isinstance(creates, list) or not all(isinstance(flag, bool) for flag in creates):
                 return None
+            if not isinstance(bound, list) or not all(
+                    isinstance(b, list) and len(b) == 2 and all(isinstance(s, str) for s in b) for b in bound):
+                return None
             edits = (x for x in lessons if x.kind is not LessonKind.SKIP)
-            changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, flag)
-                            for x, flag in zip(edits, creates, strict=True))
+            changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, flag, *where)
+                            for x, flag, where in zip(edits, creates, bound, strict=True))
             view = ProposalView(scope, int(data["version"]), str(data["digest"]), lessons,
                                 tuple(exact_diff(c) for c in changes), changes)
             return _Record(view, str(data["nonce"]))
@@ -330,6 +354,7 @@ class ProposalStore:
             body["last_version"] = v.version
             body["record"] = {"scope": [sid, scope.profile, scope.project], "version": v.version,
                               "digest": v.digest, "nonce": record.nonce, "creates": [c.creates for c in v.changes],
+                              "bound": [[c.location, c.state] for c in v.changes],
                               "lessons": [{f: (x.kind.value if f == "kind" else getattr(x, f)) for f in _FIELDS}
                                           for x in v.lessons]}
         self._dir.mkdir(parents=True, exist_ok=True)

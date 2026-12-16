@@ -32,7 +32,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.learn import save
-from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
+from agent.learn.proposal import (
+    Current, LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange,
+)
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -168,18 +170,19 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
 
 
 def _reader(scope: ProposalScope):
-    def read(kind: LessonKind, destination: str) -> Optional[str]:
-        return save.read_current(_target(scope, kind, destination))
+    def read(kind: LessonKind, destination: str) -> Current:
+        return save.bind(_target(scope, kind, destination))
     return read
 
 
 def _applier(scope: ProposalScope):
-    """All-or-nothing writer (``agent.learn.save``): every target re-verified at write time, skill
-    targets through the skill_manage content gates, any failure rolled back."""
+    """All-or-nothing writer (``agent.learn.save``): every target re-resolved and re-verified against
+    its reviewed location and bytes at write time, skill targets through the skill_manage content
+    gates, any failure rolled back."""
     def apply(changes: tuple[StagedChange, ...]) -> None:
         save.apply_all([
-            save.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates,
-                               skill=c.destination if c.kind is LessonKind.SKILL else None)
+            save.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates, c.location, c.state,
+                        skill=c.destination if c.kind is LessonKind.SKILL else None)
             for c in changes], session_id=scope.session_id)
     return apply
 
@@ -189,8 +192,8 @@ def _format_view(view: ProposalView) -> str:
     for n, lesson in enumerate(view.lessons, 1):
         where = f"{lesson.kind.value} -> {lesson.destination}" if lesson.kind is not LessonKind.SKIP else "skip"
         rows.append(f"{n}. {where}: {lesson.reason} (evidence: {lesson.evidence})")
-    for diff in view.diffs:
-        rows += ["", "```diff", diff.rstrip("\n"), "```"]
+    for change, diff in zip(view.changes, view.diffs, strict=True):
+        rows += ["", f"Saves to {change.location}", "```diff", diff.rstrip("\n"), "```"]
     rows += ["", f"Save exactly this: /learn --approve v{view.version} {view.digest[:12]}",
              "Ask for changes: /learn --revise <what to change>"]
     return "\n".join(rows)
@@ -236,5 +239,5 @@ def approve_command(session_id: str, arg: str) -> str:
         return f"Save failed and some changes could not be undone: {exc}"
     except ProposalError as exc:
         return f"Not saved: {exc}. Nothing was written."
-    saved = ", ".join(str(_target(scope, c.kind, c.destination)) for c in changes) or "nothing (every lesson was skip)"
+    saved = ", ".join(c.location for c in changes) or "nothing (every lesson was skip)"
     return f"Saved Proposal v{version}: {saved}"

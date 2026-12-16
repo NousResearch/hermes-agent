@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, parse_lessons
+from agent.learn.proposal import Current, LessonKind, ProposalError, ProposalScope, ProposalStore, parse_lessons
 
 SCOPE = ProposalScope(session_id="s1", profile="default", project="/repo")
 
@@ -18,12 +18,13 @@ class Targets:
         self.files = dict(files)
         self.reads: list[tuple[str, str]] = []
 
-    def read(self, kind: LessonKind, destination: str) -> str | None:
+    def read(self, kind: LessonKind, destination: str) -> Current:
         self.reads.append((kind.value, destination))
         key = (kind.value, destination)
         if key not in self.files:
             raise PermissionError(destination)
-        return self.files[key]
+        text = self.files[key]
+        return Current(text, f"/repo/{kind.value}/{destination}", repr(text))
 
 
 def lesson(kind="rule", destination="AGENTS.md", before="old\n", after="new\n", **extra):

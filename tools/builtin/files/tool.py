@@ -1212,6 +1212,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
     """Search for content or files."""
     try:
         offset, limit = normalize_search_pagination(offset, limit)
+        # Negative context searches like 0; normalize so the repeat key agrees.
+        if isinstance(context, int) and context < 0:
+            context = 0
 
         # Only include options that affect the result for this search mode.
         shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None

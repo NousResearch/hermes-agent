@@ -135,7 +135,9 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
       }
 
       if (result?.kind === 'step') {
-        requestComposerInsert(result.draft, { target })
+        // Delivered now, while current() still holds: a deferred insert would land in whichever
+        // composer subscribes to the target by the time the timer fires (another chat's).
+        requestComposerInsert(result.draft, { immediate: true, target })
         requestComposerFocus(target)
         setNotice(copy.draftReady)
       } else if (result?.kind === 'job') {

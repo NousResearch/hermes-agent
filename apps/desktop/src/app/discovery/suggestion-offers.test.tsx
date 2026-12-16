@@ -130,7 +130,7 @@ describe('SuggestionOffers', () => {
 
     expect(api.accept).toHaveBeenCalledTimes(1)
     expect(composer.insert).toHaveBeenCalledTimes(1)
-    expect(composer.insert).toHaveBeenCalledWith(pack.draft, { target: 'main' })
+    expect(composer.insert).toHaveBeenCalledWith(pack.draft, { immediate: true, target: 'main' })
     expect(composer.submit).not.toHaveBeenCalled()
     expect(await screen.findByRole('status')).toHaveProperty('textContent', en.suggestionOffers.draftReady)
   })

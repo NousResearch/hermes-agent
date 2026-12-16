@@ -168,6 +168,8 @@ class CLITuiRuntimeMixin:
                     and self._consume_pending_resume_selection(user_input)):
                 return
             if not is_seeded_query:
+                # "prompt /yolo" (approvals.inline_yolo): YOLO on for the session, token stripped.
+                user_input = self._apply_inline_yolo(user_input)
                 if self.handle_bang_shell(user_input):
                     return
                 if _looks_like_slash_command(user_input):

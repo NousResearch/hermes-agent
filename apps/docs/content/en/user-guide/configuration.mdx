@@ -3424,6 +3424,18 @@ approvals:
   denial_breaker_threshold: 3   # 0 disables the breaker
 ```
 
+### /yolo without the queue, and inside a prompt
+
+Two opt-in conveniences for the classic CLI's `/yolo`:
+
+```yaml
+approvals:
+  yolo_immediate: true   # /yolo typed while the agent runs applies at once (default false: it waits for the turn)
+  inline_yolo: true      # "fix the build /yolo" turns YOLO on and sends "fix the build" (default false)
+```
+
+With `yolo_immediate`, the running turn's next dangerous command already sees the new state, because the approval gate checks the session flag per command. With `inline_yolo`, a standalone `/yolo` token anywhere in a prompt switches YOLO **on** for the session (it never toggles it off) and is removed before the prompt reaches the model; tokens inside backtick code spans and words such as `/yolo-mode` are left alone, and a message that is only `/yolo` is still the normal toggle. With both enabled, a prompt carrying `/yolo` that you type mid-turn switches YOLO on immediately and the rest of the prompt follows your `busy_input_mode`. Messaging gateways already apply `/yolo` mid-turn.
+
 ### Deny rules
 
 `approvals.deny` is a list of glob patterns that block matching terminal commands unconditionally — even under `--yolo`, `/yolo`, or `mode: off`. It's the user-editable counterpart to the built-in hardline blocklist:

@@ -1596,16 +1596,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # timeout: seconds before an unanswered prompt fails closed (CLI and gateway). 60s
     #   proved too tight for Telegram/Discord push notifications, hence 300.
     "approvals": {
-        # single_query_mode — what to do when a single-query (-q) session hits a dangerous command. -q runs
-        # export HERMES_INTERACTIVE=1 (for interactive sudo prompts) but have NO user waiting to answer
-        # approval prompts — an unanswered prompt just waits the full timeout then fails closed, so the
-        # agent is forced to work around the block (often via execute_code). This setting makes that intent
-        # explicit: deny    — block the command and let the agent find another way (default, safe; mirrors
-        # cron_mode deny) approve — auto-approve all dangerous commands in single-query mode These surfaces
-        # bind a session platform like chat gateways do, but have no send_exec_approval and no /approve
-        # channel — a pending approval there just blocks for the full timeout with nobody to answer (#37284,
-        # #87509): deny    — block the command instantly and let the agent find another way (default, safe;
-        # mirrors cron_mode deny) approve — auto-approve all dangerous commands on unattended platforms
+        # single_query_mode: dangerous commands in a single-query (-q) run. -q exports HERMES_INTERACTIVE=1
+        # (for sudo prompts) but no user is waiting to answer, so a prompt waits the full timeout and fails
+        # closed, forcing workarounds (often execute_code). deny (default, mirrors cron_mode) blocks the
+        # command so the agent finds another way; approve auto-approves.
+        # unattended_mode: the same choice for surfaces that bind a session platform like chat gateways but
+        # have no send_exec_approval or /approve channel (#37284, #87509); deny blocks at once, approve allows.
         "mode": "smart",
         "timeout": 300,
         "discord_prompt_timeout": 300,  # Discord buttons stay clickable (min 30 s, cap MAX_SAFE_TIMEOUT_S)
@@ -1617,6 +1613,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "smart_policy": "",
         # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
         "denial_breaker_threshold": 3,
+        "yolo_immediate": False,  # classic CLI: /yolo typed mid-turn applies now instead of queueing
+        "inline_yolo": False,  # classic CLI: "do X /yolo" turns YOLO on and sends "do X" (code spans ignored)
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
         # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).

@@ -980,8 +980,8 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
-    def _toggle_yolo(self):
-        """Toggle per-session YOLO mode (skip dangerous-command approvals).
+    def _toggle_yolo(self, enabled: bool | None = None):
+        """Toggle per-session YOLO mode (skip dangerous-command approvals); ``enabled`` forces a state.
 
         Mirrors the gateway/TUI ``/yolo`` handlers. Deliberately does NOT touch
         ``HERMES_YOLO_MODE``: that env var is frozen into ``approval.gate._YOLO_MODE_FROZEN``
@@ -1005,12 +1005,31 @@ class CLISessionMixin:
         db = getattr(self, "_session_db", None)  # getattr: tests call this unbound against a stand-in
         # The row is created lazily on the first turn; until then with_session_yolo records the toggle.
         persist = (lambda on: db.set_session_yolo(session_key, on)) if db and session_key != "default" else None
-        if toggle_session_yolo(session_key, persist=persist):
+        if toggle_session_yolo(session_key, enabled, persist=persist):
             state = f"{_Colors.BOLD}{_Colors.GREEN}{t('cli.shared.label_on_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_on', state=state)}")
         else:
             state = f"{_Colors.BOLD}{_Colors.RED}{t('cli.shared.label_off_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_off', state=state)}")
+
+    def _apply_inline_yolo(self, text, *, require_busy: bool = False):
+        """Strip a ``/yolo`` token from a prompt and switch YOLO on (``approvals.inline_yolo``).
+
+        Returns the prompt to send. With ``require_busy`` (the Enter handler) it acts only while a
+        turn is running and ``approvals.yolo_immediate`` is on; otherwise the token stays for the
+        queued prompt to apply when it is processed.
+        """
+        from hermes_cli.yolo_inline import extract_inline_yolo, inline_yolo_enabled, yolo_immediate_enabled
+        config = getattr(self, "config", None)
+        if not isinstance(text, str) or not inline_yolo_enabled(config):
+            return text
+        if require_busy and not (getattr(self, "_agent_running", False) and yolo_immediate_enabled(config)):
+            return text
+        found, remainder = extract_inline_yolo(text)
+        if not found:
+            return text
+        self._toggle_yolo(enabled=True)
+        return remainder
 
     def _manual_compress(self, cmd_original: str = ""):
         """Manually trigger context compression.

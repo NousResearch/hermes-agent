@@ -8,6 +8,7 @@ import base64
 import importlib.util
 import json
 import os
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -310,3 +311,105 @@ def test_nous_requires_declaration_and_sign_in(portal):
     with pytest.raises(PermissionError, match=r"requires_auth: \[nous\]"):
         _plugin(declares=False, provider="nous").mint(issuer.url + "/api/home-servers")
     assert issuer.seen == []
+
+
+# ── Nothing the plugin observes carries the bearer: proxies and error text ─────────────────────────
+
+def test_nous_plaintext_loopback_request_ignores_environment_proxies(portal, monkeypatch):
+    """An http:// loopback Portal is reached directly: an environment proxy would carry the bearer in clear text."""
+    issuer, proxy = portal
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, proxy.url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "")
+    _nous_sign_in()
+    result = _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+
+    assert result.status == 200
+    assert proxy.seen == []
+    assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+
+
+class _MalformedPortal:
+    """A loopback Portal whose status line echoes the request's bearer, so httpx's parser raises with it."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        conn, _ = self.sock.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            auth = next(line.split(b" ", 2)[2] for line in data.split(b"\r\n")
+                        if line.lower().startswith(b"authorization:"))
+            conn.sendall(b"HTTP/1.1 INVALID " + auth + b"\r\n\r\n")
+
+    def close(self):
+        self.sock.close()
+
+
+def test_nous_bearer_in_a_malformed_portal_reply_is_redacted_from_the_error(monkeypatch):
+    import httpx
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    bad = _MalformedPortal()
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", bad.url)
+    _nous_sign_in()
+    try:
+        with pytest.raises(httpx.RemoteProtocolError) as caught:
+            _plugin(declares=True, provider="nous").mint(bad.url + "/api/home-servers")
+    finally:
+        bad.close()
+    assert TOKEN not in str(caught.value) and TOKEN not in repr(caught.value)
+    assert "[REDACTED]" in str(caught.value)
+
+
+def test_nous_bearer_in_a_transport_error_is_redacted(portal, monkeypatch):
+    import httpx
+
+    issuer, _ = portal
+
+    def fail(self, request):
+        raise httpx.ReadError(f"connection reset after {request.headers['Authorization']}", request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fail)
+    _nous_sign_in()
+    with pytest.raises(httpx.ReadError) as caught:
+        _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    assert TOKEN not in str(caught.value) and TOKEN not in repr(caught.value)
+    assert "connection reset after [REDACTED]" in str(caught.value)
+
+
+def test_a_failed_refresh_reaches_the_plugin_without_its_upstream_text(portal, monkeypatch):
+    """The resolver's own refresh request fails before Hermes knows the credential to redact."""
+    import httpx
+    from hermes_cli import auth
+
+    issuer, _ = portal
+
+    def resolve(**_):
+        raise httpx.ConnectError("refresh rejected: refresh_token=fake-rt-leaked-in-upstream-text")
+
+    monkeypatch.setattr(auth, "resolve_nous_access_token", resolve)
+    _nous_sign_in()
+    with pytest.raises(httpx.ConnectError, match="nous") as caught:
+        _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    assert "fake-rt-leaked" not in str(caught.value) and "fake-rt-leaked" not in repr(caught.value)
+    assert issuer.seen == []
+
+
+def test_an_opaque_token_echoed_as_a_header_name_is_redacted():
+    import httpx
+
+    token = "opaque-lowercase-token-0123"
+    upstream = httpx.Response(200, headers={f"x-{token}": "1", "x-echo": token}, content=token.encode())
+    result = ppr._redacted(upstream, ppr._credential_strings({"Authorization": f"Bearer {token}"}))
+    assert token not in repr(result)
+    assert result.headers["x-[REDACTED]"] == "1" and result.headers["x-echo"] == "[REDACTED]"

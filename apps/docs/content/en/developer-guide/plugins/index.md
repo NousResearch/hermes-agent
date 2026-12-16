@@ -629,9 +629,10 @@ refresh, and the loser's rotation chain gets revoked, signing the user out.
 Ask Hermes to make the request instead. Hermes resolves the credential through
 its own refresh path, attaches `Authorization` itself and returns only the
 response. Hermes never hands your code its auth objects, and replaces the
-exact token it attached with `[REDACTED]` wherever the response headers or body
-echo it. Encoded or derived forms of the token (base64 of it, for example) are
-not detected.
+exact token it attached with `[REDACTED]` wherever the response headers, body
+or a request error's message echo it. A failed sign-in refresh is reported by
+its error type only. Encoded or derived forms of the token (base64 of it, for
+example) are not detected.
 
 Declare the sign-in in `plugin.yaml`:
 
@@ -679,7 +680,9 @@ The rules:
   Portal the sign-in belongs to (see below). Any other URL raises
   `PermissionError` before a request is made, as does a plaintext `http://` URL
   to anything but localhost and a URL carrying `user:password@` userinfo, so
-  an HTTPS staging override works but a plaintext one does not. An agent whose Codex credential
+  an HTTPS staging override works but a plaintext one does not. A plaintext
+  localhost request ignores `HTTP_PROXY`/`ALL_PROXY`, so the token is never sent
+  to a proxy in clear text; HTTPS requests still use your proxy settings. An agent whose Codex credential
   routes to a custom gateway is refused too, because that key belongs to the
   gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so

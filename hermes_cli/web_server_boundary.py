@@ -176,6 +176,16 @@ def _is_accepted_host(
     return host_only == bound_lc
 
 
+def is_loopback_request(conn) -> bool:
+    """True when *conn* (a Starlette request or WebSocket) came from this machine to a loopback name:
+    a loopback socket peer AND a loopback Host. A tunnel or reverse proxy on this machine
+    (cloudflared) also connects from loopback but forwards the public hostname as Host, so the
+    callers it relays never count; a LAN peer that names ``localhost`` fails the peer check."""
+    peer = conn.scope.get("hermes.gateway_socket_peer") or conn.scope.get("client")
+    return (bool(peer) and peer[0] in _LOOPBACK_HOSTS
+            and _host_header_hostname(conn.headers.get("host", "")) in _LOOPBACK_HOST_VALUES)
+
+
 def should_require_auth(host: str, allow_public: bool = False) -> bool:
     """True iff the auth gate must be active: any non-loopback bind.
 

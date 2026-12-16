@@ -467,6 +467,24 @@ def _auth_gate_status() -> dict[str, Any]:
             "auth_flows": auth_flows, "peer_access": peer_access}
 
 
+def _loopback_gate_snapshot(request: Optional[Request]) -> dict[str, Any]:
+    """What a supervisor on this machine needs to confirm the gate it relies on: the address this
+    listener bound (``bound_host``) and each registered provider's public ``issuer_id`` (the Nous
+    provider's effective client id). Read-only and non-secret, and still only for a loopback
+    request (``is_loopback_request``): a tunnel's callers arrive with the public Host and never
+    see it. Empty for any other caller."""
+    from hermes_cli.dashboard_auth import list_providers
+    from hermes_cli.web_server_boundary import is_loopback_request
+
+    if request is None or not is_loopback_request(request):
+        return {}
+    bound_host = getattr(request.app.state, "bound_host", None)
+    issuers = {p.name: p.issuer_id if isinstance(p.issuer_id, str) and p.issuer_id else None
+               for p in list_providers()}
+    return {"bound_host": bound_host if isinstance(bound_host, str) and bound_host else None,
+            "auth_provider_issuers": issuers}
+
+
 def _nous_session_validity() -> str:
     """Nous bootstrap-session validity for the NAS health sweep: a hosted agent whose Nous
     auth dies terminally looks HEALTHY to every liveness probe yet every inference turn
@@ -594,7 +612,7 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
 #: the profile list there without a session (#60585).
 _WEBAPP_SIGNED_OUT_STATUS_KEYS = frozenset({
     "version", "release_date", "gateway_running", "gateway_state", "overall", "components",
-    "auth_required", "auth_providers", "auth_flows"})
+    "auth_required", "auth_providers", "auth_flows", "bound_host", "auth_provider_issuers"})
 
 
 async def _status_caller_verified(request: Request) -> bool:
@@ -689,7 +707,8 @@ async def get_status(profile: Optional[str] = None,
             "gateway_drainable": derive_gateway_drainable(
                 gateway_running=gateway_running, gateway_state=gateway_state),
             "restart_drain_timeout": restart_drain_timeout, "active_sessions": active_sessions,
-            **auth, "nous_session_valid": local["nous_session_valid"]}
+            **auth, "nous_session_valid": local["nous_session_valid"],
+            **_loopback_gate_snapshot(request)}
 
         # Stable per-install identity (first call may touch disk). Omitted (not null) when
         # unpersistable so older-client behavior and the no-identity fallback stay identical.

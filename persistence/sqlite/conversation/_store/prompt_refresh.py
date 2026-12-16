@@ -54,12 +54,15 @@ def stored_prompt_line_holders(holder: StoreHolder, line: str, *, limit: int = 2
     if not line:
         return 0, []
     inner, tail = "\n" + line + "\n", "\n" + line
+    # Prompts are content-addressed, so each distinct prompt is scanned once, not once per session.
     rows = holder._read_all(
+        "WITH held(hash) AS (SELECT hash FROM system_prompts WHERE instr(prompt, ?1) > 0 "
+        "OR substr(prompt, -length(?2)) = ?2) "
         "SELECT s.id FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
-        "WHERE COALESCE(sp.prompt, s.system_prompt) IS NOT NULL "
-        "AND (instr(COALESCE(sp.prompt, s.system_prompt), ?) > 0 "
-        "OR substr(COALESCE(sp.prompt, s.system_prompt), -length(?)) = ?) ORDER BY s.id",
-        (inner, tail, tail),
+        "WHERE s.system_prompt_hash IN (SELECT hash FROM held) "
+        "OR (sp.hash IS NULL AND s.system_prompt IS NOT NULL "
+        "AND (instr(s.system_prompt, ?1) > 0 OR substr(s.system_prompt, -length(?2)) = ?2)) ORDER BY s.id",
+        (inner, tail),
     )
     ids = [row[0] for row in rows]
     return len(ids), ids[:max(0, limit)]

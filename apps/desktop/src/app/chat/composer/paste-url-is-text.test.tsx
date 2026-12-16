@@ -18,7 +18,9 @@ import {
   takeSessionDraft
 } from '@/store/composer'
 import { readDraftRetry, writeDraftRetry } from '@/store/composer-draft-retry'
+import { $shellChoice } from '@/store/shell-variant'
 
+import { requestVoiceToggle } from './focus'
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
 import { routeClipboardToComposer } from './paste-to-focus'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
@@ -143,11 +145,13 @@ function LargePasteHarness({
   freshDraftKey,
   onAttachPastedText,
   onSubmit,
+  onTranscribeAudio,
   queueSessionKey
 }: {
   freshDraftKey?: string
   onAttachPastedText: (text: string, isCurrent?: () => boolean) => Promise<boolean>
   onSubmit?: ChatBarProps['onSubmit']
+  onTranscribeAudio?: ChatBarProps['onTranscribeAudio']
   queueSessionKey: string | null
 }) {
   const defaultSubmit = vi.fn(async () => true)
@@ -170,6 +174,7 @@ function LargePasteHarness({
             onAttachPastedText={onAttachPastedText}
             onCancel={vi.fn()}
             onSubmit={onSubmit ?? defaultSubmit}
+            onTranscribeAudio={onTranscribeAudio}
             queueSessionKey={queueSessionKey}
             state={state}
           />
@@ -227,6 +232,7 @@ describe('large focused paste handoff and cancellation', () => {
       writeDraftRetry(key, undefined)
     }
     mainComposerScope.clear()
+    $shellChoice.set(null)
   })
 
   it('keeps focused large paste current across an announced fresh-to-stored handoff and cancels on switching to another chat', async () => {
@@ -746,7 +752,7 @@ describe('large focused paste handoff and cancellation', () => {
     expect(composerPlainText(editor)).toBe('private draft in B')
   })
 
-  it('preserves typing awaiting a requestAnimationFrame flush when an unfocused attach resolves false', async () => {
+  function stubAnimationFrames() {
     let nextFrameId = 1
     const pendingFrames = new Map<number, FrameRequestCallback>()
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
@@ -759,7 +765,7 @@ describe('large focused paste handoff and cancellation', () => {
       pendingFrames.delete(id)
     })
 
-    const flushAnimationFrames = () => {
+    const flush = () => {
       const batch = [...pendingFrames.entries()]
       pendingFrames.clear()
 
@@ -767,6 +773,50 @@ describe('large focused paste handoff and cancellation', () => {
         callback(0)
       }
     }
+
+    const restore = () => {
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+
+    return { flush, pendingFrames, restore }
+  }
+
+  async function withPortalVoiceMediaStub(run: () => Promise<void>) {
+    const previousMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    const previousMediaRecorder = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder')
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => new Promise<MediaStream>(() => undefined)) }
+    })
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      value: vi.fn()
+    })
+    $shellChoice.set(true)
+
+    try {
+      await run()
+    } finally {
+      $shellChoice.set(null)
+
+      if (previousMediaDevices) {
+        Object.defineProperty(navigator, 'mediaDevices', previousMediaDevices)
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices')
+      }
+
+      if (previousMediaRecorder) {
+        Object.defineProperty(globalThis, 'MediaRecorder', previousMediaRecorder)
+      } else {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder')
+      }
+    }
+  }
+
+  it('preserves typing awaiting a requestAnimationFrame flush when an unfocused attach resolves false', async () => {
+    const raf = stubAnimationFrames()
 
     try {
       let resolveAttach!: (value: boolean) => void
@@ -790,7 +840,7 @@ describe('large focused paste handoff and cancellation', () => {
       act(() => {
         editor.textContent = 'draft'
         fireEvent.input(editor)
-        flushAnimationFrames()
+        raf.flush()
       })
 
       expect(composerPlainText(editor)).toBe('draft')
@@ -810,7 +860,7 @@ describe('large focused paste handoff and cancellation', () => {
         fireEvent.input(editor)
       })
 
-      expect(pendingFrames.size).toBeGreaterThan(0)
+      expect(raf.pendingFrames.size).toBeGreaterThan(0)
 
       await act(async () => {
         resolveAttach(false)
@@ -820,13 +870,128 @@ describe('large focused paste handoff and cancellation', () => {
       expect(composerPlainText(editor)).toBe(`draftX ${HUGE}`)
 
       act(() => {
-        flushAnimationFrames()
+        raf.flush()
       })
 
       expect(composerPlainText(editor)).toBe(`draftX ${HUGE}`)
     } finally {
-      rafSpy.mockRestore()
-      cancelSpy.mockRestore()
+      raf.restore()
     }
   })
+
+  it.each([
+    { mode: 'focused false', outcome: 'false' as const, trigger: 'focused' as const },
+    { mode: 'unfocused rejection', outcome: 'reject' as const, trigger: 'unfocused' as const }
+  ])(
+    'flushes typing and cancels pending animation frames when Portal voice detaches the editor ($mode)',
+    async ({ outcome, trigger }) => {
+      const raf = stubAnimationFrames()
+
+      try {
+        await withPortalVoiceMediaStub(async () => {
+          let resolveAttach!: (value: boolean) => void
+          let rejectAttach!: (error: Error) => void
+          const onAttachPastedText = vi.fn(
+            () =>
+              new Promise<boolean>((resolve, reject) => {
+                resolveAttach = resolve
+                rejectAttach = reject
+              })
+          )
+
+          const { container } = render(
+            <ComposerSurfaceProvider value="surf-voice-detach">
+              <div data-composer-surface-id="surf-voice-detach" data-composer-target="main">
+                <LargePasteHarness
+                  onAttachPastedText={onAttachPastedText}
+                  onTranscribeAudio={vi.fn(async () => '')}
+                  queueSessionKey="stored-1"
+                />
+              </div>
+            </ComposerSurfaceProvider>
+          )
+
+          const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+          act(() => {
+            editor.textContent = 'draft'
+            fireEvent.input(editor)
+            raf.flush()
+          })
+
+          expect(composerPlainText(editor)).toBe('draft')
+
+          if (trigger === 'focused') {
+            pasteInto(editor, HUGE)
+            await act(async () => {
+              await new Promise(resolve => setTimeout(resolve, 0))
+            })
+          } else {
+            act(() => {
+              expect(routeClipboardToComposer(textClipboard(HUGE))).toBe(true)
+            })
+            await act(async () => {
+              await Promise.resolve()
+            })
+          }
+
+          expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+
+          act(() => {
+            editor.textContent = 'draftX'
+            fireEvent.input(editor)
+          })
+
+          expect(raf.pendingFrames.size).toBeGreaterThan(0)
+          const preDetachFrameIds = [...raf.pendingFrames.keys()]
+          const staleCallbacks = [...raf.pendingFrames.values()]
+
+          // Start voice conversation: Portal swaps out the contentEditable for the voice strip.
+          act(() => {
+            requestVoiceToggle('main')
+          })
+          await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 0))
+          })
+
+          expect(container.querySelector(`[data-slot="${RICH_INPUT_SLOT}"]`)).toBeNull()
+          for (const id of preDetachFrameIds) {
+            expect(raf.pendingFrames.has(id)).toBe(false)
+          }
+
+          await act(async () => {
+            if (outcome === 'false') {
+              resolveAttach(false)
+            } else {
+              rejectAttach(new Error('disk full'))
+            }
+
+            await new Promise(resolve => setTimeout(resolve, 0))
+          })
+
+          act(() => {
+            raf.flush()
+            for (const cb of staleCallbacks) {
+              cb(0)
+            }
+          })
+
+          // End voice conversation so Portal remounts a fresh editor node.
+          act(() => {
+            requestVoiceToggle('main')
+          })
+          await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 0))
+          })
+
+          const remountedEditor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)
+          expect(remountedEditor).not.toBeNull()
+          expect(remountedEditor).not.toBe(editor)
+          expect(composerPlainText(remountedEditor!)).toBe(`draftX ${HUGE}`)
+        })
+      } finally {
+        raf.restore()
+      }
+    }
+  )
 })

@@ -607,6 +607,28 @@ export function ChatBar({
     }
   }, [])
 
+  const flushRafRef = useRef<number | undefined>(undefined)
+
+  const cancelScheduledFlush = useCallback(() => {
+    if (flushRafRef.current !== undefined) {
+      window.cancelAnimationFrame(flushRafRef.current)
+      flushRafRef.current = undefined
+    }
+  }, [])
+
+  useEffect(() => cancelScheduledFlush, [cancelScheduledFlush])
+
+  const bindEditor = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (editorRef.current && editorRef.current !== node) {
+        cancelScheduledFlush()
+      }
+
+      attachEditor(node)
+    },
+    [attachEditor, cancelScheduledFlush, editorRef]
+  )
+
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
   useComposerPastedTextRequests(
     scope.target,
@@ -615,6 +637,7 @@ export function ChatBar({
     inputDisabled,
     draftGenerationRef,
     text => {
+      cancelScheduledFlush()
       syncDraftFromEditor()
       appendExternalText(pathifyRefs(linkifyUrls(text)), 'inline')
     }
@@ -812,13 +835,8 @@ export function ChatBar({
   // contentEditable DOM is the source of truth (submit + the compositionend /
   // keydown paths re-read it synchronously), so collapsing the input/paste
   // flushes to one per paint is lossless.
-  const flushRafRef = useRef<number | undefined>(undefined)
-
   const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
-    if (flushRafRef.current !== undefined) {
-      window.cancelAnimationFrame(flushRafRef.current)
-      flushRafRef.current = undefined
-    }
+    cancelScheduledFlush()
 
     syncDraftFromEditor(typing, editor)
 
@@ -835,18 +853,14 @@ export function ChatBar({
 
     flushRafRef.current = window.requestAnimationFrame(() => {
       flushRafRef.current = undefined
+
+      if (editor !== editorRef.current) {
+        return
+      }
+
       flushEditorToDraft(editor, true)
     })
   }
-
-  useEffect(
-    () => () => {
-      if (flushRafRef.current !== undefined) {
-        window.cancelAnimationFrame(flushRafRef.current)
-      }
-    },
-    []
-  )
 
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
     // During IME composition the DOM contains uncommitted preedit text
@@ -1016,6 +1030,7 @@ export function ChatBar({
             return
           }
 
+          cancelScheduledFlush()
           syncDraftFromEditor()
           appendExternalText(formatted, 'inline')
         })
@@ -1598,7 +1613,7 @@ export function ChatBar({
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={attachEditor}
+        ref={bindEditor}
         role="textbox"
         suppressContentEditableWarning
       />

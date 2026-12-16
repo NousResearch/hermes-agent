@@ -721,13 +721,24 @@ export function useComposerDraft({
 
   // The redesign swaps the editor out for a call's strip; the one mounted after the call starts
   // empty, so it gets the draft back (words dictated before Talk are still there).
-  const attachEditor = useCallback((node: HTMLDivElement | null) => {
-    editorRef.current = node
+  // Flush the outgoing editor before clearing/swapping the ref so typing awaiting a coalesced
+  // rAF flush is not lost across the swap.
+  const attachEditor = useCallback(
+    (node: HTMLDivElement | null) => {
+      const previous = editorRef.current
 
-    if (node && draftRef.current && !composerPlainText(node)) {
-      renderComposerContents(node, draftRef.current, { trailingCommitted: true })
-    }
-  }, [])
+      if (previous && previous !== node) {
+        syncDraftFromEditor(false, previous)
+      }
+
+      editorRef.current = node
+
+      if (node && draftRef.current && !composerPlainText(node)) {
+        renderComposerContents(node, draftRef.current, { trailingCommitted: true })
+      }
+    },
+    [syncDraftFromEditor]
+  )
 
   const insertText = (text: string) => {
     const base = draftRef.current

@@ -28,6 +28,15 @@ const MAX_ERROR_TEXT_CHARS: usize = 2_048;
 /// Connect deadline applied to every media HTTP client.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Maximum concurrent blocking DNS lookups across media transports.
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+
+/// Timeout applied separately to acquiring a DNS lookup slot and awaiting DNS resolution.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+static DNS_SEMAPHORE: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(DNS_LOOKUP_CONCURRENCY);
+
 /// Resolve, validate, and pin a media endpoint for one hardened HTTP client.
 ///
 /// DNS resolution is blocking, so the whole
@@ -41,7 +50,7 @@ pub(crate) async fn build_pinned_client(
     timeout: Duration,
 ) -> HermesResult<(Url, Client)> {
     let (url, addrs) = resolve_media_endpoint(raw_url, allow_loopback).await?;
-    let mut builder = Client::builder()
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -67,7 +76,7 @@ pub(crate) async fn build_pinned_client(
     let client = builder.build().map_err(|error| {
         HermesError::Provider(format!(
             "failed to build media HTTP client: {}",
-            Redactor::redact_text(&error.to_string(), None)
+            Redactor::redact_text(&error.without_url().to_string(), None)
         ))
     })?;
     Ok((url, client))
@@ -83,25 +92,10 @@ pub(crate) async fn resolve_media_endpoint(
     raw_url: &str,
     allow_loopback: bool,
 ) -> HermesResult<(Url, Vec<SocketAddr>)> {
-    let parsed = Url::parse(raw_url).map_err(|error| {
-        HermesError::Validation(format!(
-            "media endpoint is not a valid URL: {}",
-            Redactor::redact_text(&error.to_string(), None)
-        ))
-    })?;
+    let parsed = validate_media_endpoint(raw_url, allow_loopback)?;
     let allow_loopback = allow_loopback && host_is_loopback(&parsed);
     let owned = raw_url.to_owned();
-    let (url, addrs) = tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&owned, allow_loopback)
-    })
-    .await
-    .map_err(|error| {
-        HermesError::Provider(format!(
-            "media endpoint resolution task failed: {}",
-            Redactor::redact_text(&error.to_string(), None)
-        ))
-    })?
-    .map_err(sanitize_endpoint_error)?;
+    let (url, addrs) = resolve_and_validate_url_bounded(owned, allow_loopback).await?;
     if allow_loopback && !addrs.iter().all(|address| address.ip().is_loopback()) {
         return Err(HermesError::Security(
             "media endpoint resolved outside the loopback interface".to_owned(),
@@ -110,14 +104,43 @@ pub(crate) async fn resolve_media_endpoint(
     Ok((url, addrs))
 }
 
+async fn resolve_and_validate_url_bounded(
+    raw_url: String,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<SocketAddr>)> {
+    let permit = tokio::time::timeout(DNS_LOOKUP_TIMEOUT, DNS_SEMAPHORE.acquire())
+        .await
+        .map_err(|_| {
+            HermesError::Timeout("timed out waiting for a media DNS lookup slot".to_owned())
+        })?
+        .map_err(|error| {
+            HermesError::Provider(format!("media DNS lookup semaphore failed: {error}"))
+        })?;
+    let handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+            .map_err(|error| sanitize_endpoint_error(error, &raw_url))
+    });
+    tokio::time::timeout(DNS_LOOKUP_TIMEOUT, handle)
+        .await
+        .map_err(|_| HermesError::Timeout("media DNS lookup timed out".to_owned()))?
+        .map_err(|error| {
+            HermesError::Provider(format!(
+                "media endpoint resolution task failed: {}",
+                Redactor::redact_text(&error.to_string(), None)
+            ))
+        })?
+}
+
 /// Validate the static shape and literal address of an outbound media endpoint.
 ///
 /// This is the synchronous gate used by constructors and server-supplied URL
 /// parsing; every request additionally passes through [`build_pinned_client`], which
 /// performs DNS resolution on the blocking pool, checks every resolved address, and
-/// pins the result. The check here is strict by default. Passing `allow_loopback`
-/// permits only loopback destinations (`127.0.0.0/8`, `::1`, `localhost`, or
-/// `*.localhost`) so local mock servers and on-device gateways can be exercised;
+/// pins the result. The check here is strict by default. All non-loopback endpoints
+/// must use `https://`. Passing `allow_loopback` permits only loopback destinations
+/// (`127.0.0.0/8`, `::1`, `localhost`, or `*.localhost`), including plaintext
+/// `http://`, so local mock servers and on-device gateways can be exercised;
 /// private, link-local, and cloud metadata addresses remain blocked.
 pub fn validate_media_endpoint(raw_url: &str, allow_loopback: bool) -> HermesResult<Url> {
     let parsed = Url::parse(raw_url).map_err(|error| {
@@ -126,22 +149,84 @@ pub fn validate_media_endpoint(raw_url: &str, allow_loopback: bool) -> HermesRes
             Redactor::redact_text(&error.to_string(), None)
         ))
     })?;
-    match SsrfPolicy::validate_url(raw_url, false) {
-        Ok(url) => Ok(url),
+    let validated = match SsrfPolicy::validate_url(raw_url, false) {
+        Ok(url) => url,
         Err(_) if allow_loopback && host_is_loopback(&parsed) => {
-            SsrfPolicy::validate_url(raw_url, true).map_err(sanitize_endpoint_error)
+            SsrfPolicy::validate_url(raw_url, true)
+                .map_err(|error| sanitize_endpoint_error(error, raw_url))?
         }
-        Err(error) => Err(sanitize_endpoint_error(error)),
+        Err(error) => return Err(sanitize_endpoint_error(error, raw_url)),
+    };
+    if validated.scheme() == "http" && !(allow_loopback && host_is_loopback(&validated)) {
+        return Err(HermesError::Security(
+            "media endpoint must use https:// for non-loopback hosts".to_owned(),
+        ));
     }
+    Ok(validated)
+}
+
+fn sanitize_url_message(message: &str, raw_url: &str) -> String {
+    let mut sanitized = message.to_owned();
+    if !raw_url.is_empty() {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed).ok();
+        let replacement = parsed.as_ref().map_or_else(
+            || "[REDACTED_URL]".to_owned(),
+            |url| {
+                if url.cannot_be_a_base() {
+                    return "[REDACTED_URL]".to_owned();
+                }
+                match url.host_str() {
+                    Some(host) => match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    },
+                    None => "[REDACTED_URL]".to_owned(),
+                }
+            },
+        );
+        sanitized = sanitized.replace(raw_url, &replacement);
+        if trimmed != raw_url {
+            sanitized = sanitized.replace(trimmed, &replacement);
+        }
+        if let Some(url) = parsed {
+            sanitized = sanitized.replace(url.as_str(), &replacement);
+            if let Some(query) = url.query().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("?{query}"), "");
+                sanitized = sanitized.replace(query, "[REDACTED]");
+            }
+            if let Some(fragment) = url.fragment().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("#{fragment}"), "");
+                sanitized = sanitized.replace(fragment, "[REDACTED]");
+            }
+            if !url.username().is_empty() {
+                let authority = match url.password() {
+                    Some(password) => format!("{}:{password}@", url.username()),
+                    None => format!("{}@", url.username()),
+                };
+                sanitized = sanitized.replace(&authority, "");
+                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                    sanitized = sanitized.replace(password, "[REDACTED]");
+                }
+            }
+        }
+    }
+    Redactor::redact_text(&sanitized, None)
 }
 
 /// Wrap the SSRF rejection so no credential-bearing URL is echoed verbatim.
-fn sanitize_endpoint_error(error: HermesError) -> HermesError {
+fn sanitize_endpoint_error(error: HermesError, raw_url: &str) -> HermesError {
     match error {
         HermesError::Security(reason) => HermesError::Security(format!(
             "media endpoint rejected by SSRF policy: {}",
-            Redactor::redact_text(&reason, None)
+            sanitize_url_message(&reason, raw_url)
         )),
+        HermesError::Validation(reason) => {
+            HermesError::Validation(sanitize_url_message(&reason, raw_url))
+        }
+        HermesError::Provider(reason) => {
+            HermesError::Provider(sanitize_url_message(&reason, raw_url))
+        }
         other => other,
     }
 }
@@ -463,5 +548,55 @@ mod tests {
             "{owned_rendered}"
         );
         assert!(owned_rendered.contains("[REDACTED]"), "{owned_rendered}");
+    }
+
+    #[test]
+    fn validate_media_endpoint_requires_https_for_non_loopback_and_preserves_query() {
+        assert!(matches!(
+            validate_media_endpoint("http://api.openai.com/v1/audio/speech", false),
+            Err(HermesError::Security(_))
+        ));
+        assert!(matches!(
+            validate_media_endpoint("http://api.openai.com/v1/audio/speech", true),
+            Err(HermesError::Security(_))
+        ));
+        let ok = validate_media_endpoint(
+            "https://api.openai.com/v1/images/generations?sig=abc",
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok.query(), Some("sig=abc"));
+        assert!(validate_media_endpoint("http://127.0.0.1:8080/v1/audio/speech", true).is_ok());
+        assert!(validate_media_endpoint("http://localhost:8080/v1/audio/speech", true).is_ok());
+        assert!(matches!(
+            validate_media_endpoint("http://127.0.0.1:8080/v1/audio/speech", false),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_media_endpoint_rejects_plaintext_non_loopback_and_sanitizes_errors() {
+        assert!(matches!(
+            resolve_media_endpoint("http://api.openai.com/v1/audio/speech", true).await,
+            Err(HermesError::Security(_))
+        ));
+        let raw = "https://bob:pw_secret_42@10.0.0.2/img.png?sig=sig_secret_77#frag";
+        let err = resolve_and_validate_url_bounded(raw.to_owned(), false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("pw_secret_42"), "{err}");
+        assert!(!err.contains("sig_secret_77"), "{err}");
+        assert!(!err.contains("bob:"), "{err}");
+        assert!(!err.contains("frag"), "{err}");
+        let synthesized = sanitize_endpoint_error(
+            HermesError::Security(format!("blocked {raw} for policy")),
+            raw,
+        )
+        .to_string();
+        assert!(synthesized.contains("https://10.0.0.2"), "{synthesized}");
+        assert!(!synthesized.contains("pw_secret_42"), "{synthesized}");
+        assert!(!synthesized.contains("sig_secret_77"), "{synthesized}");
+        assert!(!synthesized.contains("img.png"), "{synthesized}");
     }
 }

@@ -176,6 +176,15 @@ impl fmt::Debug for PairingAuth {
     }
 }
 
+/// Maximum concurrent blocking DNS lookups across platform transports.
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+
+/// Timeout applied separately to acquiring a DNS lookup slot and awaiting DNS resolution.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+static DNS_SEMAPHORE: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(DNS_LOOKUP_CONCURRENCY);
+
 /// Build a redirect-disabled, proxy-bypass-immune HTTP client whose DNS answers
 /// are pinned to SSRF-vetted addresses, closing the rebinding window between
 /// validation and connection.
@@ -183,7 +192,7 @@ pub(crate) fn pinned_http_client(
     domain: Option<&str>,
     addrs: &[SocketAddr],
 ) -> HermesResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(Duration::from_secs(30));
@@ -198,15 +207,97 @@ pub(crate) fn pinned_http_client(
     })
 }
 
-/// Resolve, validate, and pin the destination of an outbound URL.
+/// Resolve, validate, and pin the destination of an outbound URL under a bounded
+/// concurrency semaphore and timeout.
 pub(crate) async fn resolve_and_validate(
     target: &str,
     allow_private: bool,
 ) -> HermesResult<(Url, Vec<SocketAddr>)> {
     let owned = target.to_owned();
-    tokio::task::spawn_blocking(move || SsrfPolicy::resolve_and_validate_url(&owned, allow_private))
+    let permit = tokio::time::timeout(DNS_LOOKUP_TIMEOUT, DNS_SEMAPHORE.acquire())
         .await
+        .map_err(|_| HermesError::Timeout("timed out waiting for a DNS lookup slot".to_owned()))?
+        .map_err(|error| HermesError::Protocol(format!("DNS lookup semaphore failed: {error}")))?;
+    let handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&owned, allow_private)
+            .map_err(|error| sanitize_url_error(error, &owned))
+    });
+    tokio::time::timeout(DNS_LOOKUP_TIMEOUT, handle)
+        .await
+        .map_err(|_| HermesError::Timeout("DNS lookup timed out".to_owned()))?
         .map_err(|error| HermesError::Protocol(format!("DNS resolution task failed: {error}")))?
+}
+
+fn sanitize_url_message(message: &str, raw_url: &str) -> String {
+    let mut sanitized = message.to_owned();
+    if !raw_url.is_empty() {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed).ok();
+        let replacement = parsed.as_ref().map_or_else(
+            || "[REDACTED_URL]".to_owned(),
+            |url| {
+                if url.cannot_be_a_base() {
+                    return "[REDACTED_URL]".to_owned();
+                }
+                match url.host_str() {
+                    Some(host) => match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    },
+                    None => "[REDACTED_URL]".to_owned(),
+                }
+            },
+        );
+        sanitized = sanitized.replace(raw_url, &replacement);
+        if trimmed != raw_url {
+            sanitized = sanitized.replace(trimmed, &replacement);
+        }
+        if let Some(url) = parsed {
+            sanitized = sanitized.replace(url.as_str(), &replacement);
+            if let Some(query) = url.query().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("?{query}"), "");
+                sanitized = sanitized.replace(query, "[REDACTED]");
+            }
+            if let Some(fragment) = url.fragment().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("#{fragment}"), "");
+                sanitized = sanitized.replace(fragment, "[REDACTED]");
+            }
+            if !url.username().is_empty() {
+                let authority = match url.password() {
+                    Some(password) => format!("{}:{password}@", url.username()),
+                    None => format!("{}@", url.username()),
+                };
+                sanitized = sanitized.replace(&authority, "");
+                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                    sanitized = sanitized.replace(password, "[REDACTED]");
+                }
+            }
+        }
+    }
+    Redactor::redact_text(&sanitized, None)
+}
+
+fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Provider(message) => {
+            HermesError::Provider(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
+        other => other,
+    }
 }
 
 /// Read at most `max_bytes` from an HTTP error response using streaming chunks
@@ -434,5 +525,18 @@ mod tests {
             "error body not bounded: len={}",
             msg.chars().count()
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_sanitizes_credentials_and_query() {
+        let raw = "https://user:pw_plat_secret@10.0.0.5/hook?token=tok_plat_88#frag";
+        let err = resolve_and_validate(raw, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("pw_plat_secret"), "{err}");
+        assert!(!err.contains("tok_plat_88"), "{err}");
+        assert!(!err.contains("user:"), "{err}");
+        assert!(!err.contains("frag"), "{err}");
     }
 }

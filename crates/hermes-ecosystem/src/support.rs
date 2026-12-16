@@ -357,6 +357,15 @@ fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     Ok(())
 }
 
+/// Maximum concurrent blocking DNS lookups across ecosystem HTTP helpers.
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+
+/// Timeout applied separately to acquiring a DNS lookup slot and awaiting DNS resolution.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+static DNS_SEMAPHORE: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(DNS_LOOKUP_CONCURRENCY);
+
 /// Validate `raw_url` against [`SsrfPolicy`] (including DNS resolution) and construct a
 /// [`reqwest::Client`] pinned to the validated socket addresses with `redirect::Policy::none()`
 /// and `.no_proxy()` so ambient proxy variables cannot bypass DNS pinning.
@@ -365,15 +374,12 @@ pub(crate) async fn resolve_and_build_client(
     allow_private: bool,
     timeout_secs: u64,
 ) -> HermesResult<(Url, Client)> {
-    let owned_url = raw_url.to_owned();
-    let (validated_url, pinned_addrs): (Url, Vec<SocketAddr>) =
-        tokio::task::spawn_blocking(move || {
-            SsrfPolicy::resolve_and_validate_url(&owned_url, allow_private)
-        })
-        .await
-        .map_err(|err| HermesError::Protocol(format!("URL resolution task failed: {err}")))??;
+    let (validated_url, pinned_addrs) =
+        resolve_and_validate_url_bounded(raw_url.to_owned(), allow_private).await?;
 
-    let mut builder = Client::builder().redirect(Policy::none()).no_proxy();
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+        .redirect(Policy::none())
+        .no_proxy();
     if let Some(Host::Domain(domain)) = validated_url.host() {
         builder = builder.resolve_to_addrs(domain, &pinned_addrs);
     }
@@ -382,10 +388,103 @@ pub(crate) async fn resolve_and_build_client(
         .user_agent(concat!("hermes-ecosystem/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|err| {
-            HermesError::Protocol(format!("HTTP client initialization failed: {err}"))
+            HermesError::Protocol(format!(
+                "HTTP client initialization failed: {}",
+                err.without_url()
+            ))
         })?;
 
     Ok((validated_url, client))
+}
+
+async fn resolve_and_validate_url_bounded(
+    raw_url: String,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<SocketAddr>)> {
+    let permit = tokio::time::timeout(DNS_LOOKUP_TIMEOUT, DNS_SEMAPHORE.acquire())
+        .await
+        .map_err(|_| HermesError::Timeout("timed out waiting for a DNS lookup slot".to_owned()))?
+        .map_err(|err| HermesError::Protocol(format!("DNS lookup semaphore failed: {err}")))?;
+    let handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+            .map_err(|err| sanitize_url_error(err, &raw_url))
+    });
+    tokio::time::timeout(DNS_LOOKUP_TIMEOUT, handle)
+        .await
+        .map_err(|_| HermesError::Timeout("DNS lookup timed out".to_owned()))?
+        .map_err(|err| HermesError::Protocol(format!("URL resolution task failed: {err}")))?
+}
+
+fn sanitize_url_message(message: &str, raw_url: &str) -> String {
+    let mut sanitized = message.to_owned();
+    if !raw_url.is_empty() {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed).ok();
+        let replacement = parsed.as_ref().map_or_else(
+            || "[REDACTED_URL]".to_owned(),
+            |url| {
+                if url.cannot_be_a_base() {
+                    return "[REDACTED_URL]".to_owned();
+                }
+                match url.host_str() {
+                    Some(host) => match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    },
+                    None => "[REDACTED_URL]".to_owned(),
+                }
+            },
+        );
+        sanitized = sanitized.replace(raw_url, &replacement);
+        if trimmed != raw_url {
+            sanitized = sanitized.replace(trimmed, &replacement);
+        }
+        if let Some(url) = parsed {
+            sanitized = sanitized.replace(url.as_str(), &replacement);
+            if let Some(query) = url.query().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("?{query}"), "");
+                sanitized = sanitized.replace(query, "[REDACTED]");
+            }
+            if let Some(fragment) = url.fragment().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("#{fragment}"), "");
+                sanitized = sanitized.replace(fragment, "[REDACTED]");
+            }
+            if !url.username().is_empty() {
+                let authority = match url.password() {
+                    Some(password) => format!("{}:{password}@", url.username()),
+                    None => format!("{}@", url.username()),
+                };
+                sanitized = sanitized.replace(&authority, "");
+                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                    sanitized = sanitized.replace(password, "[REDACTED]");
+                }
+            }
+        }
+    }
+    Redactor::redact_text(&sanitized, None)
+}
+
+fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Provider(message) => {
+            HermesError::Provider(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
+        other => other,
+    }
 }
 
 /// Reject any 3xx redirect response returned when `redirect::Policy::none()` is active.
@@ -671,5 +770,24 @@ mod tests {
         assert_ne!(flags, 0);
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(flags, 0x0002_0000 | 0x0800);
+    }
+
+    #[tokio::test]
+    async fn resolve_and_build_client_sanitizes_credentials_and_query() {
+        let raw = "https://user:pw_eco_secret@10.0.0.9/pkg.json?token=tok_eco_55#frag";
+        let err = super::resolve_and_build_client(raw, false, 5)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("pw_eco_secret"), "{err}");
+        assert!(!err.contains("tok_eco_55"), "{err}");
+        assert!(!err.contains("user:"), "{err}");
+        assert!(!err.contains("frag"), "{err}");
+        let synthesized =
+            super::sanitize_url_error(HermesError::Security(format!("rejected {raw}")), raw)
+                .to_string();
+        assert!(synthesized.contains("https://10.0.0.9"), "{synthesized}");
+        assert!(!synthesized.contains("pw_eco_secret"), "{synthesized}");
+        assert!(!synthesized.contains("tok_eco_55"), "{synthesized}");
     }
 }

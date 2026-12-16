@@ -314,17 +314,18 @@ impl CdpClient {
         let endpoint = Url::parse(config.endpoint.as_str())
             .map_err(|error| HermesError::Config(format!("invalid CDP endpoint: {error}")))?;
         pin_websocket_origin(&endpoint, &websocket)?;
-        websocket.set_scheme("http").map_err(|()| {
-            HermesError::Protocol("cannot convert CDP WebSocket URL to HTTP".to_owned())
-        })?;
-        let checked = resolve_cdp_url(websocket.as_str(), loopback_permitted(&config)).await?;
-        websocket.set_scheme("ws").map_err(|()| {
-            HermesError::Protocol("cannot restore CDP WebSocket URL scheme".to_owned())
-        })?;
+        let allow_loopback = loopback_permitted(&config);
         let ws_config = WebSocketConfig::default()
             .max_message_size(Some(config.max_payload_bytes))
             .max_frame_size(Some(config.max_payload_bytes));
         let connect = async {
+            websocket.set_scheme("http").map_err(|()| {
+                HermesError::Protocol("cannot convert CDP WebSocket URL to HTTP".to_owned())
+            })?;
+            let checked = resolve_cdp_url(websocket.as_str(), allow_loopback).await?;
+            websocket.set_scheme("ws").map_err(|()| {
+                HermesError::Protocol("cannot restore CDP WebSocket URL scheme".to_owned())
+            })?;
             let stream = TcpStream::connect(checked.addresses.as_slice())
                 .await
                 .map_err(|error| {
@@ -1264,54 +1265,59 @@ pub async fn list_targets(config: &CdpConfig) -> HermesResult<Vec<CdpTarget>> {
 
 async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
     config.validate()?;
-    let checked = resolve_cdp_url(&config.endpoint, loopback_permitted(config)).await?;
-    let mut request_url = checked.url.clone();
-    request_url.set_path(path);
-    request_url.set_query(None);
-    request_url.set_fragment(None);
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(config.timeout)
-        .user_agent(concat!("hermes-browser/", env!("CARGO_PKG_VERSION")));
-    if let Some(Host::Domain(domain)) = request_url.host() {
-        builder = builder.resolve_to_addrs(domain, &checked.addresses);
-    }
-    let client = builder.build().map_err(|error| {
-        let detail = sanitize_cdp_error_text(&error.without_url().to_string());
-        HermesError::Provider(format!("cannot construct CDP HTTP client: {detail}"))
-    })?;
-    let mut response = client
-        .get(request_url)
-        .send()
-        .await
-        .map_err(cdp_http_error)?;
-    if !response.status().is_success() {
-        return Err(HermesError::Protocol(format!(
-            "CDP discovery endpoint returned HTTP {}",
-            response.status()
-        )));
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > config.max_payload_bytes as u64)
-    {
-        return Err(HermesError::Protocol(
-            "CDP discovery body exceeds configured payload limit".to_owned(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(cdp_http_error)? {
-        if bytes.len().saturating_add(chunk.len()) > config.max_payload_bytes {
+    let request = async {
+        let checked = resolve_cdp_url(&config.endpoint, loopback_permitted(config)).await?;
+        let mut request_url = checked.url.clone();
+        request_url.set_path(path);
+        request_url.set_query(None);
+        request_url.set_fragment(None);
+        let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(config.timeout)
+            .user_agent(concat!("hermes-browser/", env!("CARGO_PKG_VERSION")));
+        if let Some(Host::Domain(domain)) = request_url.host() {
+            builder = builder.resolve_to_addrs(domain, &checked.addresses);
+        }
+        let client = builder.build().map_err(|error| {
+            let detail = sanitize_cdp_error_text(&error.without_url().to_string());
+            HermesError::Provider(format!("cannot construct CDP HTTP client: {detail}"))
+        })?;
+        let mut response = client
+            .get(request_url)
+            .send()
+            .await
+            .map_err(cdp_http_error)?;
+        if !response.status().is_success() {
+            return Err(HermesError::Protocol(format!(
+                "CDP discovery endpoint returned HTTP {}",
+                response.status()
+            )));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > config.max_payload_bytes as u64)
+        {
             return Err(HermesError::Protocol(
                 "CDP discovery body exceeds configured payload limit".to_owned(),
             ));
         }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|error| {
-        HermesError::Protocol(format!("CDP discovery returned invalid JSON: {error}"))
-    })
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(cdp_http_error)? {
+            if bytes.len().saturating_add(chunk.len()) > config.max_payload_bytes {
+                return Err(HermesError::Protocol(
+                    "CDP discovery body exceeds configured payload limit".to_owned(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|error| {
+            HermesError::Protocol(format!("CDP discovery returned invalid JSON: {error}"))
+        })
+    };
+    timeout(config.timeout, request)
+        .await
+        .map_err(|_| HermesError::Timeout("CDP discovery request".to_owned()))?
 }
 
 fn sanitize_cdp_error_text(input: &str) -> String {
@@ -1353,9 +1359,11 @@ fn validate_http_endpoint(raw: &str) -> HermesResult<Url> {
 
 async fn resolve_cdp_url(raw: &str, allow_loopback: bool) -> HermesResult<ValidatedBrowserUrl> {
     let raw = raw.trim().to_owned();
-    tokio::task::spawn_blocking(move || resolve_cdp_url_blocking(&raw, allow_loopback))
-        .await
-        .map_err(|error| HermesError::Tool(format!("CDP DNS resolution task failed: {error}")))?
+    crate::url_policy::run_bounded_dns_lookup("CDP", move || {
+        resolve_cdp_url_blocking(&raw, allow_loopback)
+            .map_err(|error| crate::url_policy::sanitize_url_error(error, &raw))
+    })
+    .await
 }
 
 /// Resolve and validate a CDP HTTP(S) target on a blocking DNS worker.
@@ -1443,6 +1451,22 @@ fn endpoint_host_is_loopback(endpoint: &str) -> bool {
 /// `webSocketDebuggerUrl`; pinning the origin closes that redirect channel
 /// before DNS resolution or any network connection is attempted.
 fn pin_websocket_origin(endpoint: &Url, websocket: &Url) -> HermesResult<()> {
+    let expected_scheme = match endpoint.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        other => {
+            return Err(HermesError::Config(format!(
+                "CDP endpoint scheme '{other}' is not supported for WebSocket pinning"
+            )));
+        }
+    };
+    if websocket.scheme() != expected_scheme {
+        return Err(HermesError::Security(format!(
+            "CDP WebSocket URL scheme '{}' does not match configured endpoint scheme '{}' (expected '{expected_scheme}')",
+            websocket.scheme(),
+            endpoint.scheme()
+        )));
+    }
     let endpoint_port = endpoint
         .port_or_known_default()
         .ok_or_else(|| HermesError::Config("CDP endpoint has no usable port".to_owned()))?;
@@ -1451,7 +1475,9 @@ fn pin_websocket_origin(endpoint: &Url, websocket: &Url) -> HermesResult<()> {
         .ok_or_else(|| HermesError::Config("CDP WebSocket URL has no usable port".to_owned()))?;
     if websocket.host() != endpoint.host() || websocket_port != endpoint_port {
         return Err(HermesError::Security(format!(
-            "CDP WebSocket URL '{websocket}' does not match the configured endpoint origin '{endpoint}'"
+            "CDP WebSocket URL '{}' does not match the configured endpoint origin '{}'",
+            crate::url_policy::sanitize_url_message(websocket.as_str(), websocket.as_str()),
+            crate::url_policy::sanitize_url_message(endpoint.as_str(), endpoint.as_str()),
         )));
     }
     Ok(())
@@ -1980,5 +2006,26 @@ mod tests {
             "{commands:?}"
         );
         server_task.abort();
+    }
+
+    #[test]
+    fn pin_websocket_origin_rejects_scheme_downgrade_and_mismatch() {
+        let tls_endpoint = Url::parse("https://browser.example.com:9222").unwrap();
+        let downgrade = Url::parse("ws://browser.example.com:9222/devtools/browser/1").unwrap();
+        let tls_socket = Url::parse("wss://browser.example.com:9222/devtools/browser/1").unwrap();
+        assert!(matches!(
+            pin_websocket_origin(&tls_endpoint, &downgrade),
+            Err(HermesError::Security(_))
+        ));
+        assert!(pin_websocket_origin(&tls_endpoint, &tls_socket).is_ok());
+
+        let plain_endpoint = Url::parse("http://127.0.0.1:9222").unwrap();
+        let upgraded = Url::parse("wss://127.0.0.1:9222/devtools/browser/1").unwrap();
+        let plain_socket = Url::parse("ws://127.0.0.1:9222/devtools/browser/1").unwrap();
+        assert!(matches!(
+            pin_websocket_origin(&plain_endpoint, &upgraded),
+            Err(HermesError::Security(_))
+        ));
+        assert!(pin_websocket_origin(&plain_endpoint, &plain_socket).is_ok());
     }
 }

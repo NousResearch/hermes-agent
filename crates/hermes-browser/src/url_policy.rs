@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,17 +11,115 @@ use hermes_security::{Redactor, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::timeout;
 use url::{Host, Url};
 
 /// Maximum number of entries accepted by either optional domain list.
 pub const MAX_DOMAIN_RULES: usize = 1_024;
 
 const DNS_LOOKUP_CONCURRENCY: usize = 16;
-const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
-static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(DNS_LOOKUP_CONCURRENCY)));
+static DNS_SEMAPHORE: Semaphore = Semaphore::const_new(DNS_LOOKUP_CONCURRENCY);
+
+/// Run a blocking DNS lookup under the crate-wide 16-permit concurrency cap
+/// and separate acquire/lookup timeouts (10 s each). The permit stays bound to
+/// the blocking closure so a timed-out caller cannot spawn unbounded parked OS
+/// threads inside `getaddrinfo`.
+pub(crate) async fn run_bounded_dns_lookup<T, F>(label: &str, lookup: F) -> HermesResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> HermesResult<T> + Send + 'static,
+{
+    let permit = timeout(DNS_LOOKUP_TIMEOUT, DNS_SEMAPHORE.acquire())
+        .await
+        .map_err(|_| HermesError::Timeout(format!("{label} DNS resolution slot timed out")))?
+        .map_err(|error| HermesError::Tool(format!("{label} DNS semaphore failed: {error}")))?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        lookup()
+    });
+    timeout(DNS_LOOKUP_TIMEOUT, task)
+        .await
+        .map_err(|_| HermesError::Timeout(format!("{label} DNS resolution timed out")))?
+        .map_err(|error| {
+            HermesError::Tool(format!("{label} DNS resolution task failed: {error}"))
+        })?
+}
+
+/// Scrub a raw URL (credentials, path, query, and fragment) from a diagnostic
+/// string and pass the result through [`Redactor`].
+pub(crate) fn sanitize_url_message(message: &str, raw_url: &str) -> String {
+    let mut sanitized = message.to_owned();
+    if !raw_url.is_empty() {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed).ok();
+        let replacement = parsed.as_ref().map_or_else(
+            || "[REDACTED_URL]".to_owned(),
+            |url| {
+                if url.cannot_be_a_base() {
+                    return "[REDACTED_URL]".to_owned();
+                }
+                match url.host_str() {
+                    Some(host) => match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    },
+                    None => "[REDACTED_URL]".to_owned(),
+                }
+            },
+        );
+        sanitized = sanitized.replace(raw_url, &replacement);
+        if trimmed != raw_url {
+            sanitized = sanitized.replace(trimmed, &replacement);
+        }
+        if let Some(url) = parsed {
+            sanitized = sanitized.replace(url.as_str(), &replacement);
+            if let Some(query) = url.query().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("?{query}"), "");
+                sanitized = sanitized.replace(query, "[REDACTED]");
+            }
+            if let Some(fragment) = url.fragment().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("#{fragment}"), "");
+                sanitized = sanitized.replace(fragment, "[REDACTED]");
+            }
+            if !url.username().is_empty() {
+                let authority = match url.password() {
+                    Some(password) => format!("{}:{password}@", url.username()),
+                    None => format!("{}@", url.username()),
+                };
+                sanitized = sanitized.replace(&authority, "");
+                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                    sanitized = sanitized.replace(password, "[REDACTED]");
+                }
+            }
+        }
+    }
+    Redactor::redact_text(&sanitized, None)
+}
+
+/// Sanitize the message carried by a URL-resolution [`HermesError`].
+pub(crate) fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Provider(message) => {
+            HermesError::Provider(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
+        other => other,
+    }
+}
 
 /// A URL whose literal authority and every resolved address passed SSRF checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,7 +250,8 @@ impl BrowserUrlPolicy {
                 HermesError::Protocol(format!("cannot parse built-in about:blank URL: {error}"))
             });
         }
-        let parsed = SsrfPolicy::validate_url(trimmed, self.allow_private)?;
+        let parsed = SsrfPolicy::validate_url(trimmed, self.allow_private)
+            .map_err(|error| sanitize_url_error(error, trimmed))?;
         self.validate_domain(&parsed)?;
         Ok(parsed)
     }
@@ -170,27 +269,13 @@ impl BrowserUrlPolicy {
                 addresses: Vec::new(),
             });
         }
-        let raw = parsed.as_str().to_owned();
+        let raw_owned = parsed.as_str().to_owned();
         let allow_private = self.allow_private;
-        let deadline = Instant::now()
-            .checked_add(DNS_LOOKUP_TIMEOUT)
-            .ok_or_else(|| {
-                HermesError::Timeout("browser DNS lookup timeout overflow".to_owned())
-            })?;
-        let permit = timeout_at(deadline, Arc::clone(&DNS_LOOKUP_SEMAPHORE).acquire_owned())
-            .await
-            .map_err(|_| HermesError::Timeout("browser DNS resolution slot timed out".to_owned()))?
-            .map_err(|error| HermesError::Tool(format!("browser DNS semaphore failed: {error}")))?;
-        let task = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            SsrfPolicy::resolve_and_validate_url(&raw, allow_private)
-        });
-        let (url, addresses) = timeout_at(deadline, task)
-            .await
-            .map_err(|_| HermesError::Timeout("browser DNS resolution timed out".to_owned()))?
-            .map_err(|error| {
-                HermesError::Tool(format!("browser DNS resolution task failed: {error}"))
-            })??;
+        let (url, addresses) = run_bounded_dns_lookup("browser", move || {
+            SsrfPolicy::resolve_and_validate_url(&raw_owned, allow_private)
+                .map_err(|error| sanitize_url_error(error, &raw_owned))
+        })
+        .await?;
         Ok(ValidatedBrowserUrl { url, addresses })
     }
 
@@ -621,5 +706,18 @@ mod tests {
         assert!(!is_valid_base64_png("iVBORw0KGgo"));
         assert!(!is_valid_base64_png("iVBORw0KGgo=a"));
         assert!(!is_valid_base64_png("notapng12345"));
+    }
+
+    #[test]
+    fn sanitize_url_error_strips_credentials_query_and_fragment() {
+        let raw = "https://alice:top_secret_pw@10.0.0.1:8443/private/path?token=tok_leak_99#frag";
+        let err = HermesError::Security(format!("refused target {raw} because private"));
+        let rendered = sanitize_url_error(err, raw).to_string();
+        assert!(rendered.contains("https://10.0.0.1:8443"), "{rendered}");
+        assert!(!rendered.contains("alice"), "{rendered}");
+        assert!(!rendered.contains("top_secret_pw"), "{rendered}");
+        assert!(!rendered.contains("tok_leak_99"), "{rendered}");
+        assert!(!rendered.contains("frag"), "{rendered}");
+        assert!(!rendered.contains("private/path"), "{rendered}");
     }
 }

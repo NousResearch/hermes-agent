@@ -220,9 +220,12 @@ def test_wave2_sections_defaults_parsing_and_validation(tmp_path):
     # Privacy handles YAML/env string booleans & numeric switches accurately (never bool("false") == True).
     assert PrivacySection.from_config({"privacy": {"redact_pii": "false"}}).redact_pii is False
     assert PrivacySection.from_config({"privacy": {"redact_pii": "0"}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": " 0 "}}).redact_pii is False
     assert PrivacySection.from_config({"privacy": {"redact_pii": 0}}).redact_pii is False
     assert PrivacySection.from_config({"privacy": {"redact_pii": "yes"}}).redact_pii is True
     assert PrivacySection.from_config({"privacy": {"redact_pii": "1"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": " 1 "}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "1\n"}}).redact_pii is True
     assert PrivacySection.from_config({"privacy": {"redact_pii": 1}}).redact_pii is True
 
     # Wave 2 integer fields preserve single-underscore digit separators from quoted/env strings,

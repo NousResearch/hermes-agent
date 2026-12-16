@@ -189,8 +189,9 @@ def _parse_field_value(
 ) -> Any:
     if raw is _MISSING:
         return _freeze(copy.deepcopy(spec.default))
+    alias_value = raw.strip() if spec.kind is FieldKind.BOOL and isinstance(raw, str) else raw
     for alias_raw, alias_target in spec.aliases:
-        if type(raw) is type(alias_raw) and raw == alias_raw:
+        if type(alias_value) is type(alias_raw) and alias_value == alias_raw:
             raw = alias_target
             break
     if raw is None:

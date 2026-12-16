@@ -977,7 +977,7 @@ async def get_session_messages(
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
     before_cursor: Optional[str] = None,
-    exact: bool = Query(False)):
+    exact: bool = False):
     """``exact=true`` reads only the named row, by its full id: no prefix match, no
     continuation or binding follow and no ancestors (a cited chat, not its resume tip)."""
     if order not in (None, "oldest", "latest"):

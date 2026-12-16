@@ -12,12 +12,13 @@ import {
   startOAuthLogin
 } from '@/hermes'
 import { LONG_POLL_MIN_GAP_MS, pause, restOfLongPollGap } from '@/lib/long-poll'
-import { activeGatewayRoute, gatewayActivationEpoch } from '@/store/gateway'
+import { gatewayActivationEpoch } from '@/store/gateway'
 import type { AppHandoffStatus, FreeTierStatus, OAuthPollResponse } from '@/types/hermes'
 
 import { $freeTierStatus, type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
 import { $localModelOfferPending } from './local-model-offer'
 import { onboardingSurfaceActive } from './onboarding-presence'
+import { captureOnboardingScope, type OnboardingScope } from './onboarding-scope'
 
 /** Why a sign-in ended without tokens. Each maps to one ruled screen:
  *  `busy` (the account service asked for a short wait — a busy account, a
@@ -427,6 +428,7 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
   try {
     for (;;) {
       const askedAt = Date.now()
+      const scope = captureOnboardingScope()
       const result = await pollOAuthSession(NOUS_PROVIDER_ID, sessionId, undefined, OAUTH_LONG_POLL_SECONDS)
 
       if (stale()) {
@@ -436,7 +438,7 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
       if (result.status !== 'pending') {
         clearTimers()
 
-        return await finishSignIn(result, requestGateway, mine)
+        return await finishSignIn(result, requestGateway, mine, scope)
       }
 
       await restOfLongPollGap(askedAt)
@@ -452,7 +454,12 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
   }
 }
 
-async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierRequester, mine: number) {
+async function finishSignIn(
+  result: OAuthPollResponse,
+  requestGateway: FreeTierRequester,
+  mine: number,
+  scope: OnboardingScope
+) {
   if (result.status !== 'approved') {
     fail(signInFailureKind(result.reason), result.error_message ?? null, Number(result.retry_after) || 0)
 
@@ -476,7 +483,16 @@ async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierR
   set({ email: result.account_email ?? null, handoff, model: result.model ?? null, status: 'completed' })
 
   if (handoff && handoffStillMoving(handoff)) {
-    const live = () => mine === attempt && $freeTierSignIn.get().status === 'completed'
+    const live = () => {
+      const active = captureOnboardingScope()
+
+      return (
+        mine === attempt &&
+        $freeTierSignIn.get().status === 'completed' &&
+        active.connectionId === scope.connectionId &&
+        active.profile === scope.profile
+      )
+    }
 
     const publish = (next: AppHandoffStatus) => {
       const screen = $freeTierSignIn.get()
@@ -486,7 +502,7 @@ async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierR
       }
     }
 
-    void followHandoff(handoff, live, publish)
+    void followHandoff(handoff, live, publish, scope)
   }
 }
 
@@ -510,19 +526,14 @@ export async function followHandoff(
   let current = shown
   let failures = 0
 
-  // Re-activating the same route (for example, branching a chat) also bumps the epoch.
-  const route = activeGatewayRoute()
-  const isCurrent = () => {
-    const current = activeGatewayRoute()
+  // Multiple profiles can share one socket. Keep reading the original REST owner.
+  const owner = captureOnboardingScope(scope)
 
-    return route.connectionId === current.connectionId && route.profile === current.profile
-  }
-
-  while (isCurrent() && handoffStillMoving(current)) {
+  while (handoffStillMoving(current)) {
     const askedAt = Date.now()
 
     try {
-      current = await getNousHandoffStatus(current.updated_at ?? null, scope)
+      current = await getNousHandoffStatus(current.updated_at ?? null, owner)
       failures = 0
     } catch {
       if (++failures > HANDOFF_READ_RETRIES) {
@@ -533,10 +544,6 @@ export async function followHandoff(
       await pause(LONG_POLL_MIN_GAP_MS * 2 ** failures)
 
       continue
-    }
-
-    if (!isCurrent()) {
-      return
     }
 
     if (live()) {

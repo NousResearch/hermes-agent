@@ -13,7 +13,7 @@ const getNousHandoffStatus = vi.fn()
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   cancelOAuthSession: (id: string) => cancelOAuthSession(id),
-  getNousHandoffStatus: (since: null | string) => getNousHandoffStatus(since),
+  getNousHandoffStatus: (since: null | string, scope?: HermesApi.ProfileScope) => getNousHandoffStatus(since, scope),
   listOAuthProviders: async () => ({ providers: [] }),
   pollOAuthSession: (providerId: string, sessionId: string, _profile?: unknown, wait?: number) =>
     pollOAuthSession(providerId, sessionId, wait),
@@ -160,7 +160,7 @@ describe('free-tier sign-in long-polls', () => {
     await beginFreeTierSignIn(requestGateway)
     await vi.advanceTimersByTimeAsync(10)
 
-    expect(getNousHandoffStatus).toHaveBeenCalledWith('t1')
+    expect(getNousHandoffStatus).toHaveBeenCalledWith('t1', expect.any(Object))
     expect($freeTierSignIn.get()).toMatchObject({ email: 'someone@example.com', handoff: claimed, status: 'completed' })
 
     await vi.advanceTimersByTimeAsync(10_000)
@@ -186,6 +186,28 @@ describe('free-tier sign-in long-polls', () => {
     expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true)
     expect($freeTierSignIn.get()).toEqual({ status: 'closed' })
     queryClient.clear()
+  })
+
+  it('keeps reading the original profile when another profile shares its gateway', async () => {
+    const { $freeTierSignIn, beginFreeTierSignIn } = await import('./free-tier-sign-in')
+    const { getApiRequestProfile, setApiRequestProfile } = await import('@/hermes')
+    const previous = getApiRequestProfile()
+    startOAuthLogin.mockResolvedValueOnce(start('session-moved'))
+    pollOAuthSession.mockResolvedValue(approvedWith(retrying))
+    getNousHandoffStatus.mockResolvedValueOnce(retrying).mockResolvedValueOnce({ state: 'claimed', lines: [] })
+
+    try {
+      setApiRequestProfile('default')
+      await beginFreeTierSignIn(requestGateway)
+      await vi.advanceTimersByTimeAsync(10)
+      setApiRequestProfile('beta')
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(getNousHandoffStatus).toHaveBeenLastCalledWith('t1', expect.objectContaining({ profile: 'default' }))
+      expect($freeTierSignIn.get()).toMatchObject({ handoff: retrying })
+    } finally {
+      setApiRequestProfile(previous)
+    }
   })
 
   it('keeps following the move through a failed read', async () => {

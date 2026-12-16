@@ -187,3 +187,45 @@ class TestCreateRouting:
         }]))
         assert res.get("success"), res
         assert "Patched." in (brain / "patchable-skill" / "SKILL.md").read_text()
+
+
+class TestCreateDirArchive:
+    """Regression for #170765: create_dir keeps its higher tier when also listed externally."""
+
+    def test_explicit_archive_and_restore_accept_shared_create_dir(self, isolated_home, tmp_path):
+        from tools.skill_usage import archive_skill, list_archived_skill_names, restore_skill
+
+        shared = tmp_path / "shared-skills"
+        (shared / "example").mkdir(parents=True)
+        (shared / "example" / "SKILL.md").write_text(_skill_md("example"), encoding="utf-8")
+        _write_config(
+            isolated_home,
+            f"skills:\n  create_dir: {shared}\n  external_dirs:\n    - {shared}\n",
+        )
+
+        ok, msg = archive_skill("example")
+        assert ok, msg
+        assert not (shared / "example").exists()
+        assert "example" in list_archived_skill_names()
+        ok, msg = restore_skill("example")
+        assert ok, msg
+        assert (isolated_home / "skills" / "example" / "SKILL.md").exists()
+
+    def test_external_only_root_stays_read_only(self, isolated_home, tmp_path):
+        from tools.skill_usage import archive_skill
+
+        created = tmp_path / "created-skills"
+        external = tmp_path / "mounted-skills"
+        (external / "mounted-skill").mkdir(parents=True)
+        (external / "mounted-skill" / "SKILL.md").write_text(
+            _skill_md("mounted-skill"), encoding="utf-8",
+        )
+        _write_config(
+            isolated_home,
+            f"skills:\n  create_dir: {created}\n  external_dirs:\n    - {external}\n",
+        )
+
+        ok, msg = archive_skill("mounted-skill")
+        assert not ok
+        assert "external_dirs" in msg
+        assert (external / "mounted-skill" / "SKILL.md").exists()

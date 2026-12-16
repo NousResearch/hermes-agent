@@ -300,7 +300,8 @@ def _config_str_list(raw) -> list[str]:
 
 def get_external_skills_dirs() -> list[Path]:
     """Validated, deduplicated ``skills.external_dirs`` (existing dirs only). Entries
-    are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir is skipped."""
+    are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir and
+    higher-precedence ``skills.create_dir`` are skipped."""
     from hermes_cli.config_backend import config_exists
     config_path = get_config_path()
     if not config_exists(config_path):
@@ -314,10 +315,11 @@ def get_external_skills_dirs() -> list[Path]:
     if skills_cfg is None:
         return []
     local_skills = get_skills_dir().resolve()
+    create_dir = get_skill_create_dir()
     result: list[Path] = []
     for entry in _config_str_list(skills_cfg.get("external_dirs")):
         p = _home_relative(_expand_path(entry)).resolve()
-        if p == local_skills or p in result:
+        if p == local_skills or p == create_dir or p in result:
             continue
         if p.is_dir():
             result.append(p)

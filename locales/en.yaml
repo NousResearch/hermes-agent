@@ -1570,6 +1570,8 @@ slash:
     model-runtime: "Toggle codex app-server runtime for OpenAI/Codex models"
     status-egress: "Show Docker egress proxy status"
     help-pages: "Browse all commands and skills (paginated)"
+    reload-mcp: "Reload MCP servers from config"
+    reload-skills: "Re-scan {home}/skills/ for new or removed skills"
   rewind:
     description: "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)"
   approve:
@@ -2494,7 +2496,6 @@ cli:
     unrecognized_choice: "🟡 Unrecognized choice '{raw}'. /{command} cancelled."
     cancelled: "🟡 /{command} cancelled. {unchanged}"
     re_enable_hint: "   Re-enable via `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Couldn't persist opt-out — {once_verb} once."
     persist_failed_proceeding: "⚠️  Couldn't persist opt-out — proceeding once."
     choice_prompt: "Choice [1/2/3]: "
     destructive_title: "⚠️  /{command} — destroys conversation state"
@@ -3414,8 +3415,6 @@ cli:
     choice_cancel: "Cancel"
     choice_cancel_hint: "leave MCP tools unchanged"
     unchanged: "MCP tools unchanged."
-    always_msg: "🔒 Future /reload mcp calls will run without confirmation."
-    once_verb: "reloading"
     reloading: "🔄 Reloading MCP servers..."
     reconnected: "♻️  Reconnected: {names}"
     added: "➕ Added: {names}"

@@ -50,7 +50,7 @@ class TestCallSiteWiring:
         monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
         # Reconciliation is a separate guard; it must not supply this test's failure.
         monkeypatch.setattr("hermes_cli.update_inventory.report_unaccounted_runtimes", lambda rows: False)
-        monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+        monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
         events = []
         now = [0.0]
 
@@ -292,7 +292,7 @@ def test_an_idle_on_demand_gateway_that_is_gone_is_not_a_failed_restart(monkeypa
     monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
     monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr("hermes_cli.update_backend_notice.print_old_backend_notice", lambda *a, **kw: None)
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)  # the pre-update process is gone
     now = [0.0]

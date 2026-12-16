@@ -862,6 +862,59 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 
+  it("reads the focused tile's own owner catalog for the popover allowance, and swaps back with focus", () => {
+    const codex = (used: number) =>
+      ({
+        provider: 'openai-codex',
+        providers: [
+          { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' },
+          { name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows: [{ label: 'Session', used_percent: used }] } }
+        ]
+      }) as unknown as ModelOptionsResult
+
+    const local = {
+      provider: 'custom:local',
+      providers: [
+        { is_user_defined: true, name: 'Local', slug: 'custom:local' },
+        { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' }
+      ]
+    } as unknown as ModelOptionsResult
+
+    // The primary chat runs a local route on the window's connection; its composer keys the catalog by it.
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $selectedStoredSessionId.set('primary')
+    setActiveSessionId('rt-primary')
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-primary', 'local'), local)
+    // A tile owned by another agent on another gateway: its catalog lives under ITS owner route only.
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'gw-b', mode: 'remote', profile: 'work' },
+        runtimeId: 'rt-tile',
+        storedSessionId: 'tile-b'
+      }
+    ] as never)
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-tile'), codex(92))
+
+    const popover = () => {
+      const item = renderStatusbarItems().statusbarItems.find(entry => entry.id === 'context-usage')
+      const { container, unmount } = render(<>{item?.menuContent as ReactNode}</>)
+      const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? null
+      unmount()
+
+      return section
+    }
+
+    // A local route has no allowance; the signed-in Nous plan next to it is not this route's.
+    expect(popover()).toBeNull()
+    focusPane('tile-b')
+    expect(popover()).toBeNull() // No owner result yet; the ambient account cannot stand in.
+    queryClient.setQueryData(modelOptionsQueryKey('work', 'rt-tile', 'gw-b'), codex(30))
+    expect(popover()).toContain('OpenAI Codex')
+    expect(popover()).toContain('30% used')
+    focusPane(null)
+    expect(popover()).toBeNull()
+  })
+
   it('drops a fallback gauge whose reset has passed', () => {
     queryClient.setQueryData(
       cacheKey(),
@@ -877,4 +930,3 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 })
-

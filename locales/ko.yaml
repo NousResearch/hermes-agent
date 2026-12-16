@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
     status-egress: "Docker 이그레스 프록시 상태 표시"
     help-pages: "모든 명령과 스킬 탐색 (페이지 단위)"
+    reload-mcp: "설정에서 MCP 서버 다시 불러오기"
+    reload-skills: "{home}/skills/를 다시 스캔해 새로 추가되거나 삭제된 스킬 반영"
   rewind:
     description: "이전 프롬프트로 되감아 편집 후 다시 보내거나, 그 지점에서 분기 (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 '{raw}'은(는) 알 수 없는 선택이에요. /{command} 취소됨."
     cancelled: "🟡 /{command} 취소됨. {unchanged}"
     re_enable_hint: "   config.yaml의 `approvals.{setting}: true`로 다시 활성화할 수 있어요."
-    persist_opt_out_failed: "⚠️  선택 해제를 저장하지 못했어요 — 이번 한 번만 {once_verb}해요."
     persist_failed_proceeding: "⚠️  선택 해제를 저장하지 못했어요 — 이번 한 번만 진행해요."
     choice_prompt: "선택 [1/2/3]: "
     destructive_title: "⚠️  /{command} — 대화 상태를 삭제해요"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "취소"
     choice_cancel_hint: "MCP 도구를 변경하지 않음"
     unchanged: "MCP 도구가 변경되지 않았어요."
-    always_msg: "🔒 앞으로 /reload mcp 호출은 확인 없이 실행돼요."
-    once_verb: "다시 불러오는 중"
     reloading: "🔄 MCP 서버를 다시 불러오는 중..."
     reconnected: "♻️  다시 연결됨: {names}"
     added: "➕ 추가됨: {names}"

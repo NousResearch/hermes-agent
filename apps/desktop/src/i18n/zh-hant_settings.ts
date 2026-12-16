@@ -206,6 +206,7 @@ export const zhHantSettings = {
       saving: '正在儲存…',
       updated: '已更新儲存項目',
       keepSecretPlaceholder: '留空則保持不變',
+      editOutdated: '此項目已變更。請關閉後重新開啟以編輯最新版本。',
       editUnsupported: '此版本的 Hermes 尚無法編輯已儲存項目。請更新 Hermes，或刪除此項目後重新新增。',
       otpField: '驗證器金鑰',
       otpPlaceholder: 'Base32 金鑰或 otpauth:// 連結',
@@ -305,7 +306,9 @@ export const zhHantSettings = {
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',
       completionSoundDesc: '代理回合結束時播放。可在此選擇預設並預覽。',
-      completionSoundPreview: '預覽'
+      completionSoundPreview: '預覽',
+      completionSoundVolumeTitle: '完成提示音音量',
+      completionSoundVolumeDesc: '調整代理回合結束時提示音的播放音量。'
     },
     sections: {
       model: '模型',
@@ -402,6 +405,8 @@ export const zhHantSettings = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
+      edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
+      edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
       userBubbleTitle: '訊息氣泡',
       userBubbleDesc: '你自己的訊息有多透明。0 為不透明，100 時只保留邊框。',
       textDirectionTitle: '文字方向',
@@ -969,7 +974,29 @@ export const zhHantSettings = {
       shortcutDesc: '至少需要一個修飾鍵，例如 CommandOrControl+Shift+Space。',
       active: '快速鍵已生效。',
       takenBy: '此快速鍵已被其他應用程式占用，請換一個。',
-      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。'
+      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。',
+      ask: '詢問 Hermes…',
+      disconnected: '未連線，請開啟 Hermes 重新連線',
+      sendTo: '傳送至',
+      targetSession: '目標工作階段',
+      currentChat: '目前的聊天',
+      newSession: '新增工作階段',
+      captureExpired: '視窗截圖已過期。',
+      unconfirmed: '無法確認傳送狀態。請先檢查聊天再重送。按 Esc 關閉。',
+      sendFailed: '無法傳送提示。',
+      wrongChat: '提示可能已傳送到其他聊天。重送前請先確認。',
+      attachWindow: '視窗…',
+      windowSearch: '依名稱尋找視窗',
+      windowNone: '沒有相符的已開啟視窗。',
+      windowRemove: '移除視窗',
+      windowCaptureFailed: '該視窗已關閉或無法擷取。未附加任何內容。',
+      windowExpired: '視窗清單已過期。請重新搜尋。',
+      windowPermission: '請允許 Hermes 錄製螢幕，以擷取其他 App 的視窗。',
+      windowOwnerUnavailable: '無法確認這些視窗屬於哪個應用程式。請嘗試其他應用程式的視窗。',
+      windowX11FrameUnavailable: '無法驗證 X11 視窗外框。請使用為每個視窗提供獨立外框的視窗管理員，或只傳送文字。',
+      windowX11Unavailable: '無法列出視窗。請確認 X11 或 XWayland 正在執行，且已安裝 xprop 和 xwininfo。',
+      windowListFailed: '無法列出已開啟的視窗。',
+      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。'
     },
     credentials: {
       pasteKey: '貼上金鑰',
@@ -1729,6 +1756,8 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
+      restoreUnknown: '無法確認還原是否完成。此代理仍被占用。「重新檢查」只會查詢狀態，不會重新啟動還原。',
+      sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
       unavailableHere:
         '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },

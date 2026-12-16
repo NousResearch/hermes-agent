@@ -25,6 +25,7 @@ from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_messag
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
@@ -977,6 +978,12 @@ def _collect_pre_llm_call_context(
         return ""
     try:
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
+        from agent.turn_observer_lifecycle import mark_turn_started
+        platform = getattr(agent, "platform", None) or ""
+        mark_turn_started(
+            agent, session_id=agent.session_id, task_id=effective_task_id, turn_id=turn_id,
+            model=agent.model, platform=platform,
+        )
         _pre_results = _invoke_hook(
             "pre_llm_call",
             session_id=agent.session_id,
@@ -986,7 +993,7 @@ def _collect_pre_llm_call_context(
             conversation_history=list(messages),
             is_first_turn=(not bool(conversation_history)),
             model=agent.model,
-            platform=getattr(agent, "platform", None) or "",
+            platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=getattr(agent, "_user_id", None) or "",
         )
@@ -1274,8 +1281,11 @@ def build_turn_context(
     Order matters: the DB session row is created only AFTER the system prompt is built
     (else it persists system_prompt=NULL and costs a cache miss) and BEFORE preflight
     compression."""
+    # The updater imports transcript helpers here without the full prompt builder.
+    from agent.surface_switch import stage_turn_reply_surface
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
+    turn_trace_mark("prompt_start")
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     install_safe_stdio()
 
@@ -1380,6 +1390,12 @@ def build_turn_context(
             f"{'...' if len(_preview_text) > 60 else ''}'"
         )
 
+    # Before the prompt is built or restored: a first turn lists the gateway's current guides, and a
+    # continuing turn's skills delta (below) announces a guide granted or revoked since the prompt was built.
+    from agent.system_prompt import gateway_guides_in_reach
+    from tools.gateway_skills import refresh_gateway_skills_for_turn
+    if gateway_guides_in_reach(agent):
+        refresh_gateway_skills_for_turn()
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
@@ -1434,8 +1450,9 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
-    # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
-    # prompt in memory for the whole conversation and would never re-check its skills index.
+    # Check what will actually reach the model: compaction may have dropped a notice
+    # seen during restore, or retained it across a rotation that reset the flush history.
+    stage_turn_reply_surface(agent, active_system_prompt, messages)
     stage_skills_index_note(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
@@ -1471,6 +1488,7 @@ def build_turn_context(
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
+    turn_trace_mark("prompt_built")
     return TurnContext(
         user_message=user_message, original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, active_system_prompt=active_system_prompt,
@@ -1573,6 +1591,9 @@ def build_api_messages(
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
     api_messages = []
+    # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
+    # history or unrelated transports: later user-role nudges must not renew a task deadline.
+    root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
     for idx, msg in enumerate(canonical_messages):
         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
         # persisted history via nested containers; see _clone_message_for_send.
@@ -1625,6 +1646,8 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
+        if idx > root and msg.get("role") == "user" and _str_attr(agent, "api_mode") == "codex_responses":
+            api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         if agent._should_sanitize_tool_calls():

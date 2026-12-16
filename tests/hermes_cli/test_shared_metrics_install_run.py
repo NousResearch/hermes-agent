@@ -19,7 +19,7 @@ import pytest
 
 from agent import relay_runtime
 from hermes_cli.observability import relay_shared_metrics
-from hermes_cli.observability import shared_metrics as store_module
+from hermes_cli.observability.shared_metrics import store as store_module
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_install_run as install_run
 from hermes_cli.observability import shared_metrics_process as process_metrics

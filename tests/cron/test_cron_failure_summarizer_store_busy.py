@@ -10,8 +10,15 @@ Timeout ladder reads the exception type ``WriterMutexTimeout`` as a provider tim
 
 from __future__ import annotations
 
+import re
+import sqlite3
+import threading
+
+import hermes_logging
 from cron import scheduler
 from cron.scheduler import _summarize_cron_failure_for_delivery
+from hermes_cli.logs import LOG_FILES
+from persistence.sqlite._holder import StoreHolder
 
 JOB = {"name": "Nightly update self-heal", "id": "d1a2b3c4e5f6", "provider": "custom:relay"}
 
@@ -28,6 +35,7 @@ PROVIDER_TEXT = "httpx.ReadTimeout: The read operation timed out"
 
 def _assert_store_busy(msg: str) -> None:
     assert "state.db write lock" in msg
+    assert "local write contention" in msg  # the raw holder text alone also says "state.db write lock"
     assert "did not respond in time" not in msg
     assert "--unpin" not in msg
     assert "backup provider" not in msg.lower()
@@ -55,3 +63,34 @@ def test_an_unrelated_locked_database_message_is_left_alone():
     # Hermes-state.db refusal.
     msg = _summarize_cron_failure_for_delivery(JOB, "OperationalError: table jobs is locked")
     assert "state.db write lock" not in msg
+
+
+def test_the_log_the_notice_names_records_both_refusals(tmp_path):
+    logs = hermes_logging.setup_logging(hermes_home=tmp_path, mode="gateway", force=True)
+    db = StoreHolder(tmp_path / "state.db")
+    held, release = threading.Event(), threading.Event()
+
+    def refused() -> str:
+        try:
+            db._write_sql("CREATE TABLE IF NOT EXISTS t(x)", (), patience_s=0.05)
+        except sqlite3.OperationalError as exc:
+            return _summarize_cron_failure_for_delivery(JOB, f"{type(exc).__name__}: {exc}")
+        raise AssertionError("the write was not refused")
+
+    slow = threading.Thread(target=db._execute_write, args=(lambda conn: (held.set(), release.wait(10)),))
+    slow.start()
+    assert held.wait(5)
+    in_process = refused()
+    release.set()
+    slow.join(5)
+    foreign_writer = sqlite3.connect(tmp_path / "state.db")
+    foreign_writer.execute("BEGIN IMMEDIATE")
+    foreign = refused()
+    foreign_writer.close()
+    db.close()
+    hermes_logging.flush_log_queue()
+
+    for notice, warning in ((in_process, "writer mutex unavailable"), (foreign, "state.db write lock unavailable")):
+        named = re.search(r"`hermes logs (\w+)`", notice)
+        assert named, notice
+        assert warning in (logs / LOG_FILES[named.group(1)]).read_text(encoding="utf-8")

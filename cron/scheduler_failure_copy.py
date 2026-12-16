@@ -160,8 +160,8 @@ def store_busy_notice(job_name: str, job_id: str) -> str:
         f"⚠️ Cron '{job_name}' failed: another Hermes operation held this profile's state.db write "
         f"lock past its patience, so the job's own bookkeeping write was refused. No model call is "
         f"implicated and the database is healthy — this is local write contention, not a provider "
-        f"problem. Run it again with `hermes cron run {job_id}`; if it repeats, the stalling writer "
-        f"is named in the gateway log (`writer mutex unavailable … held by thread … held for Ns`)."
+        f"problem. Run it again with `hermes cron run {job_id}`; if it repeats, check "
+        f"`hermes logs errors` for the state.db lock warning logged when the write gave up."
     )
 
 

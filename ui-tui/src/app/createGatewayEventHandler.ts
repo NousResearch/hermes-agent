@@ -162,6 +162,7 @@ const themeForSkin = (s: GatewaySkin) => {
     s.branding ?? {},
     s.banner_logo ?? '',
     s.banner_hero ?? '',
+    s.banner_hero_small ?? '',
     s.tool_prefix ?? '',
     s.help_header ?? ''
   )
@@ -248,9 +249,16 @@ const applySkin = (s: GatewaySkin) => {
 }
 
 /** Re-derive the theme from current detection signals (env overrides, cached
- *  OSC-11 answer) — used by /theme, config sync, and the OSC listener. */
+ *  OSC-11 answer) — used by /theme, config sync, and the OSC listener.
+ *
+ *  Before the first skin arrives there is nothing to re-derive from: the
+ *  palette on screen is the boot cache's (last session's resolution) and the
+ *  OSC-11 answer lands earlier than the gateway's skin payload, so falling
+ *  back to the skinless default here repainted the first frames of every
+ *  launch in the default colours. Keep what is on screen instead; the skin
+ *  resolves against the same env the moment it arrives. */
 export function reapplyTheme(): void {
-  const theme = lastSkin ? themeForSkin(lastSkin) : defaultThemeForCurrentBackground()
+  const theme = lastSkin ? themeForSkin(lastSkin) : getUiState().theme
 
   commitTheme(theme)
   // Polarity flips swap paired palettes, so the default fg must track the

@@ -1,4 +1,4 @@
-import { Box, Text, useStdout } from '@hermes/ink'
+import { Ansi, Box, Text, useStdout } from '@hermes/ink'
 import { mix } from '@hermes/shared/color'
 import type { SessionInfo } from '@hermes/shared/gateway-types'
 import { useEffect, useState } from 'react'
@@ -42,11 +42,15 @@ export function ArtLines({ lines }: { lines: [string, string][] }) {
   // see-through — the reported ugly banner. Glyphs paint fine on their own.
   return (
     <Box flexDirection="column" height={lines.length} width={artWidth(lines)}>
-      {lines.map(([c, text], i) => (
-        <Text color={c} key={i} wrap="truncate-end">
-          {text}
-        </Text>
-      ))}
+      {lines.map(([c, text], i) =>
+        text.includes('\x1b[') ? (
+          <Ansi key={i}>{text}</Ansi>
+        ) : (
+          <Text color={c} key={i} wrap="truncate-end">
+            {text}
+          </Text>
+        )
+      )}
     </Box>
   )
 }
@@ -218,7 +222,21 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const term = useStdout().stdout?.columns ?? 100
   const cols = Math.max(20, Math.min(term, maxWidth ?? term))
   const heroLines = caduceus(t.color, t.bannerHero || undefined)
+  const narrowHeroLines = t.bannerHeroSmall ? caduceus(t.color, t.bannerHeroSmall) : []
   const leftW = Math.min((artWidth(heroLines) || CADUCEUS_WIDTH) + 4, Math.floor(cols * 0.4))
+  // Center ANSI art within its own width.
+  const ansiEscape = String.fromCharCode(27)
+  const ANSI_RE = new RegExp(`${ansiEscape}\\[[0-9;?]*[a-zA-Z]`, 'g')
+  const centerAnsi = (lines: [string, string][]) => {
+    const width = artWidth(lines) || CADUCEUS_WIDTH
+    return lines.map(([c, text]) => {
+      if (!text.includes(`${ansiEscape}[`)) return [c, text] as [string, string]
+      const visible = text.replace(ANSI_RE, '').length
+      return [c, ' '.repeat(Math.max(0, Math.floor((width - visible) / 2))) + text] as [string, string]
+    })
+  }
+  const centeredHero = centerAnsi(heroLines)
+  const centeredNarrowHero = centerAnsi(narrowHeroLines)
   const wide = cols >= 90 && leftW + 40 < cols
   const w = Math.max(20, wide ? cols - leftW - 14 : cols - 12)
   const lineBudget = Math.max(12, w - 2)
@@ -367,7 +385,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   // hand-rolled widths exactly: usable = (leftW + 2 + w) - gap = leftW + w.
   const heroColumn = wide ? (
     <Box flexDirection="column" width="100%">
-      <ArtLines lines={heroLines} />
+      <ArtLines lines={centeredHero} />
       <Text />
 
       <Text color={t.color.accent}>
@@ -402,6 +420,11 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         // Narrow layout hides the hero column; surface model/cwd/session
         // here so they aren't lost.
         <Box flexDirection="column" marginBottom={1}>
+          {t.bannerHeroSmall && (
+            <Box flexDirection="column" marginBottom={1}>
+              <ArtLines lines={centeredNarrowHero} />
+            </Box>
+          )}
           <Text color={t.color.accent} wrap="truncate-end">
             {(info.model ?? '').split('/').pop()}
             <Text color={t.color.muted}> · Nous Research</Text>
@@ -487,6 +510,19 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         {' · '}
         <Text color={t.color.muted}>{T.helpHint}</Text>
       </Text>
+
+      {/* ── Optimization indicators ── */}
+      {(info.skill_filter_active || (info.index_format && info.index_format !== 'full') || info.max_tokens || info.cost_awareness) && (
+        <Text color={t.color.muted}>
+          <Text color={t.color.accent}>⚡ opt: </Text>
+          {info.skill_filter_active && <Text color={t.color.text}>filtered </Text>}
+          {info.index_format && info.index_format !== 'full' && (
+            <Text color={t.color.text}>{info.index_format} </Text>
+          )}
+          {info.max_tokens && <Text color={t.color.text}>cap={info.max_tokens} </Text>}
+          {info.cost_awareness && <Text color={t.color.text}>lean</Text>}
+        </Text>
+      )}
 
       {typeof info.update_behind === 'number' && info.update_behind > 0 && (
         <Text bold color={t.color.warn}>

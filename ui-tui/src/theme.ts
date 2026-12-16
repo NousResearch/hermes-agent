@@ -30,6 +30,9 @@ export interface ThemeColors {
   syntaxKeyword: string
   syntaxComment: string
 
+  /** Assistant role body text. Defaults to `text`. */
+  assistantText: string
+
   prompt: string
   sessionLabel: string
   sessionBorder: string
@@ -65,6 +68,7 @@ export interface Theme {
   brand: ThemeBrand
   bannerLogo: string
   bannerHero: string
+  bannerHeroSmall: string
 }
 
 // ── Color math ───────────────────────────────────────────────────────
@@ -300,6 +304,8 @@ export interface ThemeSeeds {
   surface?: string
   text: string
   warn: string
+  /** Assistant role body text (derived from `text` when omitted). */
+  assistantText?: string
 }
 
 const DIFF_DARK = {
@@ -365,7 +371,8 @@ export function buildPalette(seeds: ThemeSeeds, isLight: boolean): ThemeColors {
     selectionBg: seeds.selection ?? tones.selection,
 
     ...(isLight ? DIFF_LIGHT : DIFF_DARK),
-    shellDollar: seeds.shellDollar
+    shellDollar: seeds.shellDollar,
+    assistantText: seeds.assistantText ?? seeds.text
   }
 }
 
@@ -421,14 +428,16 @@ export const DARK_THEME: Theme = {
   color: buildPalette(DARK_SEEDS, false),
   brand: BRAND,
   bannerLogo: '',
-  bannerHero: ''
+  bannerHero: '',
+  bannerHeroSmall: ''
 }
 
 export const LIGHT_THEME: Theme = {
   color: buildPalette(LIGHT_SEEDS, true),
   brand: BRAND,
   bannerLogo: '',
-  bannerHero: ''
+  bannerHero: '',
+  bannerHeroSmall: ''
 }
 
 // ── Background-aware readability adaptation ─────────────────────────
@@ -842,6 +851,7 @@ export function fromSkin(
   branding: SkinBranding,
   bannerLogo = '',
   bannerHero = '',
+  bannerHeroSmall = '',
   toolPrefix = '',
   helpHeader = ''
 ): Theme {
@@ -869,6 +879,7 @@ export function fromSkin(
   const seeds: ThemeSeeds = {
     ...identityFills,
     accent: c('ui_accent') ?? c('banner_accent') ?? base.accent,
+    assistantText: c('assistant_text') ?? base.assistantText,
     bg,
     border: c('ui_border') ?? c('banner_border') ?? base.border,
     error: c('ui_error') ?? base.error,
@@ -929,7 +940,8 @@ export function fromSkin(
     syntaxString: c('syntax_string') ?? derived.syntaxString,
     syntaxNumber: c('syntax_number') ?? derived.syntaxNumber,
     syntaxKeyword: c('syntax_keyword') ?? derived.syntaxKeyword,
-    syntaxComment: c('syntax_comment') ?? c('banner_dim') ?? derived.syntaxComment
+    syntaxComment: c('syntax_comment') ?? c('banner_dim') ?? derived.syntaxComment,
+    assistantText: c('assistant_text') ?? derived.assistantText
   }
 
   // 4. Guard: contrast floors against the real background + fill polarity.
@@ -963,7 +975,8 @@ export function fromSkin(
       },
 
       bannerLogo,
-      bannerHero
+      bannerHero,
+      bannerHeroSmall
     },
     process.env,
     isLight

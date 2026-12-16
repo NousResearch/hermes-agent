@@ -266,6 +266,9 @@ pub struct TelegramUser {
 pub struct TelegramChat {
     /// Numeric chat identifier (negative for most group chats).
     pub id: i64,
+    /// Bot API chat type, such as `private`, `group`, or `supergroup`.
+    #[serde(rename = "type", default)]
+    pub chat_type: Option<String>,
 }
 
 /// Incoming Telegram message accepted by the long-polling worker.
@@ -279,6 +282,36 @@ pub struct TelegramIncomingMessage {
     pub chat: TelegramChat,
     /// UTF-8 message text; non-text updates carry `None`.
     pub text: Option<String>,
+    /// Chat on whose behalf the message was sent, when not sent by a user directly.
+    #[serde(default)]
+    pub sender_chat: Option<serde_json::Value>,
+    /// Forward origin metadata used by current Bot API versions.
+    #[serde(default)]
+    pub forward_origin: Option<serde_json::Value>,
+    /// Legacy forwarded-sender metadata.
+    #[serde(default)]
+    pub forward_from: Option<serde_json::Value>,
+    /// Legacy forwarded-chat metadata.
+    #[serde(default)]
+    pub forward_from_chat: Option<serde_json::Value>,
+    /// Legacy name for a forwarded sender whose account is hidden.
+    #[serde(default)]
+    pub forward_sender_name: Option<String>,
+}
+
+impl TelegramIncomingMessage {
+    /// Whether Telegram marked this message as forwarded through current or legacy fields.
+    pub fn is_forwarded(&self) -> bool {
+        self.forward_origin.is_some()
+            || self.forward_from.is_some()
+            || self.forward_from_chat.is_some()
+            || self.forward_sender_name.is_some()
+    }
+
+    /// Whether Telegram explicitly identified this message's chat as private.
+    pub fn is_private_chat(&self) -> bool {
+        self.chat.chat_type.as_deref() == Some("private")
+    }
 }
 
 /// Telegram Bot API adapter.

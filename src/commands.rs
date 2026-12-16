@@ -764,6 +764,38 @@ pub(crate) fn build_telegram_poller_config(
     TelegramPollerConfig::from_lists(allowed_users, allowed_chats)
 }
 
+fn telegram_bool_setting(secrets: &SecretScope, name: &str, default: bool) -> HermesResult<bool> {
+    let Some(value) = secrets.get(name) else {
+        return Ok(default);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(HermesError::Config(format!(
+            "{name} must be one of 1, 0, true, or false"
+        ))),
+    }
+}
+
+pub(crate) fn apply_telegram_poller_env_settings(
+    config: TelegramPollerConfig,
+    secrets: &SecretScope,
+) -> HermesResult<TelegramPollerConfig> {
+    let private_only =
+        telegram_bool_setting(secrets, "TELEGRAM_PRIVATE_ONLY", config.private_only)?;
+    let allow_pairing =
+        telegram_bool_setting(secrets, "TELEGRAM_ALLOW_PAIRING", config.allow_pairing)?;
+    let reject_forwarded = telegram_bool_setting(
+        secrets,
+        "TELEGRAM_REJECT_FORWARDED",
+        config.reject_forwarded,
+    )?;
+    Ok(config
+        .with_private_only(private_only)
+        .with_allow_pairing(allow_pairing)
+        .with_reject_forwarded(reject_forwarded))
+}
+
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
 pub(crate) async fn serve_gateway(
     cli: &Cli,
@@ -830,10 +862,13 @@ pub(crate) async fn serve_gateway(
                 || std::env::var_os("TELEGRAM_ALLOWED_CHATS_FILE").is_some();
             let allowed_chats =
                 allowed_chats_value.map_or_else(String::new, |value| value.as_str().to_owned());
-            let poller_config = build_telegram_poller_config(
-                &allowed_users,
-                &allowed_chats,
-                chat_restriction_configured,
+            let poller_config = apply_telegram_poller_env_settings(
+                build_telegram_poller_config(
+                    &allowed_users,
+                    &allowed_chats,
+                    chat_restriction_configured,
+                )?,
+                environment.secrets.as_ref(),
             )?;
             let adapter = Arc::new(TelegramAdapter::new(
                 token.as_str(),

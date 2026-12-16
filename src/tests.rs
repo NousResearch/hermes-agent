@@ -1358,6 +1358,49 @@ mod driver_tests {
     }
 
     #[test]
+    fn telegram_security_env_flags_parse_and_default_safely() {
+        let secrets = SecretScope::in_memory();
+        let defaults = commands::apply_telegram_poller_env_settings(
+            commands::build_telegram_poller_config("42", "", false).unwrap(),
+            &secrets,
+        )
+        .unwrap();
+        assert!(!defaults.private_only);
+        assert!(!defaults.allow_pairing);
+        assert!(defaults.reject_forwarded);
+        assert!(
+            commands::apply_telegram_poller_env_settings(
+                commands::build_telegram_poller_config("", "", false).unwrap(),
+                &secrets,
+            )
+            .unwrap()
+            .allow_pairing
+        );
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("TELEGRAM_PRIVATE_ONLY", "TrUe").unwrap();
+        secrets.set("TELEGRAM_ALLOW_PAIRING", "1").unwrap();
+        secrets.set("TELEGRAM_REJECT_FORWARDED", "FALSE").unwrap();
+        let configured = commands::apply_telegram_poller_env_settings(
+            commands::build_telegram_poller_config("42", "", false).unwrap(),
+            &secrets,
+        )
+        .unwrap();
+        assert!(configured.private_only);
+        assert!(configured.allow_pairing);
+        assert!(!configured.reject_forwarded);
+
+        secrets.set("TELEGRAM_PRIVATE_ONLY", "yes").unwrap();
+        assert!(
+            commands::apply_telegram_poller_env_settings(
+                commands::build_telegram_poller_config("42", "", false).unwrap(),
+                &secrets,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn mad_router_maps_to_openai_compatible_provider_and_scoped_key() {
         let mut config = HermesConfig::default();
         let mut secrets = SecretScope::in_memory();

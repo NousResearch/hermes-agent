@@ -111,6 +111,20 @@ pub struct GatewayApprovalBroker {
     timeout: Duration,
 }
 
+/// Validate an approval or session identifier before emitting it in audit logs.
+pub(crate) fn sanitize_audit_identifier(value: &str) -> &str {
+    if !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+    {
+        value
+    } else {
+        "[invalid]"
+    }
+}
+
 impl Default for GatewayApprovalBroker {
     fn default() -> Self {
         Self::new()
@@ -224,7 +238,21 @@ impl GatewayApprovalBroker {
         approval_id: &str,
         choice: ApprovalChoice,
     ) -> bool {
-        if session_id.is_empty() || approval_id == "current" {
+        let safe_session = sanitize_audit_identifier(session_id);
+        let safe_approval = sanitize_audit_identifier(approval_id);
+        if session_id.is_empty()
+            || approval_id.is_empty()
+            || approval_id == "current"
+            || safe_session == "[invalid]"
+            || safe_approval == "[invalid]"
+        {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because the session-scoped identifier is invalid"
+            );
             return false;
         }
         let sender = {
@@ -247,7 +275,25 @@ impl GatewayApprovalBroker {
                 Some(sender)
             })
         };
-        sender.is_some_and(|tx| tx.send(choice).is_ok())
+        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
+        if accepted {
+            tracing::info!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision accepted"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because the prompt is missing or belongs to another session"
+            );
+        }
+        accepted
     }
 
     /// Fail closed to deny only the approval parked under `session_id`.

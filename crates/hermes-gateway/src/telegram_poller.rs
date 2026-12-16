@@ -3,7 +3,7 @@
 //! Outbound-only Telegram Bot API long-polling with fail-closed authorization.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use hermes_agent::AIAgent;
@@ -24,6 +24,7 @@ use crate::server::{
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
 const MAX_UPDATE_TASKS: usize = 32;
+const MAX_CHAT_QUEUE_LEN: usize = 64;
 
 /// Validated Telegram polling and authorization configuration.
 #[derive(Debug, Clone)]
@@ -36,6 +37,12 @@ pub struct TelegramPollerConfig {
     pub poll_timeout_secs: u16,
     /// Maximum sleep between retries after transient polling errors.
     pub max_backoff: Duration,
+    /// Whether messages carrying Telegram forwarding metadata are rejected.
+    pub reject_forwarded: bool,
+    /// Whether only explicitly identified private chats are accepted.
+    pub private_only: bool,
+    /// Whether `/pair` may redeem codes instead of relying only on the static allowlist.
+    pub allow_pairing: bool,
 }
 
 impl Default for TelegramPollerConfig {
@@ -45,6 +52,9 @@ impl Default for TelegramPollerConfig {
             allowed_chats: BTreeSet::new(),
             poll_timeout_secs: 30,
             max_backoff: DEFAULT_BACKOFF_CAP,
+            reject_forwarded: true,
+            private_only: false,
+            allow_pairing: true,
         }
     }
 }
@@ -52,11 +62,32 @@ impl Default for TelegramPollerConfig {
 impl TelegramPollerConfig {
     /// Parse comma-separated numeric user and chat allowlists fail-closed.
     pub fn from_lists(users: &str, chats: &str) -> HermesResult<Self> {
+        let allowed_users = parse_id_list(users, "TELEGRAM_ALLOWED_USERS", true)?;
+        let allow_pairing = allowed_users.is_empty();
         Ok(Self {
-            allowed_users: parse_id_list(users, "TELEGRAM_ALLOWED_USERS", true)?,
+            allowed_users,
             allowed_chats: parse_id_list(chats, "TELEGRAM_ALLOWED_CHATS", false)?,
+            allow_pairing,
             ..Self::default()
         })
+    }
+
+    /// Return this configuration with forwarded-message rejection changed.
+    pub fn with_reject_forwarded(mut self, v: bool) -> Self {
+        self.reject_forwarded = v;
+        self
+    }
+
+    /// Return this configuration with private-chat-only admission changed.
+    pub fn with_private_only(mut self, v: bool) -> Self {
+        self.private_only = v;
+        self
+    }
+
+    /// Return this configuration with pairing-code redemption changed.
+    pub fn with_allow_pairing(mut self, v: bool) -> Self {
+        self.allow_pairing = v;
+        self
     }
 }
 
@@ -95,8 +126,8 @@ pub struct TelegramPoller {
     pairing: Arc<Mutex<PairingGate>>,
     approval_broker: Arc<GatewayApprovalBroker>,
     controls: Arc<TurnControls>,
-    chat_locks: Arc<Mutex<HashMap<i64, Arc<AsyncMutex<()>>>>>,
-    chat_queues: Mutex<HashMap<i64, mpsc::UnboundedSender<TelegramUpdate>>>,
+    chat_locks: Arc<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>>,
+    chat_queues: Mutex<HashMap<i64, mpsc::Sender<TelegramUpdate>>>,
     task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
 }
@@ -178,6 +209,9 @@ impl TelegramPoller {
                                 if let Some(next) = update.update_id.checked_add(1) {
                                     offset = Some(offset.map_or(next, |current: i64| current.max(next)));
                                 }
+                                if !self.should_admit_update(&update) {
+                                    continue;
+                                }
                                 let out_of_band = is_out_of_band_update(&update);
                                 let queued = if out_of_band {
                                     None
@@ -242,34 +276,45 @@ impl TelegramPoller {
     fn enqueue_chat_update(
         &self,
         mut update: TelegramUpdate,
-    ) -> Option<(i64, mpsc::UnboundedReceiver<TelegramUpdate>)> {
+    ) -> Option<(i64, mpsc::Receiver<TelegramUpdate>)> {
         let chat = update.message.as_ref()?.chat.id;
+        let sender_id = update
+            .message
+            .as_ref()
+            .and_then(|message| message.from.as_ref())
+            .map(|sender| sender.id);
         let mut queues = match self.chat_queues.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         if let Some(sender) = queues.get(&chat) {
-            match sender.send(update) {
+            match sender.try_send(update) {
                 Ok(()) => return None,
-                Err(error) => {
-                    update = error.0;
+                Err(mpsc::error::TrySendError::Full(update)) => {
+                    tracing::warn!(
+                        chat_id = chat,
+                        sender_id = ?sender_id,
+                        update_id = update.update_id,
+                        queue_len = MAX_CHAT_QUEUE_LEN,
+                        "Telegram update dropped because the per-chat queue is full"
+                    );
+                    return None;
+                }
+                Err(mpsc::error::TrySendError::Closed(returned)) => {
+                    update = returned;
                     queues.remove(&chat);
                 }
             }
         }
-        let (sender, receiver) = mpsc::unbounded_channel();
-        if sender.send(update).is_err() {
+        let (sender, receiver) = mpsc::channel(MAX_CHAT_QUEUE_LEN);
+        if sender.try_send(update).is_err() {
             return None;
         }
         queues.insert(chat, sender);
         Some((chat, receiver))
     }
 
-    async fn process_chat_queue(
-        &self,
-        chat: i64,
-        mut receiver: mpsc::UnboundedReceiver<TelegramUpdate>,
-    ) {
+    async fn process_chat_queue(&self, chat: i64, mut receiver: mpsc::Receiver<TelegramUpdate>) {
         while let Some(update) = receiver.recv().await {
             if let Err(error) = self.process_update(&update).await {
                 tracing::warn!(%error, chat_id = chat, "Telegram turn update failed");
@@ -292,12 +337,114 @@ impl TelegramPoller {
         }
     }
 
+    fn should_admit_update(&self, update: &TelegramUpdate) -> bool {
+        let Some(message) = update.message.as_ref() else {
+            tracing::debug!(
+                update_id = update.update_id,
+                "Telegram update without a message dropped"
+            );
+            return false;
+        };
+        if message.sender_chat.is_some() {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = ?message.from.as_ref().map(|sender| sender.id),
+                message_id = message.message_id,
+                "Telegram message sent on behalf of a chat dropped"
+            );
+            return false;
+        }
+        let Some(sender) = message.from.as_ref() else {
+            tracing::debug!(
+                chat_id = message.chat.id,
+                message_id = message.message_id,
+                "Telegram message without a sender dropped"
+            );
+            return false;
+        };
+        if sender.is_bot {
+            tracing::debug!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                message_id = message.message_id,
+                "Telegram bot message dropped"
+            );
+            return false;
+        }
+        if self.config.reject_forwarded && message.is_forwarded() {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                message_id = message.message_id,
+                "Forwarded Telegram message dropped"
+            );
+            return false;
+        }
+        if self.config.private_only && !message.is_private_chat() {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                message_id = message.message_id,
+                "Telegram message outside an explicit private chat dropped"
+            );
+            return false;
+        }
+        let Some(text) = message
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
+            return false;
+        };
+        let chat_id = message.chat.id.to_string();
+        if !self.config.allowed_chats.is_empty() && !self.config.allowed_chats.contains(&chat_id) {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                "Telegram message refused by chat allowlist"
+            );
+            return false;
+        }
+
+        if let Some((_, code)) = command(text).filter(|(name, _)| *name == "pair") {
+            if !self.config.allow_pairing {
+                tracing::warn!(
+                    chat_id = message.chat.id,
+                    sender_id = sender.id,
+                    message_id = message.message_id,
+                    "Telegram pairing command dropped because pairing is disabled"
+                );
+                return false;
+            }
+            if code.is_empty() || self.pairing_lock().is_locked() {
+                tracing::warn!(
+                    chat_id = message.chat.id,
+                    sender_id = sender.id,
+                    message_id = message.message_id,
+                    "Telegram pairing command dropped because the code is empty or pairing is locked"
+                );
+                return false;
+            }
+            return true;
+        }
+        if !self.is_authorized(&sender.id.to_string()) {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = sender.id,
+                "Telegram sender refused by user allowlist/pairing policy"
+            );
+            return false;
+        }
+        true
+    }
+
     /// Authorize and process one already-received update.
     pub async fn process_update(&self, update: &TelegramUpdate) -> HermesResult<()> {
-        let Some(message) = update.message.as_ref() else {
+        if !self.should_admit_update(update) {
             return Ok(());
-        };
-        let Some(sender) = message.from.as_ref().filter(|sender| !sender.is_bot) else {
+        }
+        let Some(message) = update.message.as_ref() else {
             return Ok(());
         };
         let Some(text) = message
@@ -309,18 +456,9 @@ impl TelegramPoller {
             return Ok(());
         };
         let chat_id = message.chat.id.to_string();
-        let user_id = sender.id.to_string();
-        if !self.config.allowed_chats.is_empty() && !self.config.allowed_chats.contains(&chat_id) {
-            tracing::warn!(chat_id = %chat_id, "Telegram message refused by chat allowlist");
-            return Ok(());
-        }
 
         if command(text).is_some_and(|(name, _)| name == "pair") {
             return self.handle_pair(message, text).await;
-        }
-        if !self.is_authorized(&user_id) {
-            tracing::warn!("Telegram sender refused by user allowlist/pairing policy");
-            return Ok(());
         }
         self.process_authorized(message, text, &chat_id).await
     }
@@ -334,9 +472,10 @@ impl TelegramPoller {
 
     fn is_authorized(&self, user_id: &str) -> bool {
         self.config.allowed_users.contains(user_id)
-            || self
-                .pairing_lock()
-                .is_authorized(TELEGRAM_PLATFORM, user_id)
+            || (self.config.allow_pairing
+                && self
+                    .pairing_lock()
+                    .is_authorized(TELEGRAM_PLATFORM, user_id))
     }
 
     async fn handle_pair(&self, message: &TelegramIncomingMessage, text: &str) -> HermesResult<()> {
@@ -384,7 +523,7 @@ impl TelegramPoller {
                 }
                 "new" if argument.is_empty() => return self.reset_session(&session_id).await,
                 "approve" | "deny" if !argument.is_empty() => {
-                    return self.resolve_approval(chat_id, operator, argument).await;
+                    return self.resolve_approval(message, operator, argument).await;
                 }
                 _ if is_operator_name(operator) => {
                     return self
@@ -455,38 +594,63 @@ impl TelegramPoller {
 
     async fn resolve_approval(
         &self,
-        chat_id: &str,
+        message: &TelegramIncomingMessage,
         operator: &str,
         approval_id: &str,
     ) -> HermesResult<()> {
-        if approval_id.len() > 128
-            || !approval_id.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
-            })
-        {
-            return self
-                .adapter
-                .send_chunked(chat_id, "Invalid approval ID.")
-                .await;
-        }
+        let chat_id = message.chat.id.to_string();
+        let session_id = telegram_session_id(message.chat.id);
+        let Some(sender) = message.from.as_ref() else {
+            return Ok(());
+        };
         let choice = if operator == "approve" {
             ApprovalChoice::ApproveOnce
         } else {
             ApprovalChoice::Deny
         };
-        let accepted = self.approval_broker.respond_for_session(
-            telegram_session_id(
-                chat_id
-                    .parse::<i64>()
-                    .map_err(|_| HermesError::Validation("invalid Telegram chat ID".to_owned()))?,
-            )
-            .as_str(),
-            approval_id,
-            choice,
-        );
+        let safe_approval = crate::server::sanitize_audit_identifier(approval_id);
+        if safe_approval == "[invalid]" {
+            tracing::warn!(
+                target: "hermes::audit::telegram_approval",
+                session_key = session_id.as_str(),
+                approval_id = "[invalid]",
+                decision = ?choice,
+                sender_id = sender.id,
+                chat_id = message.chat.id,
+                "Telegram approval decision rejected because its identifier is invalid"
+            );
+            return self
+                .adapter
+                .send_chunked(&chat_id, "Invalid approval ID.")
+                .await;
+        }
+        let accepted =
+            self.approval_broker
+                .respond_for_session(session_id.as_str(), approval_id, choice);
+        if accepted {
+            tracing::info!(
+                target: "hermes::audit::telegram_approval",
+                session_key = session_id.as_str(),
+                approval_id = safe_approval,
+                decision = ?choice,
+                sender_id = sender.id,
+                chat_id = message.chat.id,
+                "Telegram approval decision accepted"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::telegram_approval",
+                session_key = session_id.as_str(),
+                approval_id = safe_approval,
+                decision = ?choice,
+                sender_id = sender.id,
+                chat_id = message.chat.id,
+                "Telegram approval decision rejected because no matching session prompt is pending"
+            );
+        }
         self.adapter
             .send_chunked(
-                chat_id,
+                &chat_id,
                 if accepted {
                     "Approval decision recorded."
                 } else {
@@ -501,11 +665,13 @@ impl TelegramPoller {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        Arc::clone(
-            locks
-                .entry(chat)
-                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-        )
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(&chat).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        locks.insert(chat, Arc::downgrade(&lock));
+        lock
     }
 
     async fn run_agent_turn(
@@ -832,8 +998,16 @@ mod tests {
                     id: user_id,
                     is_bot: false,
                 }),
-                chat: TelegramChat { id: chat_id },
+                chat: TelegramChat {
+                    id: chat_id,
+                    chat_type: None,
+                },
                 text: Some(text.to_owned()),
+                sender_chat: None,
+                forward_origin: None,
+                forward_from: None,
+                forward_from_chat: None,
+                forward_sender_name: None,
             }),
         }
     }
@@ -922,6 +1096,271 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn forwarded_and_chat_sender_messages_are_deserialized_and_rejected() {
+        let fixture = Fixture::new("42", "").await;
+        let base = json!({
+            "message_id": 1,
+            "from": {"id": 42, "is_bot": false},
+            "chat": {"id": 7, "type": "private"},
+            "text": "untrusted input"
+        });
+        let cases = [
+            ("forward_origin", json!({"type": "user"}), true),
+            ("forward_from", json!({"id": 77, "is_bot": false}), true),
+            (
+                "forward_from_chat",
+                json!({"id": -100, "type": "channel"}),
+                true,
+            ),
+            ("forward_sender_name", json!("hidden sender"), true),
+            ("sender_chat", json!({"id": -100, "type": "channel"}), false),
+        ];
+
+        for (index, (field, value, forwarded)) in cases.into_iter().enumerate() {
+            let mut payload = base.clone();
+            payload[field] = value;
+            let message: TelegramIncomingMessage = serde_json::from_value(payload).unwrap();
+            assert!(message.is_private_chat());
+            assert_eq!(message.is_forwarded(), forwarded, "{field}");
+            fixture
+                .poller
+                .process_update(&TelegramUpdate {
+                    update_id: i64::try_from(index).unwrap() + 1,
+                    message: Some(message),
+                })
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+        assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn private_only_rejects_groups_and_missing_type_but_accepts_private() {
+        let mut fixture = Fixture::new("42", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = true;
+
+        for (update_id, chat_type) in [(1, Some("group")), (2, Some("supergroup")), (3, None)] {
+            let mut update = update(update_id, 42, 7, "hello");
+            update.message.as_mut().unwrap().chat.chat_type = chat_type.map(str::to_owned);
+            fixture.poller.process_update(&update).await.unwrap();
+        }
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+        assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 0);
+
+        let mut private = update(4, 42, 7, "hello");
+        private.message.as_mut().unwrap().chat.chat_type = Some("private".to_owned());
+        assert!(private.message.as_ref().unwrap().is_private_chat());
+        fixture.poller.process_update(&private).await.unwrap();
+        assert_eq!(fixture.api.sent_texts(), vec!["mock agent reply"]);
+        assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_and_locked_pair_are_dropped_before_admission_and_audit_ids_are_sanitized() {
+        let fixture = Fixture::new("", "").await;
+        assert!(fixture.poller.config.allow_pairing);
+        assert!(
+            !fixture
+                .poller
+                .should_admit_update(&update(1, 51, 7, "/pair"))
+        );
+        assert!(
+            !fixture
+                .poller
+                .should_admit_update(&update(2, 51, 7, "/pair   "))
+        );
+        for i in 3..=7 {
+            let _ = fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .pair(TELEGRAM_PLATFORM, "51", "wrong");
+            if i == 7 {
+                assert!(fixture.pairing.lock().unwrap().is_locked());
+            }
+        }
+        assert!(
+            !fixture
+                .poller
+                .should_admit_update(&update(8, 52, 8, "/pair 12345678"))
+        );
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+
+        assert_eq!(
+            crate::server::sanitize_audit_identifier("telegram-42:call_1.a"),
+            "telegram-42:call_1.a"
+        );
+        assert_eq!(crate::server::sanitize_audit_identifier(""), "[invalid]");
+        assert_eq!(
+            crate::server::sanitize_audit_identifier("ok\nforged=true"),
+            "[invalid]"
+        );
+        assert_eq!(
+            crate::server::sanitize_audit_identifier(&"a".repeat(129)),
+            "[invalid]"
+        );
+        assert!(!fixture.poller.approval_broker.respond_for_session(
+            "telegram-42",
+            "",
+            ApprovalChoice::ApproveOnce
+        ));
+        assert!(!fixture.poller.approval_broker.respond_for_session(
+            "telegram-42\ninjected",
+            "call-1",
+            ApprovalChoice::ApproveOnce
+        ));
+
+        // Even if another adapter paired user 77 on the shared gate, allow_pairing == false rejects them.
+        let strict = Fixture::new("42", "").await;
+        let code = strict.pairing.lock().unwrap().issue_code().unwrap();
+        strict
+            .pairing
+            .lock()
+            .unwrap()
+            .pair(TELEGRAM_PLATFORM, "77", &code)
+            .unwrap();
+        assert!(
+            !strict
+                .poller
+                .should_admit_update(&update(9, 77, 9, "hello"))
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_pairing_does_not_consume_global_gate_attempts() {
+        let fixture = Fixture::new("42", "").await;
+        assert!(!fixture.poller.config.allow_pairing);
+        assert!(
+            TelegramPollerConfig::from_lists("", "")
+                .unwrap()
+                .allow_pairing
+        );
+        let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+
+        for update_id in 1..=5 {
+            fixture
+                .poller
+                .process_update(&update(update_id, 51, 7, "/pair definitely-wrong"))
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+        assert!(!fixture.pairing.lock().unwrap().is_locked());
+        fixture
+            .pairing
+            .lock()
+            .unwrap()
+            .pair(TELEGRAM_PLATFORM, "51", &code)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_drops_unauthorized_updates_before_queue_or_task_allocation() {
+        let fixture = Fixture::new("42", "").await;
+        let _permits = (0..MAX_UPDATE_TASKS)
+            .map(|_| {
+                Arc::clone(&fixture.poller.task_limit)
+                    .try_acquire_owned()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(1, 99, 7, "hello"),
+            update(2, 99, 7, "/stop")
+        ]));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let run = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let next_poll_started =
+                    fixture
+                        .api
+                        .calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(method, payload)| {
+                            method == "getUpdates"
+                                && payload.get("offset").and_then(Value::as_i64) == Some(3)
+                        });
+                if next_poll_started {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fixture.poller.chat_queues.lock().unwrap().len(), 0);
+        assert_eq!(fixture.poller.chat_locks.lock().unwrap().len(), 0);
+        assert_eq!(fixture.poller.task_limit.available_permits(), 0);
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn per_chat_queue_capacity_is_bounded() {
+        let fixture = Fixture::new("42", "").await;
+        let (chat, mut receiver) = fixture
+            .poller
+            .enqueue_chat_update(update(0, 42, 7, "first"))
+            .unwrap();
+        assert_eq!(chat, 7);
+        let limit = i64::try_from(MAX_CHAT_QUEUE_LEN).unwrap();
+        for update_id in 1..limit {
+            assert!(
+                fixture
+                    .poller
+                    .enqueue_chat_update(update(update_id, 42, 7, "queued"))
+                    .is_none()
+            );
+        }
+        assert_eq!(receiver.len(), MAX_CHAT_QUEUE_LEN);
+        assert!(
+            fixture
+                .poller
+                .enqueue_chat_update(update(limit, 42, 7, "overflow"))
+                .is_none()
+        );
+        assert_eq!(receiver.len(), MAX_CHAT_QUEUE_LEN);
+
+        let mut queued_ids = Vec::new();
+        while let Ok(queued) = receiver.try_recv() {
+            queued_ids.push(queued.update_id);
+        }
+        assert_eq!(queued_ids, (0..limit).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn idle_chat_locks_are_pruned_and_live_locks_are_shared() {
+        let fixture = Fixture::new("42", "").await;
+        let first = fixture.poller.chat_lock(7);
+        let same = fixture.poller.chat_lock(7);
+        assert!(Arc::ptr_eq(&first, &same));
+        drop(same);
+        drop(first);
+
+        let _live = fixture.poller.chat_lock(8);
+        let locks = fixture.poller.chat_locks.lock().unwrap();
+        assert_eq!(locks.len(), 1);
+        assert!(locks.contains_key(&8));
     }
 
     #[tokio::test]

@@ -248,7 +248,7 @@ class _ChatActivity:
     entry: SessionEntry | None
     agent: Any
     owners: frozenset[str]
-    worker_ids: frozenset[str]
+    worker_sessions: dict[str, str]
     lines: list[str]
 
 
@@ -408,7 +408,7 @@ class GatewayStatusCommandsMixin:
         fields = build_status_fields(
             session_entry.session_id, None, session_row, title=title, model=model_name, provider=provider_name,
             created=session_entry.created_at, last_activity=session_entry.updated_at,
-            tokens=db_total_tokens, agent_running=is_running or bool(snapshot.worker_ids),
+            tokens=db_total_tokens, agent_running=is_running or bool(snapshot.worker_sessions),
         )
         lines.append(t("gateway.status.session_id", session_id=fields["session_id"]))
         if fields["title"]:
@@ -689,7 +689,8 @@ class GatewayStatusCommandsMixin:
             for unit in units:
                 lines.append(_delegation_line(unit))
                 lines += children.get(unit["delegation_id"], [])
-        return _ChatActivity(route, work_routes, entry, agent, owners, frozenset(w.subagent_id for w in workers),
+        worker_sessions = {w.subagent_id: _clean_str(getattr(w.agent, "session_id", None)) for w in workers}
+        return _ChatActivity(route, work_routes, entry, agent, owners, worker_sessions,
                              _capped_rows(lines, lambda line: [line]))
 
     async def _handle_agents_command(self: GatewayRunner, event: MessageEvent) -> str:
@@ -700,12 +701,15 @@ class GatewayStatusCommandsMixin:
         async with await asyncio.to_thread(self._async_profile_scope_for_source, event.source):
             snapshot = await self._chat_activity(event.source)
             # list_sessions also refreshes detached processes and writes checkpoints. Read live owners only.
-            owners = snapshot.worker_ids | snapshot.owners
+            owners = snapshot.worker_sessions.keys() | snapshot.owners
             # Handoff re-keys a child's process to the parent's stored session ID, not the chat route.
+            # A nested handoff belongs only to the worker whose own stored ID matches.
             process_keys = snapshot.work_routes | snapshot.owners
             processes = [p for owner in owners for p in process_registry.running_owned_by(owner)
-                         if p.session_key in process_keys and sandbox_visible(p.sandbox_key)]
-        count = int(snapshot.agent is not None) + len(snapshot.worker_ids)
+                         if (p.session_key in process_keys or
+                             (p.session_key and p.session_key == snapshot.worker_sessions.get(owner)))
+                         and sandbox_visible(p.sandbox_key)]
+        count = int(snapshot.agent is not None) + len(snapshot.worker_sessions)
         lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=count), *snapshot.lines]
         lines += ["", t("gateway.agents.running_processes", count=len(processes))]
         lines += _capped_rows(processes, lambda p: [f"- `{p.id}`" + _elapsed(p.started_at)])

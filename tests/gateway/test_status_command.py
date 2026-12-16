@@ -480,14 +480,27 @@ async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_n
     registry = ProcessRegistry()
     monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
     registry._running["proc-child"] = ProcessSession(
-        id="proc-child", session_key=entry.session_key, owner_task_id="sa-child",
+        id="proc-child", session_key=entry.session_key, owner_task_id="sa-leaf",
         started_at=time.time(), command="sleep 30",
     )
     parent = SimpleNamespace(session_id=entry.session_id)
-    child = SimpleNamespace(_delegate_parent_ref=lambda: parent)
+    runner._running_agents[entry.session_key] = parent
+    child = SimpleNamespace(session_id="orchestrator", _current_task_id="sa-child", _delegate_parent_ref=lambda: parent)
+    leaf = SimpleNamespace(_delegate_parent_ref=lambda: child)
+
+    registry._running["proc-other"] = ProcessSession(
+        id="proc-other", session_key="orchestrator", owner_task_id=entry.session_id,
+        started_at=time.time(), command="sleep 30",
+    )
     with monkeypatch.context() as active:
         active.setitem(_active_subagents, "sa-child", {"agent": child})
+        with monkeypatch.context() as nested:
+            nested.setitem(_active_subagents, "sa-leaf", {"agent": leaf})
+            assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-leaf")["status"] == "handed_off"
+        result = await runner._handle_agents_command(event)
+        assert "proc-child" in result and "proc-other" not in result
         assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-child")["status"] == "handed_off"
+    runner._running_agents.pop(entry.session_key)
 
     with open_persistence(profile_scope(home=tmp_path)) as db:
         runner.persistence = db

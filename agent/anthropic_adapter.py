@@ -27,9 +27,10 @@ from agent.anthropic_endpoints import (
 )
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
+    ANTHROPIC_LENGTH_STOP_REASONS,
     parse_completed_tool_input,
 )
-from agent.errors import EmptyStreamError, RedirectRefusedError
+from agent.errors import EmptyStreamError, MalformedToolInputError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -891,6 +892,8 @@ class _AnthropicStreamGuard:
         from anthropic.types import MessageDeltaUsage, Usage
         output_tokens = 0
         tool_input_json: dict[int, str] = {}
+        input_error: MalformedToolInputError | None = None
+        stop_reason = None
         for event in self._inner:
             etype = getattr(event, "type", None)
             if etype == "message_start":
@@ -900,7 +903,14 @@ class _AnthropicStreamGuard:
                     message.usage = Usage(input_tokens=0, output_tokens=0)
                 elif usage is not None:
                     output_tokens = getattr(usage, "output_tokens", 0) or 0
-            elif etype == "content_block_delta":
+            elif etype == "message_delta":
+                stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None) or stop_reason
+                if getattr(event, "usage", None) is None:
+                    # accumulate_event() assigns delta output_tokens unconditionally; carry
+                    # message_start's count forward instead of clobbering it with 0.
+                    event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+
+            if etype == "content_block_delta":
                 delta = getattr(event, "delta", None)
                 if getattr(delta, "type", None) == "input_json_delta":
                     index = getattr(event, "index", None)
@@ -911,16 +921,19 @@ class _AnthropicStreamGuard:
                 index = getattr(event, "index", None)
                 if isinstance(index, int):
                     raw_json = tool_input_json.pop(index, None)
-                    if raw_json:
-                        parse_completed_tool_input(raw_json, index=index)
-            elif etype == "message_delta" and getattr(event, "usage", None) is None:
-                # accumulate_event() assigns delta output_tokens unconditionally; carry
-                # message_start's count forward instead of clobbering it with 0.
-                event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+                    if raw_json and input_error is None:
+                        try:
+                            parse_completed_tool_input(raw_json, index=index)
+                        except MalformedToolInputError as exc:
+                            # The provider sends its truncation reason after the content blocks.
+                            input_error = exc
             elif etype == "message_stop":
-                for index, raw_json in sorted(tool_input_json.items()):
-                    if raw_json:
-                        parse_completed_tool_input(raw_json, index=index)
+                if stop_reason not in ANTHROPIC_LENGTH_STOP_REASONS:
+                    if input_error is not None:
+                        raise input_error
+                    for index, raw_json in sorted(tool_input_json.items()):
+                        if raw_json:
+                            parse_completed_tool_input(raw_json, index=index)
                 tool_input_json.clear()
             yield event
 

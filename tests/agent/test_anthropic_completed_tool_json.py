@@ -5,6 +5,7 @@ block with truncated JSON can survive as a valid-looking assistant response.
 Parallel sibling calls must not execute before the malformed block is rejected.
 """
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -105,6 +106,7 @@ def _message_end(stop_reason="tool_use"):
 
 
 def test_truncated_completed_tool_block_rejects_parallel_batch(monkeypatch):
+    from agent.api_error_summary import is_provider_stream_parse_error
     from agent.errors import EmptyStreamError
 
     monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
@@ -126,10 +128,68 @@ def test_truncated_completed_tool_block_rejects_parallel_batch(monkeypatch):
     ]
     agent = _anthropic_agent(events)
 
-    with pytest.raises(EmptyStreamError, match="tool_use block 1"):
+    with pytest.raises(EmptyStreamError, match="tool_use block 1") as error:
         agent._interruptible_streaming_api_call(
             {"model": "claude-opus-4-7", "messages": [], "max_tokens": 32}
         )
+    assert is_provider_stream_parse_error(error.value)
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_length_stop_reaches_recovery_for_incomplete_tool_input(stop_reason):
+    from agent.relay_llm import AnthropicStreamAccumulator
+
+    events = [
+        _message_start(),
+        *_tool_block(0, "call_1", "lookup", ['{"label":"sam']),
+        *_message_end(stop_reason),
+    ]
+    agent = _anthropic_agent(events)
+    response = agent._interruptible_streaming_api_call(
+        {"model": "claude-opus-4-7", "messages": [], "max_tokens": 32}
+    )
+    assert response.stop_reason == stop_reason
+    assert [block.id for block in response.content if block.type == "tool_use"] == ["call_1"]
+
+    accumulator = AnthropicStreamAccumulator()
+    for event in events:
+        accumulator.observe(event)
+    finalized = accumulator.finalize()
+    assert finalized["stop_reason"] == stop_reason
+    assert [block["id"] for block in finalized["content"]] == ["call_1"]
+
+
+def test_output_capped_tool_call_retries_with_a_larger_budget(monkeypatch):
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    capped = [
+        _message_start(),
+        *_tool_block(0, "call_1", "lookup", ['{"label":"sam']),
+        *_message_end("max_tokens"),
+    ]
+    complete = [
+        _message_start(),
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Done."}},
+        {"type": "content_block_stop", "index": 0},
+        *_message_end("end_turn"),
+    ]
+    agent = _anthropic_agent(capped)
+    agent.max_tokens = 4096
+    requested_caps = []
+
+    def stream(**kwargs):
+        cap = kwargs["max_tokens"]
+        requested_caps.append(cap)
+        return _StreamContext(_sdk_stream(complete if cap >= 8192 else capped))
+
+    client = SimpleNamespace(messages=SimpleNamespace(stream=stream), close=lambda: None)
+    monkeypatch.setattr(agent, "_create_request_anthropic_client", lambda *args, **kwargs: client)
+
+    result = agent.run_conversation("Look up the sample label.")
+
+    assert requested_caps == [4096, 8192]
+    assert result["final_response"] == "Done."
+    assert not any(message["role"] == "tool" for message in result["messages"])
 
 
 def test_valid_parallel_tool_blocks_still_complete():
@@ -160,6 +220,44 @@ def test_valid_parallel_tool_blocks_still_complete():
         ("call_1", {"path": "notes.md", "offset": 1, "limit": 3}),
         ("call_2", {"todos": [{"id": "1", "content": "project notes"}]}),
     ]
+
+
+def test_invalid_completed_tool_input_retries_with_buffered_arguments(monkeypatch):
+    from agent import chat_completion_helpers
+
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
+    monkeypatch.setattr(chat_completion_helpers, "_wait_stream_retry_backoff", lambda *_: None)
+    bad = [
+        _message_start(),
+        *_tool_block(0, "call_1", "lookup", ['{"label":"sam']),
+        *_message_end(),
+    ]
+    good = [
+        _message_start(),
+        *_tool_block(0, "call_1", "lookup", ['{"label":"sample"}']),
+        *_message_end(),
+    ]
+    agent = _anthropic_agent(bad)
+    agent._anthropic_base_url = "https://api.anthropic.com"
+    responses = iter([bad, good])
+    requested_tools = []
+
+    def stream(**kwargs):
+        requested_tools.append(deepcopy(kwargs["tools"]))
+        return _StreamContext(_sdk_stream(next(responses)))
+
+    client = SimpleNamespace(messages=SimpleNamespace(stream=stream), close=lambda: None)
+    agent._create_request_anthropic_client = lambda *args, **kwargs: client
+
+    response = agent._interruptible_streaming_api_call({
+        "model": "claude-opus-4-7",
+        "messages": [],
+        "max_tokens": 32,
+        "tools": [{"name": "lookup", "input_schema": {"type": "object"}, "eager_input_streaming": True}],
+    })
+
+    assert [tools[0]["eager_input_streaming"] for tools in requested_tools] == [True, False]
+    assert response.content[0].input == {"label": "sample"}
 
 
 def test_relay_accumulator_rejects_truncated_tool_json():

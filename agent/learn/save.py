@@ -1,6 +1,6 @@
 """All-or-nothing save of an approved ``/learn`` proposal.
 
-``agent.learn_review_turn`` hands :func:`apply_all` the resolved targets of one approved proposal.
+``agent.learn.review_turn`` hands :func:`apply_all` the resolved targets of one approved proposal.
 Under normal operation either every file ends up holding exactly the reviewed text or none changes:
 
 1. **Gate.** Skill targets pass the same content checks ``skill_manage`` applies (user lock,
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from agent.learn_proposal import ProposalError
+from agent.learn.proposal import ProposalError
 
 _BOM = b"\xef\xbb\xbf"
 

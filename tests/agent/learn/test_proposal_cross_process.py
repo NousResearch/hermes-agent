@@ -1,4 +1,4 @@
-"""Cross-process invariants for the persisted /learn proposal store (agent/learn_proposal.py).
+"""Cross-process invariants for the persisted /learn proposal store (agent/learn/proposal.py).
 
 The CLI and the gateway are separate processes sharing ``$HERMES_HOME/learn/proposals``; each
 child below builds its own ``ProposalStore`` on that directory, exactly like they do.
@@ -15,14 +15,14 @@ from pathlib import Path
 
 from tests.waiting import wait_until
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 
 CHILD = textwrap.dedent(
     """
     import json, os, sys
     from tests.waiting import wait_until
     from pathlib import Path
-    from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
+    from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
 
     op, state, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     scope = ProposalScope("s1", "default", "/repo")
@@ -97,7 +97,7 @@ def _wait_file(path: Path) -> None:
 
 
 def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
-    from agent.learn_proposal import ProposalScope, ProposalStore
+    from agent.learn.proposal import ProposalScope, ProposalStore
 
     state, work = tmp_path / "proposals", tmp_path / "work"
     work.mkdir()
@@ -125,7 +125,7 @@ def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
 
 
 def test_newer_turn_or_approval_window_never_resurrects_a_stale_revision(tmp_path):
-    from agent.learn_proposal import ProposalScope, ProposalStore
+    from agent.learn.proposal import ProposalScope, ProposalStore
 
     state, work = tmp_path / "proposals", tmp_path / "work"
     work.mkdir()

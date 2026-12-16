@@ -1,6 +1,6 @@
 """Read-only runtime for ``/learn --propose`` and ``/learn --revise`` turns.
 
-The /learn builder (``agent/learn_prompt.py``) opens a proposal turn's prompt with a marker:
+The /learn builder (``agent/learn/prompt.py``) opens a proposal turn's prompt with a marker:
 ``[/learn:propose]`` or ``[/learn:revise]`` (optionally followed by a space and a revision id).
 That turn must not change anything, whatever the model does: the prompt only asks for it, so this
 module enforces it in the runtime, for that one turn only.
@@ -15,11 +15,11 @@ module enforces it in the runtime, for that one turn only.
 * :func:`suppresses_learning_side_effects` turns off the turn-end memory sync and the background
   memory/skill review, which would otherwise write from the proposal turn.
 * :func:`render_review` stages the turn's JSON answer as the session's pending proposal
-  (:class:`agent.learn_proposal.ProposalStore`, kept under ``$HERMES_HOME/learn/proposals``) and
+  (:class:`agent.learn.proposal.ProposalStore`, kept under ``$HERMES_HOME/learn/proposals``) and
   replaces the answer with the exact diffs, the version and the digest. Nothing is written.
 * :func:`approve_command` is the only save path: the user's own ``/learn --approve v<N> <digest>``
   (a host-side slash handler, never a model turn). Every target is re-read and must still match the
-  text the proposal was diffed against; :mod:`agent.learn_apply` then saves all files or none.
+  text the proposal was diffed against; :mod:`agent.learn.save` then saves all files or none.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from agent import learn_apply
-from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
+from agent.learn import save
+from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -163,22 +163,22 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
     if kind is LessonKind.RULE and destination in RULE_FILES:
         return Path(scope.project) / destination
     if kind is LessonKind.SKILL and _SKILL_NAME.fullmatch(destination):
-        return learn_apply.skill_md_path(destination)
+        return save.skill_md_path(destination)
     raise ProposalError(f"{kind.value} destination {destination!r} cannot be saved from a proposal")
 
 
 def _reader(scope: ProposalScope):
     def read(kind: LessonKind, destination: str) -> Optional[str]:
-        return learn_apply.read_current(_target(scope, kind, destination))
+        return save.read_current(_target(scope, kind, destination))
     return read
 
 
 def _applier(scope: ProposalScope):
-    """All-or-nothing writer (``agent.learn_apply``): every target re-verified at write time, skill
+    """All-or-nothing writer (``agent.learn.save``): every target re-verified at write time, skill
     targets through the skill_manage content gates, any failure rolled back."""
     def apply(changes: tuple[StagedChange, ...]) -> None:
-        learn_apply.apply_all([
-            learn_apply.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates,
+        save.apply_all([
+            save.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates,
                                skill=c.destination if c.kind is LessonKind.SKILL else None)
             for c in changes], session_id=scope.session_id)
     return apply
@@ -232,7 +232,7 @@ def approve_command(session_id: str, arg: str) -> str:
     digest = view.digest if view.digest.startswith(prefix) else prefix
     try:
         changes = store.approve(scope, version, digest, _reader(scope), _applier(scope))
-    except learn_apply.IncompleteRestore as exc:
+    except save.IncompleteRestore as exc:
         return f"Save failed and some changes could not be undone: {exc}"
     except ProposalError as exc:
         return f"Not saved: {exc}. Nothing was written."

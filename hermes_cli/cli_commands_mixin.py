@@ -28,7 +28,7 @@ from rich.panel import Panel
 
 from hermes_constants import display_hermes_home
 from session_rules.session_ids import new_session_id as mint_session_id
-from agent import learn_review_turn
+from agent.learn import review_turn
 from agent.i18n import t
 from agent.message_metadata import message_identity
 from agent.turn_context import extract_api_content_sidecar
@@ -1153,7 +1153,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         user_request = _command_arg(cmd)
         flag, _, rest = user_request.partition(" ")
         if flag == "--approve":  # the user's own consent: handled here, never sent to the model
-            return print(learn_review_turn.approve_command(str(self.session_id), rest))
+            return print(review_turn.approve_command(str(self.session_id), rest))
         self._queue_prompt_turn(build_learn_prompt(user_request), "/learn", _t("learn.from_description" if user_request else "learn.from_conversation"))
 
     def _handle_plan_command(self, cmd: str):

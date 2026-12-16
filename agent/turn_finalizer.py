@@ -572,7 +572,7 @@ def apply_llm_output_transform(
         pre_transform, final_response, transformed = final_response, rewrite, True
     # A /learn --propose|--revise answer is staged here, at the one seam every exit passes before the
     # first durable write, so the user, the stored row and the replay all get the rendered proposal.
-    from agent.learn_review_turn import render_review
+    from agent.learn.review_turn import render_review
     reviewed = render_review(agent, final_response)
     if reviewed is not final_response:
         pre_transform = pre_transform if transformed else final_response
@@ -647,7 +647,7 @@ def _mirror_turn_to_memory(
     ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
     if vetoed:
         return
-    from agent.learn_review_turn import suppresses_learning_side_effects
+    from agent.learn.review_turn import suppresses_learning_side_effects
     if suppresses_learning_side_effects(agent):
         # A /learn proposal turn saves nothing until the user approves it: no memory-provider
         # sync of the turn and no background memory/skill review writing from it.
@@ -832,7 +832,7 @@ def finalize_turn(
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
-    from agent.learn_review_turn import suppresses_learning_side_effects
+    from agent.learn.review_turn import suppresses_learning_side_effects
     _learn_review = suppresses_learning_side_effects(agent)
     _should_review_skills = False if _learn_review else skill_review_due(agent)
     _should_review_memory = False if _learn_review else _should_review_memory

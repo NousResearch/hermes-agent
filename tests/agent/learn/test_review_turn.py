@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import learn_review_turn
+from agent.learn import review_turn
 
 
 def _make_agent(tmp_path: Path):
@@ -72,12 +72,12 @@ def test_forged_calls_in_a_review_turn_never_reach_an_executor_and_the_next_turn
     run = te.execute_tool_calls_sequential if path == "sequential" else te.execute_tool_calls_concurrent
     messages: list[dict] = []
     # The marker may sit under a gateway's sender/reply preamble; history never activates it.
-    token = learn_review_turn.begin_turn(
+    token = review_turn.begin_turn(
         agent, '[Replying to: "Proposal v1"]\n[Alice | Slack user <@U1>] [/learn:revise] v2 drop the memory row')
     try:
         run(agent, SimpleNamespace(tool_calls=forged), messages, "task")
     finally:
-        learn_review_turn.end_turn(agent, token)
+        review_turn.end_turn(agent, token)
 
     by_id = {m["tool_call_id"]: m["content"] for m in messages}
     for call_id in ("c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"):
@@ -89,11 +89,11 @@ def test_forged_calls_in_a_review_turn_never_reach_an_executor_and_the_next_turn
     agent._dispatch_delegate_task.assert_not_called()
 
     after: list[dict] = []
-    token = learn_review_turn.begin_turn(agent, "thanks, apply Proposal v2")
+    token = review_turn.begin_turn(agent, "thanks, apply Proposal v2")
     try:
         run(agent, SimpleNamespace(tool_calls=[forged[0]]), after, "task")
     finally:
-        learn_review_turn.end_turn(agent, token)
+        review_turn.end_turn(agent, token)
     assert target.read_text() == "forged", after
 
 
@@ -115,22 +115,22 @@ def test_a_review_turn_preserves_tool_schemas_and_triggers_no_learning_side_effe
                                messages=[], review_memory=True, review_skills=True, vetoed=False)
 
     original = _offered()
-    token = learn_review_turn.begin_turn(agent, "[/learn:propose]\nTHE REQUEST: ...")
+    token = review_turn.begin_turn(agent, "[/learn:propose]\nTHE REQUEST: ...")
     try:
         assert _offered() == original
         _finish()
     finally:
-        learn_review_turn.end_turn(agent, token)
+        review_turn.end_turn(agent, token)
     agent._sync_external_memory_for_turn.assert_not_called()
     agent._spawn_background_review.assert_not_called()
 
     # A later turn whose message only QUOTES the marker mid-line is a normal turn.
-    token = learn_review_turn.begin_turn(agent, 'what did "[/learn:propose]" do?')
+    token = review_turn.begin_turn(agent, 'what did "[/learn:propose]" do?')
     try:
         assert _offered() == original and len(original) == 6
         _finish()
     finally:
-        learn_review_turn.end_turn(agent, token)
+        review_turn.end_turn(agent, token)
     agent._sync_external_memory_for_turn.assert_called_once()
     agent._spawn_background_review.assert_called_once()
 
@@ -146,19 +146,19 @@ def test_cancelled_revision_invalidates_old_approval_and_empty_files_survive_rel
                                      "after": "Use tests", "reason": "repo rule", "evidence": "user correction"}]})
 
     def turn(mode, result):
-        token = learn_review_turn.begin_turn(agent, f"[/learn:{mode}] ...")
+        token = review_turn.begin_turn(agent, f"[/learn:{mode}] ...")
         try:
             if result:
-                shown = learn_review_turn.render_review(agent, result)
+                shown = review_turn.render_review(agent, result)
                 return " ".join(shown.split("/learn --approve ")[1].split()[:2])
         finally:
-            learn_review_turn.end_turn(agent, token)
+            review_turn.end_turn(agent, token)
 
     first = turn("propose", answer)
     turn("revise", None)
-    assert "No pending" in learn_review_turn.approve_command(agent.session_id, first)
+    assert "No pending" in review_turn.approve_command(agent.session_id, first)
     second = turn("propose", answer)
-    assert learn_review_turn.approve_command(agent.session_id, second).startswith("Saved Proposal")
+    assert review_turn.approve_command(agent.session_id, second).startswith("Saved Proposal")
     assert rules.read_bytes() == b"Use tests"
 
 
@@ -166,14 +166,14 @@ def test_remote_review_cannot_read_or_save_a_controller_rule(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     agent = SimpleNamespace(session_id="ssh-review")
-    token = learn_review_turn.begin_turn(agent, "[/learn:propose] ...")
+    token = review_turn.begin_turn(agent, "[/learn:propose] ...")
     try:
-        assert "local workspace" in (learn_review_turn.unsupported_runtime_message(agent) or "")
-        scope = learn_review_turn.ProposalScope("ssh-review", str(tmp_path / "home"), str(tmp_path))
-        with pytest.raises(learn_review_turn.ProposalError, match="local workspace"):
-            learn_review_turn._reader(scope)(learn_review_turn.LessonKind.RULE, "AGENTS.md")
+        assert "local workspace" in (review_turn.unsupported_runtime_message(agent) or "")
+        scope = review_turn.ProposalScope("ssh-review", str(tmp_path / "home"), str(tmp_path))
+        with pytest.raises(review_turn.ProposalError, match="local workspace"):
+            review_turn._reader(scope)(review_turn.LessonKind.RULE, "AGENTS.md")
     finally:
-        learn_review_turn.end_turn(agent, token)
+        review_turn.end_turn(agent, token)
 
 
 def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_path, monkeypatch):
@@ -191,13 +191,13 @@ def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_
     def review(marker, after):
         answer = json.dumps({"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "user said so",
                                           "reason": "repo convention", "before": "# Rules\n", "after": after}]})
-        token = learn_review_turn.begin_turn(agent, f"[/learn:{marker}] ...")
+        token = review_turn.begin_turn(agent, f"[/learn:{marker}] ...")
         try:
             # The seam every exit passes before the first durable write: the user and the stored
             # row get the rendered proposal, never the raw JSON.
             shown, transformed, raw = apply_llm_output_transform(agent, answer, turn_id=marker)
         finally:
-            learn_review_turn.end_turn(agent, token)
+            review_turn.end_turn(agent, token)
         assert transformed and raw == answer and shown.startswith("Proposal v"), shown
         version, digest = shown.split("/learn --approve ")[1].split()[:2]
         return version, digest
@@ -205,10 +205,10 @@ def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_
     v1 = review("propose", "# Rules\n- run scripts/run_tests.sh\n")
     v2 = review("revise", "# Rules\n- run tests with scripts/run_tests.sh, never bare pytest\n")
     assert rules.read_text() == "# Rules\n"
-    assert "stale approval" in learn_review_turn.approve_command("s1", " ".join(v1))
+    assert "stale approval" in review_turn.approve_command("s1", " ".join(v1))
     rules.write_text("# Rules\n- edited meanwhile\n")
-    assert "target changed" in learn_review_turn.approve_command("s1", " ".join(v2))
+    assert "target changed" in review_turn.approve_command("s1", " ".join(v2))
     rules.write_text("# Rules\n")
-    assert learn_review_turn.approve_command("s1", " ".join(v2)).startswith("Saved Proposal v2")
+    assert review_turn.approve_command("s1", " ".join(v2)).startswith("Saved Proposal v2")
     assert rules.read_text() == "# Rules\n- run tests with scripts/run_tests.sh, never bare pytest\n"
-    assert "No pending" in learn_review_turn.approve_command("s1", " ".join(v2))
+    assert "No pending" in review_turn.approve_command("s1", " ".join(v2))

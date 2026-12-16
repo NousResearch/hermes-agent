@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from agent import learn_review_turn
-from agent.learn_proposal import LessonKind, ProposalScope, StagedChange
+from agent.learn import review_turn
+from agent.learn.proposal import LessonKind, ProposalScope, StagedChange
 
 SKILL = "---\nname: deploy-notes\ndescription: Use when deploying. Read first.\n---\n\n# Deploy\n"
 
@@ -26,12 +26,12 @@ def env(tmp_path, monkeypatch):
     (home / "skills").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TERMINAL_CWD", str(repo))
-    learn_review_turn._STORES.clear()
+    review_turn._STORES.clear()
     scope = ProposalScope("s1", str(home), str(repo))
 
     def approve(*lessons: dict) -> str:
-        view = learn_review_turn._store().stage(scope, {"lessons": list(lessons)}, learn_review_turn._reader(scope))
-        return learn_review_turn.approve_command("s1", f"v{view.version} {view.digest[:12]}")
+        view = review_turn._store().stage(scope, {"lessons": list(lessons)}, review_turn._reader(scope))
+        return review_turn.approve_command("s1", f"v{view.version} {view.digest[:12]}")
 
     return home, repo, scope, approve
 
@@ -43,7 +43,7 @@ def _snapshot(*roots: Path) -> dict:
 
 
 def test_rollback_keeps_the_original_when_an_editor_changes_the_file(tmp_path):
-    from agent import learn_apply as save
+    from agent.learn import save
 
     path = tmp_path / "AGENTS.md"
     path.write_bytes(b"original\r\n")
@@ -86,7 +86,7 @@ def test_a_target_edited_after_verification_aborts_the_whole_save(env):
     changes = (StagedChange(LessonKind.RULE, "AGENTS.md", "# A\n", "# A2\n", False),
                StagedChange(LessonKind.RULE, "CLAUDE.md", "# C\n", "# C2\n", False))
     with pytest.raises(ValueError, match="changed"):
-        learn_review_turn._applier(scope)(changes)
+        review_turn._applier(scope)(changes)
     assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# A\n"
     assert (repo / "CLAUDE.md").read_text(encoding="utf-8-sig") == "# C edited meanwhile\n"
 

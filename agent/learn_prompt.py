@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import importlib
 
+from agent.learn.prompt import build_proposal_prompt
+
 # v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
 _skill_utils = importlib.import_module("agent.skill_utils")
 
@@ -179,37 +181,12 @@ it), the reason for its destination, the proposed destination (file path,
 skill name, or memory), and any overlap you found."""
 
 
-# The runtime renders the review and binds approval to its digest. A model reply is never approval.
-_PROPOSAL_MODE = """\
-PROPOSAL ONLY. Do not change any file, skill or memory in this turn.
-Use read-only discovery. Check trusted project instructions and existing skills for overlap.
-Choose rule for a repository convention, skill for a reusable procedure, memory for a
-personal fact, or skip for a duplicate or one-off. Never put personal facts in shared files.
-Return one JSON object without markdown or commentary:
-{"lessons":[{"kind":"rule","destination":"AGENTS.md","evidence":"brief source quote",
-"reason":"why it belongs here and any overlap","before":"","after":"complete new text"}]}
-For a rule use the repository instruction filename; for a skill use its skill name.
-A personal fact cannot be saved from a proposal: give it kind skip and say in reason
-that it belongs in memory. Return exact complete before and after text, preserving
-unrelated content. Use empty before for a new destination. For skip leave destination,
-before and after empty. On revision return the complete updated set, not just the
-changed row. Do not invent missing source text. Hermes renders the unified diff
-(Proposal v1, v2, ...); only the user's /learn --approve of the current version saves it."""
-
-
 def build_learn_prompt(user_request: str) -> str:
     """Prompt for an open-ended ``/learn`` request (free text after ``/learn``);
     an empty request means "the workflow we just went through"."""
     req = (user_request or "").strip()
-    parts = req.split(maxsplit=1)
-    if parts and parts[0] in {"--propose", "--revise", "--approve"}:
-        if parts[0] == "--approve":
-            # Only a host-side command handler may approve. Never forward approval to a writer turn.
-            return ("[/learn:propose] /learn --approve runs only in the CLI, where Hermes saves the reviewed "
-                    "proposal itself. Tell the user that. Do not call tools or make changes.")
-        mode = parts[0][2:]
-        lesson = parts[1] if len(parts) == 2 else "Review the corrections in this conversation."
-        return f"[/learn:{mode}] {_PROPOSAL_MODE}\n\nTHE REQUEST:\n{lesson}\n\n"
+    if (proposal := build_proposal_prompt(req)) is not None:
+        return proposal
     req = req or (
         "the workflow we just went through in this conversation — review "
         "the steps taken and the corrections the user made, and distill what "

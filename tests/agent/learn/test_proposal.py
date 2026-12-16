@@ -1,4 +1,4 @@
-"""Invariants for proposal-only learned-lesson staging (agent/learn_proposal.py)."""
+"""Invariants for proposal-only learned-lesson staging (agent/learn/proposal.py)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, parse_lessons
+from agent.learn.proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, parse_lessons
 
 SCOPE = ProposalScope(session_id="s1", profile="default", project="/repo")
 

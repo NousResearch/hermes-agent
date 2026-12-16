@@ -10,7 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from gateway.session import SessionSource
 
@@ -199,6 +199,11 @@ class MessageEvent:
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    if TYPE_CHECKING:
+        _reply_clock_token: Optional[float] = field(default=None, init=False, repr=False, compare=False)
+        _voice_reply_delivered: bool = field(default=False, init=False, repr=False, compare=False)
+        _turn_reply_delivered: bool = field(default=False, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

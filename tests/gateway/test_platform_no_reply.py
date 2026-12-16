@@ -299,3 +299,40 @@ async def test_streamed_media_only_final_is_a_delivered_reply(rows):
     uploaded.assert_awaited_once()
     assert no_replies(rows) == []
     assert not smg._reply_clocks
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_consumed_counts_as_replied(rows, monkeypatch):
+    adapter = Adapter()
+    ev = event(adapter)
+    sent = AsyncMock(wraps=adapter.send)
+    monkeypatch.setattr(adapter, "send", sent)
+
+    async def handler(incoming):
+        start(incoming)
+        incoming.voice_reply_consumed = True
+        return "spoken in realtime voice"
+
+    adapter.set_message_handler(handler)
+    await adapter._process_message_background(ev, "session")
+    sent.assert_not_awaited()
+    assert no_replies(rows) == []
+    assert not smg._reply_clocks
+
+
+@pytest.mark.asyncio
+async def test_hm_before_turn_inflight_compression_cancel_records_interrupted(rows, monkeypatch):
+    from gateway import run_inbound_hooks
+
+    adapter = Adapter()
+    ev = event(adapter)
+    start(ev)
+    runner = SimpleNamespace(_hm_post_admission_consume=AsyncMock(return_value=(False, None)))
+    monkeypatch.setattr(run_inbound_hooks, "hold_for_inflight_compression", AsyncMock(return_value=False))
+
+    ended, reply = await run_inbound_hooks.GatewayInboundHooksMixin._hm_before_turn(
+        runner, ev, ev.source, "session", False, 1
+    )
+    assert (ended, reply) == (True, None)
+    assert no_replies(rows) == [{"platform": "telegram", "reason": "interrupted"}]
+    assert not smg._reply_clocks

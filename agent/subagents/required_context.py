@@ -32,7 +32,7 @@ def split_manifest(schema: Any) -> tuple[Any, Optional[list[str]], Optional[str]
     if not isinstance(raw, list) or not raw or not all(isinstance(n, str) and n.strip() for n in raw):
         return None, None, f"output_schema.{MANIFEST_KEY} must be a non-empty list of skill names."
     stripped = {k: v for k, v in schema.items() if k != MANIFEST_KEY}
-    return stripped, list(dict.fromkeys(n.strip() for n in raw)), None
+    return stripped or None, list(dict.fromkeys(n.strip() for n in raw)), None
 
 
 def _load_skill(name: str) -> Optional[str]:
@@ -74,7 +74,7 @@ class RequiredContext:
         if self._missing:
             self.failure = (f"Required skill(s) {', '.join(self._missing)} could not be loaded; the delegated task "
                             "cannot continue without them.")
-        elif budget and need > budget:
+        elif need > budget:
             self.failure = (f"Required skills {', '.join(self.names)} need ~{need} tokens, over this child's restore "
                             f"budget of {budget} tokens; the delegated task cannot continue within its context.")
         return self.failure

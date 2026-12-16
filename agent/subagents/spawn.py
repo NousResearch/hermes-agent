@@ -538,6 +538,8 @@ def _build_children(
         pin_child_service_tier(child, route.creds)
         if isinstance(getattr(child, "_delegate_resume", None), dict):
             child._delegate_resume["route"] = route
+            if _required_skills:
+                child._delegate_resume["required_skills"] = _required_skills
         if _task_schema is not None:
             with _quiet("Could not attach output schema to child %d", i):
                 child._delegate_output_schema = _task_schema

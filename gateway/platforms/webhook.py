@@ -492,6 +492,19 @@ class WebhookAdapter(BasePlatformAdapter):
             self._prune_seen_deliveries(now)
         return True
 
+    async def _replay_response(self, identity: _WebhookDeliveryIdentity, route_name: str) -> web.Response:
+        """Answer a repeat of a claimed non-ledger delivery with the receipt it already has, never a second
+        effect. A cron run the previous gateway started and never finished answers ``quarantined``."""
+        prior = await asyncio.to_thread(self._receipts.replay, identity)
+        status = receipts.QUARANTINED if prior and prior.get("run") == receipts.QUARANTINED else "duplicate"
+        if status == receipts.QUARANTINED:
+            logger.warning("[webhook] Quarantined delivery %s on route %s: a previous gateway started its cron "
+                           "run and stopped before it finished; not firing again", identity.delivery_id, route_name)
+        else:
+            logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id, route_name)
+        return web.json_response({"status": status, "delivery_id": identity.delivery_id, "receipt": prior},
+                                 status=200)
+
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
 
@@ -764,18 +777,32 @@ class WebhookAdapter(BasePlatformAdapter):
             return self._cron_trigger_unavailable()
 
         claimed_job = admitted["job"]
+        row_id = receipt.claim_row
+        if row_id is not None:  # the run's progress rides on the claim: a restart can tell it was cut short
+            receipt.reason, receipt.filed = receipts.RUN_PENDING, asyncio.Event()
+            self._receipts.start_run(row_id)
 
         async def _run_admitted() -> None:
+            if row_id is not None:  # start only once the claim durably reads "run started"
+                await receipt.filed.wait()  # ty: ignore[possibly-missing-attribute]
+            error: Optional[str] = "run raised"
             try:
                 from tools.cronjob_tools import _run_claimed_job
                 # A cron job is a full agent run (minutes) — keep it off the gateway event loop.
                 with self._profile_scope(profile):
                     result = await asyncio.to_thread(_run_claimed_job, claimed_job, event_context)
-                if not result.get("success"):
+                error = None if result.get("success") else str(result.get("error") or "no detail")
+                if error is not None:
                     logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
-                                   route_name, result.get("error"))
+                                   route_name, error)
             except Exception:
                 logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+            if row_id is None:
+                return
+            try:
+                await asyncio.to_thread(self._receipts.finish_run, row_id, error)
+            except sqlite3.Error:
+                logger.warning("[webhook] Could not record the cron run for delivery %s", delivery_id, exc_info=True)
 
         task = asyncio.create_task(_run_admitted())
         self._background_tasks.add(task)
@@ -849,8 +876,12 @@ class WebhookAdapter(BasePlatformAdapter):
         finally:
             receipts.CURRENT.reset(token)
         if receipt is not None and response.status != 429:  # authenticated, and not a flood-shed answer
-            if await receipts.file_receipt(self._receipts, receipt, response):
-                self._seen_deliveries.pop(receipt.identity, None)
+            try:
+                if await receipts.file_receipt(self._receipts, receipt, response):
+                    self._seen_deliveries.pop(receipt.identity, None)
+            finally:
+                if receipt.filed is not None:
+                    receipt.filed.set()
         return response
 
     async def _process_webhook(self, request: web.Request) -> web.Response:
@@ -931,8 +962,7 @@ class WebhookAdapter(BasePlatformAdapter):
             receipt.ref = receipts.GAVE_UP_REF
             return gave_up
         if non_durable and not await self._record_delivery_id(delivery_identity, now, receipt, event_type):
-            logger.info("[webhook] Skipping duplicate delivery %s on route %s", delivery_id, route_name)
-            return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
+            return await self._replay_response(delivery_identity, route_name)
         if route_config.get("cron_job"):
             return await self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):
@@ -1292,7 +1322,7 @@ class WebhookAdapter(BasePlatformAdapter):
             # Runtime gate on the FINAL target (payload-rendered chat_id included): a shared-bot
             # satellite rides the primary's bot only to chats routed to it (#147602).
             if not self.gateway_runner._shared_bot_target_allowed(target_platform, profile, chat_id, thread_id):
-                return SendResult(success=False, error=f"{platform_name}:{chat_id} is not routed to profile {profile}")
+                return _not_sent(f"{platform_name}:{chat_id} is not routed to profile {profile}")
             result = await adapter.send(chat_id, content, metadata={"thread_id": thread_id} if thread_id else None)
             if result.success:
                 self._mirror_delivery(platform_name, str(chat_id), content, delivery, thread_id)

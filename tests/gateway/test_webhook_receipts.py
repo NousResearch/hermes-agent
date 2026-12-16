@@ -1,9 +1,12 @@
 """Durable webhook receipts: redelivery after a restart is a duplicate, and every outcome is on record."""
 
 import asyncio
+import hashlib
+import hmac
 import json
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -134,3 +137,54 @@ def test_each_failure_leaves_the_retry_window_on_its_own(tmp_path):
         store.record(identity, "push", FAILED, "target rejected", "", 1_000_000 + minute * 60)
     # At minute 90 the failure from minute 0 is outside the window; the other two are inside.
     assert store.failed_attempts(identity, 1_000_000 + 90 * 60) == 2
+
+
+
+async def _post_cron(adapter, route, n=1):
+    """A GitHub-signed delivery to a ``cron_job`` route (its identity is the signed body)."""
+    adapter._routes = {name: {"secret": "s", "prompt": "x", "cron_job": "count"} for name in ("nightly", "other")}
+    body = json.dumps({"action": "opened", "n": n}).encode()
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    headers = {"X-Hub-Signature-256": "sha256=" + hmac.new(b"s", body, hashlib.sha256).hexdigest(),
+               "X-GitHub-Delivery": "d-1", "X-GitHub-Event": "issues", "Content-Type": "application/json"}
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(f"/webhooks/{route}", data=body, headers=headers)
+        return response.status, await response.json()
+
+
+@pytest.mark.asyncio
+async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_short_run_is_quarantined():
+    fired, finish = [], threading.Event()
+    finish.set()
+
+    def run(job, _context):
+        fired.append(job["id"])
+        finish.wait(10)
+        return {"success": True}
+
+    with patch("tools.cronjob_tools.admit_job_for_event", return_value={"claimed": True, "job": {"id": "count"}}), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=run):
+        gateway = _gateway([])
+        first = await _post_cron(gateway, "nightly")
+        await asyncio.gather(*gateway._background_tasks)
+        replay = await _post_cron(_gateway([]), "nightly")  # a restarted gateway: nothing in memory
+        other_route = await _post_cron(_gateway([]), "other")
+        assert (first[0], other_route[0]) == (202, 202)
+        assert replay[0] == 200 and replay[1]["status"] == "duplicate", replay
+        assert replay[1]["receipt"]["run"] == "completed" and replay[1]["receipt"]["ref"] == "cron_job:count"
+
+        # Ambiguous handoff: a gateway started the run and stopped before it finished.
+        finish.clear()
+        dying = _gateway([])
+        assert (await _post_cron(dying, "nightly", n=2))[0] == 202
+        while len(fired) < 3:
+            await asyncio.sleep(0.05)
+        cut_short = await _post_cron(_gateway([]), "nightly", n=2)
+        again = await _post_cron(_gateway([]), "nightly", n=2)
+        finish.set()
+        await asyncio.gather(*dying._background_tasks)
+    assert fired == ["count", "count", "count"]
+    assert cut_short[0] == 200 and cut_short[1]["status"] == "quarantined", cut_short
+    assert again[1]["status"] == "quarantined" and again[1]["receipt"]["run"] == "quarantined"
+    assert ("quarantined", cut_short[1]["delivery_id"], "") in _history(route="nightly")

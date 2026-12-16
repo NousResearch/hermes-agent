@@ -20,6 +20,7 @@ capped at ``MAX_HISTORY_ROWS`` so an authenticated flood cannot grow the file wi
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextvars import ContextVar
@@ -39,6 +40,14 @@ MAX_HISTORY_ROWS = 10_000
 _PRUNE_INTERVAL_SECONDS = 600.0
 
 ACCEPTED, DUPLICATE, IGNORED, FAILED = "accepted", "duplicate", "ignored", "failed"
+# A replay of a delivery whose ``cron_job`` run a previous gateway started and never finished: the job may
+# or may not have run, so it is not fired again and its claim stays held.
+QUARANTINED = "quarantined"
+# ``reason`` of a claimed ``cron_job`` delivery while its run is in flight, then what the run did.
+RUN_PENDING = "cron run started"
+RUN_COMPLETED = "cron run completed"
+RUN_FAILED = "cron run failed"
+_QUARANTINE_REASON = "quarantined: the gateway stopped before the cron run finished; run the job by hand if needed"
 # ``ref`` of a terminal answer to an exhausted delivery: not an attempt, so it never counts as one.
 GAVE_UP_REF = "gave_up"
 
@@ -55,6 +64,9 @@ class DeliveryReceipt:
     reason: str = ""
     ref: str = ""  # what it started: ``cron_job:<ref>``, ``deliver:<target>``, ``admission:<id>``
     outcome_unknown: bool = False  # a send that may have landed: keep the claim even on a failure
+    # Set once the answer is filed: a cron run that finishes first waits for it, so filing the 202
+    # never overwrites the run's result on the claim row.
+    filed: Optional[asyncio.Event] = None
 
     @property
     def identity(self):
@@ -114,6 +126,9 @@ class WebhookReceipts:
         # Claims a failed write could not give back. Kept until a later write lands them: a claim that
         # stays held answers the provider's retry as a duplicate although nothing ran.
         self._unreleased: dict[Any, str] = {}
+        # Claim rows whose cron run THIS process started and has not finished. A row still marked
+        # ``RUN_PENDING`` that is not in here was left by a gateway that stopped mid-run.
+        self._running: set[int] = set()
 
     def close(self) -> None:
         """Release the cached connection (adapter teardown); a later call reopens it."""
@@ -149,6 +164,40 @@ class WebhookReceipts:
             except sqlite3.IntegrityError:
                 return None
             return cursor.lastrowid
+
+    def replay(self, identity) -> Optional[dict[str, Any]]:
+        """The live claim a duplicate delivery hit, as answered to the sender (no ``reason`` text). A
+        ``cron_job`` claim whose run another process started and never finished is an ambiguous handoff:
+        it is marked ``quarantined`` (claim kept, so it is never fired again automatically)."""
+        with self._connect() as conn, conn:
+            row = conn.execute(
+                "SELECT id, outcome, reason, ref, received_at FROM receipts WHERE profile = ? AND route = ?"
+                " AND delivery_id = ? AND claim = 1", (identity.profile, identity.route, identity.delivery_id),
+            ).fetchone()
+            if row is None:
+                return None
+            row_id, outcome, reason, ref, received_at = row
+            if reason == RUN_PENDING and row_id not in self._running:
+                outcome, reason = QUARANTINED, _QUARANTINE_REASON
+                conn.execute("UPDATE receipts SET outcome = ?, reason = ? WHERE id = ?", (outcome, reason, row_id))
+        run = {RUN_PENDING: "running", RUN_COMPLETED: "completed", _QUARANTINE_REASON: QUARANTINED}.get(
+            reason, "failed" if reason.startswith(RUN_FAILED) else None)
+        public = {"outcome": outcome, "ref": ref, "received_at": received_at}
+        return {**public, "run": run} if run else public
+
+    def start_run(self, row_id: int) -> None:
+        self._running.add(row_id)
+
+    def finish_run(self, row_id: int, error: Optional[str]) -> None:
+        """Record what a claimed delivery's cron run did; an unrecorded run reads as an ambiguous handoff
+        after a restart (quarantined), never as one to fire again."""
+        reason = RUN_COMPLETED if error is None else f"{RUN_FAILED}: {error}"
+        try:
+            with self._connect() as conn, conn:
+                conn.execute("UPDATE receipts SET reason = ? WHERE id = ? AND claim = 1 AND reason = ?",
+                             (reason, row_id, RUN_PENDING))
+        finally:
+            self._running.discard(row_id)
 
     def failed_attempts(self, identity, now: float) -> int:
         """How many times this delivery was tried and failed inside the retention window. One row per
@@ -299,8 +348,8 @@ def outcome_for_response(status: int, body_text: str) -> tuple[str, str]:
     state = body.get("status")
     if state == FAILED and body.get("terminal"):
         return FAILED, f"gave up after {body.get('attempts')} failed attempts"
-    if state == DUPLICATE:
-        return DUPLICATE, ""
+    if state in (DUPLICATE, QUARANTINED):
+        return state, ""
     if state == IGNORED:
         if body.get("reason"):
             return IGNORED, str(body["reason"])

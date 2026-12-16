@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, List
 
+from tools.skill_manager_guards import content_version
 from tools.skills_tool_setup import SkillReadinessStatus
 
 logger = logging.getLogger("tools.skills_tool")
@@ -40,7 +41,6 @@ def _read_skill_text(path: Path) -> str:
 def _read_skill_text_versioned(path: Path) -> tuple[str, str]:
     """``(text, version)`` from ONE read, so a background review's write is pinned to exactly the
     bytes it was shown (decoded as :func:`_read_skill_text` does, universal newlines included)."""
-    from tools.skill_manager_guards import content_version
     data = path.read_bytes()
     with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", errors="replace") as text:
         return text.read(), content_version(data)

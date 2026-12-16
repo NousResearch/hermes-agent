@@ -469,7 +469,7 @@ def staged_target_version(name: str, file: str) -> str:
     try:
         target, version = _staged_target(name, file)
         if target is None:
-            return version
+            return version or "invalid"
         try:
             data = target.read_bytes()
         except FileNotFoundError:
@@ -479,7 +479,7 @@ def staged_target_version(name: str, file: str) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _review_base_version(name: str, file: str) -> tuple[str, Optional[str]]:
+def _review_base_version(name: str, file: str) -> tuple[str, Optional[dict[str, Any]]]:
     """``(base version, refusal)`` for one target a background review stages. An existing file is
     pinned to the version the review READ (skill_view/read_file), not to what is on disk at staging,
     so an edit another session made in between (Desktop, a foreground turn) is never approved away
@@ -491,9 +491,14 @@ def _review_base_version(name: str, file: str) -> tuple[str, Optional[str]]:
     if current == "unreadable":
         return current, _err(f"Skill '{name}/{file}' could not be read; nothing was staged.")
     target, _ = _staged_target(name, file)
+    if target is None:
+        return "invalid", _err(f"Skill target '{name}/{file}' changed; nothing was staged.")
     if (refusal := _background_review_read_before_write_guard(name, target, "write", file)) is not None:
         return current, refusal  # unread, or changed since the review read it
-    return background_review_read_version(target), None
+    version = background_review_read_version(target)
+    if version is None:
+        return "unreadable", _err(f"No read version for '{name}/{file}'; nothing was staged.")
+    return version, None
 
 
 # Target versions that never match: approving against them would be a blind overwrite.

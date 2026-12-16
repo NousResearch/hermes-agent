@@ -28,6 +28,12 @@ pub const MAX_CRON_JOBS: usize = 1024;
 /// Maximum byte length of a cron job name.
 pub const MAX_CRON_NAME_BYTES: usize = 128;
 
+/// Maximum byte length of a cron job platform.
+pub const MAX_CRON_PLATFORM_BYTES: usize = 64;
+
+/// Maximum byte length of a cron job target.
+pub const MAX_CRON_TARGET_BYTES: usize = 512;
+
 /// Maximum byte length of a cron schedule input or normalized expression.
 pub const MAX_CRON_SCHEDULE_BYTES: usize = 256;
 
@@ -119,6 +125,8 @@ pub struct CronScheduler {
 enum SchedulerConfigError {
     #[error("max_concurrency must be greater than zero")]
     ZeroConcurrency,
+    #[error("max_concurrency exceeds the semaphore permit limit")]
+    ExcessiveConcurrency,
     #[error("cron poll interval must be greater than zero")]
     ZeroPollInterval,
 }
@@ -132,8 +140,8 @@ impl SchedulerConfigError {
 impl CronScheduler {
     /// Construct a scheduler backed by `store`.
     ///
-    /// `max_concurrency` must be non-zero. The semaphore is shared by all due
-    /// jobs dispatched by this scheduler.
+    /// `max_concurrency` must be non-zero and within the semaphore permit limit.
+    /// The semaphore is shared by all due jobs dispatched by this scheduler.
     pub fn new(
         store: Arc<StateStore>,
         max_concurrency: usize,
@@ -141,6 +149,9 @@ impl CronScheduler {
     ) -> HermesResult<Self> {
         if max_concurrency == 0 {
             return Err(SchedulerConfigError::ZeroConcurrency.into_hermes());
+        }
+        if max_concurrency > Semaphore::MAX_PERMITS {
+            return Err(SchedulerConfigError::ExcessiveConcurrency.into_hermes());
         }
         Ok(Self {
             store,
@@ -208,6 +219,11 @@ impl CronScheduler {
                 "cron job name exceeds maximum length of {MAX_CRON_NAME_BYTES} bytes"
             )));
         }
+        if name.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "cron job name must not contain control characters".to_owned(),
+            ));
+        }
         if schedule.len() > MAX_CRON_SCHEDULE_BYTES {
             return Err(HermesError::Validation(format!(
                 "cron job schedule exceeds maximum length of {MAX_CRON_SCHEDULE_BYTES} bytes"
@@ -227,6 +243,28 @@ impl CronScheduler {
             return Err(HermesError::Validation(
                 "cron job platform must not be empty".to_owned(),
             ));
+        }
+        if platform.trim().len() > MAX_CRON_PLATFORM_BYTES {
+            return Err(HermesError::Validation(format!(
+                "cron job platform exceeds maximum length of {MAX_CRON_PLATFORM_BYTES} bytes"
+            )));
+        }
+        if platform.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "cron job platform must not contain control characters".to_owned(),
+            ));
+        }
+        if let Some(target) = target.as_deref() {
+            if target.len() > MAX_CRON_TARGET_BYTES {
+                return Err(HermesError::Validation(format!(
+                    "cron job target exceeds maximum length of {MAX_CRON_TARGET_BYTES} bytes"
+                )));
+            }
+            if target.chars().any(char::is_control) {
+                return Err(HermesError::Validation(
+                    "cron job target must not contain control characters".to_owned(),
+                ));
+            }
         }
 
         let schedule = parse_schedule_input(schedule)?;
@@ -268,20 +306,23 @@ impl CronScheduler {
     /// strictly after the current UTC time. Enabling an already enabled job
     /// leaves its existing schedule intact.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> HermesResult<CronJobRecord> {
-        let mut job = self.get_job(id)?;
+        let job = self.get_job(id)?;
         if job.enabled == enabled && (!enabled || job.next_run_at.is_some()) {
             return Ok(job);
         }
 
-        job.enabled = enabled;
-        if enabled {
+        let next_run_at = if enabled {
             let expression = CronExpr::parse(&job.schedule)?;
-            job.next_run_at = expression.next_after(Utc::now());
+            Some(expression.next_after(Utc::now()).ok_or_else(|| {
+                HermesError::Validation("schedule has no future occurrence".to_owned())
+            })?)
         } else {
-            job.next_run_at = None;
+            None
+        };
+        if !self.store.set_cron_job_enabled(id, enabled, next_run_at)? {
+            return Err(HermesError::NotFound(format!("cron job '{id}'")));
         }
-        self.store.upsert_cron_job(&job)?;
-        Ok(job)
+        self.get_job(id)
     }
 
     /// Delete a job, returning whether it existed.
@@ -1214,6 +1255,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_concurrency_above_semaphore_permit_limit() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        assert!(matches!(
+            CronScheduler::new(store, Semaphore::MAX_PERMITS + 1, MissedRunPolicy::RunOnce),
+            Err(HermesError::Validation(message)) if message.contains("permit limit")
+        ));
+    }
+
+    #[test]
     fn create_list_pause_resume_and_delete_job() {
         let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
         let job = create_job(&scheduler, "daily report", "daily at 09:30");
@@ -1232,6 +1282,18 @@ mod tests {
         assert!(scheduler.delete_job(&job.id).unwrap());
         assert!(!scheduler.delete_job(&job.id).unwrap());
         assert!(scheduler.list_jobs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_enabled_fails_for_deleted_job_without_resurrecting_it() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        let job = create_job(&scheduler, "ephemeral", "* * * * *");
+        assert!(scheduler.delete_job(&job.id).unwrap());
+
+        let error = scheduler.set_enabled(&job.id, false).unwrap_err();
+
+        assert!(matches!(error, HermesError::NotFound(_)));
+        assert!(store.get_cron_job(&job.id).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -2017,6 +2079,24 @@ mod tests {
     }
 
     #[test]
+    fn create_job_rejects_control_characters_in_routing_fields() {
+        let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        let cases = [
+            ("bad\nname", "test", None),
+            ("ok", "bad\x1bplatform", None),
+            ("ok", "test", Some("bad\0target".to_owned())),
+        ];
+
+        for (name, platform, target) in cases {
+            assert!(matches!(
+                scheduler.create_job(name, "* * * * *", "work", platform, target),
+                Err(HermesError::Validation(message)) if message.contains("control characters")
+            ));
+        }
+        assert!(scheduler.list_jobs().unwrap().is_empty());
+    }
+
+    #[test]
     fn create_job_rejects_oversized_fields() {
         let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
         let long_name = "a".repeat(MAX_CRON_NAME_BYTES + 1);
@@ -2034,6 +2114,18 @@ mod tests {
         let long_prompt = "p".repeat(MAX_CRON_PROMPT_BYTES + 1);
         assert!(matches!(
             scheduler.create_job("ok", "* * * * *", &long_prompt, "test", None),
+            Err(HermesError::Validation(_))
+        ));
+
+        let long_platform = "p".repeat(MAX_CRON_PLATFORM_BYTES + 1);
+        assert!(matches!(
+            scheduler.create_job("ok", "* * * * *", "work", &long_platform, None),
+            Err(HermesError::Validation(_))
+        ));
+
+        let long_target = "t".repeat(MAX_CRON_TARGET_BYTES + 1);
+        assert!(matches!(
+            scheduler.create_job("ok", "* * * * *", "work", "test", Some(long_target)),
             Err(HermesError::Validation(_))
         ));
     }

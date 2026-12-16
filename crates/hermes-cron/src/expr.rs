@@ -376,20 +376,28 @@ fn parse_interval(input: &str) -> HermesResult<Option<i64>> {
     };
     if number.is_empty() {
         return Err(validation(format!(
-            "invalid interval '{input}': missing positive number"
+            "invalid interval '{}': missing positive number",
+            sanitize_field_for_error(input)
         )));
     }
-    let amount = number
-        .parse::<i64>()
-        .map_err(|_| validation(format!("invalid interval '{input}': interval is too large")))?;
+    let amount = number.parse::<i64>().map_err(|_| {
+        validation(format!(
+            "invalid interval '{}': interval is too large",
+            sanitize_field_for_error(input)
+        ))
+    })?;
     if amount <= 0 {
         return Err(validation(format!(
-            "invalid interval '{input}': interval must be greater than zero"
+            "invalid interval '{}': interval must be greater than zero",
+            sanitize_field_for_error(input)
         )));
     }
-    let minutes = amount
-        .checked_mul(multiplier)
-        .ok_or_else(|| validation(format!("invalid interval '{input}': interval is too large")))?;
+    let minutes = amount.checked_mul(multiplier).ok_or_else(|| {
+        validation(format!(
+            "invalid interval '{}': interval is too large",
+            sanitize_field_for_error(input)
+        ))
+    })?;
     Ok(Some(minutes))
 }
 
@@ -460,7 +468,7 @@ fn field_error(kind: FieldKind, value: &str, reason: impl Into<String>) -> Herme
     ))
 }
 
-fn sanitize_field_for_error(value: &str) -> String {
+pub(crate) fn sanitize_field_for_error(value: &str) -> String {
     let mut sanitized = String::with_capacity(value.len().min(64));
     for character in value.chars() {
         if character.is_control() {
@@ -656,6 +664,20 @@ mod tests {
         let message = error.to_string();
         let echoed = message
             .split("invalid minute field '")
+            .nth(1)
+            .and_then(|rest| rest.split("':").next())
+            .unwrap();
+        assert_eq!(echoed.len(), 64);
+        assert!(!message.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn invalid_interval_echo_is_bounded_and_control_free() {
+        let input = format!("every\x0b{}m", "9".repeat(80));
+        let error = CronExpr::parse(&input).unwrap_err();
+        let message = error.to_string();
+        let echoed = message
+            .split("invalid interval '")
             .nth(1)
             .and_then(|rest| rest.split("':").next())
             .unwrap();

@@ -3,7 +3,7 @@
 use hermes_core::{HermesError, HermesResult};
 
 use crate::CronExpr;
-use crate::expr::MAX_CRON_EXPR_BYTES;
+use crate::expr::{MAX_CRON_EXPR_BYTES, sanitize_field_for_error};
 
 /// Translate a friendly schedule phrase into a canonical five-field cron
 /// expression.
@@ -55,7 +55,8 @@ pub fn parse_schedule_input(input: &str) -> HermesResult<String> {
         ["every", amount, unit] if is_day_unit(unit) => {
             if parse_positive(amount, &lowercase)? != 1 {
                 return Err(validation(format!(
-                    "multi-day interval '{lowercase}' cannot be represented exactly by five cron fields; use an external interval scheduler"
+                    "multi-day interval '{}' cannot be represented exactly by five cron fields; use an external interval scheduler",
+                    sanitize_field_for_error(&lowercase)
                 )));
             }
             "0 0 * * *".to_owned()
@@ -85,7 +86,8 @@ pub fn parse_schedule_input(input: &str) -> HermesResult<String> {
         }
         _ => {
             return Err(validation(format!(
-                "unrecognized schedule '{trimmed}'; use a five-field cron expression or a supported friendly phrase"
+                "unrecognized schedule '{}'; use a five-field cron expression or a supported friendly phrase",
+                sanitize_field_for_error(trimmed)
             )));
         }
     };
@@ -111,7 +113,8 @@ fn compact_interval(value: &str, original: &str) -> HermesResult<Option<String>>
     if is_day_unit(unit) {
         if parse_positive(amount, original)? != 1 {
             return Err(validation(format!(
-                "multi-day interval '{original}' cannot be represented exactly by five cron fields"
+                "multi-day interval '{}' cannot be represented exactly by five cron fields",
+                sanitize_field_for_error(original)
             )));
         }
         return Ok(Some("0 0 * * *".to_owned()));
@@ -128,7 +131,8 @@ fn minute_interval(amount: &str, original: &str) -> HermesResult<String> {
         _ => {}
     }
     Err(validation(format!(
-        "minute interval in '{original}' must be within 1..=60"
+        "minute interval in '{}' must be within 1..=60",
+        sanitize_field_for_error(original)
     )))
 }
 
@@ -141,7 +145,8 @@ fn hour_interval(amount: &str, original: &str) -> HermesResult<String> {
         _ => {}
     }
     Err(validation(format!(
-        "hour interval in '{original}' must be within 1..=24"
+        "hour interval in '{}' must be within 1..=24",
+        sanitize_field_for_error(original)
     )))
 }
 
@@ -153,17 +158,21 @@ fn daily_at(time: &str) -> HermesResult<String> {
 fn parse_positive(input: &str, original: &str) -> HermesResult<u32> {
     if input.is_empty() || !input.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(validation(format!(
-            "expected a positive integer in '{original}', got '{input}'"
+            "expected a positive integer in '{}', got '{}'",
+            sanitize_field_for_error(original),
+            sanitize_field_for_error(input)
         )));
     }
     let value = input.parse::<u32>().map_err(|_| {
         validation(format!(
-            "interval in '{original}' is too large to represent"
+            "interval in '{}' is too large to represent",
+            sanitize_field_for_error(original)
         ))
     })?;
     if value == 0 {
         return Err(validation(format!(
-            "interval in '{original}' must be greater than zero"
+            "interval in '{}' must be greater than zero",
+            sanitize_field_for_error(original)
         )));
     }
     Ok(value)
@@ -180,22 +189,30 @@ fn parse_time(input: &str, original: &str) -> HermesResult<(u32, u32)> {
         || !minute.bytes().all(|byte| byte.is_ascii_digit())
     {
         return Err(validation(format!(
-            "invalid time '{input}' in '{original}'; expected HH:MM"
+            "invalid time '{}' in '{}'; expected HH:MM",
+            sanitize_field_for_error(input),
+            sanitize_field_for_error(original)
         )));
     }
     let hour = hour.parse::<u32>().map_err(|_| {
         validation(format!(
-            "invalid hour '{hour}' in '{original}'; expected 0..=23"
+            "invalid hour '{}' in '{}'; expected 0..=23",
+            sanitize_field_for_error(hour),
+            sanitize_field_for_error(original)
         ))
     })?;
     let minute = minute.parse::<u32>().map_err(|_| {
         validation(format!(
-            "invalid minute '{minute}' in '{original}'; expected 0..=59"
+            "invalid minute '{}' in '{}'; expected 0..=59",
+            sanitize_field_for_error(minute),
+            sanitize_field_for_error(original)
         ))
     })?;
     if hour > 23 || minute > 59 {
         return Err(validation(format!(
-            "invalid time '{input}' in '{original}'; expected hour 0..=23 and minute 0..=59"
+            "invalid time '{}' in '{}'; expected hour 0..=23 and minute 0..=59",
+            sanitize_field_for_error(input),
+            sanitize_field_for_error(original)
         )));
     }
     Ok((hour, minute))
@@ -212,7 +229,9 @@ fn parse_weekday(input: &str, original: &str) -> HermesResult<u32> {
         "saturday" | "sat" => 6,
         _ => {
             return Err(validation(format!(
-                "invalid weekday '{input}' in '{original}'"
+                "invalid weekday '{}' in '{}'",
+                sanitize_field_for_error(input),
+                sanitize_field_for_error(original)
             )));
         }
     };
@@ -355,5 +374,19 @@ mod tests {
                 "input unexpectedly accepted: {input}"
             );
         }
+    }
+
+    #[test]
+    fn validation_error_echo_is_bounded_and_control_free() {
+        let input = format!("sometimes\x1b{}", "x".repeat(100));
+        let error = parse_schedule_input(&input).unwrap_err();
+        let message = error.to_string();
+        let echoed = message
+            .split("unrecognized schedule '")
+            .nth(1)
+            .and_then(|rest| rest.split("'; use").next())
+            .unwrap();
+        assert_eq!(echoed.len(), 64);
+        assert!(!message.chars().any(char::is_control));
     }
 }

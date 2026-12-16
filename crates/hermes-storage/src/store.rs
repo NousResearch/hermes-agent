@@ -1299,6 +1299,28 @@ impl StateStore {
         execute_upsert_cron_job(&connection, job)
     }
 
+    /// Atomically update a cron job's enabled state and next occurrence.
+    ///
+    /// Returns `false` when the job does not exist. Execution metadata is left unchanged.
+    pub fn set_cron_job_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        next_run_at: Option<DateTime<Utc>>,
+    ) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let enabled = i64::from(enabled);
+        let next_run_at = next_run_at.map(encode_time);
+        let updated = connection
+            .execute(
+                "UPDATE cron_jobs SET enabled = ?2, next_run_at = ?3, \
+                 schedule_generation = schedule_generation + 1 WHERE id = ?1",
+                params![id, enabled, next_run_at],
+            )
+            .storage()?;
+        Ok(updated > 0)
+    }
+
     /// Atomically insert or update a cron job inside an `IMMEDIATE` transaction while enforcing
     /// global (`max_total`) and per-session (`max_per_target`, for `Some(target)`) caps.
     ///
@@ -2605,6 +2627,17 @@ mod hs18_19_tests {
         }
     }
 
+    fn cron_schedule_generation(store: &StateStore, id: &str) -> i64 {
+        let connection = store.lock().unwrap();
+        connection
+            .query_row(
+                "SELECT schedule_generation FROM cron_jobs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     fn sample_session(id: &str, title: &str) -> SessionMetadata {
         let now = Utc::now();
         SessionMetadata {
@@ -2620,6 +2653,47 @@ mod hs18_19_tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[test]
+    fn set_cron_job_enabled_preserves_execution_metadata_and_increments_generation() {
+        let store = StateStore::open_in_memory().unwrap();
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let last_run_at = now - TimeDelta::minutes(1);
+        let mut job = sample_job("j1", None, now);
+        job.last_run_at = Some(last_run_at);
+        job.last_status = Some("failed".to_owned());
+        store.upsert_cron_job(&job).unwrap();
+        let generation = cron_schedule_generation(&store, "j1");
+
+        assert!(store.set_cron_job_enabled("j1", false, None).unwrap());
+
+        let updated = store.get_cron_job("j1").unwrap().unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.next_run_at, None);
+        assert_eq!(updated.last_run_at, Some(last_run_at));
+        assert_eq!(updated.last_status.as_deref(), Some("failed"));
+        assert_eq!(cron_schedule_generation(&store, "j1"), generation + 1);
+    }
+
+    #[test]
+    fn set_cron_job_enabled_does_not_insert_missing_or_deleted_jobs() {
+        let store = StateStore::open_in_memory().unwrap();
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+
+        assert!(
+            !store
+                .set_cron_job_enabled("missing", true, Some(now))
+                .unwrap()
+        );
+        assert!(store.get_cron_job("missing").unwrap().is_none());
+
+        store
+            .upsert_cron_job(&sample_job("deleted", None, now))
+            .unwrap();
+        assert!(store.delete_cron_job("deleted").unwrap());
+        assert!(!store.set_cron_job_enabled("deleted", false, None).unwrap());
+        assert!(store.get_cron_job("deleted").unwrap().is_none());
     }
 
     #[test]

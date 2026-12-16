@@ -74,16 +74,53 @@ def test_explicit_maintenance_paths_refresh_and_stamp_whatsapp_dependencies(
 
 def test_ctrl_c_during_update_bridge_refresh_stops_the_update(tmp_path, monkeypatch):
     import pm
-    from hermes_cli.source_build import refresh_installed_whatsapp_bridge
+    from hermes_cli.source_build import build_update_products
 
     (tmp_path / "scripts" / "whatsapp-bridge" / "node_modules").mkdir(parents=True)
     monkeypatch.setattr(pm, "npm_command", lambda **_kwargs: ("npm", {}))
+    monkeypatch.setattr(
+        "hermes_cli.main_install_repair._install_configured_features_missing_deps", lambda _root: None
+    )
+
+    def continued(*_args, **_kwargs):
+        pytest.fail("the updater continued after Ctrl+C")
+
+    monkeypatch.setattr("hermes_cli.source_build.source_frontends", continued)
 
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
 
     monkeypatch.setattr("subprocess.run", interrupted)
 
-    # A RuntimeError here would be collected as one failed product and the update would carry on.
     with pytest.raises(KeyboardInterrupt):
-        refresh_installed_whatsapp_bridge(tmp_path)
+        build_update_products(tmp_path, desktop=False)
+
+
+def test_update_refreshes_the_installed_mirror(tmp_path, monkeypatch):
+    import pm
+    from gateway.platforms.whatsapp_common import whatsapp_bridge_dependencies_fresh
+    from hermes_cli.source_build import refresh_installed_whatsapp_bridge
+
+    checkout = tmp_path / "checkout"
+    shipped = checkout / "scripts" / "whatsapp-bridge"
+    shipped.mkdir(parents=True)
+    (shipped / "package.json").write_text("{}", encoding="utf-8")
+    (shipped / "package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    home = tmp_path / "profile"
+    mirror = home / "scripts" / "whatsapp-bridge"
+    (mirror / "node_modules").mkdir(parents=True)
+    (mirror / "node_modules" / ".hermes-pkg-hash").write_text("old", encoding="utf-8")
+    (mirror / "package-lock.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("hermes_cli.steward.is_bundled_payload", lambda root: root == checkout)
+    monkeypatch.setattr(pm, "npm_command", lambda **_kwargs: ("npm", {}))
+
+    def install(_args, **kwargs):
+        assert kwargs["cwd"] == str(mirror)
+        assert (mirror / "package-lock.json").read_bytes() == (shipped / "package-lock.json").read_bytes()
+        return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", install)
+    refresh_installed_whatsapp_bridge(checkout)
+    assert whatsapp_bridge_dependencies_fresh(mirror)
+    assert not (shipped / "node_modules").exists()

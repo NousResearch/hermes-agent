@@ -419,7 +419,7 @@ class WhatsAppBridgeUnavailable(RuntimeError):
     """A sealed desktop bundle's bridge could not be mirrored out of the bundle."""
 
 
-def resolve_whatsapp_bridge_dir() -> Path:
+def resolve_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     """Bridge directory for CLI and adapter. A sealed desktop bundle or read-only
     install tree (e.g. Docker /opt/hermes) is mirrored to HERMES_HOME so npm install works."""
     import shutil
@@ -427,7 +427,7 @@ def resolve_whatsapp_bridge_dir() -> Path:
     from hermes_cli.steward import is_bundled_payload
     from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
-    project_root = Path(project_root_str())
+    project_root = Path(project_root_str()) if project_root is None else Path(project_root)
     install_bridge = project_root / "scripts" / "whatsapp-bridge"
     hermes_home_bridge = get_hermes_home() / "scripts" / "whatsapp-bridge"
     bundled = is_bundled_payload(project_root)

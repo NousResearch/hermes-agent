@@ -123,10 +123,22 @@ def prepare_source_dependencies(project_root: Path, workspaces: tuple[str, ...],
 
 def refresh_installed_whatsapp_bridge(project_root: Path) -> None:
     """Refresh an existing WhatsApp bridge during source install/update completion."""
-    bridge_dir = project_root / "scripts" / "whatsapp-bridge"
+    from gateway.platforms.whatsapp_common import (
+        locate_whatsapp_bridge_dir,
+        resolve_whatsapp_bridge_dir,
+        whatsapp_bridge_dependency_fingerprint,
+    )
+    from hermes_cli.main_platform_setup import _whatsapp_install_bridge
+
+    bridge_dir = locate_whatsapp_bridge_dir(project_root)
     if not (bridge_dir / "node_modules").is_dir():
         return
-    from hermes_cli.main_platform_setup import _whatsapp_install_bridge
+    shipped = project_root / "scripts" / "whatsapp-bridge"
+    if bridge_dir != shipped:
+        bridge_dir = resolve_whatsapp_bridge_dir(project_root)
+        expected = whatsapp_bridge_dependency_fingerprint(shipped)
+        if not expected or whatsapp_bridge_dependency_fingerprint(bridge_dir) != expected:
+            raise RuntimeError("Could not refresh the mirrored WhatsApp bridge manifests")
 
     if not _whatsapp_install_bridge(bridge_dir):
         raise RuntimeError("WhatsApp bridge dependency refresh failed")

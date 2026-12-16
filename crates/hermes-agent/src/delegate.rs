@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_core::{
-    AgentEvent, HermesError, HermesResult, Message, Role, SessionId, TokenUsage, truncate_head_tail,
+    AgentEvent, HermesError, HermesResult, Message, Role, SecretScope, SessionId, TokenUsage,
+    truncate_head_tail,
 };
+use hermes_security::Redactor;
 use hermes_storage::SessionStop;
 use tokio::sync::watch;
 
@@ -19,6 +21,12 @@ const MAX_SUMMARY_CHARS: usize = 4_000;
 
 /// Maximum number of characters used in a generated child-session title.
 const MAX_TITLE_CHARS: usize = 120;
+
+/// Maximum number of subagent delegations running concurrently per agent.
+const MAX_CONCURRENT_SUBAGENTS_GLOBAL: usize = 32;
+
+/// Maximum number of direct subagent delegations running concurrently per parent session.
+const MAX_CONCURRENT_SUBAGENTS_PER_PARENT: usize = 8;
 
 /// Cooperative, first-write-wins cancellation shared by one delegated run.
 ///
@@ -160,14 +168,37 @@ impl DeliveryGate {
 }
 
 /// Live child lineage and per-parent delivery synchronization for one agent.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct DelegateRegistry {
     next_generation: AtomicU64,
     running: Mutex<HashMap<SessionId, HashMap<u64, ActiveDelegation>>>,
     delivery_gates: Mutex<HashMap<SessionId, Weak<DeliveryGate>>>,
+    max_concurrent_global: usize,
+    max_concurrent_per_parent: usize,
+}
+
+impl Default for DelegateRegistry {
+    fn default() -> Self {
+        Self {
+            next_generation: AtomicU64::new(0),
+            running: Mutex::new(HashMap::new()),
+            delivery_gates: Mutex::new(HashMap::new()),
+            max_concurrent_global: MAX_CONCURRENT_SUBAGENTS_GLOBAL,
+            max_concurrent_per_parent: MAX_CONCURRENT_SUBAGENTS_PER_PARENT,
+        }
+    }
 }
 
 impl DelegateRegistry {
+    #[cfg(test)]
+    fn with_limits(max_concurrent_global: usize, max_concurrent_per_parent: usize) -> Self {
+        Self {
+            max_concurrent_global,
+            max_concurrent_per_parent,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn delivery_gate(&self, parent_session_id: &SessionId) -> Arc<DeliveryGate> {
         let mut gates = lock_unpoisoned(&self.delivery_gates);
         gates.retain(|_, gate| gate.strong_count() > 0);
@@ -179,11 +210,40 @@ impl DelegateRegistry {
         gate
     }
 
+    fn ensure_capacity(
+        &self,
+        running: &HashMap<SessionId, HashMap<u64, ActiveDelegation>>,
+        parent_session_id: &SessionId,
+    ) -> HermesResult<()> {
+        let parent_active = running.get(parent_session_id).map_or(0, HashMap::len);
+        if parent_active >= self.max_concurrent_per_parent {
+            return Err(HermesError::Validation(format!(
+                "concurrent subagent limit reached for parent session ({parent_active}/{})",
+                self.max_concurrent_per_parent
+            )));
+        }
+        let total_active: usize = running.values().map(HashMap::len).sum();
+        if total_active >= self.max_concurrent_global {
+            return Err(HermesError::Validation(format!(
+                "global concurrent subagent limit reached ({total_active}/{})",
+                self.max_concurrent_global
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_capacity(&self, parent_session_id: &SessionId) -> HermesResult<()> {
+        let running = lock_unpoisoned(&self.running);
+        self.ensure_capacity(&running, parent_session_id)
+    }
+
     fn register(
         self: &Arc<Self>,
         parent_session_id: SessionId,
         child_session_id: SessionId,
     ) -> HermesResult<(DelegateCancelToken, DelegateRegistration)> {
+        let mut running = lock_unpoisoned(&self.running);
+        self.ensure_capacity(&running, &parent_session_id)?;
         let previous = self
             .next_generation
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
@@ -192,7 +252,7 @@ impl DelegateRegistry {
             .map_err(|_| HermesError::Storage("delegation generation exhausted".to_owned()))?;
         let generation = previous.saturating_add(1);
         let token = DelegateCancelToken::new();
-        lock_unpoisoned(&self.running)
+        running
             .entry(parent_session_id.clone())
             .or_default()
             .insert(
@@ -202,6 +262,7 @@ impl DelegateRegistry {
                     token: token.clone(),
                 },
             );
+        drop(running);
         Ok((
             token,
             DelegateRegistration {
@@ -380,6 +441,35 @@ where
     A: AsRef<AIAgent>,
     P: IntoSessionId,
 {
+    run_subagent_with_secrets(
+        agent,
+        parent_session_id,
+        spec,
+        depth,
+        max_depth,
+        cancel,
+        None,
+    )
+    .await
+}
+
+/// Run a delegated subagent inside a new child session, scrubbing both built-in
+/// secret shapes and any explicit [`SecretScope`] entries from child summaries
+/// and error messages before truncation.
+#[allow(clippy::too_many_lines)]
+pub async fn run_subagent_with_secrets<A, P>(
+    agent: A,
+    parent_session_id: P,
+    spec: SubagentSpec,
+    depth: usize,
+    max_depth: usize,
+    cancel: watch::Receiver<bool>,
+    secrets: Option<&SecretScope>,
+) -> HermesResult<SubagentOutcome>
+where
+    A: AsRef<AIAgent>,
+    P: IntoSessionId,
+{
     let agent = agent.as_ref();
     let parent_session_id = parent_session_id.into_session_id();
 
@@ -401,6 +491,7 @@ where
         if ancestor_session_stopped(agent.store_handle(), &parent_session_id)? {
             return Err(cancelled_before_start());
         }
+        agent.delegations().check_capacity(&parent_session_id)?;
         let parent = agent
             .store_handle()
             .get_session(&parent_session_id)?
@@ -412,9 +503,16 @@ where
             parent.platform.as_str()
         };
         let child = agent.create_child_session(&title, platform, &parent_session_id)?;
-        let (token, registration) = agent
+        let (token, registration) = match agent
             .delegations()
-            .register(parent_session_id.clone(), child.id.clone())?;
+            .register(parent_session_id.clone(), child.id.clone())
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = agent.store_handle().delete_session(&child.id);
+                return Err(error);
+            }
+        };
         let run_guard =
             SubagentRunGuard::new(agent, child.id.clone(), spec.prompt.clone(), registration);
         if *cancel.borrow()
@@ -455,7 +553,7 @@ where
             let summary = if outcome.final_response.trim().is_empty() {
                 "Subagent completed without producing a textual summary.".to_owned()
             } else {
-                truncate_head_tail(&outcome.final_response, MAX_SUMMARY_CHARS)
+                format_subagent_summary(&outcome.final_response, secrets)
             };
             run_guard.disarm();
             if stopped {
@@ -487,7 +585,7 @@ where
             })
         }
         Err(error) => {
-            let summary = truncate_head_tail(&error.to_string(), MAX_SUMMARY_CHARS);
+            let summary = format_subagent_summary(&error.to_string(), secrets);
             if let Err(record_error) =
                 record_failure_transcript(agent, &child_session_id, &spec.prompt, &summary)
             {
@@ -649,6 +747,13 @@ fn record_failure_transcript(
     Ok(())
 }
 
+/// Redact secrets before head/tail truncation so a secret straddling a
+/// truncation boundary cannot leak partial fragments.
+fn format_subagent_summary(text: &str, secrets: Option<&SecretScope>) -> String {
+    let redacted = Redactor::redact_text(text, secrets);
+    truncate_head_tail(&redacted, MAX_SUMMARY_CHARS)
+}
+
 /// Bound and sanitize a generated child-session title.
 fn bounded_title(role: &str) -> String {
     let role = role.trim();
@@ -730,5 +835,87 @@ mod tests {
         assert_eq!(child_token.stop_reason().as_deref(), Some("stop-root"));
         assert_eq!(grandchild_token.stop_reason().as_deref(), Some("stop-root"));
         assert_eq!(registry.cancel_for_parent(&parent, "stop-again"), 0);
+    }
+
+    #[test]
+    fn format_subagent_summary_redacts_secrets_before_truncation() {
+        let mut scope = SecretScope::in_memory();
+        let scoped_secret = "scoped_subagent_secret_token_xyz";
+        scope.set("SUBAGENT_SECRET", scoped_secret).unwrap();
+
+        // Place both a scoped secret (32 chars) and a pattern-matched key (34 chars)
+        // straddling the 65% head cut so a raw prefix would leak if truncation ran first,
+        // while the 10-char `[REDACTED]` replacement fits intact before the cut.
+        let head_cut = MAX_SUMMARY_CHARS.saturating_sub(48).saturating_mul(65) / 100;
+        let scoped_payload = format!(
+            "{}{scoped_secret}{}",
+            "a".repeat(head_cut.saturating_sub(12)),
+            "b".repeat(5_000)
+        );
+        let scoped_summary = format_subagent_summary(&scoped_payload, Some(&scope));
+        assert!(!scoped_summary.contains("scoped_sub"), "{scoped_summary}");
+        assert!(!scoped_summary.contains("token_xyz"), "{scoped_summary}");
+        assert!(scoped_summary.contains("[REDACTED]"));
+
+        // Pattern-based redaction also runs even when `secrets` is `None` (e.g. error strings).
+        let pattern_secret = "sk-proj-1234567890abcdefghijklmnop";
+        let err_payload = format!(
+            "provider failed: {}{pattern_secret}{}",
+            "e".repeat(head_cut.saturating_sub(29)),
+            "z".repeat(5_000)
+        );
+        let err_summary = format_subagent_summary(&err_payload, None);
+        assert!(!err_summary.contains("sk-proj-1234"), "{err_summary}");
+        assert!(!err_summary.contains("ghijklmnop"), "{err_summary}");
+        assert!(err_summary.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn registry_enforces_per_parent_and_global_concurrency_caps_and_releases_on_drop() {
+        let registry = Arc::new(DelegateRegistry::with_limits(3, 2));
+        let p1 = SessionId("parent-1".to_owned());
+        let p2 = SessionId("parent-2".to_owned());
+
+        let (_t1, r1) = registry
+            .register(p1.clone(), SessionId("c1".to_owned()))
+            .unwrap();
+        let (_t2, r2) = registry
+            .register(p1.clone(), SessionId("c2".to_owned()))
+            .unwrap();
+
+        // 3rd child for p1 hits the per-parent cap (2).
+        let per_parent_err = registry
+            .register(p1.clone(), SessionId("c3".to_owned()))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(per_parent_err, HermesError::Validation(_)),
+            "{per_parent_err:?}"
+        );
+
+        // p2 can still claim the 3rd global slot, then hits the global cap (3).
+        let (_t3, r3) = registry
+            .register(p2.clone(), SessionId("c4".to_owned()))
+            .unwrap();
+        let global_err = registry
+            .register(p2.clone(), SessionId("c5".to_owned()))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(global_err, HermesError::Validation(_)),
+            "{global_err:?}"
+        );
+
+        // Dropping r1 frees both a p1 slot and a global slot.
+        drop(r1);
+        let (_t4, r4) = registry
+            .register(p1.clone(), SessionId("c6".to_owned()))
+            .unwrap();
+        assert!(registry.register(p1, SessionId("c7".to_owned())).is_err());
+
+        drop(r2);
+        drop(r3);
+        drop(r4);
+        assert_eq!(lock_unpoisoned(&registry.running).len(), 0);
     }
 }

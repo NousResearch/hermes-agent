@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
+import type { PropsWithChildren } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { triggerHaptic } from '@/lib/haptics'
 
 import { markActiveComposer, onComposerInsertRequest, requestComposerAttachPastedText } from '../focus'
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from '../large-paste'
 import { routeClipboardToComposer } from '../paste-to-focus'
+import { ComposerSurfaceProvider } from '../scope'
 
 import { useComposerPastedTextRequests } from './use-composer-pasted-text-requests'
 
@@ -400,5 +403,145 @@ describe('useComposerPastedTextRequests', () => {
       offInsert()
       vi.useRealTimers()
     }
+  })
+
+  it('ignores hidden or non-matching-surface same-target composers mounted first', async () => {
+    const hiddenAttach = vi.fn(async () => true)
+    const visibleAttach = vi.fn(async () => true)
+    const inserts: string[] = []
+    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+
+    renderHook(() => useComposerPastedTextRequests('main', hiddenAttach, 'session-hidden'), {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <PaneVisibleContext value={false}>
+          <ComposerSurfaceProvider value="surf-hidden">
+            <div data-pane-hidden="">
+              <div data-composer-surface-id="surf-hidden" data-composer-target="main">
+                {children}
+              </div>
+            </div>
+          </ComposerSurfaceProvider>
+        </PaneVisibleContext>
+      )
+    })
+
+    renderHook(() => useComposerPastedTextRequests('main', visibleAttach, 'session-visible'), {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <ComposerSurfaceProvider value="surf-visible">
+          <div data-composer-surface-id="surf-visible" data-composer-target="main">
+            {children}
+          </div>
+        </ComposerSurfaceProvider>
+      )
+    })
+
+    let routed = false
+    act(() => {
+      routed = routeClipboardToComposer(textClipboard(HUGE))
+    })
+    await flushBus()
+    offInsert()
+
+    expect(routed).toBe(true)
+    expect(hiddenAttach).not.toHaveBeenCalled()
+    expect(visibleAttach).toHaveBeenCalledTimes(1)
+    expect(visibleAttach).toHaveBeenCalledWith(HUGE, expect.any(Function))
+    expect(inserts).toEqual([])
+  })
+
+  it('prevents an immediate session switch after paste from leaking to the next session', async () => {
+    let resolveAttach!: (value: boolean) => void
+    const attach = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveAttach = resolve
+        })
+    )
+    const fallback = vi.fn()
+    const busInserts: string[] = []
+    const offInsert = onComposerInsertRequest(({ text }) => busInserts.push(text))
+
+    const { rerender } = renderHook(
+      ({ sessionKey }: { sessionKey: string }) =>
+        useComposerPastedTextRequests('main', attach, sessionKey, false, undefined, fallback),
+      { initialProps: { sessionKey: 'session-a' } }
+    )
+
+    let routed = false
+    act(() => {
+      routed = routeClipboardToComposer(textClipboard(HUGE))
+    })
+
+    // Switch sessions synchronously in the same tick (before microtasks/macrotasks run).
+    rerender({ sessionKey: 'session-b' })
+    await flushBus()
+
+    expect(routed).toBe(true)
+    expect(attach).not.toHaveBeenCalled()
+    expect(fallback).not.toHaveBeenCalled()
+    expect(busInserts).toEqual([])
+    expect(resolveAttach).toBeUndefined()
+
+    offInsert()
+  })
+
+  it('uses synchronous onInlineFallback on failure/rejection and drops disabled ChatBar pastes cleanly', async () => {
+    const busInserts: string[] = []
+    const offInsert = onComposerInsertRequest(({ text }) => busInserts.push(text))
+    const fallback = vi.fn()
+    const failing = vi.fn(async () => false)
+
+    const { rerender } = renderHook(
+      ({ disabled, fn }: { disabled: boolean; fn: (text: string) => Promise<boolean> }) =>
+        useComposerPastedTextRequests('main', fn, 'session-a', disabled, undefined, fallback),
+      { initialProps: { disabled: false, fn: failing } }
+    )
+
+    let firstSettled: boolean | undefined
+    act(() => {
+      void requestComposerAttachPastedText(HUGE, { target: 'main' }).then(ok => {
+        firstSettled = ok
+      })
+    })
+    await flushBus()
+
+    expect(firstSettled).toBe(true)
+    expect(fallback).toHaveBeenCalledTimes(1)
+    expect(fallback).toHaveBeenCalledWith(HUGE)
+    expect(busInserts).toEqual([])
+
+    const rejecting = vi.fn(async () => {
+      throw new Error('disk full')
+    })
+    rerender({ disabled: false, fn: rejecting })
+
+    let secondSettled: boolean | undefined
+    act(() => {
+      void requestComposerAttachPastedText(HUGE, { target: 'main' }).then(ok => {
+        secondSettled = ok
+      })
+    })
+    await flushBus()
+
+    expect(secondSettled).toBe(true)
+    expect(fallback).toHaveBeenCalledTimes(2)
+    expect(busInserts).toEqual([])
+
+    const freshAttach = vi.fn(async () => true)
+    rerender({ disabled: true, fn: freshAttach })
+
+    let disabledSettled: boolean | undefined
+    act(() => {
+      void requestComposerAttachPastedText(HUGE, { target: 'main' }).then(ok => {
+        disabledSettled = ok
+      })
+    })
+    await flushBus()
+    offInsert()
+
+    expect(disabledSettled).toBe(true)
+    expect(freshAttach).not.toHaveBeenCalled()
+    expect(fallback).toHaveBeenCalledTimes(2)
+    expect(busInserts).toEqual([])
   })
 })

@@ -1,9 +1,11 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 
 import { ackComposerAttachPastedText, type ComposerTarget, onComposerAttachPastedTextRequest } from '../focus'
+import { useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
+import { useComposerVisible } from '../visibility'
 
 interface PendingPaste {
   cancel: () => void
@@ -15,41 +17,80 @@ interface PendingPaste {
  * bus into the owning composer's `onAttachPastedText` so focused and unfocused
  * pastes obey the same `large-paste.ts` threshold.
  *
- * Callback identity and `disabled` are read through render-updated refs so tile
- * re-renders never cancel an in-flight save. Non-target composers stay silent,
- * `request.claimed` prevents a duplicate same-target surface from double-attaching,
- * and `isCurrent` / the layout effect keep announced fresh-to-stored handoffs alive
- * while cancelling on real chat switches or unmount.
+ * Committed props/context sync into refs via `useLayoutEffect` so React Compiler
+ * stays clean, suspended renders cannot publish uncommitted callbacks, and tile
+ * re-renders never cancel an in-flight save. Non-target, hidden, and
+ * non-matching-surface composers stay silent, `request.claimed` prevents a duplicate
+ * same-target surface from double-attaching, `onInlineFallback` preserves session
+ * ownership through synchronous inline fallback, and `isCurrent` / the
+ * cancellation layout effect keep announced fresh-to-stored and restored
+ * gone-session handoffs alive while cancelling on real chat switches or unmount.
  */
 export function useComposerPastedTextRequests(
   target: ComposerTarget,
   onAttachPastedText: ChatBarProps['onAttachPastedText'],
   sessionKey: null | string | undefined,
   disabled = false,
-  draftGenerationRef?: RefObject<number>
+  draftGenerationRef?: RefObject<number>,
+  onInlineFallback?: (text: string) => void
 ) {
+  const surfaceId = useComposerSurfaceId()
+  const visible = useComposerVisible()
+
   const attachRef = useRef(onAttachPastedText)
-  attachRef.current = onAttachPastedText
   const disabledRef = useRef(disabled)
-  disabledRef.current = disabled
+  const fallbackRef = useRef(onInlineFallback)
   const sessionKeyRef = useRef(sessionKey)
-  sessionKeyRef.current = sessionKey
   const generationRef = useRef(draftGenerationRef)
-  generationRef.current = draftGenerationRef
+  const visibleRef = useRef(visible)
+  const surfaceIdRef = useRef(surfaceId)
   const pendingRef = useRef<Set<PendingPaste>>(new Set())
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    attachRef.current = onAttachPastedText
+    disabledRef.current = disabled
+    fallbackRef.current = onInlineFallback
+    sessionKeyRef.current = sessionKey
+    generationRef.current = draftGenerationRef
+    visibleRef.current = visible
+    surfaceIdRef.current = surfaceId
+  })
+
+  useLayoutEffect(() => {
     let mounted = true
     const pending = pendingRef.current
 
     const off = onComposerAttachPastedTextRequest(request => {
       const attach = attachRef.current
+      const fallback = fallbackRef.current
 
-      if (disabledRef.current || !attach || request.target !== target || request.claimed) {
+      if (
+        !visibleRef.current ||
+        (!attach && !fallback) ||
+        request.target !== target ||
+        request.claimed ||
+        request.surfaceId !== surfaceIdRef.current
+      ) {
+        return
+      }
+
+      if (disabledRef.current) {
+        if (fallback) {
+          request.claimed = true
+          ackComposerAttachPastedText(request.token, true)
+        }
+
         return
       }
 
       request.claimed = true
+
+      if (!attach) {
+        fallback?.(request.text)
+        ackComposerAttachPastedText(request.token, true)
+
+        return
+      }
 
       const startKey = sessionKeyRef.current
       const startGeneration = generationRef.current?.current
@@ -66,6 +107,22 @@ export function useComposerPastedTextRequests(
           ackComposerAttachPastedText(request.token, true)
         },
         isCurrent
+      }
+
+      const settleFailure = () => {
+        const currentFallback = fallbackRef.current
+
+        if (currentFallback) {
+          if (!disabledRef.current) {
+            currentFallback(request.text)
+          }
+
+          ackComposerAttachPastedText(request.token, true)
+
+          return
+        }
+
+        ackComposerAttachPastedText(request.token, false)
       }
 
       pending.add(entry)
@@ -89,13 +146,23 @@ export function useComposerPastedTextRequests(
 
           if (attached) {
             triggerHaptic('selection')
+            ackComposerAttachPastedText(request.token, true)
+
+            return
           }
 
-          ackComposerAttachPastedText(request.token, attached === true)
+          settleFailure()
         })
         .catch(() => {
           pending.delete(entry)
-          ackComposerAttachPastedText(request.token, !isCurrent())
+
+          if (!isCurrent()) {
+            ackComposerAttachPastedText(request.token, true)
+
+            return
+          }
+
+          settleFailure()
         })
     })
 

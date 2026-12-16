@@ -113,6 +113,43 @@ function noteAttachmentsNotRestored(retry: ComposerDraftRetry | undefined) {
   }
 }
 
+/** Re-home an announced fresh-to-stored or gone-session draft on scope swap; returns whether the
+ *  transition stayed within the same logical chat (`adoptedKey` on a stored new-session handoff). */
+function adoptScopeHandoff(
+  previousScope: string | null,
+  nextScope: string | null,
+  firstScopeRun: boolean
+): { adoptedKey?: string; sameChatHandoff: boolean } {
+  if (!nextScope || isFreshDraftScope(nextScope)) {
+    // The reverse handoff: a session the user was typing into turned out
+    // to be gone and the window dropped to a fresh draft (#111868). The
+    // outgoing composer's cleanup has already stashed the live text under
+    // the dead key — whether that was this instance's previous scope or an
+    // unmounted one's — so move it into the fresh draft when the gone
+    // verdict announced it. No announcement or empty dead draft, no-op.
+    return { sameChatHandoff: adoptGoneSessionDraft() }
+  }
+
+  const fromFresh = !previousScope || isFreshDraftScope(previousScope)
+
+  // A first run on any other session (a split pane, a preview tile) must not
+  // consume an announcement meant for the restored chat's composer.
+  if (!fromFresh && !(firstScopeRun && newSessionDraftAnnouncedFor(nextScope))) {
+    return { sameChatHandoff: false }
+  }
+
+  if (!adoptNewSessionDraft(nextScope)) {
+    return { sameChatHandoff: false }
+  }
+
+  // A follow-up queued while session.create was in flight sits under the
+  // fresh key; it belongs to this chat too. The queue re-key never moves
+  // fresh → stored (#139190), so only this announced handoff does.
+  migrateQueuedPrompts(fromFresh ? previousScope || freshDraftScope() : freshDraftScope(), nextScope)
+
+  return { adoptedKey: nextScope, sameChatHandoff: true }
+}
+
 /**
  * The composer's draft engine — the detached source-of-truth spine. The live
  * text lives in the contentEditable DOM + `draftRef`; React only sees coarse
@@ -772,33 +809,17 @@ export function useComposerDraft({
 
     const firstScopeRun = !scopeSwapRanRef.current
     scopeSwapRanRef.current = true
-    const fromFresh = isFreshDraftScope(draftScopeRef.current) || !draftScopeRef.current
-    let sameChatHandoff = false
+    const handoff = adoptScopeHandoff(draftScopeRef.current, activeQueueSessionKey, firstScopeRun)
 
-    // A first run on any other session (a split pane, a preview tile) must not
-    // consume an announcement meant for the restored chat's composer.
-    if ((fromFresh || (firstScopeRun && newSessionDraftAnnouncedFor(activeQueueSessionKey))) && activeQueueSessionKey) {
-      const freshKey = fromFresh ? draftScopeRef.current || freshDraftScope() : freshDraftScope()
-
-      // A follow-up queued while session.create was in flight sits under the
-      // fresh key; it belongs to this chat too. The queue re-key never moves
-      // fresh → stored (#139190), so only this announced handoff does.
-      if (adoptNewSessionDraft(activeQueueSessionKey)) {
-        migrateQueuedPrompts(freshKey, activeQueueSessionKey)
-        adoptedHandoffKeyRef.current = activeQueueSessionKey
-        sameChatHandoff = true
-      }
-    } else if (!activeQueueSessionKey) {
-      // The reverse handoff: a session the user was typing into turned out
-      // to be gone and the window dropped to a fresh draft (#111868). The
-      // outgoing composer's cleanup has already stashed the live text under
-      // the dead key — whether that was this instance's previous scope or an
-      // unmounted one's — so move it into the fresh draft when the gone
-      // verdict announced it. No announcement, no-op.
-      sameChatHandoff = adoptGoneSessionDraft()
+    if (handoff.adoptedKey) {
+      adoptedHandoffKeyRef.current = handoff.adoptedKey
     }
 
-    if (!firstScopeRun && !sameChatHandoff && !sameDraftScope(draftScopeRef.current, activeQueueSessionKey)) {
+    if (
+      !firstScopeRun &&
+      !handoff.sameChatHandoff &&
+      (draftScopeRef.current ?? null) !== (activeQueueSessionKey ?? null)
+    ) {
       draftGenerationRef.current += 1
     }
 
@@ -986,6 +1007,7 @@ export function useComposerDraft({
 
   return {
     activeQueueSessionKeyRef,
+    appendExternalText,
     attachEditor,
     clearDraft,
     draftGenerationRef,

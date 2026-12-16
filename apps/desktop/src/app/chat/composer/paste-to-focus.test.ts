@@ -39,6 +39,12 @@ function pasteEvent(clip: DataTransfer, target: EventTarget = document.body): Cl
 
 const releases: Array<() => void> = []
 
+const track = <T extends () => void>(release: T): T => {
+  releases.push(release)
+
+  return release
+}
+
 afterEach(() => {
   cleanup()
   while (releases.length > 0) {
@@ -52,7 +58,7 @@ afterEach(() => {
 describe('routeClipboardToComposer', () => {
   it('routes pasted text to the composer as an insert', async () => {
     const inserts: string[] = []
-    const off = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const off = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     expect(routeClipboardToComposer(clipboard({ text: 'hello there' }))).toBe(true)
     await flushBus()
@@ -63,7 +69,7 @@ describe('routeClipboardToComposer', () => {
 
   it('chips a pasted link the same way a focused paste does', async () => {
     const inserts: string[] = []
-    const off = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const off = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     routeClipboardToComposer(clipboard({ text: 'see https://example.com/docs' }))
     await flushBus()
@@ -75,8 +81,8 @@ describe('routeClipboardToComposer', () => {
   it('attaches clipboard images and pulls focus on an image-only paste', async () => {
     const attached: Blob[][] = []
     const focused: boolean[] = []
-    const offAttach = onComposerAttachImagesRequest(({ blobs }) => attached.push(blobs))
-    const offFocus = onComposerFocusRequest(() => focused.push(true))
+    const offAttach = track(onComposerAttachImagesRequest(({ blobs }) => attached.push(blobs)))
+    const offFocus = track(onComposerFocusRequest(() => focused.push(true)))
 
     expect(routeClipboardToComposer(clipboard({ files: [image()] }))).toBe(true)
     await flushBus()
@@ -91,8 +97,8 @@ describe('routeClipboardToComposer', () => {
   it('takes both from a mixed paste — images attach AND the text inserts', async () => {
     const attached: Blob[][] = []
     const inserts: string[] = []
-    const offAttach = onComposerAttachImagesRequest(({ blobs }) => attached.push(blobs))
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offAttach = track(onComposerAttachImagesRequest(({ blobs }) => attached.push(blobs)))
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     routeClipboardToComposer(clipboard({ files: [image()], text: 'look at this' }))
     await flushBus()
@@ -112,17 +118,19 @@ describe('large paste on non-editable chrome', () => {
   const HUGE = 'z'.repeat(LARGE_PASTE_ATTACHMENT_THRESHOLD + 1)
 
   const attachHandler = (result: boolean, received: string[]) =>
-    onComposerAttachPastedTextRequest(detail => {
-      detail.claimed = true
-      received.push(detail.text)
-      ackComposerAttachPastedText(detail.token, result)
-    })
+    track(
+      onComposerAttachPastedTextRequest(detail => {
+        detail.claimed = true
+        received.push(detail.text)
+        ackComposerAttachPastedText(detail.token, result)
+      })
+    )
 
   it('turns a paste past the threshold into an attachment instead of composer text', async () => {
     const received: string[] = []
     const offAttach = attachHandler(true, received)
     const inserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     expect(routeClipboardToComposer(clipboard({ text: HUGE }))).toBe(true)
     await flushBus()
@@ -138,7 +146,7 @@ describe('large paste on non-editable chrome', () => {
     const received: string[] = []
     const offAttach = attachHandler(true, received)
     const inserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     const atThreshold = 'y'.repeat(LARGE_PASTE_ATTACHMENT_THRESHOLD)
     routeClipboardToComposer(clipboard({ text: atThreshold }))
@@ -154,7 +162,7 @@ describe('large paste on non-editable chrome', () => {
     const hugeWithUrl = `https://example.com/docs ${HUGE}`
     const offAttach = attachHandler(false, [])
     const inserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     routeClipboardToComposer(clipboard({ text: hugeWithUrl }))
     await flushBus()
@@ -168,11 +176,13 @@ describe('large paste on non-editable chrome', () => {
 
   it('falls back immediately to inline insertion when no surface claims pasted text (e.g. inline edit)', async () => {
     const inserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ target, text }) => {
-      if (target === 'tile:no-attach') {
-        inserts.push(text)
-      }
-    })
+    const offInsert = track(
+      onComposerInsertRequest(({ target, text }) => {
+        if (target === 'tile:no-attach') {
+          inserts.push(text)
+        }
+      })
+    )
 
     markActiveComposer('tile:no-attach')
     routeClipboardToComposer(clipboard({ text: HUGE }))
@@ -189,13 +199,15 @@ describe('large paste on non-editable chrome', () => {
     const surfaceRef = { current: room }
 
     const mainAttachReceived: string[] = []
-    const offAttach = onComposerAttachPastedTextRequest(detail => {
-      if (detail.target === 'main') {
-        detail.claimed = true
-        mainAttachReceived.push(detail.text)
-        ackComposerAttachPastedText(detail.token, true)
-      }
-    })
+    const offAttach = track(
+      onComposerAttachPastedTextRequest(detail => {
+        if (detail.target === 'main') {
+          detail.claimed = true
+          mainAttachReceived.push(detail.text)
+          ackComposerAttachPastedText(detail.token, true)
+        }
+      })
+    )
     const roomInserts: string[] = []
 
     const { rerender } = renderHook(
@@ -242,11 +254,13 @@ describe('large paste on non-editable chrome', () => {
     vi.useFakeTimers()
     const acks: Array<(ok: boolean) => void> = []
     const inserts: string[] = []
-    const offAttach = onComposerAttachPastedTextRequest(detail => {
-      detail.claimed = true
-      acks.push(ok => ackComposerAttachPastedText(detail.token, ok))
-    })
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offAttach = track(
+      onComposerAttachPastedTextRequest(detail => {
+        detail.claimed = true
+        acks.push(ok => ackComposerAttachPastedText(detail.token, ok))
+      })
+    )
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     try {
       routeClipboardToComposer(clipboard({ text: HUGE }))
@@ -279,9 +293,9 @@ describe('large paste on non-editable chrome', () => {
     const receivedText: string[] = []
     const offAttach = attachHandler(true, receivedText)
     const attachedImages: Blob[][] = []
-    const offImages = onComposerAttachImagesRequest(({ blobs }) => attachedImages.push(blobs))
+    const offImages = track(onComposerAttachImagesRequest(({ blobs }) => attachedImages.push(blobs)))
     const inserts: string[] = []
-    const offInsert = onComposerInsertRequest(({ text }) => inserts.push(text))
+    const offInsert = track(onComposerInsertRequest(({ text }) => inserts.push(text)))
 
     routeClipboardToComposer(clipboard({ files: [image('first.png')] }))
     await flushBus()

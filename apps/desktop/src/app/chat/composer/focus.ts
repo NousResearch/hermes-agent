@@ -69,6 +69,7 @@ export interface AttachPastedTextDetail {
    *  without `onAttachPastedText`), so the requester settles `false` right
    *  after dispatch without keeping inline fallback waiting. */
   claimed?: boolean
+  surfaceId: string | null
   target: ComposerTarget
   text: string
   token: number
@@ -559,7 +560,10 @@ if (typeof window !== 'undefined') {
  *  fallback chat. */
 export const requestComposerAttachPastedText = (
   text: string,
-  { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
+  {
+    surfaceId: requestedSurfaceId,
+    target = 'active'
+  }: { surfaceId?: string | null; target?: ComposerTarget | 'active' } = {}
 ): Promise<boolean> => {
   const pending = attachPastedTextReplies
 
@@ -569,6 +573,12 @@ export const requestComposerAttachPastedText = (
 
   const token = ++attachPastedTextToken
   const resolvedTarget = resolve(target, 'insert')
+  const owner = $floatingComposerOwner.get()
+  const visibleSurfaceId =
+    owner && owner.target === resolvedTarget && composerSurfaceIsVisible(resolvedTarget, owner.id)
+      ? owner.id
+      : getVisibleComposerSurfaceId(resolvedTarget)
+  const surfaceId = requestedSurfaceId === undefined ? visibleSurfaceId : requestedSurfaceId
 
   return new Promise<boolean>(resolvePromise => {
     const settle = (ok: boolean) => {
@@ -582,23 +592,21 @@ export const requestComposerAttachPastedText = (
 
     pending.set(token, settle)
 
-    window.setTimeout(() => {
-      const detail: AttachPastedTextDetail = { target: resolvedTarget, text, token }
+    const detail: AttachPastedTextDetail = { surfaceId, target: resolvedTarget, text, token }
 
-      window.dispatchEvent(new CustomEvent<AttachPastedTextDetail>(ATTACH_PASTED_TEXT_EVENT, { detail }))
+    dispatchNow<AttachPastedTextDetail>(ATTACH_PASTED_TEXT_EVENT, detail)
 
-      // Already settled synchronously by the listener.
-      if (pending.get(token) !== settle) {
-        return
-      }
+    // Already settled synchronously by the listener.
+    if (pending.get(token) !== settle) {
+      return
+    }
 
-      // No mounted surface accepts pasted-text attachments for this target
-      // (edit composer, group room, surface without `onAttachPastedText`):
-      // settle `false` immediately so inline fallback does not stall.
-      if (!detail.claimed) {
-        settle(false)
-      }
-    }, 0)
+    // No mounted surface accepts pasted-text attachments for this target
+    // (edit composer, group room, surface without `onAttachPastedText`):
+    // settle `false` immediately so inline fallback does not stall.
+    if (!detail.claimed) {
+      settle(false)
+    }
   })
 }
 

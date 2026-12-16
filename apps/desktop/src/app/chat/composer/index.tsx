@@ -565,6 +565,7 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    appendExternalText,
     attachEditor,
     clearDraft,
     draftGenerationRef,
@@ -607,7 +608,14 @@ export function ChatBar({
   }, [])
 
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
-  useComposerPastedTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey, inputDisabled, draftGenerationRef)
+  useComposerPastedTextRequests(
+    scope.target,
+    onAttachPastedText,
+    activeQueueSessionKey,
+    inputDisabled,
+    draftGenerationRef,
+    text => appendExternalText(pathifyRefs(linkifyUrls(text)), 'inline')
+  )
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.

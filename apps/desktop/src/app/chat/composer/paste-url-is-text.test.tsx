@@ -5,11 +5,22 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { I18nProvider } from '@/i18n'
-import { announceNewSessionDraftKey, clearSessionDraft, mainComposerScope } from '@/store/composer'
+import {
+  announceGoneSessionDraft,
+  announceNewSessionDraftKey,
+  clearSessionDraft,
+  dismissRestoredDraftNotice,
+  mainComposerScope,
+  rotateFreshDraftKey,
+  stashSessionDraft
+} from '@/store/composer'
 
 import { LARGE_PASTE_ATTACHMENT_THRESHOLD } from './large-paste'
+import { routeClipboardToComposer } from './paste-to-focus'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
+import { ComposerSurfaceProvider } from './scope'
 import type { ChatBarState } from './types'
 
 import { ChatBar } from './index'
@@ -127,9 +138,11 @@ describe('a pasted URL survives the paste', () => {
 })
 
 function LargePasteHarness({
+  freshDraftKey,
   onAttachPastedText,
   queueSessionKey
 }: {
+  freshDraftKey?: string
   onAttachPastedText: (text: string, isCurrent?: () => boolean) => Promise<boolean>
   queueSessionKey: string | null
 }) {
@@ -147,6 +160,7 @@ function LargePasteHarness({
           <ChatBar
             busy={false}
             disabled={false}
+            freshDraftKey={freshDraftKey}
             gateway={null}
             onAttachPastedText={onAttachPastedText}
             onCancel={vi.fn()}
@@ -160,23 +174,50 @@ function LargePasteHarness({
   )
 }
 
+function textClipboard(text: string): DataTransfer {
+  return {
+    files: { item: () => null, length: 0 },
+    getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+    items: []
+  } as unknown as DataTransfer
+}
+
 describe('large focused paste handoff and cancellation', () => {
   const HUGE = 'x'.repeat(LARGE_PASTE_ATTACHMENT_THRESHOLD + 1)
+  const rotatedKeys: string[] = []
+
+  const trackFreshKey = () => {
+    const key = rotateFreshDraftKey()
+    rotatedKeys.push(key)
+
+    return key
+  }
 
   beforeEach(() => {
     announceNewSessionDraftKey(null)
+    announceGoneSessionDraft(null)
+    dismissRestoredDraftNotice()
     clearSessionDraft(null)
     clearSessionDraft('stored-1')
     clearSessionDraft('stored-2')
+    clearSessionDraft('session-gone')
+    clearSessionDraft('hidden-sess')
     mainComposerScope.clear()
   })
 
   afterEach(() => {
     cleanup()
     announceNewSessionDraftKey(null)
+    announceGoneSessionDraft(null)
+    dismissRestoredDraftNotice()
     clearSessionDraft(null)
     clearSessionDraft('stored-1')
     clearSessionDraft('stored-2')
+    clearSessionDraft('session-gone')
+    clearSessionDraft('hidden-sess')
+    while (rotatedKeys.length > 0) {
+      clearSessionDraft(rotatedKeys.pop())
+    }
     mainComposerScope.clear()
   })
 
@@ -260,5 +301,198 @@ describe('large focused paste handoff and cancellation', () => {
     })
 
     expect(composerPlainText(editor)).toContain(HUGE)
+  })
+
+  it('cancels an in-flight focused large paste when rotating from one fresh chat key to another', async () => {
+    const freshKeyA = trackFreshKey()
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    const { container, rerender } = render(
+      <LargePasteHarness freshDraftKey={freshKeyA} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(editor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    const freshKeyB = trackFreshKey()
+    rerender(
+      <LargePasteHarness freshDraftKey={freshKeyB} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(editor)).toBe('')
+  })
+
+  it('preserves a pending paste across gone-session recovery onto a rotated fresh key only when draft text is restored', async () => {
+    let resolveAttach!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const onAttachPastedText = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveAttach = resolve
+      })
+    })
+
+    // Non-empty draft in dead session -> adoptGoneSessionDraft() returns true -> stays current.
+    stashSessionDraft('session-gone', 'unsent text', [])
+    const { container: firstContainer, rerender, unmount } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="session-gone" />
+    )
+
+    const firstEditor = firstContainer.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(firstEditor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    act(() => {
+      announceGoneSessionDraft('session-gone')
+    })
+    const freshKeyWithText = trackFreshKey()
+    rerender(
+      <LargePasteHarness
+        freshDraftKey={freshKeyWithText}
+        onAttachPastedText={onAttachPastedText}
+        queueSessionKey={null}
+      />
+    )
+
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    await act(async () => {
+      resolveAttach(true)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    unmount()
+
+    // Empty dead session (pending paste is the only content) -> adoptGoneSessionDraft() returns false -> cancels.
+    clearSessionDraft('session-gone')
+    const { container: secondContainer, rerender: rerenderSecond } = render(
+      <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="session-gone" />
+    )
+
+    const secondEditor = secondContainer.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    pasteInto(secondEditor, HUGE)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    act(() => {
+      announceGoneSessionDraft('session-gone')
+    })
+    const freshKeyEmpty = trackFreshKey()
+    rerenderSecond(
+      <LargePasteHarness freshDraftKey={freshKeyEmpty} onAttachPastedText={onAttachPastedText} queueSessionKey={null} />
+    )
+
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveAttach(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(secondEditor)).toBe('')
+  })
+
+  it('routes unfocused paste only to the visible ChatBar surface and blocks leaks across immediate or post-start switches', async () => {
+    const hiddenAttach = vi.fn(async () => true)
+    let resolveVisible!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+    const visibleAttach = vi.fn((_text: string, isCurrent?: () => boolean) => {
+      capturedIsCurrent = isCurrent
+
+      return new Promise<boolean>(resolve => {
+        resolveVisible = resolve
+      })
+    })
+
+    function DualSurface({ sessionKey }: { sessionKey: string }) {
+      return (
+        <>
+          <PaneVisibleContext value={false}>
+            <ComposerSurfaceProvider value="surf-hidden">
+              <div data-pane-hidden="">
+                <div data-composer-surface-id="surf-hidden" data-composer-target="main">
+                  <LargePasteHarness onAttachPastedText={hiddenAttach} queueSessionKey="hidden-sess" />
+                </div>
+              </div>
+            </ComposerSurfaceProvider>
+          </PaneVisibleContext>
+          <ComposerSurfaceProvider value="surf-visible">
+            <div data-composer-surface-id="surf-visible" data-composer-target="main">
+              <LargePasteHarness onAttachPastedText={visibleAttach} queueSessionKey={sessionKey} />
+            </div>
+          </ComposerSurfaceProvider>
+        </>
+      )
+    }
+
+    const { container, rerender } = render(<DualSurface sessionKey="stored-1" />)
+
+    // 1. Immediate switch in the same tick prevents attach and inline fallback into stored-2.
+    act(() => {
+      routeClipboardToComposer(textClipboard(HUGE))
+    })
+    rerender(<DualSurface sessionKey="stored-2" />)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(hiddenAttach).not.toHaveBeenCalled()
+    expect(visibleAttach).not.toHaveBeenCalled()
+    expect(composerPlainText(container.querySelectorAll<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)[1]!)).toBe('')
+
+    // 2. Post-start mid-flight switch targets visible surface only and cancels cleanly.
+    act(() => {
+      routeClipboardToComposer(textClipboard(HUGE))
+    })
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(hiddenAttach).not.toHaveBeenCalled()
+    expect(visibleAttach).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    rerender(<DualSurface sessionKey="stored-1" />)
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveVisible(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(composerPlainText(container.querySelectorAll<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)[1]!)).toBe('')
   })
 })

@@ -15,9 +15,11 @@
 //   buffered chunk dropped and no playback URL.
 // - Opt-in quiet watch (WORK-039, off unless `start()` gets a config): the
 //   level of the SAME granted stream is sampled on the elapsed ticker. Only
-//   measured, recording time counts as quiet; pause holds the timer; the
-//   warning runs its full window before a `silence` stop; `keepRecording()`
-//   restarts the timer. Nothing ever resumes a paused or stopped take.
+//   measured, recording time counts as quiet, on a monotonic clock; a gap
+//   between samples longer than a few ticks is never credited; pause holds
+//   the timer; the warning runs its full window before a `silence` stop;
+//   `keepRecording()` restarts the timer. Nothing ever resumes a paused or
+//   stopped take.
 
 import { type MeetingAudioReadiness, micStateForError } from './audio-readiness'
 import { createStreamLevelMeter, type LevelMeter, type QuietWatchConfig } from './quiet-watch'
@@ -229,9 +231,12 @@ interface Take {
 
 export function createLocalCaptureController(options: LocalCaptureOptions = {}): LocalCaptureController {
   const media = { ...defaultMedia(), ...options.media }
-  const now = options.now ?? (() => Date.now())
+  // Monotonic: a wall-clock change never moves elapsed or quiet time.
+  const now = options.now ?? (() => performance.now())
   const timesliceMs = options.timesliceMs ?? LOCAL_CAPTURE_DEFAULTS.timesliceMs
   const tickMs = options.tickMs ?? LOCAL_CAPTURE_DEFAULTS.tickMs
+  /** Longest sample gap still counted as observed quiet (timer jitter, 1 s background clamp). */
+  const maxQuietStepMs = Math.max(4 * tickMs, 1_000)
   const permissionTimeoutMs = options.permissionTimeoutMs ?? LOCAL_CAPTURE_DEFAULTS.permissionTimeoutMs
   const limits: LocalCaptureLimits = { ...LOCAL_CAPTURE_DEFAULTS.limits, ...options.limits }
   const listeners = new Set<(snapshot: LocalCaptureSnapshot) => void>()
@@ -301,7 +306,7 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     }
 
     const at = now()
-    const since = t.sampledAt ?? at
+    const step = at - (t.sampledAt ?? at)
     t.sampledAt = at
     const level = t.meter.read()
 
@@ -317,7 +322,11 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       return false
     }
 
-    t.quietMs += at - since
+    // Only the span since a sample one tick ago was observed; a longer gap
+    // (sleep, a starved or throttled timer) or a clock step credits nothing.
+    if (step > 0 && step <= maxQuietStepMs) {
+      t.quietMs += step
+    }
 
     if (t.warnedAtMs === null) {
       if (t.quietMs >= t.quiet.warnAfterMs) {

@@ -324,13 +324,14 @@ describe('local capture controller', () => {
 describe('opt-in quiet watch', () => {
   const quiet = { warnAfterMs: 4_000, stopAfterMs: 6_000, threshold: 0.01 }
 
-  function quietHarness() {
+  function quietHarness(overrides: Partial<LocalCaptureOptions> = {}) {
     const meter = { level: 0 as number | null, read: vi.fn((): number | null => meter.level), close: vi.fn() }
     const meters: MediaStream[] = []
     const h = harness()
     // Reuse the harness media and add the level meter seam.
     const base = h
     const controller = createLocalCaptureController({
+      ...overrides,
       lifecycle: { onHidden: () => () => undefined },
       tickMs: 100,
       media: {
@@ -420,6 +421,50 @@ describe('opt-in quiet watch', () => {
     h.controller.resume()
     vi.advanceTimersByTime(900)
     expect(h.controller.getSnapshot().quiet).toMatchObject({ quietMs: 3_900, warning: false })
+  })
+
+  it('never credits an unobserved gap between two quiet readings; continuous quiet still stops', async () => {
+    // The clock jumps while no tick runs (machine sleep, a starved renderer).
+    let skew = 0
+    const h = quietHarness({ now: () => performance.now() + skew })
+    await h.start({ warnAfterMs: 240_000, stopAfterMs: 300_000, threshold: 0.01 })
+
+    vi.advanceTimersByTime(240_100)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: { warning: true } })
+    const warnedQuietMs = h.controller.getSnapshot().quiet!.quietMs
+
+    // Two quiet readings ~60 s apart with nothing sampled in between.
+    skew += 60_000
+    vi.advanceTimersByTime(100)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: { warning: true } })
+    expect(h.controller.getSnapshot().quiet!.quietMs).toBeLessThanOrEqual(warnedQuietMs + 1_000)
+
+    // The same gap across pause/resume adds nothing either.
+    h.controller.pause()
+    skew += 120_000
+    h.controller.resume()
+    vi.advanceTimersByTime(100)
+    expect(h.controller.getSnapshot().quiet!.quietMs).toBeLessThanOrEqual(warnedQuietMs + 1_000)
+
+    // Observed, continuous quiet still runs the warning window out.
+    vi.advanceTimersByTime(58_000)
+    expect(h.controller.getSnapshot().status).toBe('recording')
+    vi.advanceTimersByTime(2_000)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'stopping', stopReason: 'silence' })
+  })
+
+  it('runs on a monotonic clock: a wall-clock jump moves neither elapsed nor quiet time', async () => {
+    const h = quietHarness()
+    await h.start()
+
+    vi.advanceTimersByTime(1_000)
+    vi.setSystemTime(Date.now() + 3 * 60 * 60 * 1_000)
+    vi.advanceTimersByTime(100)
+    expect(h.controller.getSnapshot()).toMatchObject({
+      status: 'recording',
+      elapsedMs: 1_100,
+      quiet: { quietMs: 1_100 }
+    })
   })
 
   it('records without a quiet stop, and says so, when the level cannot be measured', async () => {

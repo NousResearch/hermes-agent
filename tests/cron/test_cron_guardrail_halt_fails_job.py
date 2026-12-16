@@ -54,3 +54,17 @@ def test_guardrail_halt_without_tool_metadata_still_fails_the_job():
               "final_response": "Send `continue` to retry."}
     with pytest.raises(RuntimeError, match="guardrail"):
         _final_response_from_result(result, "job1", "Morning brief", object)
+
+
+@pytest.mark.parametrize("guardrail, expected", [
+    ({"code": "loop_web_search_cap", "tool_name": "web_search", "count": 50}, "loop_caps.max_web_searches"),
+    ({"code": "same_tool_failure_halt", "tool_name": "check_quota", "count": 8}, "check_quota ran 8 times"),
+])
+def test_guardrail_stop_notice_reports_the_real_cause(guardrail, expected):
+    result = {"turn_exit_reason": "guardrail_halt", "failed": False, "completed": True, "guardrail": guardrail}
+    with pytest.raises(RuntimeError) as raised:
+        _final_response_from_result(result, "job1", "Morning brief", object)
+
+    notice = _summarize_cron_failure_for_delivery(
+        {"id": "job1", "name": "Morning brief"}, f"RuntimeError: {raised.value}")
+    assert expected in notice  # not "no progress" for a cap, not a billing notice for a tool name

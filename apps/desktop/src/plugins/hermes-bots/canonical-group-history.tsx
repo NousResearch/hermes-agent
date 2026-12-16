@@ -114,8 +114,11 @@ function EventBody({ decorateText, event, labels, notice }: {
   const text = event.payload.text || event.payload.content || ''
 
   // Remote room text cannot resolve local files, images, directives or rich fences.
-  // The shared preview renderer permits only explicit public web links, opened on a click.
-  return MessageTextContent ? <MessageTextContent decorateText={decorateText} media={false} previewOnly text={text} /> : <>{text}</>
+  // The shared preview renderer permits only explicit public web links, opened on a click —
+  // except an absolute local path in this gateway's own room, which opens as a file card.
+  return MessageTextContent
+    ? <MessageTextContent decorateText={decorateText} media={false} previewOnly allowLocalFile text={text} />
+    : <>{text}</>
 }
 
 // Previews download the whole file over RPC; larger or unsized images keep only Download.

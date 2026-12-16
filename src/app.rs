@@ -172,10 +172,13 @@ impl Environment {
         let provider = provider_router.primary();
         let terminal =
             build_terminal_backend(&config, self.secrets.as_ref(), workspace_root.clone())?;
-        let background = Arc::new(BackgroundProcessRegistry::with_limits(
-            workspace_root.clone(),
-            config.terminal.max_output_bytes,
-        ));
+        let background = Arc::new(
+            BackgroundProcessRegistry::with_limits(
+                workspace_root.clone(),
+                config.terminal.max_output_bytes,
+            )
+            .with_timeout(config.terminal.timeout_secs),
+        );
         let kernel_root = self.home.cache_dir().join("kernel");
         let kanban_path = self.home.root().join("kanban.json");
         let mut registry = build_full_native_registry(

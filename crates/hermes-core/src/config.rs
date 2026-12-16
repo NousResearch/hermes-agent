@@ -189,6 +189,9 @@ impl Default for ApprovalConfig {
     }
 }
 
+/// Maximum permitted value for `terminal.max_output_bytes` (16 MiB).
+pub const MAX_TERMINAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Terminal backend configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -633,6 +636,13 @@ impl HermesConfig {
                 "terminal.timeout_secs must be within 1..=86400".to_owned(),
             ));
         }
+        if self.terminal.max_output_bytes == 0
+            || self.terminal.max_output_bytes > MAX_TERMINAL_OUTPUT_BYTES
+        {
+            return Err(HermesError::Config(format!(
+                "terminal.max_output_bytes must be within 1..={MAX_TERMINAL_OUTPUT_BYTES}"
+            )));
+        }
         if self.gateway.port == 0 {
             return Err(HermesError::Config(
                 "gateway.port must be non-zero".to_owned(),
@@ -843,6 +853,31 @@ mod tests {
             },
         );
         assert!(matches!(stdio.validate(), Err(HermesError::Config(_))));
+    }
+
+    #[test]
+    fn terminal_max_output_bytes_validation_bounds() {
+        for rejected in [0, MAX_TERMINAL_OUTPUT_BYTES + 1] {
+            let mut cfg = HermesConfig::default();
+            cfg.terminal.max_output_bytes = rejected;
+            assert!(
+                matches!(cfg.validate(), Err(HermesError::Config(_))),
+                "expected Config error for terminal.max_output_bytes={rejected}"
+            );
+        }
+
+        for allowed in [
+            1,
+            TerminalConfig::default().max_output_bytes,
+            MAX_TERMINAL_OUTPUT_BYTES,
+        ] {
+            let mut cfg = HermesConfig::default();
+            cfg.terminal.max_output_bytes = allowed;
+            assert!(
+                cfg.validate().is_ok(),
+                "expected terminal.max_output_bytes={allowed} to be accepted"
+            );
+        }
     }
 
     #[test]

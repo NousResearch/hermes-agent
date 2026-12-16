@@ -254,7 +254,8 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
 function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
-    if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
+    const version = $machineVersions.get()[row.id]
+    if (next[row.id] === 'open' && previous[row.id] !== 'open' && (version?.state !== 'known' || version.current === null)) {
       void refreshMachineVersion(row)
     }
   }

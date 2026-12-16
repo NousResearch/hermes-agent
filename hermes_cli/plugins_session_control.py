@@ -14,8 +14,13 @@ logger = logging.getLogger("hermes_cli.plugins")
 
 
 def list_running_sessions(ctx: Any) -> list[dict]:
-    """Sessions of the calling plugin's profile with a turn running right now, each as
-    ``{"session_key": str, "session_id": str | None, "model": str | None}``.
+    """Sessions of the calling plugin's profile with a turn in flight, each as
+    ``{"session_key": str, "session_id": str | None, "model": str | None,
+    "platform": str | None, "pending": bool}``.
+
+    ``pending: True`` marks a queued follow-up still adopting its agent — no model or platform to
+    report yet (both ``None``), but work in flight, so a plugin waiting for a true idle boundary
+    sees it. Interrupts still refuse pending keys (a queued message is not a running turn).
 
     ``[]`` when no live gateway can answer (classic CLI / TUI-only process), and when the gateway
     enumeration itself fails — a plugin that needs to tell the two apart watches
@@ -46,7 +51,8 @@ def interrupt_session(ctx: Any, session_key: str) -> bool:
     message in that chat resumes it. ``True`` means the gateway accepted the request (the interrupt
     itself runs asynchronously, generation-checked); ``False`` (logged) when no gateway is live,
     the plugin has not opted in with ``plugins.entries.<id>.allow_gateway_session_control: true``,
-    the key names no running turn, or the session belongs to another profile."""
+    the key names no running turn (queued ``pending`` turns are refused too — a queued message is
+    not a running turn), or the session belongs to another profile."""
     manager = ctx._manager
     if not manager.has_gateway_session_control:
         logger.warning("interrupt_session: no live gateway is available")

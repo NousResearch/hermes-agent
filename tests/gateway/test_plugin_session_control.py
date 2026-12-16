@@ -118,16 +118,17 @@ def test_install_and_clear_gateway_session_control_preserves_newer_owner():
 def test_list_returns_only_own_profile_running_sessions():
     entry = _entry()
     runner = _runner(entry)
-    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local")
+    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local", platform="telegram")
     runner._running_agent_items = lambda: [(entry.session_key, agent)]
 
     entries = runner._plugin_list_running_sessions(plugin_home=None, plugin_id=PLUGIN_ID)
     assert entries == [{
         "session_key": entry.session_key, "session_id": entry.session_id, "model": "llama3-local",
+        "platform": "telegram", "pending": False,
     }]
 
 
-def test_list_skips_pending_sentinel_and_foreign_profiles(tmp_path):
+def test_list_marks_pending_queued_turns_and_skips_foreign_profiles(tmp_path):
     entry = _entry()
     foreign = _entry(session_key="agent:other:telegram:dm:99", session_id="session-99")
     runner = _runner(entry)
@@ -135,21 +136,32 @@ def test_list_skips_pending_sentinel_and_foreign_profiles(tmp_path):
     # another profile's session, so the key-level check has something to refuse.
     entries_by_key = {entry.session_key: entry, foreign.session_key: foreign}
     runner.session_store = SimpleNamespace(lookup_by_session_key=entries_by_key.get)
-    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local")
+    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local", platform="telegram")
     runner._running_agent_items = lambda: [
-        (entry.session_key, _AGENT_PENDING_SENTINEL),  # adopting: no agent to report yet
+        (entry.session_key, _AGENT_PENDING_SENTINEL),  # queued follow-up: adopting, no agent yet
         (foreign.session_key, agent),                  # another profile's session
     ]
 
     # Standalone gateway: the profile boundary is the served home, and a standalone runner's
-    # agent map holds only its own sessions — the foreign key passes admissibility.
+    # agent map holds only its own sessions — the foreign key passes admissibility. The pending
+    # sentinel is listed (with pending: true) so a plugin waiting for a true idle boundary sees
+    # queued work; it has no agent yet, so model/platform are None.
     entries = runner._plugin_list_running_sessions(plugin_home=None, plugin_id=PLUGIN_ID)
-    assert [row["session_key"] for row in entries] == [foreign.session_key]
+    assert entries == [
+        {"session_key": entry.session_key, "session_id": None, "model": None,
+         "platform": None, "pending": True},
+        {"session_key": foreign.session_key, "session_id": entry.session_id,
+         "model": "llama3-local", "platform": "telegram", "pending": False},
+    ]
 
-    # Multiplexing with a plugin home: the key names the owner, so the foreign key is refused.
+    # Multiplexing with a plugin home: the key names the owner. The key namespace "main" is the
+    # profile "default", so a plugin served that home owns this session: its own pending entry
+    # survives while the foreign key is refused.
+    runner._served_profile_for_home = lambda home: "default"
     runner.config = SimpleNamespace(multiplex_profiles=True)
     entries = runner._plugin_list_running_sessions(plugin_home=tmp_path, plugin_id=PLUGIN_ID)
-    assert entries == []
+    assert entries == [{"session_key": entry.session_key, "session_id": None, "model": None,
+                        "platform": None, "pending": True}]
 
 
 # --------------------------------------------------------------------------- interrupt
@@ -250,6 +262,20 @@ def test_interrupt_refuses_key_with_no_running_turn():
     runner = _runner(entry)  # unknown key: admissible, but nothing is running under it
     assert runner._plugin_interrupt_session(
         "agent:main:telegram:dm:77", plugin_home=None, plugin_id=PLUGIN_ID,
+    ) is False
+    assert runner._background_tasks == set()
+
+
+def test_interrupt_refuses_a_pending_queued_turn():
+    entry = _entry()
+    runner = _runner(entry)  # the session has a queued follow-up, but no running turn to stop
+    loop = MagicMock()
+    loop.is_closed.return_value = False
+    runner._gateway_loop = loop
+    runner._running_agent_items = lambda: [(entry.session_key, _AGENT_PENDING_SENTINEL)]
+
+    assert runner._plugin_interrupt_session(
+        entry.session_key, plugin_home=None, plugin_id=PLUGIN_ID,
     ) is False
     assert runner._background_tasks == set()
 
@@ -373,7 +399,7 @@ async def test_gateway_end_to_end_from_plugin_context(tmp_path):
     runner._draining = False
     runner._background_tasks = set()
     runner._gateway_loop = asyncio.get_running_loop()
-    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local")
+    agent = SimpleNamespace(session_id=entry.session_id, model="llama3-local", platform=Platform.TELEGRAM)
     runner._running_agent_items = lambda: [(entry.session_key, agent)]
     runner._served_profile_for_home = lambda home: "main" if home is not None else None
     authority = _fake_authority(entry)
@@ -390,6 +416,8 @@ async def test_gateway_end_to_end_from_plugin_context(tmp_path):
             listed = context.list_running_sessions()
             assert [row["session_key"] for row in listed] == [entry.session_key]
             assert listed[0]["model"] == "llama3-local"
+            assert listed[0]["platform"] == "telegram"  # enum normalized by the gateway helper
+            assert listed[0]["pending"] is False
 
             assert context.interrupt_session(entry.session_key) is True
             task = next(iter(runner._background_tasks))

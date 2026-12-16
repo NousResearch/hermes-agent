@@ -1263,15 +1263,33 @@ This plugin API does not expose a public HTTP endpoint or CLI command for extern
 
 ```python
 running = ctx.list_running_sessions()
-# [{"session_key": "agent:main:telegram:dm:42", "session_id": "…", "model": "llama3-70b"}, …]
+# [{"session_key": "agent:main:telegram:dm:42", "session_id": "…", "model": "llama3-70b",
+#   "platform": "telegram", "pending": False}, …]
 
 stopped = ctx.interrupt_session("agent:main:telegram:dm:42")
 ```
 
-- `list_running_sessions()` returns every session of the plugin's own agent with a turn running right now — enough to decide which turns a plugin can act on (for example, every session whose `model` is a local model) without touching runner internals. Sessions of another agent never appear. A turn still starting up is not listed yet. `[]` when no live gateway can answer (a classic CLI or TUI-only process).
-- `interrupt_session(session_key)` hard-interrupts that session's running turn — the same Stop a user sends from the desktop or a messaging platform. The turn is **paused, not lost**: its context is kept, and the next message in that chat resumes it. `True` means the gateway accepted the request; the interrupt itself runs asynchronously and is checked against the turn's generation, so a turn that settled in the meantime is left alone and a newer turn is never touched. `False` (with the reason in the gateway log) when the key names no running turn, the session belongs to another agent, or no live gateway is available.
+- `list_running_sessions()` returns every session of the plugin's own agent with a turn in flight — enough to decide which turns a plugin can act on (for example, every session whose `model` is a local model) without touching runner internals. Sessions of another agent never appear. Each entry also carries the session's `platform` (e.g. `telegram`, `cli`, an automation adapter), so a plugin can exclude non-interactive runs from bulk actions, and `pending: true` for a queued follow-up that has not started generating yet — a plugin waiting for a true idle boundary sees queued work instead of a silently empty list. `[]` when no live gateway can answer (a classic CLI or TUI-only process).
+- `interrupt_session(session_key)` hard-interrupts that session's running turn — the same Stop a user sends from the desktop or a messaging platform. The turn is **paused, not lost**: its context is kept, and the next message in that chat resumes it. `True` means the gateway accepted the request; the interrupt itself runs asynchronously and is checked against the turn's generation, so a turn that settled in the meantime is left alone and a newer turn is never touched. `False` (with the reason in the gateway log) when the key names no running turn (a queued `pending` turn is refused too — it has not started), the session belongs to another agent, or no live gateway is available.
 
 Both calls are scoped to the plugin's own agent's sessions, exactly like keyed injection.
+
+Example — managing a local model (the gaming-mode pattern): poll `list_running_sessions()`, and
+before unloading the model from VRAM, wait until no session has a turn on it left. New local turns
+stay blocked meanwhile with a `pre_llm_call` veto, and paused sessions resume with the next message
+(or an injected `continue` via `inject_message`):
+
+```python
+local = {"qwen4-35b:latest"}
+while True:
+    active = [r for r in ctx.list_running_sessions() if r["model"] in local]
+    if not active:
+        break  # no local turn running anymore
+    time.sleep(3)
+```
+
+Queued turns report no `model` yet (`pending: true`); if the plugin has no veto to stop a queued
+local turn from starting, wait for those entries too before unloading.
 
 Pausing turns is a control operation, so it carries its own opt-in, separate from injection:
 
@@ -1283,7 +1301,7 @@ plugins:
 ```
 
 :::warning
-Only grant session control to plugins you trust: a plugin with this permission can pause any running turn of its own agent's sessions (for example, to free a local model from VRAM while the user plays a game). It cannot see or stop sessions of other agents, and it cannot read a turn's conversation — only that a turn is running, in which session, and with which model.
+Only grant session control to plugins you trust: a plugin with this permission can pause any running turn of its own agent's sessions (for example, to free a local model from VRAM while the user plays a game). It cannot see or stop sessions of other agents, and it cannot read a turn's conversation — only that a turn is running, in which session, with which model, and on which platform.
 :::
 
 ## Plugin code inside the gateway

@@ -440,11 +440,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return inject_plugin_message(self, content, role, session_key=session_key, origin=origin)
 
     def list_running_sessions(self) -> list[dict]:
-        """Sessions of THIS plugin's profile with a turn running right now, each as
-        ``{"session_key": str, "session_id": str | None, "model": str | None}`` — enough to pick
-        which turns a plugin can act on without touching any runner internals. Sessions of other
-        profiles never appear, and a turn still adopting its agent is not listed yet. ``[]`` when
-        no live gateway can answer (classic CLI / TUI-only process). Contract:
+        """Sessions of THIS plugin's profile with a turn in flight, each as
+        ``{"session_key": str, "session_id": str | None, "model": str | None, "platform":
+        str | None, "pending": bool}`` — enough to pick which turns a plugin can act on without
+        touching any runner internals. Sessions of other profiles never appear; a queued follow-up
+        still adopting its agent is listed with ``pending: true`` (no model/platform yet). ``[]``
+        when no live gateway can answer (classic CLI / TUI-only process). Contract:
         plugins_session_control.py, plugin docs."""
         from hermes_cli.plugins_session_control import list_running_sessions
         return list_running_sessions(self)
@@ -455,8 +456,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         user sends: the turn is PAUSED, not lost — its context is kept, and the next message in
         that chat resumes it. ``True`` means the live gateway accepted the request; ``False``
         (logged) when no gateway is live, the plugin has not opted in, the key names no running
-        turn, or the session belongs to another profile. Contract: plugins_session_control.py,
-        plugin docs."""
+        turn (queued turns are refused too), or the session belongs to another profile. Contract:
+        plugins_session_control.py, plugin docs."""
         from hermes_cli.plugins_session_control import interrupt_session
         return interrupt_session(self, session_key)
 

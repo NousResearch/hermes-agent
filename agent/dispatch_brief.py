@@ -2,8 +2,10 @@
 
 A wrapper that spawns Hermes for one task (an orchestrator adapter, a cron runner, a CI job)
 opens the turn with an envelope: identity boilerplate, a ``## … Wake Payload`` section, the
-task's data lines, then pages of history and evidence. The task is named once, in those data
-lines; head and tail are scaffolding that repeat on every dispatch of every task.
+task's data lines, then pages of history and evidence. A resumed session writes the same
+envelope under a ``## … Resume Delta`` heading instead, with no wake heading anywhere. The
+task is named once, in those data lines; head and tail are scaffolding that repeat on every
+dispatch of every task.
 
 Handing that envelope to a memory provider as a *query* ranks the scaffolding above anything
 about the task, and a provider that caps query length rejects the oversized query outright —
@@ -31,8 +33,11 @@ _MIN_BRIEF_CHARS = 600
 _MIN_PREAMBLE_CHARS = 120
 
 _HEADING_RE = re.compile(r"^##[ \t]+.*$", re.MULTILINE)
-# The section header a dispatching harness writes above the payload: "## <...> Wake Payload".
-_WAKE_SECTION_RE = re.compile(r"^##[ \t]+[^\n]{0,80}?\bWake Payload\b[^\n]*$", re.MULTILINE)
+# The section header a dispatching harness writes above the payload: "## <...> Wake Payload",
+# or "## <...> Resume Delta" when the session is being resumed instead of newly woken.
+_BRIEF_SECTION_RE = re.compile(
+    r"^##[ \t]+[^\n]{0,80}?\b(?:Wake Payload|Resume Delta)\b[^\n]*$", re.MULTILINE
+)
 # The payload's own one-line summary — the only line of the envelope that names the task.
 # Case-sensitive on purpose: the task-context block spells it ``- Issue: `` and is handled below.
 _ISSUE_SUBJECT_RE = re.compile(
@@ -73,16 +78,16 @@ def _task_context_subject(text: str) -> str:
     return f"{key} {title_text}".strip()
 
 
-def _wake_sections(text: str) -> tuple[str, str] | None:
-    """``(wake section, the section after it)`` of a dispatch brief; ``None`` when ``text`` is
+def _brief_sections(text: str) -> tuple[str, str] | None:
+    """``(brief section, the section after it)`` of a dispatch brief; ``None`` when ``text`` is
     not one.
 
-    The wake header has to be the text's FIRST ``##`` heading and sit behind a real identity
-    preamble. A question with a wake pasted under it, or a kanban card whose body quotes
-    another card's wake, also carries the header — but reading its subject out of the quoted
-    payload would answer the wrong task, so those stay ordinary text.
+    The wake (or resume-delta) header has to be the text's FIRST ``##`` heading and sit behind
+    a real identity preamble. A question with a wake pasted under it, or a kanban card whose
+    body quotes another card's wake, also carries the header — but reading its subject out of
+    the quoted payload would answer the wrong task, so those stay ordinary text.
     """
-    wake = _WAKE_SECTION_RE.search(text)
+    wake = _BRIEF_SECTION_RE.search(text)
     if wake is None:
         return None
     first = _HEADING_RE.search(text)
@@ -108,12 +113,12 @@ def task_subject(text: Any) -> str:
     """The task subject of a harness-dispatched brief; ``""`` when ``text`` is not one.
 
     Guarded by the payload's own header plus a length floor, so an ordinary message — however
-    long — keeps its own text as the query. The subject is read from the wake section only: a
+    long — keeps its own text as the query. The subject is read from the brief section only: a
     ``- issue:`` line further down (submitted evidence, a quoted card) is not this task's.
     """
     if not isinstance(text, str) or len(text) < _MIN_BRIEF_CHARS:
         return ""
-    sections = _wake_sections(text)
+    sections = _brief_sections(text)
     if sections is None:
         return ""
     wake, after = sections

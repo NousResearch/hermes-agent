@@ -830,6 +830,36 @@ def _disabled_skill_error(resolved_name, skill_dir, skill_md, all_dirs) -> str |
     return None
 
 
+def _activate_skill_dependencies(frontmatter: dict) -> str | None:
+    # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
+    # Loading the skill IS the activation moment: ensure each declared
+    # pm package now so the skill's commands work when the model runs
+    # them. Failure never blocks the skill content — the note carries
+    # the remedy.
+    deps_note = None
+    declared_deps = frontmatter.get("deps") or []
+    if isinstance(declared_deps, str):
+        declared_deps = [declared_deps]
+    if isinstance(declared_deps, list) and declared_deps:
+        failed_deps = []
+        for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
+            try:
+                import pm
+
+                pm.ensure(dep)
+            except Exception as exc:
+                failed_deps.append(f"{dep}: {exc}")
+        if failed_deps:
+            deps_note = (
+                "Tool dependencies could not be installed — "
+                + "; ".join(failed_deps)
+                + ". Run `hermes pm install "
+                + " ".join(str(d) for d in declared_deps)
+                + "` and reload."
+            )
+    return deps_note
+
+
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True,
     *, reference_only: bool = False) -> str:
@@ -889,33 +919,7 @@ def skill_view(
         readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
         rendered_content = content if not preprocess else _preprocess_skill(
             content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
-        # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
-        # Loading the skill IS the activation moment: ensure each declared
-        # pm package now so the skill's commands work when the model runs
-        # them. Failure never blocks the skill content — the note carries
-        # the remedy.
-        deps_note = None
-        declared_deps = frontmatter.get("deps") or []
-        if isinstance(declared_deps, str):
-            declared_deps = [declared_deps]
-        if isinstance(declared_deps, list) and declared_deps:
-            failed_deps = []
-            for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
-                try:
-                    import pm
-
-                    pm.ensure(dep)
-                except Exception as exc:
-                    failed_deps.append(f"{dep}: {exc}")
-            if failed_deps:
-                deps_note = (
-                    "Tool dependencies could not be installed — "
-                    + "; ".join(failed_deps)
-                    + ". Run `hermes pm install "
-                    + " ".join(str(d) for d in declared_deps)
-                    + "` and reload."
-                )
-
+        deps_note = _activate_skill_dependencies(frontmatter)
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),
             "tags": tags, "related_skills": related_skills, "content": rendered_content,

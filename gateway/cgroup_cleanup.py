@@ -153,6 +153,13 @@ def main() -> int:
     # this cgroup, and its foreground scopes must not be stopped.
     if killed is not None:
         reap_foreground_scopes()
+        # A FUSE mount outlives the process that created it. A screen's own document
+        # portal mounts at the login's $XDG_RUNTIME_DIR/doc; when this stop SIGKILLs the
+        # screen, the mount is never unmounted and every flatpak launch afterwards fails
+        # in bwrap with "Transport endpoint is not connected". Refusal is the default in
+        # that module — it unmounts only what it can attribute to this unit's stop.
+        from gateway.portal_repair import main as _repair_portal_mount
+        _repair_portal_mount([])
     return 1 if killed is None else 0
 
 

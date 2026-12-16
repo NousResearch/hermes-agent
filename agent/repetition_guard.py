@@ -10,6 +10,7 @@ conservative: only LONG verbatim repeats (60+ chars) covering a majority of the 
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 
 # Below this length the check doesn't run: short truncations trivially
@@ -138,6 +139,11 @@ def _expand_run(text: str, n: int, start: int, period: int, matched: int) -> tup
     return left, right + period
 
 
+# A keyed object opener. Scanning starts at the first one: a stream tail can begin inside a string,
+# which would invert the scanner's quote state for the rest of the text.
+_JSON_OBJECT_OPENER = re.compile(r'\{\s*"')
+
+
 def _extract_json_object_records(text: str) -> list[str]:
     """Extract complete top-level ``{...}`` object slices from text (string-aware, O(n)).
 
@@ -149,8 +155,10 @@ def _extract_json_object_records(text: str) -> list[str]:
     start = -1
     in_string = False
     escape = False
+    opener = _JSON_OBJECT_OPENER.search(text)
 
-    for i, ch in enumerate(text):
+    for i in range(opener.start() if opener else len(text), len(text)):
+        ch = text[i]
         if in_string:
             if escape:
                 escape = False
@@ -190,7 +198,8 @@ def is_runaway_repetition(text: str) -> bool:
         return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
 
     records = _extract_json_object_records(text)
-    if len(records) >= _MIN_REPEAT_COUNT:
+    # Records must make up most of the text, else a few of them would hide a loop that follows.
+    if len(records) >= _MIN_REPEAT_COUNT and sum(map(len, records)) >= len(text) * _DOMINANCE_RATIO:
         return len(set(records)) <= len(records) * _RUNAWAY_DISTINCT_LINE_RATIO
 
     return True  # no line or record structure to judge by: a dominated single-line loop

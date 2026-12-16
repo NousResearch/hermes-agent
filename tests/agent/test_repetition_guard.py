@@ -119,3 +119,16 @@ class TestRepetitionGuard:
         assert is_runaway_repetition(compact) is False
         assert is_runaway_repetition(spaced) is False
         assert is_runaway_repetition(loop) is True
+
+    def test_json_record_exemption_is_limited_to_record_text(self):
+        import json
+        from agent.repetition_guard import is_runaway_repetition
+
+        rows = [{"path": f"/api/v1/catalog/collections/synthetic-example/items/records/{i}"} for i in range(1000, 1211)]
+        compact = json.dumps(rows, separators=(",", ":"))
+
+        # A stream tail can start mid-string; the complete records after it are still distinct.
+        assert is_runaway_repetition(compact[20:]) is False
+        # A few distinct records must not excuse a loop inside the next, unfinished one.
+        stuck = json.dumps(rows[:6], separators=(",", ":"))[:-1] + ',{"path":"' + "again and again " * 2000
+        assert is_runaway_repetition(stuck) is True

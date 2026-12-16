@@ -254,6 +254,31 @@ def test_supported_list_needs_the_json_key_and_whole_level_tokens():
     assert rejection_listed_efforts('{"error": {"message": "x", "supported": ["LOW", "high"]}}') == ("low", "high")
 
 
+# #170660: vLLM's Qwen4 reasoning parser refuses a level with a Python tuple of the accepted names and
+# spells the disable "off".
+_QWEN4_TUPLE_400 = (
+    "Error code: 400 - {'error': {'message': \"unsupported reasoning_effort value: 'medium', "
+    "expected one of ('xhigh', 'high', 'low', 'off')\", 'type': 'invalid_request_error', "
+    "'param': 'reasoning_effort', 'code': 400}}"
+)
+
+
+def test_expected_one_of_tuple_lists_off_as_none():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts(
+        "unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')"
+    ) == ("xhigh", "high", "low", "none")
+    assert rejection_listed_efforts("expected one of (chat, low-latency)") == ()
+
+
+def test_qwen4_tuple_listing_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "medium"}  # the request that 400ed
+    _recover(agent, _QWEN4_TUPLE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+    assert any("using low (it accepts xhigh, high, low, none)" in n for n in agent.notices)
+
+
 def test_refused_floor_retry_on_a_learned_route_is_not_dropped():
     """Levels learned on an earlier turn do not make a floor-effort retry a clamp: once the disable's
     floor step is refused too, the rung is spent as on main (no drop to the route default)."""

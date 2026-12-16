@@ -575,7 +575,10 @@ function pinRelayEnvelopes(pending: Map<string, RelayPin>, envelopes: RelayEnvel
       const sentAt = typeof envelope.created_at === 'number' ? envelope.created_at * 1000 : Date.now()
 
       pending.set(envelope.id, {
-        state: recovering ? 'uncertain' : 'fresh', envelope: structuredClone(envelope),
+        // Every drain can mix new mail and older canonical claims, even on a push.
+        // A sender's replay flag says nothing about the target's ability to deduplicate.
+        state: recovering || envelope.canonical_delivery_v1 ? 'uncertain' : 'fresh',
+        envelope: structuredClone(envelope),
         expiresAt: Math.min(sentAt, Date.now()) + RELAY_REPLY_WAIT_MS
       })
     }
@@ -906,7 +909,7 @@ async function deliverRelayEnvelope(
   if (!target) {
     // The first reply written for an id is final, so "not connected" must not
     // beat the answer of a turn the target already admitted: wait for it.
-    if (pin.state !== 'fresh' || envelope.canonical_delivery_v1) {
+    if (pin.state !== 'fresh') {
       return
     }
 

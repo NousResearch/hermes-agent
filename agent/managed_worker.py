@@ -46,7 +46,7 @@ BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous
 STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
                      'free_plan_limit': ('org_id', 'billing_url'),
                      'spend_ceiling': ('stop', 'cause', 'ceiling_usd', 'estimated_usd', 'model_calls',
-                                       'overshoot_usd', 'cost_status', 'model', 'api_mode')}
+                                       'overshoot_usd', 'cost_status', 'model', 'api_mode', 'spend_unresolved')}
 
 
 def _scalar(value):

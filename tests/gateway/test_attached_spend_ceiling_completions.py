@@ -259,7 +259,12 @@ def test_a_run_that_abandoned_an_in_flight_subagent_refuses_its_attached_complet
         with spend_ceiling.producer_scope((sub, 1.0)):
             spend_ceiling.record_producer('delegation', key)
     report = {'ceiling_usd': 1.0, 'estimated_usd': 0.2, 'model_calls': 1, 'cost_status': 'unknown', 'spend_unresolved': True}
-    settle_attached_spend(authority, ref, 'sub-a', {'result': {'api_calls': 1, 'spend_ceiling': report}})
+    import io
+    from agent.managed_worker import accept_result, encode_frame, read_frame, result_frame
+    frame = result_frame({'final_response': 'done', 'api_calls': 1, 'spend_ceiling': report})
+    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': frame})))
+    accepted, _ = accept_result(wire['result'])
+    settle_attached_spend(authority, ref, 'sub-a', {'result': accepted})
     assert invocation_balance(live, 'sub-a')['spend_unresolved'] is True
     assert 'spend_unresolved' not in invocation_balance(live, 'sub-b'), 'another run never reads it'
 

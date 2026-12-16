@@ -29,7 +29,7 @@ class _ToolCallingProvider(BaseHTTPRequestHandler):
         call = {"id": f"call_{len(type(self).requests)}", "type": "function",
                 "function": {"name": "todo", "arguments": "{}"}}
         finish_reason = getattr(type(self), "finish_reason", "tool_calls")
-        if req.get("model") == "fallback-model":
+        if req.get("model") == "fallback-model" or (len(type(self).requests) == 2 and getattr(type(self), "summary_text", False)):
             finish_reason = "stop"
         usage_fields = {"usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}} \
             if getattr(type(self), "metered", True) else {}
@@ -165,9 +165,10 @@ def _cost_each(monkeypatch, usd):
         amount_usd=Decimal(usd), status="estimated", source="official_docs_snapshot", label=f"${usd}"))
 
 
-def test_turn_limit_summary_and_its_retry_are_metered_and_gated(run_turn, monkeypatch):
-    # The summary request gets tool calls back (no text), so it would retry once. The first summary
-    # reply crosses the ceiling: it is counted, and the retry is never sent.
+@pytest.mark.parametrize("summary_text", [False, True])
+def test_turn_limit_summary_and_its_retry_are_metered_and_gated(run_turn, monkeypatch, summary_text):
+    # A usable summary and an empty one that would otherwise retry must both report the stop.
+    monkeypatch.setattr(_ToolCallingProvider, "summary_text", summary_text, raising=False)
     _cost_each(monkeypatch, "0.000035")
     result, _ = run_turn(max_iterations=1, ceiling=0.00005)
     assert len(_ToolCallingProvider.requests) == 2

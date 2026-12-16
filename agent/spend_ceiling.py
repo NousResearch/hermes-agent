@@ -146,6 +146,15 @@ _UNMETERED_WHY = {
 }
 
 
+def summary_spend(agent, before_summary, api_call_count, interrupted):
+    """Summary requests are billed, but do not consume extra iteration slots."""
+    if bound_ceiling(agent) is None:
+        return api_call_count, None
+    calls = api_call_count + (session_call_count(agent) - before_summary)
+    stop = stop_before_call(agent, calls) if calls > api_call_count and not interrupted else None
+    return calls, stop
+
+
 def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str, dict[str, Any]]]:
     """``(exit_reason, message, report)`` when the next model call must not be made, else None."""
     report = tally(agent, api_call_count)

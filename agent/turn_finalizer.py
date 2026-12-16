@@ -22,7 +22,7 @@ from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
-from agent.spend_ceiling import bound_ceiling, session_call_count, stop_before_call, tally as spend_tally
+from agent.spend_ceiling import session_call_count, stop_before_call, summary_spend, tally as spend_tally
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
@@ -153,15 +153,6 @@ def _turn_completed(
 def _spend_fields(agent, calls, stop_report):
     report = stop_report or spend_tally(agent, calls)
     return {"spend_ceiling": report} if report is not None else {}
-
-
-def _summary_spend(agent, before_summary, api_call_count, interrupted):
-    """Summary requests are billed, but do not consume extra iteration slots."""
-    if bound_ceiling(agent) is None:
-        return api_call_count, None
-    calls = api_call_count + (session_call_count(agent) - before_summary)
-    stop = stop_before_call(agent, calls) if calls > api_call_count and not interrupted else None
-    return calls, stop
 
 
 def _resolve_budget_fallback(
@@ -741,10 +732,9 @@ def finalize_turn(
         logger=logger, spend_ceiling_report=spend_ceiling_report,
     )
 
-    spend_calls, stop = _summary_spend(agent, before_summary, api_call_count, interrupted)
-    _turn_exit_reason, final_response, spend_ceiling_report = stop or (
-        _turn_exit_reason, final_response, spend_ceiling_report
-    )
+    spend_calls, stop = summary_spend(agent, before_summary, api_call_count, interrupted)
+    if stop:
+        _turn_exit_reason, final_response, spend_ceiling_report = stop
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the

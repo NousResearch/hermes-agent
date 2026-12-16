@@ -336,8 +336,9 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
   return (
     <PreviewDocumentFrame
       className="absolute inset-0 size-full border-0 bg-white"
+      key={html.scripts ? 'interactive' : 'static'}
       referrerPolicy="no-referrer"
-      sandbox=""
+      sandbox={html.scripts ? 'allow-scripts' : ''}
       srcDoc={html.document}
       title={title}
     />
@@ -1539,6 +1540,7 @@ export function PreviewPane({
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}
               sessionId={sessionId}
+              tabId={tabId}
               target={target}
             />
           )}

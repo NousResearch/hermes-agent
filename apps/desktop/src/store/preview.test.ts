@@ -517,6 +517,9 @@ describe('preview session scoping (#73890)', () => {
     expect(opened).toMatchObject({ connectionId: 'local', pinned: false })
     expect($rightRailActiveTabId.get()).toBe(opened.id)
     expect($previewTabs.get()[0]).toMatchObject({ id: pin.id, pinned: true, target })
+
+    expect(closePreviewForSource(target.source)).toBe(true)
+    expect($previewTabs.get().map(tab => tab.id)).toEqual([pin.id])
   })
 
   it('prunes a deleted session tabs but keeps its pins', () => {

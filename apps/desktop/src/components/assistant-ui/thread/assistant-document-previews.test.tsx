@@ -13,7 +13,7 @@ import type { HermesApiRequest, HermesConnection } from '@/global'
 import { toChatMessages, upsertToolPart } from '@/lib/chat-messages'
 import { toRuntimeMessage } from '@/lib/chat-runtime'
 import { setPrimaryGatewayConnection } from '@/store/gateway'
-import { $previewTabs, setPreviewRenderMode } from '@/store/preview'
+import { $previewTabs, retargetPreviewTabsForRename, setPreviewRenderMode, setPreviewTabPinned } from '@/store/preview'
 import { $connection, $sessions } from '@/store/session'
 import { recordSessionEventScope } from '@/store/session-states'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
@@ -295,6 +295,7 @@ it('retains an unsaved HTML draft when another session reads the same path', asy
     fireEvent.click(await first.findByRole('button', { name: 'Edit' }))
     const editor = EditorView.findFromDOM(first.container.querySelector('.cm-content')!)!
     act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'unsaved' } }))
+    act(() => setPreviewTabPinned(tab('first-doc').id, true))
     const second = await openSource('second-doc')
     await within(second.container).findByRole('button', { name: 'Edit' })
     cards.rerender(card('first-doc'))
@@ -304,6 +305,14 @@ it('retains an unsaved HTML draft when another session reads the same path', asy
     first.rerender(view('first-doc'))
     expect(tab('first-doc').target.renderMode).toBe('source')
     expect(EditorView.findFromDOM(first.container.querySelector('.cm-content')!)?.state.doc.toString()).toBe('unsaved')
+
+    act(() => {
+      retargetPreviewTabsForRename(html, 'C:/workspace/report.htm', { connectionId: 'local', profile: 'default' })
+    })
+    first.rerender(view('first-doc'))
+    expect(tab('first-doc').target.path).toBe('C:/workspace/report.htm')
+    expect(first.container.querySelector('.cm-content')?.textContent).toBe('unsaved')
+    expect(tab('second-doc').target.renderMode).toBeUndefined()
   } finally {
     cleanup()
     window.hermesDesktop = desktop
@@ -577,5 +586,57 @@ it('opens a document on the connection and profile that own the displayed turn',
     $sessions.set(sessions)
     setApiRequestConnection(null)
     setApiRequestProfile(null)
+  }
+})
+
+it('reads a large document in full from its owner only after Preview anyway', async () => {
+  const desktop = window.hermesDesktop
+  const connection = $connection.get()
+  const owner = { connectionId: 'gateway-docs', profile: 'writer' }
+  const sessionId = 'document-owner'
+  const byteSize = 9_000_000
+  const readFileText = vi.fn()
+  const api = vi.fn(async (request: HermesApiRequest) => ({
+    byteSize,
+    language: 'markdown',
+    path,
+    text: request.path.includes('full=1') ? '# Complete report' : '# Partial report'
+  }))
+  window.hermesDesktop = { ...desktop, api, readFileText } as unknown as typeof desktop
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as HermesConnection)
+
+  try {
+    render(
+      <LocalFilePreview
+        reloadKey={0}
+        target={{
+          byteSize,
+          documentScope: { owner, sessionId },
+          kind: 'file',
+          label: 'architecture.md',
+          language: 'markdown',
+          large: true,
+          path,
+          previewKind: 'text',
+          source: path,
+          url: `file:///${path}`
+        }}
+      />
+    )
+    const button = await screen.findByRole('button', { name: 'Preview anyway' })
+    expect(api).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(await screen.findByRole('heading', { name: 'Complete report' })).toBeTruthy()
+    expect(api).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        ...owner,
+        path: `/api/fs/read-text?path=${encodeURIComponent(path)}&session_id=${sessionId}&full=1`
+      })
+    )
+    expect(readFileText).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    window.hermesDesktop = desktop
+    $connection.set(connection)
   }
 })

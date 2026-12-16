@@ -340,7 +340,7 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     """One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
-    download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall
+    download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
     time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
 
     outcome: str
@@ -392,9 +392,13 @@ class SharedMetricsDesktopOnboardingParams(ProfileParams):
     event: str
 
 
+class SharedMetricsDesktopOnboardingResult(OkResult):
+    recorded: bool
+
+
 method("shared_metrics.desktop_onboarding", params=SharedMetricsDesktopOnboardingParams,
-       result=OkResult,
-       doc="Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).")
+       result=SharedMetricsDesktopOnboardingResult,
+       doc="Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.")
 
 
 class SharedMetricsDesktopDislikeParams(ProfileParams):
@@ -575,6 +579,20 @@ class ProviderUsageWindow(Result):
     scope: Literal["account", "model"] = "account"
 
 
+class ProviderUsageLastKnown(Result):
+    """``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last
+    good reading after a refresh that started later failed: a dated reference, never a live gauge.
+    ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;
+    ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the
+    reading reaches its bounded age and must no longer be shown, even if no new catalog arrives."""
+
+    windows: list[ProviderUsageWindow]
+    as_of: str
+    expires_at: str
+    reason: Literal["throttled", "failed"]
+    retry_at: str
+
+
 class ProviderUsageAccount(Result):
     """One account of a provider's credential pool (``hermes_cli/inventory.py::_pool_usage_accounts``).
     ``id`` is a stable non-secret account identity (never a key or URL); ``label`` may be empty (UI
@@ -613,6 +631,8 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Set only after a failed refresh (``windows`` is then empty): the last reading, dated.
+    last_known: ProviderUsageLastKnown | None = None
     # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
     # the open picker's ``picker_usage`` request; the rest is display config for that heading.
     on_demand: bool | None = None

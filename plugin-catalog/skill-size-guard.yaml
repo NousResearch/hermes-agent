@@ -1,0 +1,18 @@
+name: skill-size-guard
+title: Skill Size Guard
+repo: https://github.com/ARegalado1/hermes-skill-size-guard
+sha: 77213968ca265fb7a8f550d37af97bfa9b47e8c2
+version: "0.1.0"
+description: "Keeps skill lessons from being lost to the 100,000-character skill file limit. When a skill_manage call is refused for size, in a chat turn or in the background review, it journals the call's full text and adds a note to the tool result telling the agent to save the lesson word for word in a topic file of the same skill that has room (and lists those files). It also notes when a write leaves a skill file past 60,000 characters. One transform_tool_result hook; it never blocks a call or changes the error text, and fails open. Disclosure — writes only $HERMES_HOME/skill_size_guard/refused.jsonl, which holds the full text of refused skill writes; reads skill file sizes, finding skills through the public tools.skills_tool helpers; no network calls, shell commands, background processes, credentials or telemetry."
+maintainer: ARegalado1
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ARegalado1/hermes-skill-size-guard#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

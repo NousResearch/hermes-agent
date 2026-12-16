@@ -924,6 +924,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       backdropTitle: string
       backdropDesc: string
+      edgeHoverRevealTitle: string
+      edgeHoverRevealDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -4010,6 +4012,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         toggle: string
       }
       contextUsagePanel: {
+        allowance: {
+          failed: (when: string) => string
+          freshChat: string
+          lastRead: (ago: string) => string
+          resetsIn: (when: string) => string
+          throttled: (when: string) => string
+          title: string
+          unavailable: string
+          used: (percent: string) => string
+        }
         categories: {
           conversation: string
           mcp: string

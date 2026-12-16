@@ -3,7 +3,7 @@ repo: https://github.com/hermes-labs-ai/little-canary
 sha: 5587b5565e90057785c3f30a03f58337cfeadee6
 subdir: integrations/hermes-agent
 version: "0.5.1"
-description: Screens user turns and blocks downstream tools on a BLOCK verdict; the original prompt still reaches the model.
+description: Screens user turns for prompt injection. A BLOCK withholds downstream tools while the original prompt still reaches the model.
 maintainer: roli-lpci (Hermes Labs; independent of Nous Research)
 tier: community
 category: general

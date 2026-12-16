@@ -28,7 +28,7 @@ import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
-import { $dirtyPreviewUrls } from './preview-edit'
+import { isPreviewDirty } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -1234,7 +1234,7 @@ export function applyPreparedPreviewTarget(
   expectedUrl: string,
   prepared: Pick<PreviewTarget, 'dataUrl' | 'renderMode' | 'transient'>
 ): void {
-  if ($dirtyPreviewUrls.get()[expectedUrl]) {
+  if (isPreviewDirty(tabId, expectedUrl)) {
     return
   }
 
@@ -1301,7 +1301,7 @@ function retargetSinglePreviewTab(
   tab: PreviewTab,
   oldNorm: string,
   newNorm: string,
-  dirtyUrls: Record<string, boolean>,
+  keepSourceWhileEditing: boolean,
   remote: boolean
 ): { nextTab: PreviewTab; pendingHtml?: RetargetedHtmlTab } | null {
   const key = canonicalFileKey(tab.target)
@@ -1322,7 +1322,6 @@ function retargetSinglePreviewTab(
         : tab.target.source
   const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
   const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
-  const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
   const deferRemoteHtml = Boolean(remote && reclassified?.previewKind === 'html')
 
   const nextTarget: PreviewTarget = {
@@ -1374,7 +1373,6 @@ export function retargetPreviewTabsForRename(
   const isActiveScope = ownerScope?.isActiveScope ?? isViewBucket
   const allowUnownedForeground = isViewBucket && isActiveScope
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
-  const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
   const remote = Boolean(ownerScope?.remote)
   const current = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
   const pendingHtml: RetargetedHtmlTab[] = []
@@ -1388,7 +1386,8 @@ export function retargetPreviewTabsForRename(
       return tab
     }
 
-    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyUrls, remote)
+    const dirty = isViewBucket && isPreviewDirty(tab.id, tab.target.url)
+    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirty, remote)
 
     if (!retargeted) {
       return tab
@@ -1722,7 +1721,23 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
 /** Close the tab showing `source` in the CURRENT session, if one is open.
  *  Returns whether it closed. */
 export function closePreviewForSource(source: string): boolean {
-  return closePreviewMatching(source)
+  const query = source.trim()
+
+  if (!query) {
+    return false
+  }
+
+  // A pin from another session may precede this session's copy of the same file.
+  const matches = $visiblePreviewTabs.get().filter(tab => tab.target.source === query)
+  const own = bucketTabsFor(matches, ownerIdentity($focusedStoredSessionId.get()), viewKey, viewKey, false)
+  const tab = resolveActiveTab(own, $rightRailActiveTabId.get())
+
+  if (!tab) {
+    return closePreviewMatching(source)
+  }
+
+  closeRightRailTab(tab.id)
+  return true
 }
 
 /** Close the first docked Browser tab whose current page URL matches.

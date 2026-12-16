@@ -234,9 +234,10 @@ def _refuse_sensitive_write(target: Path, requested: str, root: Optional[Path] =
 
 
 _FS_TEXT_SOURCE_MAX_BYTES = 64 * 1024 * 1024
-_FS_TEXT_PREVIEW_MAX_BYTES = 512 * 1024
-# Spot-editor save ceiling: the editor only opens non-truncated text (<= the
-# preview cap), so this guards against a pasted megablob, not expected payloads.
+_FS_TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
+# HTML artifacts with embedded images (e.g. multi-PR screenshot galleries) can exceed the 16 MB attachment cap.
+_FS_HTML_DATA_URL_MAX_BYTES = _FS_TEXT_SOURCE_MAX_BYTES
+# Spot-editor save ceiling: matches the default preview cap.
 _FS_TEXT_WRITE_MAX_BYTES = 8 * 1024 * 1024
 
 _FS_PREVIEW_LANGUAGE_BY_EXT = {
@@ -1325,11 +1326,18 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
 
 @router.get("/api/fs/read-text")
 async def fs_read_text(
-    path: str, request: Request = None, profile: Optional[str] = None, session_id: Optional[str] = None,
+    path: str,
+    request: Request = None,
+    profile: Optional[str] = None,
+    session_id: Optional[str] = None,
+    full: bool = False,
     full_html: bool = False,
 ):
-    # Only an explicitly requested HTML document needs its closing markup and embedded assets.
-    limit = _FS_TEXT_SOURCE_MAX_BYTES if full_html and path.lower().endswith((".html", ".htm")) else _FS_TEXT_PREVIEW_MAX_BYTES
+    read_limit = (
+        _FS_TEXT_SOURCE_MAX_BYTES
+        if (full or (full_html and path.lower().endswith((".html", ".htm"))))
+        else _FS_TEXT_PREVIEW_MAX_BYTES
+    )
     session = await _fs_owned_session(session_id, profile)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
@@ -1340,7 +1348,7 @@ async def fs_read_text(
                 backend,
                 path,
                 max_bytes=_FS_TEXT_SOURCE_MAX_BYTES,
-                read_limit=limit,
+                read_limit=read_limit,
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
@@ -1352,7 +1360,7 @@ async def fs_read_text(
             "mimeType": _fs_mime_type(type_path),
             "path": target,
             "text": data.decode("utf-8", errors="replace"),
-            "truncated": size > limit,
+            "truncated": size > read_limit,
         }
     profile_home = _fs_profile_home(profile)
     # A session's /workspace is its own sandbox, resolved as download resolves it.
@@ -1365,7 +1373,7 @@ async def fs_read_text(
     if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     data = await asyncio.to_thread(
-        _fs_read_bytes, target, min(st.st_size, limit),
+        _fs_read_bytes, target, min(st.st_size, read_limit),
     )
     type_path = _fs_preview_type_path(path, target)
     return {
@@ -1375,7 +1383,7 @@ async def fs_read_text(
         "mimeType": _fs_mime_type(type_path),
         "path": str(target),
         "text": data.decode("utf-8", errors="replace"),
-        "truncated": st.st_size > limit,
+        "truncated": st.st_size > read_limit,
     }
 
 
@@ -1607,6 +1615,17 @@ def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
     return _cron_profile_home(profile)[1]
 
 
+def _is_html_preview_target(requested: str, resolved_target) -> bool:
+    """Grant the 64 MB HTML preview ceiling only to real HTML targets (or extensionless
+    cache targets aliased as `.html`), never to a `.html` symlink pointing at a non-HTML file."""
+    target_suffix = PurePath(resolved_target).suffix.lower()
+    if target_suffix in {".html", ".htm"}:
+        return True
+    if target_suffix:
+        return False
+    return _fs_preview_type_path(requested, resolved_target).suffix.lower() in {".html", ".htm"}
+
+
 @router.get("/api/fs/read-data-url")
 async def fs_read_data_url(
     path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
@@ -1616,9 +1635,13 @@ async def fs_read_data_url(
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
     if backend is not None:
         try:
-            data, _size, target = await asyncio.to_thread(
-                _remote_read_bytes, backend, path, max_bytes=_FS_DATA_URL_MAX_BYTES
+            target, _size = await asyncio.to_thread(_remote_download_target, backend, path)
+            max_bytes = (
+                _FS_HTML_DATA_URL_MAX_BYTES
+                if _is_html_preview_target(path, target)
+                else _FS_DATA_URL_MAX_BYTES
             )
+            data, _size, target = await asyncio.to_thread(backend.read_bytes, target, max_bytes=max_bytes)
         except Exception as exc:
             _raise_fs_backend_error(exc)
         encoded = base64.b64encode(data).decode("ascii")
@@ -1629,7 +1652,12 @@ async def fs_read_data_url(
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
         await asyncio.to_thread(_hosted_fs_read_guard, target, request)
     target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
-    if st.st_size > _FS_DATA_URL_MAX_BYTES:
+    effective_max = (
+        _FS_HTML_DATA_URL_MAX_BYTES
+        if _is_html_preview_target(path, target)
+        else _FS_DATA_URL_MAX_BYTES
+    )
+    if st.st_size > effective_max:
         raise HTTPException(status_code=413, detail="File too large")
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
@@ -1643,7 +1671,7 @@ async def fs_read_data_url(
         mime_type = _fs_mime_type(_fs_preview_type_path(path, target))
         return JSONResponse({"dataUrl": f"data:{mime_type};base64,{encoded}"}, headers=validators)
 
-    # Read, encode and render off the event loop: up to 16 MB inline stalls every other request (and /api/ws).
+    # Read, encode and render off the event loop: large inline payloads stall other requests (and /api/ws).
     return await asyncio.to_thread(_render)
 
 

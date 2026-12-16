@@ -98,11 +98,16 @@ def _armed(tmp_path, client, sid="s1", *, expect=None):
 def _reaches(event, thread):
     """True once ``thread`` got to the point that sets ``event``; False as soon as it ended without getting there.
 
-    Causal, not timed: the thread runs the keep-alive's real send path first (config parse, pricing, the SDK
-    request), which a loaded runner stretches past any fixed budget that has nothing to do with the race."""
+    The real send path runs first. The watchdog catches stuck workers even outside the repository runner;
+    the event, not elapsed time, establishes the ordering under test."""
+    from time import monotonic
+
+    deadline = monotonic() + 60
     while not event.wait(0.05):
         if not thread.is_alive():
             return event.is_set()
+        if monotonic() >= deadline and not event.is_set():
+            raise AssertionError(f"{thread.name} still alive but never reached the race point after 60s")
     return True
 
 

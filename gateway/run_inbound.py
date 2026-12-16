@@ -948,8 +948,8 @@ class GatewayInboundMixin(
 
     async def _hm_cmd_new(self, event, source, _quick_key):
         from gateway.session_ingress_burst import fence_held_burst
-        if (adapter := self._intake_adapter_for(source)) is not None:
-            fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))
+        if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
             return True, self._telegram_topic_root_new_message()
         # A plugin turn waiting before its agent exists leaves the chat idle here, so /new asks
@@ -1341,7 +1341,7 @@ class GatewayInboundMixin(
             from gateway.run_inbound_transcription import hand_prepared_voice_to_turn
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
         burst_epoch = getattr(event, "_burst_stop_epoch", None)
-        if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):
+        if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
@@ -1350,7 +1350,7 @@ class GatewayInboundMixin(
         # Enter admission on this task without yielding to the transport: _route_turn
         # takes the stop fence and FIFO position before its first suspension. The ack
         # can run while we wait for the turn, but must not outlive it.
-        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             return True, await admit_message(authority, event)
         finally:

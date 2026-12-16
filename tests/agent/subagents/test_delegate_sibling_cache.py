@@ -8,6 +8,8 @@ tools on OpenAI-family models) under a per-child scope, so siblings shared nothi
 import os
 from pathlib import Path
 
+import pytest
+
 
 def test_siblings_send_one_system_prompt_and_get_their_context_in_the_user_turn():
     from persistence_assembly import open_persistence, profile_scope
@@ -160,3 +162,41 @@ def test_codex_siblings_share_the_session_header_the_backend_caches_under():
     assert own["extra_headers"]["session_id"] == "parent" != one["extra_headers"]["session_id"]
     assert own["prompt_cache_key"] != one["prompt_cache_key"]
     assert isolated == children[0].session_id
+
+
+@pytest.mark.parametrize("issuer", ["codex_backend", "other:https://api.openai.com/v1"])
+def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issuer):
+    from agent.codex_responses_adapter import _chat_messages_to_responses_input
+    from agent.delegation_context import delegated_child_context
+    from agent.native_compaction import RETAINED_USER_MESSAGE_TOKEN_BUDGET, _approx_tokens
+    from agent.subagents.output_schema import append_output_contract
+    from agent.subagents.progress import child_task_message
+
+    goal = "Return the file count as JSON"
+    schema = {"type": "integer"}
+    context = append_output_contract("文" * RETAINED_USER_MESSAGE_TOKEN_BUDGET * 2, schema)
+    brief = child_task_message(goal, context)
+    cp = {"type": "compaction", "encrypted_content": "synthetic_checkpoint"}
+    steer = "Include hidden files"
+
+    def replay():
+        items = _chat_messages_to_responses_input([
+            {"role": "user", "content": brief},
+            {"role": "assistant", "content": "Working"},
+            {"role": "user", "content": steer},
+            {"role": "assistant", "content": "Checking", "codex_reasoning_items": [cp]},
+        ], current_issuer_kind=issuer, native_compaction_eligible=True)
+
+        def user_text(item):
+            content = item["content"]
+            return content if isinstance(content, str) else content[0]["text"]
+
+        assert items[0] == cp and user_text(items[2]) == steer
+        text = user_text(items[1])
+        assert _approx_tokens(text) + _approx_tokens(steer) <= RETAINED_USER_MESSAGE_TOKEN_BUDGET
+        return text
+
+    with delegated_child_context("child"):
+        retained = replay()
+    assert retained.endswith(goal) and append_output_contract(None, schema) in retained
+    assert brief.startswith(replay())  # identical text in an ordinary session still keeps its head

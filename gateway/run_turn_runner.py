@@ -1685,6 +1685,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
+            # The ceiling report (agent/spend_ceiling): every viewer's one-shot exit code and receipt read it,
+            # not only the classic CLI's raw-result passthrough (TUI / Desktop `--max-budget-usd` runs).
+            **({"spend_ceiling": result["spend_ceiling"]} if result.get("spend_ceiling") else {}),
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
             "tools": ctx.tools_holder[0] or [],

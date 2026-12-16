@@ -231,6 +231,7 @@ def _maybe_title_session_at_turn_start(
     try:
         from agent.agent_init_session import agent_interface
         from session_rules.turns import flatten_message_text
+        from agent.spend_ceiling import bound_ceiling
         from agent.title_generator import apply_subagent_title, maybe_auto_title
 
         # Turn's user message as text; image-only turns yield "" and are skipped.
@@ -285,6 +286,9 @@ def _maybe_title_session_at_turn_start(
             ),
             title_preview=title_preview,
             persistence=persistence,
+            # A budgeted turn (``--max-budget-usd``) keeps the free derived title only: the model title
+            # is a paid request its ceiling never tallies, and a strict refusal sends nothing at all.
+            model_upgrade=bound_ceiling(agent) is None,
         )
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.

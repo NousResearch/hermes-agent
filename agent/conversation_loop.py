@@ -1651,7 +1651,14 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     if agent.api_mode == "codex_app_server":
-        return unenforceable_refusal(agent) or _codex_app_server_turn(agent, s)
+        refusal = unenforceable_refusal(agent)
+        if refusal is None:
+            return _codex_app_server_turn(agent, s)
+        # Nothing was sent: a resumed history comes back as it was, never as an empty transcript, and
+        # the refused prompt is not persisted (same as a preflight refusal, ``_preflight_timeout_result``).
+        from agent.agent_runtime_helpers import note_turn_persisted
+        note_turn_persisted(agent)
+        return {**refusal, "messages": list(s.conversation_history or [])}
     return None
 
 

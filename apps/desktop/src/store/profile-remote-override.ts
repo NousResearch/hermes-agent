@@ -56,10 +56,24 @@ export function remoteHostLabel(url: string): string {
   }
 }
 
+// profile key → where its door resolved on its latest successful read: the override URL, or ''
+// (this device). Only a successful read writes a key. A failed read, or a profile missing from a
+// refresh's list (the rail's list is briefly empty while it reloads), is UNKNOWN: it neither
+// removes nor re-points anything, so consumers can tell it apart from an authoritative change.
+const readDestinations = new Map<string, string>()
+// profile key → read ticket last applied, so a slow older read never lands over a newer one.
+const appliedReads = new Map<string, number>()
+let readTicket = 0
+
+/** Each profile's door destination as last read ('' = this device); unread profiles are absent. */
+export function readProfileDoorDestinations(): ReadonlyMap<string, string> {
+  return readDestinations
+}
+
 /**
  * Re-pull each named profile's connection scope from Electron and publish the
  * ones that resolve to a remote/cloud override. Best-effort per profile: a
- * single failed read keeps that profile unbadged rather than failing the lot.
+ * failed read keeps that profile's last known entry rather than failing the lot.
  */
 export async function refreshProfileRemoteOverrides(names: string[]): Promise<void> {
   const getConnectionConfig = window.hermesDesktop?.getConnectionConfig
@@ -68,31 +82,44 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
     return
   }
 
-  const next: Record<string, ProfileRemoteOverride> = {}
+  const keys = [...new Set(names.map(name => String(name || '').trim()).filter(Boolean))]
 
-  await Promise.all(
-    names.map(async name => {
-      const key = String(name || '').trim()
-
-      if (!key) {
-        return
-      }
+  const reads = await Promise.all(
+    keys.map(async key => {
+      const ticket = ++readTicket
 
       try {
-        const config = await getConnectionConfig(key)
-
-        if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
-          next[key] = {
-            host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
-            ...(config.launcher ? { launcher: config.launcher } : {}),
-            url: config.remoteUrl
-          }
-        }
+        return { config: await getConnectionConfig(key), key, ticket }
       } catch {
-        // Backend bridge hiccup — leave this profile unbadged until the next refresh.
+        // Backend bridge hiccup: unknown, not a removal. The next refresh reads it again.
+        return null
       }
     })
   )
+
+  // Merge into the CURRENT cache: profiles this refresh did not read keep their entries.
+  const next = { ...$profileRemoteOverrides.get() }
+
+  for (const read of reads) {
+    if (!read || (appliedReads.get(read.key) ?? 0) > read.ticket) {
+      continue
+    }
+
+    const { config, key, ticket } = read
+    appliedReads.set(key, ticket)
+
+    if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
+      next[key] = {
+        host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
+        ...(config.launcher ? { launcher: config.launcher } : {}),
+        url: config.remoteUrl
+      }
+      readDestinations.set(key, config.remoteUrl)
+    } else {
+      delete next[key]
+      readDestinations.set(key, '')
+    }
+  }
 
   $profileRemoteOverrides.set(next)
 }

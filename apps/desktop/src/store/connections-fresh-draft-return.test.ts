@@ -454,6 +454,37 @@ it("drops a named This-device draft once that profile's own remote override move
   expect(shownDraft()).toBe('typed for this device')
 })
 
+it('keeps a named door draft through a failed override read or an empty rail, and still drops it on a real move', async () => {
+  const overrides: Record<string, string> = { research: 'http://door-a.invalid:9119' }
+  useProfileDoor(overrides)
+  const refreshOverrides = () => refreshProfileRemoteOverrides(['default', 'research'])
+  await refreshOverrides()
+
+  await selectConnection('local')
+  selectProfile('research')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
+  typeDraft('typed for door A', [file('door-a.png')])
+
+  // Unknown, not a removal: the bridge read fails, then the rail reloads with no profiles yet.
+  const read = window.hermesDesktop.getConnectionConfig!
+  window.hermesDesktop.getConnectionConfig = vi.fn(async () => {
+    throw new Error('bridge unavailable')
+  })
+  await refreshOverrides()
+  await refreshProfileRemoteOverrides([])
+  window.hermesDesktop.getConnectionConfig = read
+  expect(shownDraft()).toBe('typed for door A')
+  expect(shownFiles()).toEqual(['door-a.png'])
+
+  // The same endpoint read again keeps it; an authoritative re-point still drops it.
+  await refreshOverrides()
+  expect(shownDraft()).toBe('typed for door A')
+  overrides.research = 'http://door-b.invalid:9119'
+  await refreshOverrides()
+  expect(shownDraft()).toBe('')
+  expect(shownFiles()).toEqual([])
+})
+
 it("keeps the explicit This-device route's draft apart from a named profile's override", async () => {
   const overrides: Record<string, string> = { research: 'http://door-a.invalid:9119' }
   useProfileDoor(overrides)

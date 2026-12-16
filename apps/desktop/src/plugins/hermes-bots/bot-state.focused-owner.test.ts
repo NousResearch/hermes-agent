@@ -61,6 +61,19 @@ beforeEach(() => {
 })
 
 describe('a desktop that publishes the complete focused owner', () => {
+  it('distinguishes a cached remote default from local even without a remoteSource flag', async () => {
+    const { isActiveRosterBot } = await load()
+    const remote = { connectionId: 'harbor', name: 'default', sourceScoped: true }
+
+    for (const connectionId of ['local', '']) {
+      const owner = { connectionId, name: 'default' }
+      expect(isActiveRosterBot(remote, owner)).toBe(false)
+      expect(isActiveRosterBot({ name: 'default' }, owner)).toBe(true)
+    }
+
+    expect(isActiveRosterBot(remote, remote)).toBe(true)
+  })
+
   it('uses it verbatim and treats it as authoritative', async () => {
     state.focusedOwner = { connectionId: 'source-b', profile: 'worker' }
 

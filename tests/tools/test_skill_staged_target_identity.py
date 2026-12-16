@@ -215,7 +215,7 @@ def test_approve_patches_a_root_skill_md_linked_outside_the_skill(skills_root, t
     assert "/srv/x" not in shared.read_text(encoding="utf-8")
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.platforms("posix")
 def test_delete_staging_refuses_a_named_pipe_without_opening_it(skills_root):
     """A FIFO in the skill tree is refused when a delete is staged, instead of the digest blocking
     on it forever; the skill itself still reads."""

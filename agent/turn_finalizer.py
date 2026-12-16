@@ -150,6 +150,11 @@ def _turn_completed(
     )
 
 
+def _spend_fields(agent, calls, stop_report):
+    report = stop_report or spend_tally(agent, calls)
+    return {"spend_ceiling": report} if report is not None else {}
+
+
 def _summary_spend(agent, before_summary, api_call_count, interrupted):
     """Summary requests are billed, but do not consume extra iteration slots."""
     if getattr(agent, "spend_ceiling_usd", None) is None:
@@ -925,8 +930,7 @@ def finalize_turn(
         "session_id": agent.session_id,
         # The invocation's spend-ceiling stop (agent/spend_ceiling.py), read for the one-shot exit code;
         # without a stop, its running total, which the client carries into the invocation's next turn.
-        **({"spend_ceiling": report} if (report := spend_ceiling_report or spend_tally(agent, spend_calls))
-           is not None else {}),
+        **_spend_fields(agent, spend_calls, spend_ceiling_report),
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()

@@ -61,7 +61,9 @@ export async function loadStarmapGraph(force = false): Promise<void> {
 
   inflight = (async () => {
     try {
-      const graph = await getStarmapGraph()
+      // `inflight` is this GET's only coalescer. A shared API-layer flight could be one a reset
+      // stranded (a pre-edit read), whose stale graph would then publish under the new epoch.
+      const graph = await getStarmapGraph(undefined, { fresh: true })
 
       if (epoch === starmapEpoch) {
         $starmapGraph.set(graph)

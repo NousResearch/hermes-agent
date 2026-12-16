@@ -7,7 +7,14 @@ import type {
   SkillHubSourcesResponse
 } from '@/types/skill-hub'
 
-import { capabilityScoped, connectionScoped, hermesApi, type ProfileScope, profileScoped } from './client'
+import {
+  capabilityScoped,
+  connectionScoped,
+  hermesApi,
+  hermesApiFresh,
+  type ProfileScope,
+  profileScoped
+} from './client'
 
 export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
   return window.hermesDesktop.api<SkillInfo[]>({
@@ -57,13 +64,14 @@ export function setSkillLocked(
 
 /** `profile` pins a Settings page's scope (its chip or an embedded agent); omitted, the
  *  request follows the active profile like the Star Map panel. `fullMemory` asks for whole
- *  memory entries (Settings' full-text search) instead of the Journey's capped card bodies. */
+ *  memory entries (Settings' full-text search) instead of the Journey's capped card bodies.
+ *  `fresh` never shares an identical read already in flight (see hermesApiFresh). */
 export async function getStarmapGraph(
   profile?: ProfileScope,
-  options?: { fullMemory?: boolean }
+  options?: { fresh?: boolean; fullMemory?: boolean }
 ): Promise<StarmapGraph> {
   const scope = { ...connectionScoped(), ...(profile === undefined ? profileScoped() : capabilityScoped(profile)) }
-  const graph = await hermesApi<StarmapGraph>({
+  const graph = await (options?.fresh ? hermesApiFresh : hermesApi)<StarmapGraph>({
     ...scope,
     // Backend REST contract — stays /api/learning even though the UI feature is
     // now "star map". Renaming this would break against an un-upgraded backend.

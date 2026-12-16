@@ -450,6 +450,25 @@ hermes plugins adopt my-plugin               # track a self-cloned plugin dir (r
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
 ```
 
+### Move a plugin list to a second machine
+
+On the original machine, run `hermes plugins receipts export -o plugins.json`.
+Review the file, transfer it yourself, then run `hermes plugins receipts restore plugins.json`
+on the destination. This command previews changes without installing anything.
+
+- `match`: the local installation record already lists the same origin and revision. Hermes leaves it alone.
+- `revision_differs`: the revision differs or cannot be confirmed. Hermes keeps the local copy.
+- `conflict`: another source or a local folder claims that name, or the receipts disagree. Resolve the conflict manually.
+- `install`: a plugin is missing. Review its origin and revision before adding `--apply`.
+- `skipped`: the receipt is malformed or not portable.
+
+The file lists tracked Git installations, not manual copies. It records the desired scope,
+not permission to run the plugin. It does not copy settings, credentials or grants. HTTPS
+credentials are stripped on export, and sources with query strings are omitted. Repository
+names and paths may still be private. Only use files from a trusted source: comparing
+installation records does not verify signatures or detect edits to local plugin files.
+This is a file transfer, not automatic account synchronization.
+
 ### Update checks and provenance
 
 Hermes records Git install source and revision in `.install-metadata.json`.

@@ -29,37 +29,51 @@ from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance
 RECEIPT_VERSION = 1
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_SCP_RE = re.compile(r"^(?:[^@/]+@)?([^:/]+):(.+)$")
+_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
+
+
+def _valid_path(path: str) -> bool:
+    return all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._-]+", part) for part in path.split("/"))
+
+
+def _public_url(source: object, *, exporting: bool = False) -> Optional[str]:
+    """Allow portable Git remotes only. A fragment names a plugin subdirectory, not arbitrary data."""
+    if not isinstance(source, str) or not source.isascii() or not source.isprintable() or "?" in source:
+        return None
+    if source.startswith("git@"):
+        host, sep, path = source[4:].partition(":")
+        if not sep or not _HOST.fullmatch(host):
+            return None
+        source = f"ssh://git@{host}/{path}"
+    if not source.startswith(("https://", "ssh://")):
+        return None
+    try:
+        parts = urlsplit(source)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host or not _HOST.fullmatch(host) or port == 0:
+        return None
+    if parts.scheme == "ssh":
+        if parts.username not in (None, "git") or parts.password is not None:
+            return None
+    elif parts.username is not None and not exporting:
+        return None
+    if not _valid_path(parts.path.removeprefix("/")) or (parts.fragment and not _valid_path(parts.fragment)):
+        return None
+    user = "git@" if parts.scheme == "ssh" and parts.username else ""
+    authority = f"{user}{host}:{port}" if port else user + host
+    return parts._replace(netloc=authority).geturl()
 
 
 def canonical_origin(source: object) -> Optional[str]:
-    """``host/owner/repo`` for a remote Git source, lowercased host, no credentials, scheme or
-    ``.git``; None for local paths and anything unparseable (not portable across machines)."""
-    if not isinstance(source, str) or not source.strip():
+    """Compare equivalent SSH/HTTPS spellings, retaining explicit ports and package subdirectories."""
+    public = _public_url(source, exporting=True)
+    if not public:
         return None
-    source = source.strip()
-    if source.startswith("file:") or source.startswith(("/", ".", "~")) or re.match(r"^[A-Za-z]:[\\/]", source):
-        return None
-    if "://" in source:
-        parts = urlsplit(source)
-        host, path = (parts.hostname or "").lower(), parts.path
-    elif match := _SCP_RE.match(source):
-        host, path = match.group(1).lower(), match.group(2)
-    else:
-        return None
-    path = path.strip("/").removesuffix(".git")
-    return f"{host}/{path}" if host and path else None
-
-
-def _public_url(source: str) -> str:
-    """The source with any ``user:token@`` userinfo removed, so a receipt never carries it."""
-    if "://" not in source:
-        return source
-    parts = urlsplit(source)
-    netloc = parts.hostname or ""
-    if parts.port:
-        netloc = f"{netloc}:{parts.port}"
-    return parts._replace(netloc=netloc).geturl()
+    parts = urlsplit(public)
+    subdir = f"#{parts.fragment}" if parts.fragment else ""
+    return parts.netloc.removeprefix("git@") + parts.path.removesuffix(".git") + subdir
 
 
 def export_receipts(plugins_dir: Path, enabled: Optional[set]) -> dict:
@@ -67,19 +81,21 @@ def export_receipts(plugins_dir: Path, enabled: Optional[set]) -> dict:
     out = []
     for prov in plugins_provenance(plugins_dir):
         row = prov.row or {}
-        source = row.get("source")
-        if prov.klass is not ProvenanceClass.GIT or not isinstance(source, str) or canonical_origin(source) is None:
+        source = _public_url(row.get("source"), exporting=True)
+        if prov.klass is not ProvenanceClass.GIT or not source:
             continue
         catalog = row.get("catalog")
         catalog = catalog if isinstance(catalog, dict) else {}
-        out.append({
+        item = _clean_receipt({
             "name": prov.name,
-            "origin": _public_url(source),
+            "origin": source,
             "revision": row.get("revision") if isinstance(row.get("revision"), str) else None,
             "pinned": row.get("pinned") is True,
             "catalog_name": catalog.get("name") if isinstance(catalog.get("name"), str) else None,
             "scope": "enabled" if enabled and prov.name in enabled else "installed",
         })
+        if item:
+            out.append(item)
     return {"version": RECEIPT_VERSION, "plugins": out}
 
 
@@ -97,18 +113,16 @@ def _clean_receipt(raw: object) -> Optional[dict]:
     if not isinstance(raw, dict):
         return None
     name, origin, revision = raw.get("name"), raw.get("origin"), raw.get("revision")
-    if not isinstance(name, str) or not _NAME_RE.match(name) or not isinstance(origin, str):
+    origin = _public_url(origin)
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name) or not origin:
         return None
-    if canonical_origin(origin) is None:
+    if revision is not None and not (isinstance(revision, str) and _SHA_RE.fullmatch(revision.lower())):
         return None
-    if "://" in origin and urlsplit(origin).password is not None:
-        return None
-    if revision is not None and not (isinstance(revision, str) and _SHA_RE.match(revision.lower())):
-        return None
+    catalog = raw.get("catalog_name")
     return {
         "name": name, "origin": origin, "revision": revision.lower() if revision else None,
         "pinned": raw.get("pinned") is True and revision is not None,
-        "catalog_name": raw.get("catalog_name") if isinstance(raw.get("catalog_name"), str) else None,
+        "catalog_name": catalog if isinstance(catalog, str) and _NAME_RE.fullmatch(catalog) else None,
         "scope": "enabled" if raw.get("scope") == "enabled" else "installed",
     }
 
@@ -122,7 +136,9 @@ def _local_step(receipt: dict, prov) -> RestoreStep:
     if have != want:
         return RestoreStep(name, "conflict", f"installed here from {have}, receipt names {want}", receipt)
     local_rev = row.get("revision")
-    if receipt["revision"] and local_rev and receipt["revision"] != str(local_rev).lower():
+    if not receipt["revision"] or not isinstance(local_rev, str) or not _SHA_RE.fullmatch(local_rev.lower()):
+        return RestoreStep(name, "revision_differs", "same origin; revision unknown: kept", receipt)
+    if receipt["revision"] != local_rev.lower():
         return RestoreStep(name, "revision_differs",
                            f"same origin; local {str(local_rev)[:8]}, receipt {receipt['revision'][:8]}: kept", receipt)
     return RestoreStep(name, "match", "already installed from the same origin", receipt)
@@ -135,25 +151,28 @@ def plan_restore(doc: object, plugins_dir: Path) -> list[RestoreStep]:
         raise ValueError(f"not a version {RECEIPT_VERSION} plugin receipt document")
     local = {prov.name: prov for prov in plugins_provenance(plugins_dir)}
     cleaned = [(raw, _clean_receipt(raw)) for raw in raw_list]
-    origins: dict[str, set] = {}
+    identities: dict[str, set] = {}
     for _raw, receipt in cleaned:
         if receipt:
-            origins.setdefault(receipt["name"], set()).add(canonical_origin(receipt["origin"]))
+            identity = (canonical_origin(receipt["origin"]), receipt["revision"], receipt["scope"], receipt["pinned"])
+            identities.setdefault(receipt["name"], set()).add(identity)
     steps: list[RestoreStep] = []
     seen: set = set()
     for raw, receipt in cleaned:
         if receipt is None:
-            label = raw.get("name") if isinstance(raw, dict) and isinstance(raw.get("name"), str) else "?"
+            label = raw.get("name") if isinstance(raw, dict) else None
+            label = label if isinstance(label, str) and _NAME_RE.fullmatch(label) else "?"
             steps.append(RestoreStep(label, "skipped", "malformed or non-portable receipt", {}))
-        elif len(origins[receipt["name"]]) > 1:
-            steps.append(RestoreStep(receipt["name"], "conflict", "receipts claim this name from different origins", receipt))
+        elif len(identities[receipt["name"]]) > 1:
+            steps.append(RestoreStep(receipt["name"], "conflict", "receipts disagree on the source, revision or scope", receipt))
         elif receipt["name"] in seen:
             continue
         elif receipt["name"] in local:
             steps.append(_local_step(receipt, local[receipt["name"]]))
         else:
             steps.append(RestoreStep(receipt["name"], "install", f"not installed here; from {receipt['origin']}", receipt))
-        seen.add(receipt["name"])
+        if receipt is not None:
+            seen.add(receipt["name"])
     return steps
 
 

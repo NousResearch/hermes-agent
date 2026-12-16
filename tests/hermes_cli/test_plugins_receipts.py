@@ -52,3 +52,25 @@ def test_same_name_from_different_origin_is_a_conflict(tmp_path):
     steps = {s.name: s.action for s in plan_restore(doc, local)}
     assert steps == {"alpha": "conflict", "handmade": "conflict", "gamma": "conflict",
                      "same": "revision_differs"}
+
+
+def test_restore_skips_unportable_rows_and_distinguishes_ports_and_subdirectories(tmp_path):
+    _install(tmp_path, "alpha", "https://git.example.test/team/tools.git#alpha", SHA_A)
+    _install(tmp_path, "beta", "https://git.example.test/team/tools?access_token=private", SHA_A)
+    _install(tmp_path, "gamma", "https://git.example.test:8443/team/tools", SHA_A)
+    assert "private" not in json.dumps(export_receipts(tmp_path, None))
+    rows = [{"name": name, "origin": origin, "revision": SHA_A} for name, origin in [
+        ("alpha", "https://git.example.test/team/tools.git#other"),
+        ("gamma", "https://git.example.test/team/tools"),
+        ("missing", "https://git.example.test/team/tools?key=private"),
+        ("broken", "https://[invalid"),
+        ("malformed", "https://git.example.test/team/tools"),
+    ]]
+    rows.insert(0, {"name": "bad", "origin": "local"})
+    rows[-1]["revision"] = "bad"
+    steps = plan_restore({"version": 1, "plugins": rows}, tmp_path)
+    assert [s.action for s in steps] == ["skipped", "conflict", "conflict", "skipped", "skipped", "skipped"]
+    assert "private" not in repr(steps)
+    item = {"name": "x", "origin": "https://git.example.test/team/tools", "revision": SHA_A}
+    duplicate = plan_restore({"version": 1, "plugins": [item, {**item, "revision": SHA_B}]}, tmp_path)
+    assert [s.action for s in duplicate] == ["conflict", "conflict"]

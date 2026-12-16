@@ -1731,7 +1731,8 @@ def _prepare_target_delivery(
     # Continuable surface (D1/D2/D6) from platform config ``extra``; default "thread".
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session
     # ``(platform, chat_id, None)``. Unsupported adapters fail SAFE to thread.
-    in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel"
+    # A Discord thread target (chat_id == thread_id) has no flat session: replies stay in the thread.
+    in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel" and str(thread_id) != str(chat_id)
     if (
         in_channel_surface
         and runtime_adapter is not None

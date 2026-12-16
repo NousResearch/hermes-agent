@@ -18,15 +18,17 @@ handler builds for the user's reply:
 
 import asyncio
 from concurrent.futures import Future
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from cron.scheduler_delivery import _deliver_result
-from gateway.config import Platform, PlatformConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
-from gateway.session import build_session_key
+from gateway.session import SessionStore, build_session_key
+from hermes_constants import get_hermes_home
 
 import plugins.platforms.discord.adapter as discord_platform
 from plugins.platforms.discord.adapter import DiscordAdapter
@@ -97,7 +99,10 @@ def _run_coro(coro, _loop):
     return future
 
 
-def _deliver(adapter: DiscordAdapter, extra: dict, *, attach_to_session: bool = True) -> None:
+def _deliver(
+    adapter: DiscordAdapter, extra: dict, *, attach_to_session: bool = True, stub_mirror: bool = True,
+    **job_overrides,
+) -> None:
     gateway_config = MagicMock()
     gateway_config.platforms = {
         Platform.DISCORD: PlatformConfig(enabled=True, token="fake-token", extra=dict(extra)),
@@ -113,11 +118,12 @@ def _deliver(adapter: DiscordAdapter, extra: dict, *, attach_to_session: bool = 
             "user_id": str(ORIGIN_USER), "chat_name": "Hermes Server / #general",
         },
         "attach_to_session": attach_to_session,
+        **job_overrides,
     }
     with patch("gateway.config.load_gateway_config", return_value=gateway_config), \
          patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
          patch("asyncio.run_coroutine_threadsafe", side_effect=_run_coro), \
-         patch("gateway.mirror.mirror_to_session", return_value=True):
+         (patch("gateway.mirror.mirror_to_session", return_value=True) if stub_mirror else nullcontext()):
         assert _deliver_result(
             job, "Here is today's brief.", adapters={Platform.DISCORD: adapter}, loop=loop) is None
 
@@ -222,3 +228,18 @@ def test_adapter_without_the_capability_falls_back_to_thread():
     adapter.create_handoff_thread.assert_awaited_once()
     assert _sent_thread_ids(adapter) == [HANDOFF_THREAD_ID]
     assert all(s.thread_id == HANDOFF_THREAD_ID for s in _seeded_sources(adapter))
+
+
+def test_in_channel_job_created_in_a_thread_keeps_the_brief_in_that_thread():
+    adapter = _adapter(IN_CHANNEL)
+    store = adapter._session_store = SessionStore(get_hermes_home() / "sessions", GatewayConfig())
+    thread = FakeThread(555, parent=FakeTextChannel())
+    message = _message(channel=thread, author_id=ORIGIN_USER,
+                       msg_type=discord_platform.discord.MessageType.default)
+    session_id = store.get_or_create_session(_inbound_source(adapter, message)).session_id
+
+    origin = {"platform": "discord", "chat_id": "555", "thread_id": "555",
+              "chat_type": "thread", "user_id": str(ORIGIN_USER)}
+    _deliver(adapter, IN_CHANNEL, stub_mirror=False, deliver="origin", origin=origin)
+
+    assert any("Here is today's brief." in m["content"] for m in store.load_transcript(session_id))

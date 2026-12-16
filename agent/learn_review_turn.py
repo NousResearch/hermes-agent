@@ -11,7 +11,7 @@ module enforces it in the runtime, for that one turn only.
 * :func:`refusal` is the deny-by-default check every tool execution path calls: only
   :data:`READ_ONLY_TOOLS` run; anything else (writes, terminal, code, memory, skill_manage,
   delegation, the Tool Search bridge, MCP, plugins, a name the model invented) is refused.
-* :func:`filter_tool_schemas` drops every other tool from the request the model sees.
+* Tool definitions stay stable across turns for prompt caching. Enforcement happens at dispatch.
 * :func:`suppresses_learning_side_effects` turns off the turn-end memory sync and the background
   memory/skill review, which would otherwise write from the proposal turn.
 * :func:`render_review` is the single hook for the final answer of a review turn.
@@ -82,15 +82,6 @@ def refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     if active_mode(agent) is None or tool_name in READ_ONLY_TOOLS:
         return None
     return _REFUSAL.format(tool=tool_name or "This tool", allowed=", ".join(sorted(READ_ONLY_TOOLS)))
-
-
-def filter_tool_schemas(agent: Any, tools: Optional[list]) -> Optional[list]:
-    """The request's tool list for this turn: unchanged outside a review turn, else only the
-    read-only tools (``None`` when none of them is loaded)."""
-    if active_mode(agent) is None or not tools:
-        return tools
-    kept = [t for t in tools if isinstance(t, dict) and (t.get("function") or {}).get("name") in READ_ONLY_TOOLS]
-    return kept or None
 
 
 def suppresses_learning_side_effects(agent: Any) -> bool:

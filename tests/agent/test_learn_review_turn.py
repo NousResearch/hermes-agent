@@ -97,7 +97,7 @@ def test_forged_calls_in_a_review_turn_never_reach_an_executor_and_the_next_turn
     assert target.read_text() == "forged", after
 
 
-def test_a_review_turn_offers_only_read_tools_and_triggers_no_learning_side_effects(tmp_path):
+def test_a_review_turn_preserves_tool_schemas_and_triggers_no_learning_side_effects(tmp_path):
     from agent.turn_finalizer import _mirror_turn_to_memory
 
     agent = _make_agent(tmp_path)
@@ -108,15 +108,16 @@ def test_a_review_turn_offers_only_read_tools_and_triggers_no_learning_side_effe
 
     def _offered():
         kwargs = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
-        return sorted(t["function"]["name"] for t in kwargs.get("tools") or [])
+        return kwargs.get("tools") or []
 
     def _finish():
         _mirror_turn_to_memory(agent, original_user_message="m", final_response="done", interrupted=False,
                                messages=[], review_memory=True, review_skills=True, vetoed=False)
 
+    original = _offered()
     token = learn_review_turn.begin_turn(agent, "[/learn:propose]\nTHE REQUEST: ...")
     try:
-        assert _offered() == ["read_file", "skill_view"]
+        assert _offered() == original
         _finish()
     finally:
         learn_review_turn.end_turn(agent, token)
@@ -126,7 +127,7 @@ def test_a_review_turn_offers_only_read_tools_and_triggers_no_learning_side_effe
     # A later turn whose message only QUOTES the marker mid-line is a normal turn.
     token = learn_review_turn.begin_turn(agent, 'what did "[/learn:propose]" do?')
     try:
-        assert len(_offered()) == 6
+        assert _offered() == original and len(original) == 6
         _finish()
     finally:
         learn_review_turn.end_turn(agent, token)

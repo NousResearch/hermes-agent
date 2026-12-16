@@ -59,7 +59,7 @@ def _serve(ws):
 
 
 def _revs(page):
-    rows = json.loads(page.split("let rows = ", 1)[1].split(";\nconst inflight", 1)[0])
+    rows, _ = json.JSONDecoder().raw_decode(page.split("let rows = ", 1)[1])
     return {r["id"]: r["revision"] for r in rows}
 
 

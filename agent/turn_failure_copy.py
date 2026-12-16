@@ -50,6 +50,28 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
     return result
 
 
+def failed_turn_result(final_response: str, messages: Any, api_call_count: int, error: str) -> dict[str, Any]:
+    """Base failed-turn result dict shared by the two terminal paths."""
+    return {
+        "final_response": final_response, "messages": messages, "api_calls": api_call_count,
+        "completed": False, "failed": True, "error": error,
+    }
+
+
+def with_delivered_partial(final_response: str, error_summary: str, delivered: str) -> tuple[str, bool]:
+    """Prepend delivered partial text to a terminal error body ("" unchanged).
+
+    Returns ``(final_response, keep_partial)``; callers set ``result["partial"]``
+    when ``keep_partial`` so the gateway emits ``payload.partial`` and surfaces
+    retain the bubble instead of clearing it. ``final_response`` must stay
+    distinct from ``error`` — that inequality is the retention contract.
+    """
+    _delivered = (delivered or "").strip()
+    if not _delivered or _delivered == (error_summary or "").strip():
+        return final_response, False
+    return f"{_delivered}\n\n{final_response}", True
+
+
 # ---- failed-turn transcript boundary ----------------------------------------------------------
 # The Hermes-authored assistant row that closes a durable turn which ended without one. A
 # transcript boundary, NOT the model's answer: no provider/model error or refusal detail is

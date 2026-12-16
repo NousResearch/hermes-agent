@@ -36,8 +36,9 @@ from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, backup_provider_clause,
-    content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
-    provider_label_for, site_copy, stamp_failure,
+    content_policy_copy, exhausted_copy, failed_turn_result as _failed_turn_result,
+    limit_reset_copy, nonretryable_copy, provider_label_for, site_copy, stamp_failure,
+    with_delivered_partial as _with_delivered_partial,
 )
 from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
@@ -810,14 +811,6 @@ def recover_after_classification(
     return False, recovered_with_pool
 
 
-def _failed_turn_result(final_response: str, messages: Any, api_call_count: int, error: str) -> dict[str, Any]:
-    """Base failed-turn result dict shared by the two terminal paths."""
-    return {
-        "final_response": final_response, "messages": messages, "api_calls": api_call_count,
-        "completed": False, "failed": True, "error": error,
-    }
-
-
 def settle_delivered_partial(agent: Any, messages: Any, current_turn_user_idx: Any) -> str:
     """Visible text already delivered this turn ("" when none), collapsing any continuation
     trail first so the terminal persist never keeps a dangling synthetic nudge (#119001).
@@ -835,20 +828,6 @@ def settle_delivered_partial(agent: Any, messages: Any, current_turn_user_idx: A
         from agent.agent_runtime_helpers import strip_think_blocks
         return strip_think_blocks(agent, live).strip() or collapsed
     return collapsed
-
-
-def _with_delivered_partial(final_response: str, error_summary: str, delivered: str) -> tuple:
-    """Prepend delivered partial text to a terminal error body ("" unchanged).
-
-    Returns ``(final_response, keep_partial)``; callers set ``result["partial"]``
-    when ``keep_partial`` so the gateway emits ``payload.partial`` and surfaces
-    retain the bubble instead of clearing it. ``final_response`` must stay
-    distinct from ``error`` — that inequality is the retention contract.
-    """
-    _delivered = (delivered or "").strip()
-    if not _delivered or _delivered == (error_summary or "").strip():
-        return final_response, False
-    return f"{_delivered}\n\n{final_response}", True
 
 
 def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:

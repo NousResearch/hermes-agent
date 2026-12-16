@@ -29,11 +29,13 @@ def registry(monkeypatch):
     monkeypatch.setattr(_providers, "_PROVIDER_LIST_CACHE", None)
 
 
-def _build(provider: str, base: str) -> dict:
+def _build(
+    provider: str, base: str, *, max_tokens: int | None = 800, task: str = "compression"
+) -> dict:
     from agent.auxiliary_client import _build_call_kwargs
 
     return _build_call_kwargs(
-        provider, "some-model", MSGS, max_tokens=800, base_url=base, task="compression"
+        provider, "some-model", MSGS, max_tokens=max_tokens, base_url=base, task=task
     )
 
 
@@ -66,9 +68,15 @@ def test_default_process_profile_still_drops_the_cap(registry):
     assert _cap(kwargs) == {}
 
 
-def test_deepseek_profile_forwards_the_cap(registry):
-    """DeepSeek's API caps an omitted max_tokens at 8192 while /v1/models advertises 393216,
-    so a compression summary budget above 8192 is cut mid-sentence
-    (finish_reason=length) and compaction aborts. Its profile must opt in."""
-    kwargs = _build("deepseek", "https://api.deepseek.com/v1")
-    assert _cap(kwargs) == {"max_tokens": 800}
+def test_deepseek_compression_cap_clears_every_omitted_default_and_stays_compression_only(
+    registry,
+):
+    """DeepSeek counts reasoning inside max_tokens, so the compression cap must not undercut any
+    of its omitted-param defaults (8K / 64K / 128K), and other aux tasks must stay uncapped."""
+    url = "https://api.deepseek.com/v1"
+    assert (
+        _cap(_build("deepseek", url, max_tokens=None, task="compression"))["max_tokens"]
+        >= 131_072
+    )
+    assert _cap(_build("deepseek", url, max_tokens=None, task="title_generation")) == {}
+    assert _cap(_build("deepseek", url, max_tokens=400, task="profile_describer")) == {}

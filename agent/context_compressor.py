@@ -193,23 +193,6 @@ def _response_finish_reason(response: Any) -> str:
 # into every subsequent iterative-update prompt. (Ported from earendil-works/pi#7048 / commit 97fa14e39.)
 _TRUNCATED_SUMMARY_MARKER = "finish_reason=length"
 
-
-def _route_forwards_max_tokens(provider: Optional[str]) -> bool:
-    """Whether this provider's profile opted in to forwarding an explicit ``max_tokens``.
-
-    Only then can the summary call carry its budget as a wire cap. Providers that do not opt in
-    keep today's behavior (param omitted → their own default), so a summary budget cannot
-    truncate a route that would have honored a larger implicit cap.
-    """
-    norm = str(provider or "").strip().lower()
-    if not norm or norm in {"auto"}:
-        return False
-    try:
-        from agent.auxiliary_profile_gates import profile_forwards_max_tokens
-        return profile_forwards_max_tokens(norm)
-    except Exception:
-        return False
-
 # A provider can return a natural-language refusal with finish_reason="stop". It is
 # non-empty, so the usual response validation accepts it, but it contains none of
 # the checkpoint needed to safely replace the compacted turns. Keep this narrow:
@@ -3466,7 +3449,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self.summary_model = ""  # empty = use main model
         self._clear_compression_failure_cooldown()  # no cooldown — retry immediately
 
-    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset(), summary_budget: int | None = None) -> str:
+    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset()) -> str:
         """Issue the single aux summary call; return validated content text.
         ``messages`` is the ``[system, user]`` pair from ``_build_summary_prompt``.
         Raises RuntimeError for empty content or a length-truncated (PARTIAL) summary so the failure
@@ -3480,14 +3463,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 "api_mode": self.api_mode,
             },
             "messages": list(messages), "route_info": _aux_route, "data_use": data_use,
-            # NO max_tokens by default: a forwarded hard cap truncates summaries when a thinking
-            # model burns it. The prompt asks for `summary_budget` tokens, and a provider whose
-            # OMITTED-cap default is lower than that budget (DeepSeek: 8192) cuts the summary
-            # mid-sentence (finish_reason=length) → compression aborts. Forward the budget only
-            # on a route whose profile opted in via `forwards_max_tokens` (it honors the param).
+            # NO max_tokens: a forwarded hard cap truncates summaries (thinking models burn it). Timeout: call_llm config.
         }
-        if summary_budget and _route_forwards_max_tokens(self.provider):
-            call_kwargs["max_tokens"] = summary_budget
         # Pinned route (stall fallback) replaces task routing so the retry leaves the stalled backend.
         self._apply_summary_route(call_kwargs, _pinned_summary_call_kwargs())
         # Compression is atomic: protect the in-flight summary call from a mid-turn gateway interrupt.
@@ -3611,9 +3588,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
-            content = self._call_summary_llm(
-                messages, prompt_started_at, data_use_requirement(turns_to_summarize), summary_budget
-            )
+            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content

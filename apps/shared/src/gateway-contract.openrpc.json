@@ -9440,23 +9440,6 @@
             "default": null,
             "title": "Run Budget"
           },
-          "max_budget_usd": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Max Budget Usd"
-          },
-          "require_pricing": {
-            "default": false,
-            "title": "Require Pricing",
-            "type": "boolean"
-          },
           "verbose": {
             "default": false,
             "title": "Verbose",
@@ -12313,6 +12296,25 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSpendCeiling": {
+        "additionalProperties": false,
+        "properties": {
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "require_pricing": {
+            "default": false,
+            "title": "Require Pricing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "usd"
+        ],
+        "title": "CanonicalSpendCeiling",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -12534,6 +12536,17 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "spend_ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalSpendCeiling"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

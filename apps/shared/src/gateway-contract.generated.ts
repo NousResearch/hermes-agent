@@ -5586,8 +5586,6 @@ export interface CanonicalCreateParams {
   service_tier?: string | null
   cwd_explicit?: boolean | null
   run_budget?: number | null
-  max_budget_usd?: number | null
-  require_pricing?: boolean
   verbose?: boolean
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null
@@ -5819,6 +5817,7 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  spend_ceiling?: CanonicalSpendCeiling | null
 }
 export interface CanonicalAttachment {
   path: string
@@ -5834,6 +5833,10 @@ export interface CanonicalModelOverride {
   model: string
   provider?: string | null
   reasoning?: string | null
+}
+export interface CanonicalSpendCeiling {
+  usd: number
+  require_pricing?: boolean
 }
 /** ``prompt.submit``: the admission receipt, or ``{voice_stopped: true}``. */
 export type CanonicalSubmitResult = AdmissionStatus | CanonicalVoiceStopped

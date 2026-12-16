@@ -219,9 +219,6 @@ class GatewaySessionAgentMixin:
             # None leaves the agent reading the owner's config, as before.
             run_budget_seconds=policy.run_budget_seconds if policy else None,
         )
-        if policy is not None:
-            from agent.spend_ceiling import bind as bind_spend_ceiling
-            bind_spend_ceiling(agent, *policy.spend_ceiling)
         if policy is not None and policy.credential_ref is not None:
             from gateway.session_policy import launch_key
             from persistence.core.errors import AuthorityRefusal

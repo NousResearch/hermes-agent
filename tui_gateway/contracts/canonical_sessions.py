@@ -51,10 +51,6 @@ class CanonicalCreateParams(ProfileParams):
     cwd_explicit: bool | None = None
     # Wall-clock budget per run in seconds (the classic CLI's `--run-budget`).
     run_budget: float | None = None
-    # The classic one-shot CLI's `--max-budget-usd` / `--require-pricing`: this session's estimated
-    # spend ceiling (no further model call once reached) and whether unknown pricing refuses the run.
-    max_budget_usd: float | None = None
-    require_pricing: bool = False
     # The classic CLI's `-v`: the session agent's status lines are not quieted.
     verbose: bool = False
     # A shell-launched client's allowlisted environment (HERMES_* behaviour values, toolchain PATH/venv),
@@ -258,6 +254,12 @@ class CanonicalModelOverride(Params):
     reasoning: str | None = None
 
 
+class CanonicalSpendCeiling(Params):
+    # The classic one-shot CLI's `--max-budget-usd` / `--require-pricing`, for this admission only.
+    usd: float
+    require_pricing: bool = False
+
+
 class CanonicalSubmitParams(CanonicalSessionParams):
     text: str
     submission_id: str | None = None
@@ -288,6 +290,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # This invocation's estimated spend ceiling (`hermes chat -q --max-budget-usd`): binds this
+    # admission's execution only, measured from its start; never frozen into the session.
+    spend_ceiling: CanonicalSpendCeiling | None = None
 
 
 class CanonicalVoiceStopped(Result):

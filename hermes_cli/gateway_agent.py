@@ -812,6 +812,11 @@ class GatewayAgent:
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
                 params["hermes_launched"] = True
+        if getattr(self, "spend_ceiling_usd", None) is not None:
+            # This invocation's `--max-budget-usd` (agent/spend_ceiling.bind): bound to the admission it
+            # submits, never to the session, so a later resume runs under its own flags only.
+            params["spend_ceiling"] = {"usd": self.spend_ceiling_usd,
+                                       "require_pricing": bool(getattr(self, "spend_ceiling_strict", False))}
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True

@@ -12,7 +12,7 @@ from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch', 'spend_ceiling')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -59,6 +59,16 @@ def admit_cli_turn(params):
         # request (main's batch panel: classic CLI, Ink TUI). Viewers that never set it (an ACP
         # editor, a raw WebSocket client) answer per-question cards.
         committed['clarify_batch'] = True
+    ceiling = params.get('spend_ceiling')
+    if ceiling is not None:
+        usd = ceiling.get('usd') if isinstance(ceiling, dict) else None
+        if (not isinstance(ceiling, dict) or set(ceiling) - {'usd', 'require_pricing'}
+                or isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd < float('inf')
+                or type(ceiling.get('require_pricing', False)) is not bool):
+            raise AuthorityRefusal('invalid_params')
+        # `hermes chat -q --max-budget-usd`: this admission's ceiling, never the session's (a resume
+        # carries its own flags, or none).
+        committed['spend_ceiling'] = {'usd': float(usd), 'require_pricing': ceiling.get('require_pricing', False)}
     return {'cli_turn_v1': committed} if committed else {}
 
 
@@ -226,6 +236,14 @@ def turn_selects_route(turn) -> bool:
     api = (api_execution.get() or {}).get('settings') or {}
     return bool(cli_turn(turn._ctx.inbound_message_id).get('model_override') or api.get('requested_model')
                 or api.get('requested_provider') or api.get('route'))
+
+
+def bind_turn_spend_ceiling(turn, agent):
+    """Bind the executing admission's spend ceiling to the (possibly cached) agent, or clear it: a
+    ceiling never outlives the admission that carried it."""
+    from agent.spend_ceiling import bind
+    ceiling = cli_turn(turn._ctx.inbound_message_id).get('spend_ceiling') or {}
+    bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')))
 
 
 def one_turn_reasoning(turn, reasoning_config):

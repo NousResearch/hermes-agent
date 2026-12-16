@@ -32,9 +32,11 @@ def parse_ceiling(value: str) -> float:
 
 
 def bind(agent: Any, ceiling_usd: Optional[float], strict: bool) -> None:
-    """Attach this invocation's ceiling to its agent (None = no ceiling)."""
+    """Attach this invocation's ceiling to its agent (None = no ceiling). Spend is measured from here:
+    a resumed or cached agent's earlier runs never count against a new invocation's ceiling."""
     agent.spend_ceiling_usd = ceiling_usd
     agent.spend_ceiling_strict = bool(strict and ceiling_usd is not None)
+    agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0)
 
 
 def _route_has_pricing(agent: Any) -> bool:
@@ -48,7 +50,8 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     ceiling = getattr(agent, "spend_ceiling_usd", None)
     if ceiling is None:
         return None
-    spent = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0)
+    spent = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(
+        getattr(agent, "spend_ceiling_base_usd", 0.0) or 0.0)
     status = getattr(agent, "session_cost_status", "unknown")
     report = {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
               "cost_status": status, "model": getattr(agent, "model", None)}

@@ -16,8 +16,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
-                           'service_tier', 'cwd_explicit', 'run_budget', 'max_budget_usd',
-                           'require_pricing', 'verbose', 'row_cwd', 'project_id',
+                           'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
                            'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -392,13 +391,6 @@ class LocalSessionPolicy:
         return _normalize_run_budget_seconds(self.config().get('agent', {}).get('run_budget_seconds'))
 
     @property
-    def spend_ceiling(self):
-        """Frozen `--max-budget-usd` / `--require-pricing` of the one-shot run that created this session:
-        ``(ceiling_usd or None, strict)``. Session-scoped, never read from the profile's config."""
-        request = json.loads(self.request_json)
-        return request.get('max_budget_usd'), bool(request.get('require_pricing'))
-
-    @property
     def reasoning_config(self):
         from hermes_constants import resolve_reasoning_config
         return resolve_reasoning_config(self.config(), self.model or '')
@@ -717,12 +709,6 @@ def _apply_launch_overrides(params, config):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
             _refuse('run_budget', 'must be a positive number of seconds')
         config.setdefault('agent', {})['run_budget_seconds'] = float(value)
-    if 'max_budget_usd' in params:
-        value = params['max_budget_usd']
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float('inf'):
-            _refuse('max_budget_usd', 'must be a positive dollar amount')
-    if params.get('require_pricing') and 'max_budget_usd' not in params:
-        _refuse('require_pricing', 'needs max_budget_usd')
     if params.get('checkpoints'):
         section = config.get('checkpoints')
         section = dict(section) if isinstance(section, dict) else {'enabled': bool(section)} if section else {}

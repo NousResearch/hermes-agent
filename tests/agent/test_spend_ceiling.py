@@ -10,8 +10,9 @@ from hermes_cli.turn_exit import turn_exit_code
 
 def _agent(spent=0.0, status="estimated", ceiling=0.05, strict=False):
     agent = SimpleNamespace(model="ci-model", provider="custom", base_url="http://127.0.0.1:1/v1", api_key="k",
-                            session_estimated_cost_usd=spent, session_cost_status=status)
+                            session_estimated_cost_usd=0.0, session_cost_status=status)
     spend_ceiling.bind(agent, ceiling, strict)
+    agent.session_estimated_cost_usd = spent  # spent by this invocation, after the bind
     return agent
 
 

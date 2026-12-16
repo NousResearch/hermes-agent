@@ -65,8 +65,6 @@ def _gateway_launch(cli):
             "pass_session_id": getattr(cli, "pass_session_id", False) or None,
             "ignore_rules": getattr(cli, "ignore_rules", False) or None,
             "run_budget": getattr(cli, "_explicit_run_budget", None),
-            "max_budget_usd": (getattr(cli, "_spend_ceiling", None) or (None, False))[0],
-            "require_pricing": (getattr(cli, "_spend_ceiling", None) or (None, False))[1] or None,
             "verbose": getattr(cli, "verbose", False) or None,
             "skills": _explicit_launch_skills(cli)}
 

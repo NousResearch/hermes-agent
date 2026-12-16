@@ -22,6 +22,7 @@ class MachineShell:
     env_task: str
     chain: tuple[str, ...]
     cwd: str
+    record_cwd: Callable[[str, str], None]
 
 
 current_machine_shell: contextvars.ContextVar[Optional[MachineShell]] = contextvars.ContextVar(

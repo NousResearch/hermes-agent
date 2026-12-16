@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import threading
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from terminal_backends.environment import shell_state_scope
 from tools.terminal_tool import (
@@ -103,10 +103,12 @@ def ssh_machine_shell_chain(env_task: str, owner: str, overrides: dict) -> tuple
 
 
 @contextlib.contextmanager
-def bind_machine_shell(env_task: str, chain: tuple[str, ...]) -> Iterator[None]:
+def bind_machine_shell(
+    env_task: str, chain: tuple[str, ...], record_cwd: Callable[[str, str], None],
+) -> Iterator[None]:
     # File tools execute on the backend directly; terminal_tool also looks up the chain by task.
     cwd = get_session_cwd(chain[0] if chain else env_task) or "~"
-    token = current_machine_shell.set(MachineShell(env_task, chain, cwd))
+    token = current_machine_shell.set(MachineShell(env_task, chain, cwd, record_cwd))
     try:
         with shell_state_scope(chain):
             yield

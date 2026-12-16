@@ -143,7 +143,8 @@ def test_dispatch_routes_named_machine_to_isolated_ssh_task_and_refuses_unknown(
     assert "error" in unsupported and "not supported" in unsupported["error"]
 
 
-def test_machine_children_share_transport_but_inherit_private_shell_and_cwd(monkeypatch, tmp_path):
+@pytest.fixture
+def machine_terminal(monkeypatch, tmp_path):
     import tools.terminal_tool as terminal
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -175,6 +176,31 @@ def test_machine_children_share_transport_but_inherit_private_shell_and_cwd(monk
                                  {"task_id": owner}, "tc", call)
         return json.loads(json.loads(result)["output"])
 
+    return run, env
+
+
+def test_late_child_cwd_does_not_survive_machine_rebind(machine_terminal, monkeypatch):
+    run, env = machine_terminal
+    monkeypatch.setattr("tools.user_device.dispatch.cleanup_vm", lambda task: None)
+    execute = env.execute
+
+    def rebind_before_result(command, **kwargs):
+        result = execute(command, **kwargs)
+        if command == "cd /work":
+            store.save_connection({"kind": "ssh", "id": "devbox", "label": "Devbox",
+                                   "host": "new.lan", "agentExec": True})
+            run("chat")
+        return result
+
+    monkeypatch.setattr(env, "execute", rebind_before_result)
+    run("child", "cd /work")
+    run("chat", "cd /newproject")
+    assert run("sibling")[0] == "/newproject"
+    assert run("child")[0] == "/newproject"
+
+
+def test_machine_children_share_transport_but_inherit_private_shell_and_cwd(machine_terminal):
+    run, _ = machine_terminal
     assert run("chat", "cd /project") == ["~", ["root.sh"]]
     cwd, paths = run("child", "cd /work")
     assert cwd == "/project"

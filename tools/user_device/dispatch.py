@@ -170,7 +170,17 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
             record_session_cwd(env_task, "~")
             current = desired
         chain = ssh_machine_shell_chain(env_task, owner, current)
-    with bind_machine_shell(env_task, chain), bind_process_owner(owner if task_id else None, machine_id=machine["id"]):
+
+    def record_cwd(key: str, cwd: str) -> None:
+        # A late result must not recreate a directory cleared by a host change.
+        with _ssh_bind_lock_for(env_task):
+            if resolve_task_overrides(env_task) is current:
+                record_session_cwd(key, cwd)
+
+    with (
+        bind_machine_shell(env_task, chain, record_cwd),
+        bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
+    ):
         return call(args, {**kwargs, "task_id": env_task})
 
 

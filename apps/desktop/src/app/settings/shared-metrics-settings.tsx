@@ -64,7 +64,7 @@ function SharedMetricsSettingsForOwner({ connectionId, profile }: SharedMetricsO
     [connectionId, profile]
   )
 
-  // eslint-disable-next-line no-restricted-syntax -- component lifetime flag, not a reactive-value mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- component lifetime flag, not a reactive-value mirror
   useEffect(() => {
     let cancelled = false
     mounted.current = true

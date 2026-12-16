@@ -12,6 +12,7 @@ import io
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
@@ -219,12 +220,19 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
         )
     else:
         conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
-    if _ACTIVE_BUDGET.get() is not None:
+    if _ACTIVE_BUDGET.get() is not None or _ACTIVE_CANCELS.get():
         conn.response_class = _BudgetedResponse
     return conn
 
 
 _RETRYABLE_STATUSES = {500, 502, 503, 504}
+_DOWNLOAD_RETRYABLE_STATUSES = _RETRYABLE_STATUSES | {408, 429, 520, 521, 522, 523, 524}
+_DOWNLOAD_SINGLE_READ_TIMEOUT = 60.0
+_CANCEL_POLL_INTERVAL = 0.25
+
+
+class _DownloadCancelled(Exception):
+    """Internal signal telling sibling download workers to stop after a fatal error."""
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,13 @@ class _TimeBudget:
 
 
 _ACTIVE_BUDGET: ContextVar[_TimeBudget | None] = ContextVar("_r2_time_budget", default=None)
+_ACTIVE_CANCELS: ContextVar[tuple[threading.Event, ...]] = ContextVar("_r2_cancels", default=())
+
+
+def _is_cancelled(*extra: threading.Event | None) -> bool:
+    return any(event.is_set() for event in _ACTIVE_CANCELS.get()) or any(
+        event is not None and event.is_set() for event in extra
+    )
 
 
 @contextlib.contextmanager
@@ -272,11 +287,24 @@ def _effective_timeout(default: float) -> float:
     return min(default, budget.per_request_timeout, remaining)
 
 
+def _socket_wait(timeout: float | None) -> float | None:
+    """One socket wait: its own timeout (None: a blocking socket), cut by the active budget."""
+    if timeout is None:
+        return None if _ACTIVE_BUDGET.get() is None else _effective_timeout(float("inf"))
+    return _effective_timeout(timeout)
+
+
+def _budget_exhausted() -> bool:
+    budget = _ACTIVE_BUDGET.get()
+    return budget is not None and budget.deadline <= time.monotonic()
+
+
 class _BudgetedSocketReader(io.RawIOBase):
-    """Give every socket wait only the time the active budget has left.
+    """Give every socket wait only the time the active budget has left and observe cancellation.
 
     A socket timeout bounds one wait, not one read: a peer that trickles header or body bytes keeps
-    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline."""
+    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline or ignores
+    batch cancellation."""
 
     def __init__(self, sock, raw: io.RawIOBase) -> None:
         super().__init__()
@@ -286,8 +314,35 @@ class _BudgetedSocketReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer) -> int | None:
-        self._sock.settimeout(_effective_timeout(self._timeout))
-        return self._raw.readinto(buffer)
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if not _ACTIVE_CANCELS.get():
+            self._sock.settimeout(_socket_wait(self._timeout))
+            return self._raw.readinto(buffer)
+        idle_deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        while True:
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            if idle_deadline is None:
+                idle_remaining = _CANCEL_POLL_INTERVAL
+            else:
+                idle_remaining = idle_deadline - time.monotonic()
+                if idle_remaining <= 0:
+                    raise TimeoutError("timed out")
+            self._sock.settimeout(min(_effective_timeout(idle_remaining), _CANCEL_POLL_INTERVAL))
+            try:
+                # Poll the socket directly: SocketIO poisons itself permanently after its first timeout.
+                return self._sock.recv_into(buffer)
+            except TimeoutError:
+                if _is_cancelled():
+                    raise _DownloadCancelled()
+                budget = _ACTIVE_BUDGET.get()
+                if budget is not None and budget.deadline <= time.monotonic():
+                    raise TimeoutError("R2 request time budget exhausted") from None
+                if idle_deadline is not None and idle_deadline <= time.monotonic():
+                    raise
+            except BlockingIOError:
+                return None
 
     def close(self) -> None:
         self._raw.close()
@@ -302,15 +357,33 @@ class _BudgetedResponse(http.client.HTTPResponse):
         self.fp = io.BufferedReader(_BudgetedSocketReader(sock, self.fp.detach()))
 
 
-def _retry_sleep(delay: float) -> bool:
-    """Sleep before a retry unless an active time budget would expire first."""
+def _wait_for_retry(delay: float, events: tuple[threading.Event, ...]) -> bool:
+    if not events:
+        time.sleep(delay)
+        return True
+    if len(events) == 1:
+        return not events[0].wait(delay)
+    deadline = time.monotonic() + delay
+    while True:
+        if any(event.is_set() for event in events):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        events[0].wait(min(0.05, remaining))
+
+
+def _retry_sleep(delay: float, *, cancel: threading.Event | None = None) -> bool:
+    """Sleep before a retry unless cancelled or an active time budget would expire first."""
+    events = tuple(event for event in (*_ACTIVE_CANCELS.get(), cancel) if event is not None)
+    if any(event.is_set() for event in events):
+        return False
     budget = _ACTIVE_BUDGET.get()
     if budget is not None:
         remaining = budget.deadline - time.monotonic()
         if remaining <= delay:
             return False
-    time.sleep(delay)
-    return True
+    return _wait_for_retry(delay, events)
 
 
 def signed_request(
@@ -375,10 +448,18 @@ def stream_file(path: str, chunk_size: int = 1024 * 1024) -> Iterable[bytes]:
             yield chunk
 
 
-def file_sha256(path: str) -> str:
+def file_sha256(path: str | bytes | os.PathLike[str]) -> str:
+    if not _ACTIVE_CANCELS.get():
+        with open(path, "rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
     digest = hashlib.sha256()
-    for chunk in stream_file(path):
-        digest.update(chunk)
+    with open(path, "rb") as handle:
+        while chunk := handle.read(4 * 1024 * 1024):
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            digest.update(chunk)
+    if _is_cancelled():
+        raise _DownloadCancelled()
     return digest.hexdigest()
 
 
@@ -464,6 +545,10 @@ class _TransferMismatch(ValueError):
     """A completed download whose size or SHA256 disagrees with its receipt."""
 
 
+class _RangedPartTruncated(_TransferMismatch):
+    """A ranged 206 part ended before delivering its full byte range."""
+
+
 def download_public_object(
     base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
     part_size: int | None = None, ranged: bool = False,
@@ -481,6 +566,7 @@ def _download_url(
     *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     """Publish a download locally only after its exact receipt matches."""
+    from scripts.releases.progress import log
     from . import r2_multipart
 
     if type(expected_size) is not int or expected_size < 0 or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
@@ -490,27 +576,54 @@ def _download_url(
         raise ValueError("Download part_size must be positive")
     file = Path(file)
     file.parent.mkdir(parents=True, exist_ok=True)
+    fallback_fresh_timestamp = False
     if ranged and expected_size > effective_part_size:
-        if r2_multipart.download_file(
-            url, file, request_headers,
-            expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
-        ):
-            return
-    _download_single(url, file, request_headers, expected_size=expected_size, expected_sha256=expected_sha256)
+        try:
+            if r2_multipart.download_file(
+                url, file, request_headers,
+                expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
+            ):
+                return
+        except (TimeoutError, _RangedPartTruncated) as error:
+            if _is_cancelled():
+                raise _DownloadCancelled() from error
+            if _budget_exhausted():
+                raise
+            reason = "timed out" if isinstance(error, TimeoutError) else "truncated"
+            log(
+                f"  ! {urlparse(url).path} parallel ranged download {reason} "
+                f"({type(error).__name__}: {error}); falling back to single-stream GET"
+            )
+        fallback_fresh_timestamp = True
+    _download_single(
+        url, file, request_headers,
+        expected_size=expected_size, expected_sha256=expected_sha256,
+        fresh_timestamp=fallback_fresh_timestamp,
+    )
 
 
 def _download_single(
     url: str, file: Path, request_headers: Callable[..., dict[str, str]],
-    *, expected_size: int, expected_sha256: str,
+    *, expected_size: int, expected_sha256: str, fresh_timestamp: bool = False,
 ) -> None:
     import tempfile
+    from scripts.releases.progress import log
 
     parsed = urlparse(url)
     for attempt in range(1, 4):
-        conn = _connection(url, timeout=_effective_timeout(600.0))
+        if _is_cancelled():
+            raise _DownloadCancelled()
+        conn = _connection(url, timeout=_effective_timeout(_DOWNLOAD_SINGLE_READ_TIMEOUT))
+        response: http.client.HTTPResponse | None = None
         temporary = None
+        retryable_error: BaseException | None = None
         try:
-            conn.request("GET", parsed.path, headers=request_headers(attempt))
+            headers = (
+                request_headers(attempt, fresh_timestamp=True)
+                if fresh_timestamp
+                else request_headers(attempt)
+            )
+            conn.request("GET", parsed.path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
                 raise R2RequestError("GET", parsed.path, response.status)
@@ -518,30 +631,51 @@ def _download_single(
             with tempfile.NamedTemporaryFile(dir=file.parent, prefix=f".{file.name}.", delete=False) as output:
                 temporary = Path(output.name)
                 while chunk := response.read(1024 * 1024):
+                    if _is_cancelled():
+                        raise _DownloadCancelled()
                     digest.update(chunk)
                     size += len(chunk)
                     if size > expected_size:
                         raise _TransferMismatch(f"Artifact checksum mismatch: {parsed.path}")
                     output.write(chunk)
+            if _is_cancelled():
+                raise _DownloadCancelled()
             if size != expected_size or digest.hexdigest() != expected_sha256:
                 raise _TransferMismatch(f"Artifact checksum mismatch: {parsed.path}")
             temporary.replace(file)
+            temporary = None
             return
-        except _TransferMismatch:
+        except _DownloadCancelled:
+            raise
+        except _TransferMismatch as error:
             # The receipt is the authority: a body that disagrees with it is a bad transfer, so
             # fetch again; a stored object that really differs fails the same way three times.
-            if attempt == 3 or not _retry_sleep(float(attempt)):
-                raise
+            retryable_error = error
         except R2RequestError as error:
-            if error.status not in _RETRYABLE_STATUSES or attempt == 3 or not _retry_sleep(float(attempt)):
+            if error.status not in _DOWNLOAD_RETRYABLE_STATUSES:
                 raise
-        except (OSError, http.client.HTTPException):
-            if attempt == 3 or not _retry_sleep(float(attempt)):
-                raise
+            retryable_error = error
+        except (OSError, http.client.HTTPException) as error:
+            retryable_error = error
         finally:
+            if response is not None:
+                response.close()
             conn.close()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+        if _is_cancelled():
+            raise _DownloadCancelled()
+        if attempt == 3:
+            raise retryable_error
+        delay = float(2 ** (attempt - 1))
+        log(
+            f"  ! {parsed.path} attempt {attempt}/3 failed "
+            f"({type(retryable_error).__name__}: {retryable_error}); retrying in {delay:.0f}s"
+        )
+        if not _retry_sleep(delay):
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            raise retryable_error
 
 
 def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
@@ -745,6 +879,11 @@ def credentials() -> tuple[dict[str, str], str, str]:
 # put
 # ---------------------------------------------------------------------------
 
+_PUT_BUDGET = 600.0
+_PUT_SOCKET_TIMEOUT = 30.0
+_PUT_TRIES = 6
+
+
 def put_object(
     creds: dict[str, str],
     base: str,
@@ -767,7 +906,10 @@ def put_object(
     if is_path:
         payload = os.fspath(payload)
         size = os.path.getsize(payload)
-        body_hash = file_sha256(payload)
+        is_multipart = size > multipart_part_size
+        # Multipart uploads hash each part inside r2_multipart.upload_file; only
+        # single-part PUTs (and 412 conflict verification) need a whole-file digest.
+        body_hash: str | None = None if is_multipart else file_sha256(payload)
 
         def body_iter_factory() -> Iterable[bytes]:
             return stream_file(payload)
@@ -775,6 +917,7 @@ def put_object(
         body: bytes | None = None
     else:
         size = len(payload)
+        is_multipart = False
         body_hash = hashlib.sha256(payload).hexdigest()
         body_iter_factory = None
         body = payload
@@ -789,26 +932,31 @@ def put_object(
     response: Response | None = None
     for _ in range(3):
         try:
-            if is_path and size > multipart_part_size:
+            if is_multipart:
                 from .r2_multipart import upload_file
 
                 upload_file(url, cast(str, payload), size, creds, content_type, extra, multipart_part_size)
                 break
-            response = (
-                fetcher(method="PUT", url=url, body_hash=body_hash, body=body,
-                        content_length=size, extra_headers=extra)
-                if fetcher is not None
-                else signed_request(
-                    "PUT", url, body=body, body_iter_factory=body_iter_factory,
-                    body_hash=body_hash, content_length=size, creds=creds, now=now,
-                    content_type=content_type, extra_headers=extra,
-                )
-            )
+            assert body_hash is not None
+            if fetcher is not None:
+                response = fetcher(method="PUT", url=url, body_hash=body_hash, body=body,
+                                   content_length=size, extra_headers=extra)
+            else:
+                # Short socket waits and more tries: a dropped runner link fails each try in
+                # seconds instead of the kernel's ~75 s connect timeout per try.
+                with time_budget(_PUT_BUDGET, per_request_timeout=_PUT_SOCKET_TIMEOUT):
+                    response = signed_request(
+                        "PUT", url, body=body, body_iter_factory=body_iter_factory,
+                        body_hash=body_hash, content_length=size, creds=creds, now=now,
+                        content_type=content_type, extra_headers=extra, tries=_PUT_TRIES,
+                    )
             break
         except R2RequestError as err:
             last_error = err
             if err.status == 412 and is_path and conditions.get("If-None-Match") == "*":
                 # Immutable conflict: verify the remote bytes ARE ours.
+                if body_hash is None:
+                    body_hash = file_sha256(cast(str, payload))
                 verify_remote_artifact(
                     url, creds, now, size, body_hash, algorithm="sha256", encoding="hex",
                     fetcher=fetcher,
@@ -825,18 +973,19 @@ def put_object(
 
     # HEAD verifies the upload landed at the right size; fall back to a
     # 1-byte ranged GET (Content-Range carries the authoritative total).
-    head = (
-        fetcher(method="HEAD", url=url, body_hash=EMPTY_SHA)
-        if fetcher is not None
-        else signed_request("HEAD", url, creds=creds, now=now)
-    )
+    if fetcher is not None:
+        head = fetcher(method="HEAD", url=url, body_hash=EMPTY_SHA)
+    else:
+        with time_budget(_PUT_BUDGET, per_request_timeout=_PUT_SOCKET_TIMEOUT):
+            # Fresh timestamp: a long resumed multipart can outlive the 15 min signature window.
+            head = signed_request("HEAD", url, creds=creds, now=amz_timestamp(), tries=_PUT_TRIES)
     remote_size = head.header("content-length")
     if remote_size is None:
         ranged = (
             fetcher(method="GET", url=url, body_hash=EMPTY_SHA,
                     extra_headers={"Range": "bytes=0-0"})
             if fetcher is not None
-            else signed_request("GET", url, creds=creds, now=now,
+            else signed_request("GET", url, creds=creds, now=amz_timestamp(),
                                 extra_headers={"Range": "bytes=0-0"})
         )
         content_range = ranged.header("content-range") or ""
@@ -890,7 +1039,7 @@ def _parse_copy_result(dest_key: str, response: Response) -> None:
     if not text:
         raise R2RequestError("PUT", dest_key, 502, "Empty CopyObject response")
     try:
-        root = ET.fromstring(text)
+        root = ET.fromstring(text)  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; parses our own R2 bucket's API response
     except ET.ParseError as exc:
         raise R2RequestError("PUT", dest_key, 502, text) from exc
     if root.tag.rsplit("}", 1)[-1] == "CopyObjectResult":

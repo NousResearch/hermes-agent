@@ -271,8 +271,9 @@ def create_execution(
              _process_start_time(pid), now, canonical_instant(scheduled_instant)),
         )
         record = _fetch(conn, execution_id)
+    assert record is not None
     _emit_execution_state(record)
-    return record  # type: ignore[return-value]
+    return record
 
 
 def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:

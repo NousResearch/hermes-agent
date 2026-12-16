@@ -6,7 +6,8 @@ hook joins every worker even after ``shutdown(wait=False)`` — one wedged worke
 exit forever. This variant spawns daemon workers and skips that registration.
 Use it for best-effort/interruptible work that must never hold the process open;
 NOT for work that must complete before exit (durable writes belong on foreground
-threads with explicit bounded joins).
+threads with explicit bounded joins). A caller that does write durably from this pool
+counts its own ops, and shutdown waits on that count, bounded, before closing the store.
 """
 
 from __future__ import annotations
@@ -47,12 +48,13 @@ class DaemonThreadPoolExecutor(ThreadPoolExecutor):
         if num_threads < self._max_workers:
             thread_name = f'{self._thread_name_prefix or self}_{num_threads:d}'
             executor_ref = weakref.ref(self, weakref_cb)
-            if hasattr(self, "_create_worker_context"):
+            create_ctx = getattr(self, "_create_worker_context", None)
+            if callable(create_ctx):
                 # Python 3.14 replaced _initializer/_initargs with a factory
                 # that supplies the worker's initializer context.
                 worker_args = (
                     executor_ref,
-                    self._create_worker_context(),
+                    create_ctx(),
                     self._work_queue,
                 )
             else:

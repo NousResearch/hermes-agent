@@ -18,6 +18,7 @@ import {
   newCompletedPair,
   readMockPrompts,
   type TranscriptMessage,
+  typeComposerPrompt,
 } from './desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
 import { writeEnvFile, writeMockProviderConfig } from './mock-provider-config.ts'
@@ -438,7 +439,6 @@ test('source launch restores only an explicitly captured exact editable root', (
     'expect-commit': 'a'.repeat(40), 'launch-spec': specPath }
 
   const writeSpec = (sourceRoot: string): void => {
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     fs.writeFileSync(specPath, JSON.stringify({ argv: [process.execPath], cwd: home, matchedShape: 'packaged',
       env: { HERMES_DESKTOP_PYTHON: process.execPath, HERMES_PYTHON_SRC_ROOT: sourceRoot } }))
   }
@@ -940,4 +940,32 @@ test('discovery splash state classification guards boot.html, portal settle race
     discoverySplashAttr: false, splashKind: null,
     guidanceRaw: JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' }),
   }, 'forbid')).toEqual({ kind: 'ready-portal' })
+})
+
+test('typeComposerPrompt holds Shift around shifted US punctuation while batching plain runs', async (): Promise<void> => {
+  const ops: string[] = []
+  const keyboard = {
+    down: async (key: string): Promise<void> => { ops.push(`down:${key}`) },
+    press: async (key: string): Promise<void> => { ops.push(`press:${key}`) },
+    type: async (text: string): Promise<void> => { ops.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { ops.push(`up:${key}`) },
+  }
+
+  await typeComposerPrompt(keyboard, 'Hello, can you hear me? Desktop smoke new abc-123')
+  expect(ops).toEqual([
+    'type:Hello, can you hear me',
+    'down:Shift',
+    'press:?',
+    'up:Shift',
+    'type: Desktop smoke new abc-123',
+  ])
+
+  const failOps: string[] = []
+  await expect(typeComposerPrompt({
+    down: async (key: string): Promise<void> => { failOps.push(`down:${key}`) },
+    press: async (): Promise<void> => { throw new Error('boom') },
+    type: async (text: string): Promise<void> => { failOps.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { failOps.push(`up:${key}`) },
+  }, 'a?b')).rejects.toThrow('boom')
+  expect(failOps).toEqual(['type:a', 'down:Shift', 'up:Shift'])
 })

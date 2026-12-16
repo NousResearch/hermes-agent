@@ -31,7 +31,7 @@ def _extract_uap13_appinstaller_path(appx_bytes: bytes) -> str | None:
     prefix appears as a whitespace-delimited token in ``<Package IgnorableNamespaces=...>``."""
     root_ns_prefixes: list[str] = []
     root: ET.Element | None = None
-    for event, elem in ET.iterparse(io.BytesIO(appx_bytes), events=("start-ns", "start")):
+    for event, elem in ET.iterparse(io.BytesIO(appx_bytes), events=("start-ns", "start")):  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
         if event == "start-ns":
             prefix, uri = elem
             if root is None and uri == UAP13_XMLNS and prefix:
@@ -80,7 +80,7 @@ def read(bundle: Path) -> dict | None:
         with zipfile.ZipFile(bundle, "r") as outer:
             if not _makeappx_codecs_only(outer):
                 return None
-            manifest = ET.fromstring(outer.read("AppxMetadata/AppxBundleManifest.xml"))
+            manifest = ET.fromstring(outer.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
             identity = manifest.find("{*}Identity")
             packages = [p for p in manifest.findall("{*}Packages/{*}Package") if p.get("Type") == "application"]
             inner_logical = packages[0].get("FileName") if len(packages) == 1 else None
@@ -94,7 +94,7 @@ def read(bundle: Path) -> dict | None:
                 ai_member = _find_opc_zip_member(inner, ai_logical) if ai_logical else None
                 if not ai_member:
                     return None
-                descriptor = ET.fromstring(inner.read(ai_member))
+                descriptor = ET.fromstring(inner.read(ai_member))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     # Unreadable bytes read as no facts, not an aborted job: besides a bad archive or CRC, a
     # member can carry a corrupt deflate stream (zlib.error), an encryption flag (RuntimeError), a
     # non-UTF-8 name (ValueError) or an XML encoding expat lacks (LookupError, ValueError).

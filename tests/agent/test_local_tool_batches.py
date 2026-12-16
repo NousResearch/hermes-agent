@@ -22,7 +22,7 @@ def _response(calls=None):
 
 @pytest.fixture
 def mcp_server(tmp_path):
-    from tools.mcp.discovery import register_mcp_servers
+    from tools.mcp.manager import register_mcp_servers
     from tools.mcp.runtime import shutdown_mcp_servers
 
     server = tmp_path / "server.py"

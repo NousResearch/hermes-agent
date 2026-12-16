@@ -117,6 +117,20 @@ def test_retired_chatgpt_codex_slugs_are_never_offered(monkeypatch, tmp_path):
     assert _finalize_picker_rows(rows, {}, "gpt-5.5")[0]["models"] == ["gpt-6-sol"]
 
 
+def test_picker_synthesizes_900k_for_the_current_codex_lineup():
+    """The 6.1 and 6.2 tiers publish an 872K ``max_context_window`` on the Codex
+    catalog and accepted 860K input live, so each base gets its ``-900k`` row;
+    leaving one out capped it at its advertised 272K/500K with no opt-in."""
+    from hermes_cli.codex_models import _finalize_codex_models
+
+    lineup = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
+    out = _finalize_codex_models(lineup)
+
+    for base in lineup:
+        assert f"{base}-900k" in out
+        assert out.index(f"{base}-900k") == out.index(base) + 1
+
+
 def test_picker_never_synthesizes_900k_for_pro_or_unknown_slugs():
     """Eligibility is an exact predicate, not a family-prefix match:
     ``-pro`` slugs are not routable on Codex OAuth (backend 400s them) and

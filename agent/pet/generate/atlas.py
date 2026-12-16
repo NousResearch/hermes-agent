@@ -418,7 +418,7 @@ def _frame_x_ranges(strip, frame_count: int) -> list[tuple[int, int]] | None:
         gi = min(range(len(groups) - 1), key=lambda i: groups[i + 1][0] - groups[i][1])
         groups[gi][1] = groups[gi + 1][1]
         del groups[gi + 1]
-    return [tuple(g) for g in groups]
+    return [(g[0], g[1]) for g in groups]
 
 
 def _significant_subject_boxes(image, *, min_mass: int = 32) -> list[tuple[int, int, int, int]]:

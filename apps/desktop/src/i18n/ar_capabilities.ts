@@ -1,3 +1,4 @@
+import { arDesktopHalf } from './ar_desktop_half'
 import { arPluginPreviewAccess } from './ar_plugin_preview_access'
 import { arPluginUpdateAll } from './ar_plugin_update_all'
 import type { TranslationOverrides } from './define-locale'
@@ -25,9 +26,20 @@ export const arCapabilities = {
     remotePluginHint: 'افتح هذا الملف الشخصي على بوابته لإدارة إضافاته. يستخدم تثبيت الإضافات البوابة المتصلة.',
     showAllToolsets: (count: number) => `عرض الكل (${count})`,
     plugins: {
+      capabilitiesTitle: 'قدرات المضيف',
+      pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,
+      pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
+      ...arDesktopHalf,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
+      restartRequired: 'يتطلب إعادة التشغيل',
+      restartRequiredTip: 'أعد تشغيل Hermes حتى يبدأ مفعول هذه الإضافة.',
+      restartRequiredToast: (name: string) => `تم تفعيل ${name}. أعد تشغيل Hermes حتى يبدأ مفعولها.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `تحتاج الإضافة ${names} إلى إعادة تشغيل Hermes حتى يبدأ مفعولها.`
+          : `تحتاج ${count} إضافات إلى إعادة تشغيل Hermes حتى يبدأ مفعولها: ${names}.`,
       folderAccess: {
         title: 'الوصول إلى المجلدات',
         hint: (name: string) => `يمكن لـ ${name} قراءة الملفات وتعديلها في هذه المجلدات. يسري الإلغاء فورًا.`,

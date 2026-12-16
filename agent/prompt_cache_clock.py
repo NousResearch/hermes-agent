@@ -369,8 +369,9 @@ def _stored_clock(store: Any) -> Optional[Callable[[str], Any]]:
     """The store's clock read as a ``{"clock", "last_assistant_at", "generation"}`` mapping, or None."""
     reader: Any = getattr(store, "prompt_cache_clock", None)
     if callable(reader):
+        clock_reader = reader
         def read(session_id: str) -> dict[str, Any]:
-            record = reader(session_id)
+            record = clock_reader(session_id)
             if record is None:
                 return {}
             return {"clock": record.clock, "last_assistant_at": record.last_assistant_at,

@@ -104,6 +104,23 @@ def build_status_fields(
     }
 
 
+def account_usage_status_lines(provider: str) -> list[str]:
+    """The provider's account usage as a ``/status`` section, only when its
+    ``account_usage_policy()`` opts in with ``show_in_status``."""
+    from agent.account_usage import account_limit_lines, declared_account_usage_policy
+
+    policy = declared_account_usage_policy(provider)
+    if not policy or not policy["show_in_status"]:
+        return []
+    lines = account_limit_lines(provider)
+    return ["", *lines] if lines else []
+
+
+def status_sections(provider: str) -> list[str]:
+    """Trailing ``/status`` sections: opted-in account usage, then the egress proxy."""
+    return account_usage_status_lines(provider) + egress_status_lines()
+
+
 def egress_status_lines() -> list[str]:
     """The Docker egress proxy status, as a trailing ``/status`` section (blank line first); empty unless the
     egress proxy is enabled in config or has been set up, so users without it see no extra noise."""

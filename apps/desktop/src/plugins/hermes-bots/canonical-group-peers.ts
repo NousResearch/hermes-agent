@@ -488,7 +488,12 @@ export function peerRenewalSettled(binding: CanonicalGroupBinding, timeoutMs = S
 /** A member the room pinned to another gateway, and whether it has joined (`ready`), as `groups.state`
  *  reports its route: absent until it registers, `needs_reauthorization` once its access ended,
  *  `unavailable` after a failed dispatch. The next dispatch checks availability again. */
-export function peerMemberStates(members: CanonicalRoomMember[] = [], routes: unknown) {
+export interface PeerMemberState {
+  member: CanonicalRoomMember
+  status: string
+}
+
+export function peerMemberStates(members: CanonicalRoomMember[] = [], routes: unknown): PeerMemberState[] {
   const statuses = new Map<string, string>()
 
   for (const route of Array.isArray(routes) ? routes : []) {

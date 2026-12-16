@@ -12,7 +12,7 @@ import { $shellSheet, toggleShellSheet } from '../shell/shell-sheet'
 /** A page's sidebar panel follows the chat sidebar's open state on a wide window: one ⌘B, and one
  *  place that folds it — the open destination's rail button, as Chats folds the chat sidebar.
  *  Switching between Agents, Schedules and Settings on the band or by link never re-opens a panel the
- *  user folded away; picking one from the rail shows it whole. Below wide it is a sheet the band's menu
+ *  user folded away, nor does picking one from the rail. Below wide it is a sheet the band's menu
  *  opens (app/shell/shell-sheet.ts), and the docked preference is left alone for when the window
  *  widens again. */
 export function usePageSidebarOpen() {

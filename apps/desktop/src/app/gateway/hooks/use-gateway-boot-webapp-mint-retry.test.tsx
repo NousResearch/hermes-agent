@@ -442,6 +442,11 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
   })
 
   it('does not retry UnservedProfileError or arbitrary programming TypeError during Webapp mint', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }))
+    )
+
     for (const error of [
       new UnservedProfileError('solo'),
       new TypeError("Cannot read properties of undefined (reading 'ticket')")

@@ -714,7 +714,7 @@ class LSPClient:
         if not isinstance(result, dict):
             return
         related = result.get("relatedDocuments")
-        reports = [(abs_path, result, sent_version)]
+        reports: list[tuple[str, Any, Optional[int]]] = [(abs_path, result, sent_version)]
         if isinstance(related, dict):
             # Related docs get the same send-anchored tagging: fresh only if unchanged since.
             reports += [(uri_to_path(uri), sub, None) for uri, sub in related.items()]

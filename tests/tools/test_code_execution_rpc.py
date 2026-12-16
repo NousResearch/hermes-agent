@@ -15,7 +15,22 @@ import unittest
 from typing import Any, Callable, cast
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from tools.code_execution_tool import _sandbox_tools_for, generate_hermes_tools_module
+
+
+@pytest.mark.parametrize("first", ["tools.code_execution_rpc", "tools.code_kernel", "tools.code_kernel_remote"])
+def test_execute_code_registered_after_sandbox_import(first):
+    # Discovery runs once per interpreter, so each import order needs a fresh process.
+    probe = """
+import importlib, sys
+importlib.import_module(sys.argv[1])
+import tools.schemas
+from tools.registry import registry
+assert 'execute_code' in registry.get_all_tool_names(), 'execute_code not registered'
+"""
+    subprocess.run([sys.executable, "-c", probe, first], check=True, timeout=30)
 
 
 def _mock_handle_function_call(function_name, function_args, task_id=None, user_task=None):

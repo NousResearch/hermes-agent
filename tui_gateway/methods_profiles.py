@@ -368,10 +368,10 @@ def _(rid, params: dict) -> dict:
         soul_path = profile_dir / "SOUL.md"
         soul = _try(lambda: soul_path.read_text(encoding="utf-8", errors="replace") if soul_path.is_file() else "", "")
         mcp_cfg = cfg.get("mcp_servers")
-        mcp_out = _try(lambda: [
+        mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),
              "transport": str(entry.get("transport") or "http") if entry.get("url") else "stdio"}
-            for srv_name in sorted(mcp_cfg.keys()) for entry in (mcp_cfg[srv_name],)
+            for srv_name in sorted(m.keys()) for entry in (m[srv_name],)
             if isinstance(entry, dict)
         ], []) if isinstance(mcp_cfg, dict) else []
         model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
@@ -552,7 +552,8 @@ def _profile_group_selection_context(profile_dir, target_model):
     """The largest measured context among this profile's affected group members. The store is read through a
     reader's handle, which ``persisted_anchor_tokens`` does not read through, so the anchor read here is applied
     the way that helper applies it."""
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, _serialize, anchored_context_tokens
+    from agent.usage_anchor import _serialize, anchored_context_tokens
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     from hermes_cli.model_selection_guards import SelectionContext
     from persistence.conversation.sessions import SessionQuery, SessionWindow
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists
@@ -625,14 +626,14 @@ def _save_toolset_pin(cfg, enabled, save_config) -> None:
 def _mcp_entry_enabled(entry: dict) -> bool:
     """The runtime's ``enabled`` reader; a legacy ``disabled: true`` (what older editors wrote,
     migrated by config v46) still reads as off."""
-    from tools.mcp.state import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
     return mcp_server_enabled(entry)
 
 
 def _save_mcp_toggles(cfg, enabled, launch_mcp, save_config) -> None:
     """Write the ``enabled`` flag every runtime resolver reads (``enabled_mcp_server_names``,
     coding_context, oneshot); the legacy ``disabled`` key is dropped so old configs migrate."""
-    from tools.mcp.state import write_mcp_server_enabled
+    from tools.mcp.models import write_mcp_server_enabled
     wanted = _clean_names(enabled)
     mcp_cfg = cfg.get("mcp_servers") if isinstance(cfg.get("mcp_servers"), dict) else {}
     for srv in wanted:

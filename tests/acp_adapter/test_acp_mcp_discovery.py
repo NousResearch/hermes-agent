@@ -101,8 +101,8 @@ def test_acp_background_discovery_does_not_block_startup(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.discovery",
-        _mod("tools.mcp.discovery", discover_mcp_tools=_blocking_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_blocking_discover),
     )
 
     start = time.monotonic()
@@ -150,8 +150,8 @@ def test_acp_late_refresh_adds_tools_when_discovery_lands_after_build(monkeypatc
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.discovery",
-        _mod("tools.mcp.discovery", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(
@@ -227,8 +227,8 @@ def test_acp_late_refresh_skips_after_first_turn(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.discovery",
-        _mod("tools.mcp.discovery", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(
@@ -294,8 +294,8 @@ def test_acp_late_refresh_skips_while_turn_running(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.discovery",
-        _mod("tools.mcp.discovery", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(

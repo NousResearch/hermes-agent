@@ -280,7 +280,8 @@ def save_state(state: dict[str, Any], *, base: Optional[dict[str, Any]] = None) 
                 current = load_state()
                 base_sources = base.get("sources") or {}
                 for skill, records in (state.get("sources") or {}).items():
-                    before = base_sources.get(skill) if isinstance(base_sources.get(skill), dict) else {}
+                    raw_before = base_sources.get(skill)
+                    before = raw_before if isinstance(raw_before, dict) else {}
                     for key, record in records.items():
                         on_disk = current["sources"].get(skill, {})
                         if record == before.get(key) or on_disk.get(key) != before.get(key):
@@ -563,7 +564,8 @@ def check_sources(name: Optional[str] = None, *, state: Optional[dict[str, Any]]
             if local_only and entry["kind"] != "path":
                 continue
             key = f"{entry['kind']}:{entry['value']}"
-            baseline = cache.get(key) if isinstance(cache.get(key), dict) else {}
+            raw_baseline = cache.get(key)
+            baseline = raw_baseline if isinstance(raw_baseline, dict) else {}
             status, detail, fresh = _check_entry(entry, baseline)
             record = {**(baseline if fresh is None else fresh), "last_status": status,
                       "last_detail": detail, "checked_retrieved": entry.get("retrieved")}

@@ -877,7 +877,7 @@ def skill_view(
             file_result = json.loads(served)
             if file_result.get("success"):
                 _add_source_note(file_result, resolved_name, skill_dir)
-            return _json(file_result) if "source_note" in file_result else served
+            return _json(file_result)
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
         hermes_meta = (metadata.get("hermes", {}) or {}) if isinstance(metadata, dict) else {}

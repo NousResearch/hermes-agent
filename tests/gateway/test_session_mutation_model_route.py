@@ -164,6 +164,37 @@ async def test_a_bare_pick_on_a_named_provider_keeps_its_launch_key(home, endpoi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('success', [False, True])
+async def test_model_refusal_reaches_rpc_client_with_expired_target(home, monkeypatch, success):
+    from hermes_cli import model_switch
+    from hermes_cli.gateway_client import rpc_error
+
+    _configure(home, 'original', 'http://127.0.0.1:9/v1', 'local')
+    store, runner, authority, owner = _owner(home)
+    _bind_resolver(runner)
+    try:
+        await _create(owner, authority, home, 'create')
+        sid = next(iter(authority.sessions))
+        slug = 'google-ai-ultra'
+        (home / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'source': 'manual', 'label': 'alex@example.org',
+             'last_error_reason': 'invalid_grant'}, {'id': 'b', 'auth_type': 'oauth', 'last_status': 'dead'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=success, target_provider=slug, provider_label='Google AI Ultra', new_model='picked'))
+        response = await _pick(owner, authority, sid, {'model': 'picked'})
+        error = json.loads(json.dumps(response))['error']
+        assert error['message'] == 'provider_reauth_required'
+        refusal = rpc_error(error)
+        assert refusal.code == 4001 and refusal.data == {
+            'reason': 'provider_reauth_required', 'field': slug,
+            'detail': 'Google AI Ultra session expired for alex@example.org (invalid_grant). Sign in again.'}
+        assert session_row(authority.persistence, sid)['model'] == 'original'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
     """While the session's own route cannot authenticate, a turn lands on its fallback; a pick still
     switches from the session's own route, so it never commits the fallback's endpoint."""
@@ -183,6 +214,7 @@ async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
         response = await _pick(owner, authority, sid, {'model': 'picked', 'provider': 'custom'})
 
         assert response.get('error', {}).get('message') == 'model_resolution_failed', response
+        assert response['error']['data']['detail']
         assert fallback.received == []
         assert _route(runner, live) == ('current', url, 'key-fallback')
     finally:

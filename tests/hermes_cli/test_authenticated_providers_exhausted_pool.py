@@ -78,3 +78,44 @@ def test_picker_shows_exhausted_pool_provider():
         "Picker must show exhausted-pool providers so the user can select "
         "a different model under the same provider"
     )
+
+
+@pytest.mark.parametrize("failure", [
+    {"last_status": "dead"}, {"last_error_reason": "invalid_grant"}, {"last_error_reason": "unauthorized_client"},
+])
+def test_terminal_oauth_pool_only_offers_sign_in(failure, monkeypatch):
+    from hermes_cli.inventory import build_models_payload, load_picker_context
+    from hermes_cli.model_switch_providers import _credential_pool_is_usable, list_authenticated_providers
+    from hermes_constants import get_hermes_home
+
+    slug = "qwen-oauth"
+    entry = {"id": "a", "label": "alex@example.org", "auth_type": "oauth", "source": "manual",
+             "access_token": "unused", **failure}
+    # A stale singleton must not short-circuit the pool verdict, even for the current provider.
+    (get_hermes_home() / "auth.json").write_text(json.dumps({
+        "version": 1, "providers": {slug: {}}, "credential_pool": {slug: [entry]}}))
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **k: {})
+    assert not _credential_pool_is_usable(slug, raw_pool_present=True, for_picker=True)
+    assert not _credential_pool_is_usable(slug)
+    assert slug not in {row["slug"] for row in list_authenticated_providers(non_blocking_catalogs=True)}
+    ctx = load_picker_context().with_overrides(current_provider=slug, current_model="saved")
+    payload = build_models_payload(ctx, explicit_only=True, for_picker=True, picker_hints=True, non_blocking_catalogs=True)
+    row = next(row for row in payload["providers"] if row["slug"] == slug)
+    assert row["reauth_required"] and row["reauth_email"] == "alex@example.org"
+    assert not row["authenticated"] and not row["models"]
+
+
+def test_terminal_oauth_row_does_not_hide_a_live_or_cooling_sibling():
+    from hermes_cli.model_switch_providers import _credential_pool_is_usable
+    from hermes_constants import get_hermes_home
+
+    slug = "qwen-oauth"
+    dead = {"auth_type": "oauth", "id": "a", "source": "manual", "access_token": "old", "last_status": "dead"}
+    second = {"auth_type": "oauth", "id": "b", "source": "manual", "access_token": "new"}
+    for cooling in (False, True):
+        if cooling:
+            second.update(last_status="exhausted", last_error_code=429, last_status_at=time.time(),
+                          last_error_reset_at=time.time() + 3600)
+        (get_hermes_home() / "auth.json").write_text(json.dumps({"credential_pool": {slug: [dead, second]}}))
+        assert _credential_pool_is_usable(slug, for_picker=True)
+        assert _credential_pool_is_usable(slug) is not cooling

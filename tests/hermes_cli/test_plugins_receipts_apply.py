@@ -1,13 +1,15 @@
 """``plugins receipts restore --apply`` installs only the reviewed identity, through the real installer.
 
-The receipts are served over smart HTTP (``git http-backend``) from synthetic local repositories, since a
-receipt origin must be a remote URL and the installer's git runs with an isolated config.
+The receipts are served over smart HTTPS (``git http-backend`` behind a disposable test CA, trusted only
+through ``GIT_SSL_CAINFO``) from synthetic local repositories, since a receipt origin must be an
+``https://`` or ``ssh://`` remote and the installer's git runs with an isolated config.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import ssl
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,7 @@ from pathlib import Path
 import pytest
 import hermes_yaml as yaml
 
+from tests.fakes.providers.oauth_token_server import make_test_ca
 from tests.pm._fixtures import client, isolated_python
 
 
@@ -47,10 +50,12 @@ def _repo(root: Path, repo: str) -> Path:
 
 
 @pytest.fixture
-def git_http(tmp_path):
-    """``http://127.0.0.1:<port>/`` serving every bare repo under ``tmp_path/srv``."""
+def git_http(tmp_path, monkeypatch):
+    """``https://127.0.0.1:<port>/`` serving every bare repo under ``tmp_path/srv``."""
     root = tmp_path / "srv"
     root.mkdir()
+    ca = make_test_ca(tmp_path / "tls", ["127.0.0.1"])
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(ca.ca_pem))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -81,8 +86,11 @@ def git_http(tmp_path):
         do_GET = do_POST = _backend
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(ca.leaf_pem), str(ca.leaf_key))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    yield f"https://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
 
 

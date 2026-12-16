@@ -73,3 +73,41 @@ def test_selection_by_phase_and_project_and_plan_runs_nothing(tmp_path):
     assert not marker.exists() and not shell_hooks.allowlist_path().exists()
     # The section is not an event: the turn-time registrar neither wires nor flags it as malformed.
     assert shell_hooks._parse_hooks(cfg["hooks"]) == ([], True)
+
+@pytest.mark.platforms("posix")
+def test_new_lane_bootstrap_is_opt_in_failure_keeps_lane_and_edit_needs_consent(tmp_path):
+    import json
+    import subprocess
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q",
+                    "--allow-empty", "-m", "init"], check=True)
+    lanes = {}
+    for name in ("good", "bad", "edited"):
+        lanes[name] = repo / ".worktrees" / name
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", name, str(lanes[name])], check=True)
+    script = _script(tmp_path, 'case "$PWD" in *bad) exit 4;; esac\ntouch deps-installed')
+    task = {"command": str(script), "phase": "worktree", "project": str(repo)}
+    boot = lambda cfg, lane: project_setup.bootstrap_lane(cfg, lane=str(lanes[lane]), repo_root=str(repo))
+
+    # Opt-in: no worktree-phase task configured -> nothing runs, nothing reported.
+    assert boot({"hooks": {"project_setup": [{**task, "phase": "init"}]}}, "good") is None
+    cfg = {"hooks": {"project_setup": [task]}}
+    assert boot(cfg, "good")["status"] == "needs_consent"  # a configured script is never auto-trusted
+    assert not (lanes["good"] / "deps-installed").exists()
+
+    shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
+    assert boot(cfg, "good")["status"] == "ready" and (lanes["good"] / "deps-installed").exists()
+    bad = boot(cfg, "bad")
+    assert bad["status"] == "failed" and bad["tasks"][0]["returncode"] == 4
+    assert lanes["bad"].is_dir() and not (lanes["bad"] / "deps-installed").exists()  # usable, visibly unready
+
+    script.write_text(script.read_text() + "echo edited\n")
+    edited = boot(cfg, "edited")
+    assert edited["tasks"][0]["status"] == "changed" and not (lanes["edited"] / "deps-installed").exists()
+
+    from hermes_constants import get_hermes_home
+    log = [json.loads(line) for line in (get_hermes_home() / "logs" / "lane_setup.jsonl").read_text().splitlines()]
+    assert [(row["status"], row["tasks"][0]["returncode"]) for row in log] == [
+        ("needs_consent", None), ("ready", 0), ("failed", 4), ("needs_consent", None)]

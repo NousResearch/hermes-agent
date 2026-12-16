@@ -138,6 +138,47 @@ def run_setup(tasks: list[SetupTask], *, root: str, phase: str, accept: bool, in
     return {"status": overall, "phase": phase, "project_root": root, "tasks": rows}
 
 
+LANE_PHASE = "worktree"
+
+
+def _lane_log(report: dict[str, Any]) -> None:
+    """Append the lane's setup outcome (exit codes only, no output) to ``logs/lane_setup.jsonl``."""
+    from datetime import UTC, datetime
+    from hermes_constants import get_hermes_home
+    row = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "lane": report["project_root"],
+           "status": report["status"],
+           "tasks": [{k: t.get(k) for k in ("command", "status", "returncode")} for t in report["tasks"]]}
+    try:
+        path = get_hermes_home() / "logs" / "lane_setup.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        shell_hooks.logger.debug("lane setup log write failed", exc_info=True)
+
+
+def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) -> Optional[dict[str, Any]]:
+    """Run the user's ``phase: worktree`` setup tasks in a freshly created lane; None when none apply.
+
+    Opt-in: only tasks the user declared in config (unbound, or bound to this repository or lane)
+    run, and only while their recorded consent is current. Never prompts (lane creation may run
+    off the main thread), so an unapproved or edited script is reported, not run. A failure,
+    a missing consent or Ctrl+C leaves the lane in place and the report not ``ready``.
+    """
+    lane_root, repo = _resolve_dir(lane), _resolve_dir(repo_root)
+    tasks = [t for t in configured_tasks(cfg) if t.phase == LANE_PHASE and t.project in (None, lane_root, repo)]
+    if not tasks:
+        return None
+    accept = shell_hooks._resolve_effective_accept(cfg or {}, False)
+    try:
+        report = run_setup(tasks, root=lane_root, phase=LANE_PHASE, accept=accept, interactive=False)
+    except KeyboardInterrupt:  # the task's process tree was already killed by shell_hooks._spawn
+        report = {"status": "cancelled", "phase": LANE_PHASE, "project_root": lane_root,
+                  "tasks": [{"command": t.command, "status": "cancelled"} for t in tasks]}
+    _lane_log(report)
+    return report
+
+
 def plan(tasks: list[SetupTask], *, root: str, phase: str) -> dict[str, Any]:
     """What ``run_setup`` would do, without running or approving anything."""
     rows = [{"command": t.command, "consent": consent_state(t), "timeout": t.timeout,

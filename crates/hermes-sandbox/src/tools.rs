@@ -19,7 +19,7 @@ use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
 
-use crate::kernel::{CodeExecutionKernel, CodeExecutionRequest, CodeLanguage};
+use crate::kernel::{CodeExecutionKernel, CodeExecutionRequest, CodeLanguage, MAX_STDIN_BYTES};
 
 /// Model-facing tool executing snippets through [`CodeExecutionKernel`].
 pub struct CodeExecutionTool {
@@ -106,6 +106,12 @@ impl CodeExecutionTool {
         let stdin = match args.get("stdin") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) if text.len() > MAX_STDIN_BYTES => {
+                return Err(HermesError::Validation(format!(
+                    "'stdin' is {} bytes, exceeding the {MAX_STDIN_BYTES} byte limit",
+                    text.len()
+                )));
+            }
             Some(Value::String(text)) => Some(text.clone()),
             Some(_) => {
                 return Err(HermesError::Validation(
@@ -419,5 +425,24 @@ mod tests {
         assert_eq!(result.metadata["truncated"], true);
         assert!(result.output.contains("truncated"));
         assert!(result.output.contains("HEAD"));
+    }
+
+    #[test]
+    fn tool_rejects_oversized_stdin() {
+        let ok = CodeExecutionTool::parse_args(&json!({
+            "language": "sh",
+            "code": "cat",
+            "stdin": "x".repeat(MAX_STDIN_BYTES),
+        }));
+        assert!(ok.is_ok());
+
+        let error = CodeExecutionTool::parse_args(&json!({
+            "language": "sh",
+            "code": "cat",
+            "stdin": "x".repeat(MAX_STDIN_BYTES + 1),
+        }))
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("stdin"), "{error}");
     }
 }

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult, SecretScope, TerminalBackendKind};
-use hermes_security::{Redactor, SsrfPolicy};
+use hermes_security::{Redactor, SsrfPolicy, reqwest_client_builder_with_extra_ca};
 use hermes_terminal::{
     ExecOutput, ExecRequest, MAX_TIMEOUT_SECS, TerminalBackend, capture_bounded,
 };
@@ -56,6 +56,18 @@ pub const DEFAULT_CLOUD_TIMEOUT_SECS: u64 = 60;
 
 /// Placeholder rendered for every credential field in `Debug` output.
 const REDACTED: &str = "[REDACTED]";
+
+/// Maximum concurrent blocking DNS lookups across cloud sandbox requests.
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+
+/// Timeout applied separately to acquiring a DNS lookup slot and awaiting DNS resolution.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// TCP/TLS connect timeout applied to pinned cloud sandbox HTTP clients.
+const CLOUD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+static DNS_SEMAPHORE: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(DNS_LOOKUP_CONCURRENCY);
 
 /// Lifecycle and execution surface shared by every cloud sandbox backend.
 ///
@@ -139,10 +151,10 @@ struct BoundedBody {
 
 /// Server-side sandbox tracked across create/destroy lifecycle calls.
 ///
-/// State transitions are reserved atomically so concurrent `create_sandbox`
-/// calls cannot race: `Idle -> Creating -> Active(id)`, with a rollback to
-/// `Idle` when creation fails and a restore of `Active` when destruction
-/// fails.
+/// State transitions are reserved atomically via RAII guards so concurrent
+/// calls cannot race and dropped futures cannot wedge the slot:
+/// `Idle -> Creating -> Active(id)` (rolled back to `Idle` on drop) and
+/// `Active(id) -> Destroying -> Idle` (restored to `Active(id)` on drop).
 #[derive(Default)]
 struct SandboxSlot {
     state: Mutex<SandboxState>,
@@ -154,18 +166,73 @@ enum SandboxState {
     Idle,
     Creating,
     Active(String),
+    Destroying,
+}
+
+/// Rolls a `Creating` [`SandboxSlot`] back to `Idle` unless committed.
+struct ReserveGuard<'a> {
+    slot: &'a SandboxSlot,
+    armed: bool,
+}
+
+impl ReserveGuard<'_> {
+    /// Promote the reserved slot to `Active` with the created identifier.
+    fn commit(mut self, sandbox_id: String) {
+        self.armed = false;
+        self.slot.commit(sandbox_id);
+    }
+}
+
+impl Drop for ReserveGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.slot.rollback();
+        }
+    }
+}
+
+/// Restores a `Destroying` [`SandboxSlot`] back to `Active` unless finished.
+struct DestroyGuard<'a> {
+    slot: &'a SandboxSlot,
+    sandbox_id: Option<String>,
+}
+
+impl DestroyGuard<'_> {
+    /// Identifier of the sandbox currently being destroyed.
+    fn sandbox_id(&self) -> &str {
+        self.sandbox_id.as_deref().unwrap_or("")
+    }
+
+    /// Complete destruction and transition the slot to `Idle`.
+    fn finish(mut self) {
+        self.sandbox_id = None;
+        self.slot.finish_destroy();
+    }
+}
+
+impl Drop for DestroyGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(sandbox_id) = self.sandbox_id.take() {
+            self.slot.restore(sandbox_id);
+        }
+    }
 }
 
 impl SandboxSlot {
-    /// Reserve the slot for creation, refusing when one is already active.
-    fn reserve(&self) -> HermesResult<()> {
+    /// Reserve the slot for creation, refusing when one is already active or in
+    /// transition. Dropping the returned guard without calling
+    /// [`ReserveGuard::commit`] rolls the slot back to `Idle`.
+    fn reserve(&self) -> HermesResult<ReserveGuard<'_>> {
         let mut state = self.lock()?;
         if matches!(*state, SandboxState::Idle) {
             *state = SandboxState::Creating;
-            Ok(())
+            Ok(ReserveGuard {
+                slot: self,
+                armed: true,
+            })
         } else {
             Err(HermesError::Validation(
-                "a cloud sandbox is already active or being created; call destroy_sandbox first"
+                "a cloud sandbox is already active or transitioning; wait or call destroy_sandbox first"
                     .to_owned(),
             ))
         }
@@ -180,7 +247,7 @@ impl SandboxSlot {
         }
     }
 
-    /// Return a failed creation attempt to `Idle`.
+    /// Return a failed or cancelled creation attempt to `Idle`.
     fn rollback(&self) {
         if let Ok(mut state) = self.state.lock()
             && matches!(*state, SandboxState::Creating)
@@ -200,14 +267,18 @@ impl SandboxSlot {
         }
     }
 
-    /// Take the active sandbox for destruction, leaving the slot `Idle`.
+    /// Take the active sandbox for destruction, marking the slot `Destroying`.
     ///
-    /// Returns `None` (without touching the state) when no sandbox is
-    /// active.
-    fn take_active(&self) -> Option<String> {
+    /// Returns `None` (without touching the state) when no sandbox is active.
+    /// Dropping the returned guard without calling [`DestroyGuard::finish`]
+    /// restores the slot to `Active`.
+    fn take_active(&self) -> Option<DestroyGuard<'_>> {
         let mut state = self.lock().ok()?;
-        match std::mem::replace(&mut *state, SandboxState::Idle) {
-            SandboxState::Active(id) => Some(id),
+        match std::mem::replace(&mut *state, SandboxState::Destroying) {
+            SandboxState::Active(id) => Some(DestroyGuard {
+                slot: self,
+                sandbox_id: Some(id),
+            }),
             other => {
                 *state = other;
                 None
@@ -215,9 +286,20 @@ impl SandboxSlot {
         }
     }
 
-    /// Restore a sandbox whose destruction request failed.
+    /// Transition a `Destroying` slot to `Idle` once deletion succeeds.
+    fn finish_destroy(&self) {
+        if let Ok(mut state) = self.state.lock()
+            && matches!(*state, SandboxState::Destroying)
+        {
+            *state = SandboxState::Idle;
+        }
+    }
+
+    /// Restore a sandbox whose destruction request failed or was cancelled.
     fn restore(&self, sandbox_id: String) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.state.lock()
+            && matches!(*state, SandboxState::Destroying)
+        {
             *state = SandboxState::Active(sandbox_id);
         }
     }
@@ -309,7 +391,7 @@ impl ModalConfig {
 
     /// Validate the config against the SSRF policy and path rules.
     fn validate(&self, allow_private: bool) -> HermesResult<()> {
-        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_base_url("modal", &self.api_base_url, allow_private)?;
         validate_path_segment("modal", "workspace", &self.workspace)?;
         validate_path_segment("modal", "app name", &self.app_name)?;
         validate_label("modal", "image", &self.image)?;
@@ -475,15 +557,16 @@ impl CloudSandboxBackend for ModalTerminal {
 
     async fn health_check(&self) -> HermesResult<()> {
         let url = format!("{}/v1/health", self.config.base_prefix());
-        send_json_request(
-            "modal",
-            &url,
-            self.allow_private,
-            Method::GET,
-            HeaderMap::new(),
-            None,
-            self.config.timeout_secs,
-        )
+        send_json_request(JsonRequest {
+            backend: "modal",
+            raw_url: &url,
+            allow_private: self.allow_private,
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout_secs: self.config.timeout_secs,
+            secrets: None,
+        })
         .await?;
         Ok(())
     }
@@ -567,7 +650,7 @@ impl DaytonaConfig {
 
     /// Validate the config against the SSRF policy and path rules.
     fn validate(&self, allow_private: bool) -> HermesResult<()> {
-        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_base_url("daytona", &self.api_base_url, allow_private)?;
         validate_path_segment("daytona", "sandbox id", &self.sandbox_id)?;
         validate_timeout("daytona", self.timeout_secs)
     }
@@ -718,15 +801,16 @@ impl CloudSandboxBackend for DaytonaTerminal {
 
     async fn health_check(&self) -> HermesResult<()> {
         let url = format!("{}/health", self.config.base_prefix());
-        send_json_request(
-            "daytona",
-            &url,
-            self.allow_private,
-            Method::GET,
-            HeaderMap::new(),
-            None,
-            self.config.timeout_secs,
-        )
+        send_json_request(JsonRequest {
+            backend: "daytona",
+            raw_url: &url,
+            allow_private: self.allow_private,
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout_secs: self.config.timeout_secs,
+            secrets: None,
+        })
         .await?;
         Ok(())
     }
@@ -824,11 +908,20 @@ impl VercelSandboxConfig {
 
     /// Validate the config against the SSRF policy and path rules.
     fn validate(&self, allow_private: bool) -> HermesResult<()> {
-        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_base_url("vercel sandbox", &self.api_base_url, allow_private)?;
         validate_path_segment("vercel sandbox", "project id", &self.project_id)?;
         validate_label("vercel sandbox", "team id", &self.team_id)?;
         validate_label("vercel sandbox", "runtime", &self.runtime)?;
         validate_timeout("vercel sandbox", self.timeout_secs)
+    }
+
+    /// Build the authentication and project/team headers shared by Vercel
+    /// sandbox API calls.
+    fn request_headers(&self) -> HermesResult<HeaderMap> {
+        let mut headers = self.auth_headers()?;
+        insert_header(&mut headers, "x-vercel-project-id", &self.project_id)?;
+        insert_header(&mut headers, "x-vercel-team-id", &self.team_id)?;
+        Ok(headers)
     }
 
     /// Build the authentication headers, refusing configurations without a
@@ -940,9 +1033,7 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
 
     async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
         validate_cloud_exec_request(&req, "vercel sandbox")?;
-        let mut headers = self.config.auth_headers()?;
-        insert_header(&mut headers, "x-vercel-project-id", &self.config.project_id)?;
-        insert_header(&mut headers, "x-vercel-team-id", &self.config.team_id)?;
+        let headers = self.config.request_headers()?;
         let timeout_secs = clamp_cloud_timeout(req.timeout_secs, self.max_timeout_secs());
         let bound = clamp_cloud_output(
             req.max_output_bytes,
@@ -980,15 +1071,16 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
 
     async fn health_check(&self) -> HermesResult<()> {
         let url = format!("{}/v1/health", self.config.base_prefix());
-        send_json_request(
-            "vercel sandbox",
-            &url,
-            self.allow_private,
-            Method::GET,
-            HeaderMap::new(),
-            None,
-            self.config.timeout_secs,
-        )
+        send_json_request(JsonRequest {
+            backend: "vercel sandbox",
+            raw_url: &url,
+            allow_private: self.allow_private,
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout_secs: self.config.timeout_secs,
+            secrets: None,
+        })
         .await?;
         Ok(())
     }
@@ -999,12 +1091,7 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
             &self.sandbox,
             format!("{}/v1/sandboxes", self.config.base_prefix()),
             self.allow_private,
-            {
-                let mut headers = self.config.auth_headers()?;
-                insert_header(&mut headers, "x-vercel-project-id", &self.config.project_id)?;
-                insert_header(&mut headers, "x-vercel-team-id", &self.config.team_id)?;
-                headers
-            },
+            self.config.request_headers()?,
             json!({
                 "project_id": self.config.project_id,
                 "team_id": self.config.team_id,
@@ -1021,7 +1108,7 @@ impl CloudSandboxBackend for VercelSandboxTerminal {
             &self.sandbox,
             self.config.base_prefix(),
             self.allow_private,
-            self.config.auth_headers()?,
+            self.config.request_headers()?,
             self.config.timeout_secs,
         )
         .await
@@ -1085,15 +1172,16 @@ async fn exec_via_cloud(
     options: CloudExecOptions<'_>,
 ) -> HermesResult<ExecOutput> {
     let started = Instant::now();
-    let response = send_json_request(
+    let response = send_json_request(JsonRequest {
         backend,
-        &raw_url,
+        raw_url: &raw_url,
         allow_private,
-        Method::POST,
+        method: Method::POST,
         headers,
-        Some(&body),
-        options.timeout_secs,
-    )
+        body: Some(&body),
+        timeout_secs: options.timeout_secs,
+        secrets: options.secrets,
+    })
     .await
     .map_err(|error| redact_cloud_error(error, options.secrets))?;
     let parsed: CloudExecResponse = serde_json::from_slice(&response.bytes).map_err(|error| {
@@ -1128,40 +1216,31 @@ async fn create_sandbox_on_cloud(
     body: Value,
     timeout_secs: u64,
 ) -> HermesResult<String> {
-    slot.reserve()?;
-    let created = async {
-        let response = send_json_request(
-            backend,
-            &raw_url,
-            allow_private,
-            Method::POST,
-            headers,
-            Some(&body),
-            timeout_secs,
-        )
-        .await?;
-        let parsed: CreateSandboxResponse =
-            serde_json::from_slice(&response.bytes).map_err(|error| {
-                HermesError::Protocol(format!(
-                    "{backend} sandbox creation response was not valid JSON: {error}"
-                ))
-            })?;
-        validate_path_segment(backend, "sandbox id", &parsed.sandbox_id)?;
-        Ok(parsed.sandbox_id)
-    };
-    match created.await {
-        Ok(sandbox_id) => {
-            slot.commit(sandbox_id.clone());
-            Ok(sandbox_id)
-        }
-        Err(error) => {
-            slot.rollback();
-            Err(error)
-        }
-    }
+    let guard = slot.reserve()?;
+    let response = send_json_request(JsonRequest {
+        backend,
+        raw_url: &raw_url,
+        allow_private,
+        method: Method::POST,
+        headers,
+        body: Some(&body),
+        timeout_secs,
+        secrets: None,
+    })
+    .await?;
+    let parsed: CreateSandboxResponse =
+        serde_json::from_slice(&response.bytes).map_err(|error| {
+            let message =
+                format!("{backend} sandbox creation response was not valid JSON: {error}");
+            HermesError::Protocol(Redactor::redact_text(&message, None))
+        })?;
+    validate_path_segment(backend, "sandbox id", &parsed.sandbox_id)?;
+    guard.commit(parsed.sandbox_id.clone());
+    Ok(parsed.sandbox_id)
 }
 
-/// Destroy the tracked sandbox, restoring it when the request fails.
+/// Destroy the tracked sandbox, restoring it when the request fails or is
+/// cancelled.
 async fn destroy_sandbox_on_cloud(
     backend: &str,
     slot: &SandboxSlot,
@@ -1170,109 +1249,224 @@ async fn destroy_sandbox_on_cloud(
     headers: HeaderMap,
     timeout_secs: u64,
 ) -> HermesResult<bool> {
-    let Some(sandbox_id) = slot.take_active() else {
+    let Some(guard) = slot.take_active() else {
         return Ok(false);
     };
-    if let Err(error) = validate_path_segment(backend, "sandbox id", &sandbox_id) {
-        slot.restore(sandbox_id);
-        return Err(error);
-    }
+    let sandbox_id = guard.sandbox_id();
+    validate_path_segment(backend, "sandbox id", sandbox_id)?;
     let url = format!("{base_prefix}/v1/sandboxes/{sandbox_id}");
-    if let Err(error) = send_json_request(
+    send_json_request(JsonRequest {
         backend,
-        &url,
+        raw_url: &url,
         allow_private,
-        Method::DELETE,
+        method: Method::DELETE,
         headers,
-        None,
+        body: None,
         timeout_secs,
-    )
-    .await
-    {
-        slot.restore(sandbox_id);
-        return Err(error);
-    }
+        secrets: None,
+    })
+    .await?;
+    guard.finish();
     Ok(true)
 }
 
-/// Resolve and validate `raw_url` off the async executor.
+/// Validate `raw_url` against [`SsrfPolicy`] and require HTTPS when private
+/// targets are disallowed.
+fn validate_base_url(backend: &str, raw_url: &str, allow_private: bool) -> HermesResult<()> {
+    let url = SsrfPolicy::validate_url(raw_url, allow_private)
+        .map_err(|error| sanitize_url_error(error, raw_url))?;
+    if !allow_private && url.scheme() != "https" {
+        return Err(HermesError::Security(format!(
+            "{backend} API base URL must use https when private targets are disallowed"
+        )));
+    }
+    Ok(())
+}
+
+/// Resolve and validate `raw_url` off the async executor with bounded
+/// concurrency and timeouts.
 ///
-/// Combines [`SsrfPolicy::resolve_and_validate_url`] with a task hop so the
-/// potentially blocking DNS lookup never stalls the runtime.
+/// Combines [`SsrfPolicy::resolve_and_validate_url`] with a 16-permit global
+/// semaphore (held inside `spawn_blocking` for the duration of the lookup) and
+/// separate 10-second acquire and resolution timeouts.
 async fn resolve_url(
     backend: &str,
     raw_url: &str,
     allow_private: bool,
 ) -> HermesResult<(Url, Vec<SocketAddr>)> {
-    let raw_url = raw_url.to_owned();
-    tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
-    })
-    .await
-    .map_err(|error| HermesError::Tool(format!("{backend} URL resolution task failed: {error}")))?
+    validate_base_url(backend, raw_url, allow_private)?;
+    let permit = tokio::time::timeout(DNS_LOOKUP_TIMEOUT, DNS_SEMAPHORE.acquire())
+        .await
+        .map_err(|_| {
+            HermesError::Timeout(format!("{backend} timed out waiting for a DNS lookup slot"))
+        })?
+        .map_err(|error| {
+            HermesError::Tool(format!("{backend} DNS lookup semaphore failed: {error}"))
+        })?;
+    let owned_url = raw_url.to_owned();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&owned_url, allow_private)
+            .map_err(|error| sanitize_url_error(error, &owned_url))
+    });
+    tokio::time::timeout(DNS_LOOKUP_TIMEOUT, handle)
+        .await
+        .map_err(|_| HermesError::Timeout(format!("{backend} DNS lookup timed out")))?
+        .map_err(|error| {
+            HermesError::Tool(format!("{backend} URL resolution task failed: {error}"))
+        })?
+}
+
+/// Strip credentials, paths, query strings, and fragments for `raw_url` from
+/// `message` and apply built-in secret redaction.
+fn sanitize_url_message(message: &str, raw_url: &str) -> String {
+    let mut sanitized = message.to_owned();
+    if !raw_url.is_empty() {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed).ok();
+        let replacement = parsed.as_ref().map_or_else(
+            || "[REDACTED_URL]".to_owned(),
+            |url| {
+                if url.cannot_be_a_base() {
+                    return "[REDACTED_URL]".to_owned();
+                }
+                match url.host_str() {
+                    Some(host) => match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    },
+                    None => "[REDACTED_URL]".to_owned(),
+                }
+            },
+        );
+        sanitized = sanitized.replace(raw_url, &replacement);
+        if trimmed != raw_url {
+            sanitized = sanitized.replace(trimmed, &replacement);
+        }
+        if let Some(url) = parsed {
+            sanitized = sanitized.replace(url.as_str(), &replacement);
+            if let Some(query) = url.query().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("?{query}"), "");
+                sanitized = sanitized.replace(query, REDACTED);
+            }
+            if let Some(fragment) = url.fragment().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(&format!("#{fragment}"), "");
+                sanitized = sanitized.replace(fragment, REDACTED);
+            }
+            if !url.username().is_empty() {
+                let authority = match url.password() {
+                    Some(password) => format!("{}:{password}@", url.username()),
+                    None => format!("{}@", url.username()),
+                };
+                sanitized = sanitized.replace(&authority, "");
+                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                    sanitized = sanitized.replace(password, REDACTED);
+                }
+            }
+        }
+    }
+    Redactor::redact_text(&sanitized, None)
+}
+
+/// Sanitize any occurrence of `raw_url` embedded inside `error`.
+fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Provider(message) => {
+            HermesError::Provider(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Protocol(message) => {
+            HermesError::Protocol(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Timeout(message) => {
+            HermesError::Timeout(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
+        other => other,
+    }
 }
 
 /// Build a proxy-free, redirect-refusing client pinned to the resolved addresses.
 fn pinned_client(url: &Url, addrs: &[SocketAddr], timeout_secs: u64) -> HermesResult<Client> {
-    let mut builder = Client::builder()
+    let mut builder = reqwest_client_builder_with_extra_ca()
         .no_proxy()
         .redirect(redirect::Policy::none())
+        .connect_timeout(CLOUD_CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(timeout_secs.max(1)))
         .user_agent(concat!("hermes-sandbox/", env!("CARGO_PKG_VERSION")));
     if let Some(url::Host::Domain(domain)) = url.host() {
         builder = builder.resolve_to_addrs(domain, addrs);
     }
-    builder
-        .build()
-        .map_err(|error| HermesError::Tool(format!("failed to build cloud HTTP client: {error}")))
+    builder.build().map_err(|error| {
+        HermesError::Tool(format!(
+            "failed to build cloud HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+/// Parameters for one SSRF-guarded JSON request to a cloud sandbox backend.
+struct JsonRequest<'a> {
+    backend: &'a str,
+    raw_url: &'a str,
+    allow_private: bool,
+    method: Method,
+    headers: HeaderMap,
+    body: Option<&'a Value>,
+    timeout_secs: u64,
+    secrets: Option<&'a SecretScope>,
 }
 
 /// Send one JSON request and return its bounded response body.
 ///
-/// Non-success statuses fail with a redacted body preview; redirects are
-/// never followed and each URL is re-resolved through the SSRF policy.
-async fn send_json_request(
-    backend: &str,
-    raw_url: &str,
-    allow_private: bool,
-    method: Method,
-    headers: HeaderMap,
-    body: Option<&Value>,
-    timeout_secs: u64,
-) -> HermesResult<BoundedBody> {
-    let (url, addrs) = resolve_url(backend, raw_url, allow_private).await?;
-    let client = pinned_client(&url, &addrs, timeout_secs)?;
-    let mut request = client.request(method, url).headers(headers);
-    if let Some(payload) = body {
+/// Non-success statuses fail with a redacted body preview (redacting before
+/// truncating to 256 chars); redirects are never followed and each URL is
+/// re-resolved through the SSRF policy.
+async fn send_json_request(spec: JsonRequest<'_>) -> HermesResult<BoundedBody> {
+    let (url, addrs) = resolve_url(spec.backend, spec.raw_url, spec.allow_private).await?;
+    let client = pinned_client(&url, &addrs, spec.timeout_secs)?;
+    let mut request = client.request(spec.method, url).headers(spec.headers);
+    if let Some(payload) = spec.body {
         request = request.json(payload);
     }
     let response = request
         .send()
         .await
-        .map_err(|error| transport_error(backend, timeout_secs, error))?;
+        .map_err(|error| transport_error(spec.backend, spec.timeout_secs, error, spec.secrets))?;
     let status = response.status();
-    let bounded = read_bounded_response(response).await?;
+    let bounded = read_bounded_response(response, spec.secrets).await?;
     if !status.is_success() {
         let decoded = String::from_utf8_lossy(&bounded.bytes);
-        let preview = char_preview(&Redactor::redact_text(&decoded, None), 256);
+        let preview = char_preview(&Redactor::redact_text(&decoded, spec.secrets), 256);
         return Err(HermesError::Tool(format!(
-            "{backend} sandbox request failed with HTTP status {status}: {preview}"
+            "{} sandbox request failed with HTTP status {status}: {preview}",
+            spec.backend
         )));
     }
     Ok(bounded)
 }
 
 /// Read at most [`MAX_CLOUD_BODY_BYTES`] from `response`.
-async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBody> {
+async fn read_bounded_response(
+    mut response: Response,
+    secrets: Option<&SecretScope>,
+) -> HermesResult<BoundedBody> {
     let mut bytes = Vec::new();
     let mut truncated = response
         .content_length()
         .is_some_and(|length| length > MAX_CLOUD_BODY_BYTES as u64);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| HermesError::Tool(format!("cloud response body read failed: {error}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        let sanitized = Redactor::redact_text(&error.without_url().to_string(), secrets);
+        HermesError::Tool(format!("cloud response body read failed: {sanitized}"))
+    })? {
         let remaining = MAX_CLOUD_BODY_BYTES.saturating_sub(bytes.len());
         if chunk.len() > remaining {
             bytes.extend_from_slice(&chunk[..remaining]);
@@ -1295,14 +1489,19 @@ async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBo
 
 /// Classify a transport failure, mapping request timeouts to the timeout
 /// error category.
-fn transport_error(backend: &str, timeout_secs: u64, error: reqwest::Error) -> HermesError {
+fn transport_error(
+    backend: &str,
+    timeout_secs: u64,
+    error: reqwest::Error,
+    secrets: Option<&SecretScope>,
+) -> HermesError {
     if error.is_timeout() {
         HermesError::Timeout(format!(
             "{backend} sandbox request timed out after {}s",
             timeout_secs.max(1)
         ))
     } else {
-        let sanitized = Redactor::redact_text(&error.without_url().to_string(), None);
+        let sanitized = Redactor::redact_text(&error.without_url().to_string(), secrets);
         HermesError::Tool(format!("{backend} sandbox request failed: {sanitized}"))
     }
 }
@@ -1347,12 +1546,13 @@ fn insert_header(headers: &mut HeaderMap, name: &'static str, value: &str) -> He
 fn validate_path_segment(backend: &str, label: &str, value: &str) -> HermesResult<()> {
     let invalid = value.is_empty()
         || value.len() > 128
+        || matches!(value, "." | "..")
         || value
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'));
     if invalid {
         return Err(HermesError::Validation(format!(
-            "{backend} {label} must be 1-128 characters without separators, percent signs, or control characters"
+            "{backend} {label} must be 1-128 characters without '.', '..', separators, percent signs, or control characters"
         )));
     }
     Ok(())
@@ -2260,7 +2460,7 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        let rendered = transport_error("test backend", 5, error).to_string();
+        let rendered = transport_error("test backend", 5, error, None).to_string();
         assert!(!rendered.contains("127.0.0.1"), "{rendered}");
         assert!(!rendered.contains("/v1/sandboxes"), "{rendered}");
         assert!(!rendered.contains(secret), "{rendered}");
@@ -2324,5 +2524,207 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn validate_path_segment_rejects_dot_segments() {
+        for segment in [".", ".."] {
+            let error = validate_path_segment("modal", "sandbox id", segment).unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+            assert!(
+                DaytonaTerminal::new(DaytonaConfig::new("https://api.daytona.example", segment))
+                    .is_err()
+            );
+        }
+        assert!(validate_path_segment("modal", "sandbox id", "sb.1").is_ok());
+    }
+
+    #[test]
+    fn sandbox_slot_guards_roll_back_and_restore_on_drop() {
+        let slot = SandboxSlot::default();
+        let guard = slot.reserve().unwrap();
+        assert!(slot.reserve().is_err());
+        assert!(slot.take_active().is_none());
+        drop(guard);
+
+        let guard = slot.reserve().unwrap();
+        guard.commit("sb-42".to_owned());
+        assert_eq!(slot.active_id(), Some("sb-42".to_owned()));
+
+        let destroy_guard = slot.take_active().unwrap();
+        assert_eq!(destroy_guard.sandbox_id(), "sb-42");
+        assert_eq!(slot.active_id(), None);
+        assert!(slot.reserve().is_err());
+        drop(destroy_guard);
+
+        assert_eq!(slot.active_id(), Some("sb-42".to_owned()));
+        let destroy_guard = slot.take_active().unwrap();
+        destroy_guard.finish();
+        assert_eq!(slot.active_id(), None);
+        assert!(slot.reserve().is_ok());
+    }
+
+    #[tokio::test]
+    async fn dropped_create_sandbox_future_unblocks_slot() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered_handler = Arc::clone(&entered);
+        let gate_handler = Arc::clone(&gate);
+        let attempts_handler = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/sandboxes",
+            post(move || {
+                let entered = Arc::clone(&entered_handler);
+                let gate = Arc::clone(&gate_handler);
+                let attempts = Arc::clone(&attempts_handler);
+                async move {
+                    if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        entered.notify_one();
+                        gate.notified().await;
+                    }
+                    Json(json!({"sandbox_id": "sb-recovered"}))
+                }
+            }),
+        );
+        let endpoint = serve(app).await;
+        let terminal = modal_terminal(&endpoint);
+
+        {
+            let mut create_fut = Box::pin(terminal.create_sandbox());
+            tokio::select! {
+                _ = &mut create_fut => panic!("first create unexpectedly completed"),
+                () = entered.notified() => {}
+            }
+        }
+        gate.notify_waiters();
+
+        let created = terminal.create_sandbox().await.unwrap();
+        assert_eq!(created, "sb-recovered");
+    }
+
+    #[tokio::test]
+    async fn public_cloud_endpoints_require_https() {
+        assert!(ModalTerminal::new(ModalConfig::new("http://api.modal.com", "ws", "app")).is_err());
+        assert!(
+            DaytonaTerminal::new(DaytonaConfig::new("http://api.daytona.example", "sbx")).is_err()
+        );
+        assert!(
+            VercelSandboxTerminal::new(VercelSandboxConfig::new(
+                "http://api.vercel.example",
+                "proj",
+                "team"
+            ))
+            .is_err()
+        );
+        let error = resolve_url("modal", "http://1.1.1.1/v1/health", false)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn send_json_request_redacts_secrets_before_truncating_preview() {
+        let secret = "opaque-boundary-split-secret-999";
+        let payload = format!("{}{secret}-tail", "x".repeat(245));
+        let app = Router::new().route(
+            "/v1/run/{workspace}/{app}",
+            post(move || {
+                let body = payload.clone();
+                async move { (StatusCode::INTERNAL_SERVER_ERROR, body) }
+            }),
+        );
+        let endpoint = serve(app).await;
+        let terminal = modal_terminal(&endpoint);
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("BOUNDARY_SECRET", secret).unwrap();
+        let request = exec_request("echo hi").with_secrets(Arc::new(secrets));
+        let rendered = terminal.exec(request).await.unwrap_err().to_string();
+        assert!(rendered.contains("500"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(!rendered.contains("opaque-boundary"), "{rendered}");
+        assert!(!rendered.contains("split-secret"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn vercel_destroy_sends_project_and_team_headers() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/sandboxes", post(vercel_create))
+            .route("/v1/sandboxes/{id}", delete(modal_delete))
+            .with_state(Arc::clone(&requests));
+        let endpoint = serve(app).await;
+        let terminal = VercelSandboxTerminal::with_allow_loopback_for_tests(
+            VercelSandboxConfig::new(endpoint, "proj-demo", "team-demo")
+                .with_bearer_token("vercel-bearer-77"),
+            true,
+        )
+        .unwrap();
+
+        terminal.create_sandbox().await.unwrap();
+        assert!(terminal.destroy_sandbox().await.unwrap());
+
+        let recorded = requests.lock().unwrap();
+        let delete_req = recorded
+            .iter()
+            .find(|entry| entry.method == "DELETE")
+            .unwrap();
+        assert_eq!(delete_req.path, "/v1/sandboxes/sb-vercel-9");
+        assert_eq!(
+            delete_req.header("authorization"),
+            Some("Bearer vercel-bearer-77")
+        );
+        assert_eq!(delete_req.header("x-vercel-project-id"), Some("proj-demo"));
+        assert_eq!(delete_req.header("x-vercel-team-id"), Some("team-demo"));
+    }
+
+    #[tokio::test]
+    async fn resolve_url_and_read_bounded_response_sanitize_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let raw = "https://user:pw_cloud_secret@10.0.0.9/v1?token=tok_cloud_55#frag";
+        let err = resolve_url("modal", raw, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("pw_cloud_secret"), "{err}");
+        assert!(!err.contains("tok_cloud_55"), "{err}");
+        assert!(!err.contains("user:"), "{err}");
+        assert!(!err.contains("frag"), "{err}");
+
+        let synthesized =
+            sanitize_url_error(HermesError::Security(format!("rejected {raw}")), raw).to_string();
+        assert!(synthesized.contains("https://10.0.0.9"), "{synthesized}");
+        assert!(!synthesized.contains("pw_cloud_secret"), "{synthesized}");
+        assert!(!synthesized.contains("tok_cloud_55"), "{synthesized}");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0_u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhi")
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("BODY_URL_TOKEN", "tok_body_err_secret")
+            .unwrap();
+        let response = Client::new()
+            .get(format!("http://{addr}/v1/stream?token=tok_body_err_secret"))
+            .send()
+            .await
+            .unwrap();
+        let body_err = match read_bounded_response(response, Some(&secrets)).await {
+            Ok(_) => panic!("expected truncated response body error"),
+            Err(error) => error.to_string(),
+        };
+        assert!(!body_err.contains("127.0.0.1"), "{body_err}");
+        assert!(!body_err.contains("/v1/stream"), "{body_err}");
+        assert!(!body_err.contains("tok_body_err_secret"), "{body_err}");
     }
 }

@@ -31,16 +31,20 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_core::{HermesError, HermesResult, SecretScope, ensure_private_dir};
 use hermes_security::Redactor;
-use hermes_terminal::{build_clean_env, capture_bounded};
+use hermes_terminal::{build_clean_env, capture_bounded, kill_optional_process_group};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
+use tokio::task::{AbortHandle, JoinHandle};
 use uuid::Uuid;
 
 /// Maximum accepted snippet source size in bytes.
 pub const MAX_CODE_BYTES: usize = 256 * 1024;
+
+/// Maximum accepted standard input size in bytes.
+pub const MAX_STDIN_BYTES: usize = MAX_CODE_BYTES;
 
 /// Default per-stream output capture bound in bytes.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
@@ -52,6 +56,11 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// capture; bytes past the ceiling are drained but discarded so a snippet can
 /// never wedge the kernel in an unbounded read loop.
 const RAW_CAPTURE_CEILING: usize = 8 * 1024 * 1024;
+
+/// Minimum trailing guard band (in bytes) dropped after redaction when a stream
+/// overflowed [`RAW_CAPTURE_CEILING`], so a credential split across the raw
+/// ceiling cannot leak an unredacted prefix.
+const RAW_OVERFLOW_GUARD_BYTES: usize = 4096;
 
 /// Directory created under the workspace root to hold per-session scratch
 /// directories.
@@ -248,7 +257,7 @@ impl CodeExecutionKernel {
             ));
         }
         let scratch_root = workspace_root.join(SCRATCH_DIR_NAME);
-        std::fs::create_dir_all(&scratch_root)?;
+        ensure_private_kernel_dir(&scratch_root)?;
         Ok(Self {
             workspace_root,
             scratch_root,
@@ -301,26 +310,19 @@ impl CodeExecutionKernel {
         let (session_dir, _session) = self.create_session()?;
 
         let file_name = format!("snippet.{}", language.file_extension());
-        std::fs::write(session_dir.join(&file_name), request.code.as_bytes())?;
+        write_private_snippet(&session_dir.join(&file_name), request.code.as_bytes())?;
 
         let stdin_bytes = match request.stdin.as_deref() {
             Some(text) => text.as_bytes().to_vec(),
             None => Vec::new(),
         };
-        let mut command = Command::new(language.interpreter());
-        command
-            .arg(&file_name)
-            .current_dir(&session_dir)
-            .env_clear()
-            .envs(build_clean_env(&kernel_env(&request.env)))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(if stdin_bytes.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .kill_on_drop(true);
+        let mut command = build_interpreter_command(
+            language,
+            &file_name,
+            &session_dir,
+            &request.env,
+            !stdin_bytes.is_empty(),
+        );
 
         tracing::debug!(
             interpreter = language.interpreter(),
@@ -343,6 +345,13 @@ impl CodeExecutionKernel {
                 language.slug()
             )))
         })?;
+        // Declared after `child` so `cleanup` drops first on cancellation,
+        // signaling the process group before `child` can be reaped and
+        // aborting all spawned stream tasks.
+        let pgid = child
+            .id()
+            .filter(|&pid| i32::try_from(pid).is_ok_and(|raw| raw > 0));
+        let mut cleanup = ChildCleanupGuard::new(pgid);
 
         let stdout_pipe = child
             .stdout
@@ -368,15 +377,19 @@ impl CodeExecutionKernel {
             .stdin
             .take()
             .map(|pipe| tokio::spawn(write_stdin(pipe, stdin_bytes)));
+        cleanup.track_tasks(&stdout_task, &stderr_task, stdin_task.as_ref());
 
         let (exit_status, timed_out) =
             match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
-                Ok(Ok(status)) => (Some(status), false),
+                Ok(Ok(status)) => {
+                    cleanup.child_reaped();
+                    (Some(status), false)
+                }
                 Ok(Err(error)) => {
-                    stdout_task.abort();
-                    stderr_task.abort();
-                    if let Some(task) = stdin_task.as_ref() {
-                        task.abort();
+                    cleanup.kill_group();
+                    let _ = child.start_kill();
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        cleanup.child_reaped();
                     }
                     tracing::warn!(error = %error, "failed while waiting for code execution child");
                     return Err(HermesError::Io(error));
@@ -387,10 +400,17 @@ impl CodeExecutionKernel {
                         timeout_secs,
                         "code execution exceeded its deadline and is being killed"
                     );
+                    cleanup.kill_group();
                     if let Err(error) = child.start_kill() {
                         tracing::debug!(error = %error, "failed to kill timed-out interpreter");
                     }
-                    let _ = child.wait().await;
+                    if matches!(
+                        tokio::time::timeout(READER_DRAIN_GRACE, child.wait()).await,
+                        Ok(Ok(_))
+                    ) || matches!(child.try_wait(), Ok(Some(_)))
+                    {
+                        cleanup.child_reaped();
+                    }
                     (None, true)
                 }
             };
@@ -449,6 +469,14 @@ impl CodeExecutionKernel {
                 self.limits.max_code_bytes
             )));
         }
+        if let Some(stdin) = request.stdin.as_deref()
+            && stdin.len() > MAX_STDIN_BYTES
+        {
+            return Err(HermesError::Validation(format!(
+                "code execution 'stdin' is {} bytes, exceeding the {MAX_STDIN_BYTES} byte limit",
+                stdin.len()
+            )));
+        }
         let timeout_secs = request
             .timeout_secs
             .unwrap_or(self.limits.timeout_secs)
@@ -468,8 +496,9 @@ impl CodeExecutionKernel {
 
     /// Create and register a fresh ephemeral session directory.
     fn create_session(&self) -> HermesResult<(PathBuf, ScratchGuard)> {
+        ensure_private_kernel_dir(&self.scratch_root)?;
         let session_dir = self.scratch_root.join(Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&session_dir)?;
+        ensure_private_kernel_dir(&session_dir)?;
         if let Ok(mut sessions) = self.active_sessions.lock() {
             sessions.insert(session_dir.clone());
         }
@@ -545,6 +574,124 @@ impl Drop for ScratchGuard {
     }
 }
 
+/// Build the interpreter [`Command`] with a cleaned environment, piped I/O, and
+/// (on Unix) its own process group so timeouts and cancellations can terminate
+/// grandchildren.
+fn build_interpreter_command(
+    language: CodeLanguage,
+    file_name: &str,
+    session_dir: &Path,
+    extra_env: &BTreeMap<String, String>,
+    has_stdin: bool,
+) -> Command {
+    let mut command = Command::new(language.interpreter());
+    command
+        .arg(file_name)
+        .current_dir(session_dir)
+        .env_clear()
+        .envs(build_clean_env(&kernel_env(extra_env)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if has_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+}
+
+/// Signals the child's dedicated process group (until reaped) and aborts any
+/// tracked stream tasks when an execution finishes early, errors, or is dropped.
+struct ChildCleanupGuard {
+    pgid: Option<u32>,
+    stdout_abort: Option<AbortHandle>,
+    stderr_abort: Option<AbortHandle>,
+    stdin_abort: Option<AbortHandle>,
+}
+
+impl ChildCleanupGuard {
+    fn new(pgid: Option<u32>) -> Self {
+        Self {
+            pgid,
+            stdout_abort: None,
+            stderr_abort: None,
+            stdin_abort: None,
+        }
+    }
+
+    fn track_tasks(
+        &mut self,
+        stdout: &JoinHandle<std::io::Result<()>>,
+        stderr: &JoinHandle<std::io::Result<()>>,
+        stdin: Option<&JoinHandle<std::io::Result<()>>>,
+    ) {
+        self.stdout_abort = Some(stdout.abort_handle());
+        self.stderr_abort = Some(stderr.abort_handle());
+        self.stdin_abort = stdin.map(JoinHandle::abort_handle);
+    }
+
+    fn kill_group(&self) {
+        kill_optional_process_group(self.pgid);
+    }
+
+    fn child_reaped(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for ChildCleanupGuard {
+    fn drop(&mut self) {
+        kill_optional_process_group(self.pgid);
+        if let Some(handle) = &self.stdout_abort {
+            handle.abort();
+        }
+        if let Some(handle) = &self.stderr_abort {
+            handle.abort();
+        }
+        if let Some(handle) = &self.stdin_abort {
+            handle.abort();
+        }
+    }
+}
+
+/// Ensure `path` exists as a non-symlink directory with owner-only `0700`
+/// permissions on Unix.
+fn ensure_private_kernel_dir(path: &Path) -> HermesResult<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(HermesError::Security(format!(
+            "refusing symlink kernel directory: {}",
+            path.display()
+        )));
+    }
+    ensure_private_dir(path)?;
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(HermesError::Security(format!(
+            "refusing symlink kernel directory: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Create a brand-new snippet file with owner-only `0600` permissions on Unix,
+/// failing closed if the entry already exists.
+fn write_private_snippet(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)
+}
+
 /// Raw bytes retained from one output stream plus an overflow flag.
 #[derive(Default)]
 struct CapturedStream {
@@ -570,6 +717,10 @@ where
                 let mut capture = sink.lock().map_err(poisoned)?;
                 let remaining = cap.saturating_sub(capture.retained.len());
                 if read > remaining {
+                    // Bytes past `cap` are discarded; `finish_stream` marks
+                    // the stream truncated and trims a trailing guard band
+                    // after redaction so a secret split across `cap` cannot
+                    // leak unredacted.
                     capture.retained.extend_from_slice(&buffer[..remaining]);
                     capture.overflow = true;
                 } else {
@@ -623,7 +774,14 @@ async fn drain_readers(
     }
 }
 
-/// Apply bounded head-and-tail capture plus secret redaction to one stream.
+/// Apply secret redaction before bounded head-and-tail capture so truncation
+/// cannot split a secret across `TRUNCATION_MARKER` and leak its halves.
+///
+/// When `capture.overflow` is set, a secret may already have been split at
+/// [`RAW_CAPTURE_CEILING`] before redaction saw it; after redacting all
+/// complete secrets in the retained buffer, [`trim_overflow_tail`] drops a
+/// trailing guard band (and any unclosed PEM private key header) so partial
+/// boundary fragments are never surfaced.
 fn finish_stream(
     sink: &Mutex<CapturedStream>,
     max_output_bytes: usize,
@@ -632,11 +790,46 @@ fn finish_stream(
     let Ok(capture) = sink.lock() else {
         return (String::new(), false);
     };
-    let (captured, truncated) = capture_bounded(&capture.retained, max_output_bytes);
-    (
-        Redactor::redact_text(&captured, secrets),
-        truncated || capture.overflow,
-    )
+    let raw = String::from_utf8_lossy(&capture.retained);
+    let redacted = Redactor::redact_text(&raw, secrets);
+    let effective = if capture.overflow {
+        trim_overflow_tail(&redacted, overflow_guard_bytes(secrets))
+    } else {
+        redacted.as_str()
+    };
+    let (captured, truncated) = capture_bounded(effective.as_bytes(), max_output_bytes);
+    (captured, truncated || capture.overflow)
+}
+
+/// Compute the trailing byte window dropped after redacting an overflowed
+/// stream. Doubling the longest scoped secret covers worst-case expansion when
+/// short assignment matches inside a split value are replaced with `[REDACTED]`.
+fn overflow_guard_bytes(secrets: Option<&SecretScope>) -> usize {
+    let max_secret_len = secrets.map_or(0, |scope| {
+        scope
+            .keys()
+            .into_iter()
+            .filter_map(|key| scope.get(&key).map(|value| value.len()))
+            .max()
+            .unwrap_or(0)
+    });
+    RAW_OVERFLOW_GUARD_BYTES.max(max_secret_len.saturating_mul(2))
+}
+
+/// Trim `guard_bytes` from the end of `redacted` on a UTF-8 boundary, plus any
+/// trailing unclosed PEM private key block whose closing footer was discarded
+/// past [`RAW_CAPTURE_CEILING`].
+fn trim_overflow_tail(redacted: &str, guard_bytes: usize) -> &str {
+    let end = redacted.floor_char_boundary(redacted.len().saturating_sub(guard_bytes));
+    let prefix = &redacted[..end];
+    if let Some(begin) = prefix.rfind("-----BEGIN")
+        && prefix[begin..].contains("PRIVATE KEY-----")
+        && !prefix[begin..].contains("-----END")
+    {
+        &prefix[..begin]
+    } else {
+        prefix
+    }
 }
 
 /// Filter caller-supplied environment entries before they reach
@@ -1115,5 +1308,222 @@ mod tests {
         assert!(!leftover.exists());
         assert!(!scratch_root(&directory).exists());
         assert_eq!(kernel.shutdown().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn kernel_redacts_secrets_before_truncating_and_guards_overflow_tail() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = "opaque-kernel-split-secret-12345";
+        secrets.set("KERNEL_SPLIT_SECRET", secret).unwrap();
+
+        // Place the secret directly across the head/tail truncation boundary.
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(CodeLanguage::Sh, &format!("printf 'HEAD-{secret}-TAIL'"));
+        req.max_output_bytes = Some(24);
+        let output = kernel
+            .execute_with_secrets(req, Some(&secrets))
+            .await
+            .unwrap();
+        assert!(
+            !output.stdout.contains("opaque-kernel"),
+            "{}",
+            output.stdout
+        );
+        assert!(!output.stdout.contains("secret-12345"), "{}", output.stdout);
+        assert!(output.stdout.contains("[REDACTED]"), "{}", output.stdout);
+
+        // When the raw stream overflowed RAW_CAPTURE_CEILING, a partial secret
+        // sitting right at the cut point must be dropped via the guard band,
+        // while complete secrets earlier in the stream are still redacted.
+        let mut retained = Vec::new();
+        retained.extend_from_slice(secret.as_bytes());
+        retained.extend_from_slice(&vec![b'a'; RAW_OVERFLOW_GUARD_BYTES + 256]);
+        retained.extend_from_slice(b"opaque-kernel-split-");
+        let sink = Mutex::new(CapturedStream {
+            retained,
+            overflow: true,
+        });
+        let (captured, truncated) = finish_stream(&sink, 512, Some(&secrets));
+        assert!(truncated);
+        assert!(captured.starts_with("[REDACTED]"), "{captured}");
+        assert!(!captured.contains("opaque-kernel"), "{captured}");
+
+        // An unclosed PEM private key header left behind before an overflowed
+        // ceiling is also stripped.
+        let mut pem_retained = Vec::new();
+        pem_retained.extend_from_slice(b"safe-prefix\n-----BEGIN RSA PRIVATE KEY-----\n");
+        pem_retained.extend_from_slice(&vec![b'M'; RAW_OVERFLOW_GUARD_BYTES + 128]);
+        let pem_sink = Mutex::new(CapturedStream {
+            retained: pem_retained,
+            overflow: true,
+        });
+        let (pem_captured, pem_truncated) = finish_stream(&pem_sink, 512, None);
+        assert!(pem_truncated);
+        assert!(!pem_captured.contains("PRIVATE KEY"), "{pem_captured}");
+        assert!(!pem_captured.contains("MMMM"), "{pem_captured}");
+    }
+
+    #[tokio::test]
+    async fn kernel_rejects_oversized_stdin() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+
+        let mut at_limit = request(CodeLanguage::Sh, "true");
+        at_limit.stdin = Some("a".repeat(MAX_STDIN_BYTES));
+        assert!(kernel.resolve_limits(&at_limit).is_ok());
+
+        let mut over_limit = request(CodeLanguage::Sh, "true");
+        over_limit.stdin = Some("a".repeat(MAX_STDIN_BYTES + 1));
+        let error = kernel.execute(over_limit).await.unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("stdin"), "{error}");
+    }
+
+    #[cfg(unix)]
+    fn process_is_alive(pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some((_, rest)) = stat.rsplit_once(')')
+            && rest.trim_start().starts_with('Z')
+        {
+            return false;
+        }
+        std::process::Command::new("sh")
+            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_pid_exit(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if !process_is_alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if process_is_alive(pid) {
+            let _ = std::process::Command::new("sh")
+                .args(["-c", &format!("kill -9 {pid} 2>/dev/null")])
+                .status();
+            return false;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kernel_timeout_and_cancellation_kill_process_group() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let script = r#"sleep 60 </dev/null >/dev/null 2>&1 &
+printf '%s' "$!" > "$SANDBOX_PID_FILE.tmp"
+mv "$SANDBOX_PID_FILE.tmp" "$SANDBOX_PID_FILE"
+wait"#;
+
+        // Timeout path kills the spawned grandchild in the child's process group.
+        let timeout_pid_file = directory.path().join("timeout.pid");
+        let mut timeout_req = request(CodeLanguage::Sh, script);
+        timeout_req.timeout_secs = Some(1);
+        timeout_req.env.insert(
+            "SANDBOX_PID_FILE".to_owned(),
+            timeout_pid_file.display().to_string(),
+        );
+        let output = kernel.execute(timeout_req).await.unwrap();
+        assert_eq!(output.exit_code, -1);
+        let timeout_pid: u32 = std::fs::read_to_string(&timeout_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            wait_for_pid_exit(timeout_pid).await,
+            "grandchild {timeout_pid} survived timeout"
+        );
+
+        // Cancellation (dropping the future) also kills the process group.
+        let cancel_pid_file = directory.path().join("cancel.pid");
+        let mut cancel_req = request(CodeLanguage::Sh, script);
+        cancel_req.timeout_secs = Some(30);
+        cancel_req.env.insert(
+            "SANDBOX_PID_FILE".to_owned(),
+            cancel_pid_file.display().to_string(),
+        );
+        let cancel_pid = {
+            let mut exec_fut = Box::pin(kernel.execute(cancel_req));
+            let wait_for_file = async {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if let Ok(contents) = std::fs::read_to_string(&cancel_pid_file)
+                        && let Ok(pid) = contents.trim().parse::<u32>()
+                    {
+                        return pid;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "grandchild pid file never appeared"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::select! {
+                _ = &mut exec_fut => panic!("execution exited before grandchild started"),
+                pid = wait_for_file => pid,
+            }
+        };
+        assert!(
+            wait_for_pid_exit(cancel_pid).await,
+            "grandchild {cancel_pid} survived future cancellation"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_cleanup_guard_aborts_tracked_tasks_on_drop() {
+        let stdout_task = tokio::spawn(std::future::pending::<std::io::Result<()>>());
+        let stderr_task = tokio::spawn(std::future::pending::<std::io::Result<()>>());
+        let stdin_task = tokio::spawn(std::future::pending::<std::io::Result<()>>());
+        {
+            let mut guard = ChildCleanupGuard::new(None);
+            guard.track_tasks(&stdout_task, &stderr_task, Some(&stdin_task));
+        }
+        assert!(stdout_task.await.unwrap_err().is_cancelled());
+        assert!(stderr_task.await.unwrap_err().is_cancelled());
+        assert!(stdin_task.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kernel_uses_private_dirs_and_rejects_symlink_scratch_root() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let root_mode = std::fs::symlink_metadata(scratch_root(&directory))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(root_mode, 0o700);
+
+        let (session_dir, guard) = kernel.create_session().unwrap();
+        let session_mode = std::fs::symlink_metadata(&session_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(session_mode, 0o700);
+        drop(guard);
+
+        let outside = tempdir().unwrap();
+        let symlink_workspace = tempdir().unwrap();
+        symlink(outside.path(), scratch_root(&symlink_workspace)).unwrap();
+        let Err(error) =
+            CodeExecutionKernel::new(symlink_workspace.path(), KernelLimits::default())
+        else {
+            panic!("expected symlink scratch root to be rejected");
+        };
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
     }
 }

@@ -27,8 +27,8 @@ use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
-    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SessionId,
-    SessionMetadata, TokenUsage,
+    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SecretScope,
+    SessionId, SessionMetadata, TokenUsage,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
@@ -90,6 +90,20 @@ const MAX_CONCURRENT_TURNS_GLOBAL: usize = 64;
 const MAX_CONCURRENT_TURNS_PER_CONN: usize = 8;
 /// Maximum number of concurrent read-only RPCs executing across the entire gateway.
 const MAX_CONCURRENT_READS_GLOBAL: usize = 32;
+/// Maximum number of concurrent blocking `StateStore` mutation calls across the gateway.
+const MAX_CONCURRENT_STORAGE_OPS_GLOBAL: usize = 32;
+/// Maximum number of in-flight WebSocket control tasks (`/stop`, `/approve`) across the gateway.
+const MAX_CONCURRENT_WS_CONTROLS_GLOBAL: usize = 64;
+/// Maximum number of in-flight WebSocket control tasks (`/stop`, `/approve`) per connection.
+const MAX_CONCURRENT_WS_CONTROLS_PER_CONN: usize = 8;
+/// Maximum number of concurrent blocking control-plane cancellation calls across the gateway.
+const MAX_CONCURRENT_CONTROL_OPS_GLOBAL: usize = 32;
+
+static CONTROL_DB_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    Arc::new(tokio::sync::Semaphore::new(
+        MAX_CONCURRENT_CONTROL_OPS_GLOBAL,
+    ))
+});
 
 /// Bounded capacity of per-turn live event channels shared by SSE, WS, ACP, and Telegram.
 pub(crate) const TURN_EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -128,6 +142,10 @@ const MAX_APPROVAL_ALIASES: usize = 1_024;
 const SESSION_HISTORY_DEFAULT_LIMIT: usize = 200;
 const SESSION_HISTORY_MAX_LIMIT: usize = 1_000;
 const SESSION_HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum pagination offset accepted by `session.list` and `session.history` RPCs.
+const MAX_WS_PAGINATION_OFFSET: usize = 100_000;
+/// Maximum Unicode scalar values accepted for a `model` identifier on HTTP and WS routes.
+const MAX_MODEL_NAME_CHARS: usize = 256;
 
 #[cfg(test)]
 pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
@@ -580,6 +598,7 @@ struct RuntimeState {
     whatsapp_app_secret: Option<Zeroizing<String>>,
     whatsapp_verify_token: Option<Zeroizing<String>>,
     msgraph_client_state: Option<Zeroizing<String>>,
+    redaction_secrets: Arc<SecretScope>,
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     telegram_health: Option<Arc<TelegramPollerHealth>>,
     web_dist_dir: Option<PathBuf>,
@@ -587,12 +606,15 @@ struct RuntimeState {
     controls: Arc<TurnControls>,
     turn_permits: Arc<tokio::sync::Semaphore>,
     read_permits: Arc<tokio::sync::Semaphore>,
+    storage_permits: Arc<tokio::sync::Semaphore>,
+    ws_control_permits: Arc<tokio::sync::Semaphore>,
     readyz_probes: Arc<tokio::sync::Semaphore>,
     ws_conn_permits: Arc<tokio::sync::Semaphore>,
     ws_preauth_permits: Arc<tokio::sync::Semaphore>,
     shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
     max_concurrent_turns_per_conn: usize,
+    max_concurrent_ws_controls_per_conn: usize,
     ws_outgoing_capacity: usize,
     sse_output_capacity: usize,
     stream_send_timeout: Duration,
@@ -612,6 +634,37 @@ impl RuntimeState {
     fn msgraph_client_state(&self) -> Option<Zeroizing<String>> {
         self.msgraph_client_state.clone()
     }
+
+    #[allow(clippy::unnecessary_wraps)]
+    fn secrets(&self) -> Option<&SecretScope> {
+        Some(self.redaction_secrets.as_ref())
+    }
+}
+
+fn normalize_secret(secret: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+    secret.filter(|value| !value.trim().is_empty())
+}
+
+fn build_gateway_secret_scope(
+    bearer_token: Option<&Zeroizing<String>>,
+    webhook_secret: Option<&Zeroizing<String>>,
+    whatsapp_app_secret: Option<&Zeroizing<String>>,
+    whatsapp_verify_token: Option<&Zeroizing<String>>,
+    msgraph_client_state: Option<&Zeroizing<String>>,
+) -> SecretScope {
+    let mut scope = SecretScope::in_memory();
+    for (name, value) in [
+        ("HERMES_GATEWAY_BEARER_TOKEN", bearer_token),
+        ("HERMES_GATEWAY_WEBHOOK_SECRET", webhook_secret),
+        ("HERMES_WHATSAPP_APP_SECRET", whatsapp_app_secret),
+        ("HERMES_WHATSAPP_VERIFY_TOKEN", whatsapp_verify_token),
+        ("HERMES_MSGRAPH_CLIENT_STATE", msgraph_client_state),
+    ] {
+        if let Some(secret) = value {
+            let _ = scope.set(name, secret.as_str());
+        }
+    }
+    scope
 }
 
 /// Result of an agent turn, normalized for all gateway wire formats.
@@ -633,6 +686,17 @@ pub(crate) trait GatewayAgent: Send + Sync {
 
     /// Ensure a transport-generated session exists with its real system prompt.
     async fn create_session(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
+        Ok(())
+    }
+
+    /// Whether [`Self::create_session_sync`] performs blocking storage work and
+    /// should be dispatched onto Tokio's blocking pool by the gateway server.
+    fn uses_blocking_create_session(&self) -> bool {
+        false
+    }
+
+    /// Synchronous counterpart to [`Self::create_session`] for blocking backends.
+    fn create_session_sync(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
         Ok(())
     }
 
@@ -726,6 +790,14 @@ impl GatewayAgent for AIAgent {
     }
 
     async fn create_session(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
+        AIAgent::ensure_session(self, session_id, platform).map(|_| ())
+    }
+
+    fn uses_blocking_create_session(&self) -> bool {
+        true
+    }
+
+    fn create_session_sync(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
         AIAgent::ensure_session(self, session_id, platform).map(|_| ())
     }
 
@@ -928,6 +1000,38 @@ pub(crate) fn cancel_session(
     }
 }
 
+async fn run_blocking_storage<T, F>(
+    permits: &Arc<tokio::sync::Semaphore>,
+    operation: F,
+) -> HermesResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> HermesResult<T> + Send + 'static,
+{
+    let permit = Arc::clone(permits)
+        .acquire_owned()
+        .await
+        .map_err(|_| HermesError::Storage("storage worker pool closed".to_owned()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation()
+    })
+    .await
+    .map_err(|error| HermesError::Storage(format!("storage task failed: {error}")))?
+}
+
+async fn cancel_session_blocking(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    permits: &Arc<tokio::sync::Semaphore>,
+) -> HermesResult<bool> {
+    run_blocking_storage(permits, move || {
+        cancel_session(&agent, &controls, &session_id)
+    })
+    .await
+}
+
 pub(crate) struct ActiveTurn {
     controls: Arc<TurnControls>,
     session_id: SessionId,
@@ -1070,7 +1174,14 @@ async fn run_controlled_turn_traced(
 ) -> HermesResult<TurnOutput> {
     match control_action(&prompt) {
         ControlAction::Stop => {
-            if let Err(error) = cancel_session(&agent, &controls, &session_id) {
+            if let Err(error) = cancel_session_blocking(
+                Arc::clone(&agent),
+                Arc::clone(&controls),
+                session_id.clone(),
+                &CONTROL_DB_SEMAPHORE,
+            )
+            .await
+            {
                 tracing::warn!(%error, "session stop could not be made durable");
             }
             return Err(HermesError::Cancelled(
@@ -1257,17 +1368,30 @@ fn runtime_from_gateway(
     state: &Arc<GatewayState>,
     shutdown: Option<watch::Receiver<bool>>,
 ) -> Arc<RuntimeState> {
+    let bearer_token = normalize_secret(state.bearer_token.clone());
+    let webhook_secret = normalize_secret(state.webhook_secret.clone());
+    let whatsapp_app_secret = normalize_secret(state.whatsapp_app_secret.clone());
+    let whatsapp_verify_token = normalize_secret(state.whatsapp_verify_token.clone());
+    let msgraph_client_state = normalize_secret(state.msgraph_client_state.clone());
+    let redaction_secrets = Arc::new(build_gateway_secret_scope(
+        bearer_token.as_ref(),
+        webhook_secret.as_ref(),
+        whatsapp_app_secret.as_ref(),
+        whatsapp_verify_token.as_ref(),
+        msgraph_client_state.as_ref(),
+    ));
     Arc::new(RuntimeState {
         agent: state.agent.clone(),
         store: state.store.clone(),
         cron: state.cron.clone(),
         _coordinator: Some(state.coordinator.clone()),
         pairing: state.pairing.clone(),
-        bearer_token: state.bearer_token.clone(),
-        webhook_secret: state.webhook_secret.clone(),
-        whatsapp_app_secret: state.whatsapp_app_secret.clone(),
-        whatsapp_verify_token: state.whatsapp_verify_token.clone(),
-        msgraph_client_state: state.msgraph_client_state.clone(),
+        bearer_token,
+        webhook_secret,
+        whatsapp_app_secret,
+        whatsapp_verify_token,
+        msgraph_client_state,
+        redaction_secrets,
         approval_broker: state.approval_broker.clone(),
         telegram_health: state.telegram_health.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
@@ -1275,12 +1399,19 @@ fn runtime_from_gateway(
         controls: Arc::clone(&state.controls),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
+        storage_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_STORAGE_OPS_GLOBAL,
+        )),
+        ws_control_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_WS_CONTROLS_GLOBAL,
+        )),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_TOTAL)),
         ws_preauth_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_PREAUTH)),
         shutdown,
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+        max_concurrent_ws_controls_per_conn: MAX_CONCURRENT_WS_CONTROLS_PER_CONN,
         ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
@@ -1321,29 +1452,29 @@ fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
         let index_file = dir.join("index.html");
         if index_file.is_file() {
             let spa_service = ServeDir::new(dir).fallback(ServeFile::new(index_file));
-            let dashboard = Router::new()
-                .fallback_service(spa_service)
-                .layer(SetResponseHeaderLayer::overriding(
-                    HeaderName::from_static("x-content-type-options"),
-                    HeaderValue::from_static("nosniff"),
-                ))
-                .layer(SetResponseHeaderLayer::overriding(
-                    HeaderName::from_static("x-frame-options"),
-                    HeaderValue::from_static("DENY"),
-                ))
-                .layer(SetResponseHeaderLayer::overriding(
-                    HeaderName::from_static("referrer-policy"),
-                    HeaderValue::from_static("no-referrer"),
-                ))
-                .layer(SetResponseHeaderLayer::overriding(
+            let dashboard = Router::new().fallback_service(spa_service).layer(
+                SetResponseHeaderLayer::overriding(
                     HeaderName::from_static("content-security-policy"),
                     HeaderValue::from_static(DASHBOARD_CSP),
-                ));
+                ),
+            );
             router = router.fallback_service(dashboard);
         }
     }
 
     router
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-frame-options"),
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("no-referrer"),
+        ))
 }
 
 async fn healthz() -> impl IntoResponse {
@@ -1546,24 +1677,37 @@ async fn chat_completions(
     if !state.config.enable_openai_api {
         return error_response(StatusCode::NOT_FOUND, "OpenAI API is disabled");
     }
-    let request = match serde_json::from_slice::<Value>(&payload) {
-        Ok(request) => request,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    let Ok(request) = serde_json::from_slice::<Value>(&payload) else {
+        return error_response_with_secrets(
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON request body",
+            state.secrets(),
+        );
     };
     let validating: Result<crate::protocol::OpenAiChatRequest, _> =
         serde_json::from_value(request.clone());
-    if let Err(error) = validating {
-        return error_response(StatusCode::BAD_REQUEST, error.to_string());
+    if validating.is_err() {
+        return error_response_with_secrets(
+            StatusCode::BAD_REQUEST,
+            "Invalid chat completion request",
+            state.secrets(),
+        );
     }
-    let model = request
-        .get("model")
-        .and_then(Value::as_str)
+    let raw_model = request.get("model").and_then(Value::as_str);
+    if let Some(model) = raw_model
+        && let Err(message) = validate_model_name(model)
+    {
+        return error_response_with_secrets(StatusCode::BAD_REQUEST, message, state.secrets());
+    }
+    let model = raw_model
         .filter(|model| !model.trim().is_empty())
         .unwrap_or("hermes")
         .to_owned();
     let prompt = match openai_prompt(&request) {
         Ok(prompt) => prompt,
-        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+        Err(message) => {
+            return error_response_with_secrets(StatusCode::BAD_REQUEST, message, state.secrets());
+        }
     };
     let immediate_control = matches!(
         control_action(&prompt),
@@ -1575,7 +1719,11 @@ async fn chat_completions(
         match Arc::clone(&state.turn_permits).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                return error_response(StatusCode::TOO_MANY_REQUESTS, "Too many concurrent turns");
+                return error_response_with_secrets(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many concurrent turns",
+                    state.secrets(),
+                );
             }
         }
     };
@@ -1584,10 +1732,10 @@ async fn chat_completions(
         .and_then(|value| value.to_str().ok())
         .filter(|value| valid_session_id(value))
         .map_or_else(SessionId::generate, |value| SessionId(value.to_owned()));
-    if let Err(error) =
-        ensure_session_for_agent(&state.agent, &state.store, &session_id, "openai", &model).await
+    if !immediate_control
+        && let Err(error) = ensure_session_for_agent(&state, &session_id, "openai", &model).await
     {
-        return hermes_error(&error);
+        return hermes_error(&error, state.secrets());
     }
     let response_id = format!("chatcmpl-{}", Uuid::new_v4());
     if request.get("stream").and_then(Value::as_bool) == Some(true) {
@@ -1608,12 +1756,14 @@ async fn chat_completions(
                 let value = openai_response_value(&response_id, &model, &output);
                 match serde_json::from_value::<OpenAiChatResponse>(value) {
                     Ok(response) => (StatusCode::OK, axum::Json(response)).into_response(),
-                    Err(error) => {
-                        error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-                    }
+                    Err(_) => error_response_with_secrets(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Internal serialization error",
+                        state.secrets(),
+                    ),
                 }
             }
-            Err(error) => hermes_error(&error),
+            Err(error) => hermes_error(&error, state.secrets()),
         }
     }
 }
@@ -1686,7 +1836,7 @@ fn stream_chat(
     } else {
         match state.controls.begin(session_id.clone()) {
             Ok(prebooked) => Some(prebooked),
-            Err(error) => return hermes_error(&error),
+            Err(error) => return hermes_error(&error, state.secrets()),
         }
     };
     let generation = prebooked.as_ref().map(|(_, active)| active.generation);
@@ -1694,6 +1844,7 @@ fn stream_chat(
     let (result_tx, result_rx) = oneshot::channel::<HermesResult<TurnOutput>>();
     let turn_completed = Arc::new(AtomicBool::new(false));
     let controls = Arc::clone(&state.controls);
+    let redaction_secrets = Arc::clone(&state.redaction_secrets);
     let shutdown = state.shutdown.clone();
     let sse_capacity = state.sse_output_capacity;
     let send_timeout = state.stream_send_timeout;
@@ -1740,6 +1891,7 @@ fn stream_chat(
         shutdown,
         send_timeout,
         cancel_target,
+        redaction_secrets,
     ));
     let guard = SseStreamGuard {
         controls,
@@ -1844,6 +1996,7 @@ async fn forward_openai_events(
     mut shutdown: Option<watch::Receiver<bool>>,
     send_timeout: Duration,
     cancel_target: Option<TurnCancelTarget>,
+    redaction_secrets: Arc<SecretScope>,
 ) {
     let mut reply_id = id;
     let mut reply_stream = crate::stream::ReplySegmentTracker::default();
@@ -1889,7 +2042,10 @@ async fn forward_openai_events(
     } {
         Some(Ok(_)) => openai_chunk(&reply_id, &model, None, None, Some("stop")),
         Some(Err(error)) => {
-            let message = Redactor::redact_text(&error.to_string(), None);
+            let message = Redactor::redact_text(
+                &sanitize_hermes_error_message(&error),
+                Some(redaction_secrets.as_ref()),
+            );
             json!({ "error": { "message": message, "type": "agent_error" } }).to_string()
         }
         None if shutdown_requested(shutdown.as_ref()) => {
@@ -2109,13 +2265,13 @@ fn handle_ws_auth_frame(value: &Value, state: &RuntimeState) -> (bool, Value) {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return (
             false,
-            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+            ws_rpc_error(response_id, -32001, "Unauthorized", None, state.secrets()),
         );
     }
     if value.get("method").and_then(Value::as_str) != Some("auth") {
         return (
             false,
-            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+            ws_rpc_error(response_id, -32001, "Unauthorized", None, state.secrets()),
         );
     }
     let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -2127,7 +2283,7 @@ fn handle_ws_auth_frame(value: &Value, state: &RuntimeState) -> (bool, Value) {
     } else {
         (
             false,
-            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+            ws_rpc_error(response_id, -32001, "Unauthorized", None, state.secrets()),
         )
     }
 }
@@ -2177,6 +2333,9 @@ async fn serve_websocket(
     let conn_turn_permits = Arc::new(tokio::sync::Semaphore::new(
         state.max_concurrent_turns_per_conn,
     ));
+    let conn_control_permits = Arc::new(tokio::sync::Semaphore::new(
+        state.max_concurrent_ws_controls_per_conn,
+    ));
     let read_admission = Arc::new(tokio::sync::Semaphore::new(
         WS_CONCURRENT_READ_LIMIT.saturating_add(WS_WAITING_READ_LIMIT),
     ));
@@ -2199,6 +2358,7 @@ async fn serve_websocket(
                     -32001,
                     "Unauthorized: authentication timeout",
                     None,
+                    state.secrets(),
                 );
                 let _ = outgoing_tx.try_send(ws_text(&response));
                 break;
@@ -2212,24 +2372,23 @@ async fn serve_websocket(
                                 -32600,
                                 "Invalid Request: pre-auth frame exceeds size limit",
                                 None,
+                                state.secrets(),
                             );
                             let _ = outgoing_tx.try_send(ws_text(&response));
                             break;
                         }
-                        let value = match serde_json::from_str::<Value>(text.as_str()) {
-                            Ok(value) => value,
-                            Err(error) => {
-                                let response = ws_rpc_error(
-                                    Value::Null,
-                                    -32700,
-                                    "Parse error",
-                                    Some(json!(error.to_string())),
-                                );
-                                if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
-                                    break;
-                                }
-                                continue;
+                        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+                            let response = ws_rpc_error(
+                                Value::Null,
+                                -32700,
+                                "Parse error",
+                                None,
+                                state.secrets(),
+                            );
+                            if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
+                                break;
                             }
+                            continue;
                         };
                         if value.get("id").is_some_and(|id| !is_valid_json_rpc_id(id)) {
                             let response = ws_rpc_error(
@@ -2237,6 +2396,7 @@ async fn serve_websocket(
                                 -32600,
                                 "Invalid Request: id must be null, a finite number, or a string of at most 256 bytes",
                                 None,
+                                state.secrets(),
                             );
                             if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
                                 break;
@@ -2267,6 +2427,7 @@ async fn serve_websocket(
                             &state,
                             &outgoing_tx,
                             &conn_turn_permits,
+                            &conn_control_permits,
                             &mut tasks,
                         )
                         .await
@@ -2283,9 +2444,15 @@ async fn serve_websocket(
                     Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
                     Some(Ok(_)) => {
                         let response = if authenticated {
-                            ws_rpc_error(Value::Null, -32600, "Binary frames are not JSON-RPC", None)
+                            ws_rpc_error(
+                                Value::Null,
+                                -32600,
+                                "Binary frames are not JSON-RPC",
+                                None,
+                                state.secrets(),
+                            )
                         } else {
-                            ws_rpc_error(Value::Null, -32001, "Unauthorized", None)
+                            ws_rpc_error(Value::Null, -32001, "Unauthorized", None, state.secrets())
                         };
                         if outgoing_tx.try_send(ws_text(&response)).is_err() || !authenticated {
                             break;
@@ -2330,7 +2497,13 @@ fn dispatch_ws_read(
     }
     let Ok(admission_permit) = Arc::clone(admission).try_acquire_owned() else {
         if let Some(id) = value.get("id").cloned() {
-            let response = ws_rpc_error(id, -32029, "Too many concurrent read requests", None);
+            let response = ws_rpc_error(
+                id,
+                -32029,
+                "Too many concurrent read requests",
+                None,
+                state.secrets(),
+            );
             let _ = outgoing.try_send(ws_text(&response));
         }
         return true;
@@ -2389,59 +2562,55 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Va
                 .get("limit")
                 .and_then(Value::as_u64)
                 .map_or(50, |limit| limit.min(100) as usize);
-            let offset = params
-                .get("offset")
-                .and_then(Value::as_u64)
-                .and_then(|value| usize::try_from(value).ok())
-                .unwrap_or(0);
-            match state.store.list_sessions(limit, offset) {
-                Ok(sessions) => to_value(&sessions),
-                Err(error) => Err((-32603, error.to_string())),
+            match parse_ws_offset(&params) {
+                Ok(offset) => match state.store.list_sessions(limit, offset) {
+                    Ok(sessions) => to_value(&sessions),
+                    Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                },
+                Err(error) => Err(error),
             }
         }
         "session.history" => match required_ws_session(&params) {
-            Ok(session_id) => {
-                let limit = params.get("limit").and_then(Value::as_u64).map_or(
-                    SESSION_HISTORY_DEFAULT_LIMIT,
-                    |value| {
-                        usize::try_from(value)
-                            .unwrap_or(SESSION_HISTORY_MAX_LIMIT)
-                            .min(SESSION_HISTORY_MAX_LIMIT)
-                    },
-                );
-                let after_seq = params.get("after_seq").and_then(Value::as_i64);
-                let offset = params
-                    .get("offset")
-                    .and_then(Value::as_u64)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(0);
-                let paginated = params.get("paginated").and_then(Value::as_bool) == Some(true)
-                    || params.get("limit").is_some()
-                    || params.get("after_seq").is_some()
-                    || params.get("offset").is_some();
-                match state.store.load_messages_page_bounded(
-                    &session_id,
-                    after_seq,
-                    offset,
-                    limit,
-                    SESSION_HISTORY_MAX_BYTES,
-                ) {
-                    Ok(page) if paginated => to_value(&page),
-                    Ok(page) => to_value(&page.messages),
-                    Err(error) => Err((-32603, error.to_string())),
+            Ok(session_id) => match parse_ws_offset(&params) {
+                Ok(offset) => {
+                    let limit = params.get("limit").and_then(Value::as_u64).map_or(
+                        SESSION_HISTORY_DEFAULT_LIMIT,
+                        |value| {
+                            usize::try_from(value)
+                                .unwrap_or(SESSION_HISTORY_MAX_LIMIT)
+                                .min(SESSION_HISTORY_MAX_LIMIT)
+                        },
+                    );
+                    let after_seq = params.get("after_seq").and_then(Value::as_i64);
+                    let paginated = params.get("paginated").and_then(Value::as_bool) == Some(true)
+                        || params.get("limit").is_some()
+                        || params.get("after_seq").is_some()
+                        || params.get("offset").is_some();
+                    match state.store.load_messages_page_bounded(
+                        &session_id,
+                        after_seq,
+                        offset,
+                        limit,
+                        SESSION_HISTORY_MAX_BYTES,
+                    ) {
+                        Ok(page) if paginated => to_value(&page),
+                        Ok(page) => to_value(&page.messages),
+                        Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                    }
                 }
-            }
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         },
         "cron.list" => match state.cron.list_jobs() {
             Ok(jobs) => to_value(&jobs),
-            Err(error) => Err((-32603, error.to_string())),
+            Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
         },
         _ => return None,
     };
     Some(match result {
         Ok(result) => ws_rpc_result(response_id, result),
-        Err((code, message)) => ws_rpc_error(response_id, code, &message, None),
+        Err((code, message)) => ws_rpc_error(response_id, code, &message, None, state.secrets()),
     })
 }
 
@@ -2451,16 +2620,33 @@ async fn handle_ws_request(
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
     conn_turn_permits: &Arc<tokio::sync::Semaphore>,
+    conn_control_permits: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
 ) -> Option<Value> {
     let id = value.get("id").cloned();
     let response_id = id.clone().unwrap_or(Value::Null);
     let has_id = id.is_some();
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return has_id.then(|| ws_rpc_error(response_id, -32600, "jsonrpc must be '2.0'", None));
+        return has_id.then(|| {
+            ws_rpc_error(
+                response_id,
+                -32600,
+                "jsonrpc must be '2.0'",
+                None,
+                state.secrets(),
+            )
+        });
     }
     let Some(method) = value.get("method").and_then(Value::as_str) else {
-        return has_id.then(|| ws_rpc_error(response_id, -32600, "method is required", None));
+        return has_id.then(|| {
+            ws_rpc_error(
+                response_id,
+                -32600,
+                "method is required",
+                None,
+                state.secrets(),
+            )
+        });
     };
     let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
     let result = match method {
@@ -2473,15 +2659,22 @@ async fn handle_ws_request(
         }
         "session.create" => {
             let session_id = optional_session(&params).unwrap_or_else(SessionId::generate);
-            let model = params
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("hermes");
-            match ensure_session_for_agent(&state.agent, &state.store, &session_id, "ws", model)
-                .await
+            let model_param = params.get("model");
+            if let Some(model) = model_param.and_then(Value::as_str)
+                && let Err(message) = validate_model_name(model)
             {
-                Ok(metadata) => to_value(&metadata),
-                Err(error) => Err((-32603, error.to_string())),
+                Err((-32602, message.to_owned()))
+            } else if model_param.is_some_and(|value| !value.is_null() && !value.is_string()) {
+                Err((-32602, "model must be a string".to_owned()))
+            } else {
+                let model = model_param
+                    .and_then(Value::as_str)
+                    .filter(|model| !model.trim().is_empty())
+                    .unwrap_or("hermes");
+                match ensure_session_for_agent(state, &session_id, "ws", model).await {
+                    Ok(metadata) => to_value(&metadata),
+                    Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                }
             }
         }
         "turn.send" => match required_ws_session(&params) {
@@ -2495,6 +2688,7 @@ async fn handle_ws_request(
                         state,
                         outgoing,
                         conn_turn_permits,
+                        conn_control_permits,
                         tasks,
                         session_id.clone(),
                         prompt.to_owned(),
@@ -2521,7 +2715,7 @@ async fn handle_ws_request(
                         && let Err(error) =
                             state.controls.steer(session_id.clone(), text.to_owned())
                     {
-                        Err((-32603, error.to_string()))
+                        Err((-32603, sanitize_hermes_error_message(&error)))
                     } else {
                         Ok(json!({ "session_id": session_id, "queued": true }))
                     }
@@ -2534,9 +2728,16 @@ async fn handle_ws_request(
             Err(error) => Err(error),
         },
         "turn.cancel" => match required_ws_session(&params) {
-            Ok(session_id) => match cancel_session(&state.agent, &state.controls, &session_id) {
+            Ok(session_id) => match cancel_session_blocking(
+                Arc::clone(&state.agent),
+                Arc::clone(&state.controls),
+                session_id.clone(),
+                &CONTROL_DB_SEMAPHORE,
+            )
+            .await
+            {
                 Ok(cancelled) => Ok(json!({ "session_id": session_id, "cancelled": cancelled })),
-                Err(error) => Err((-32603, error.to_string())),
+                Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
             },
             Err(error) => Err(error),
         },
@@ -2545,7 +2746,7 @@ async fn handle_ws_request(
     };
     let response = match result {
         Ok(result) => ws_rpc_result(response_id, result),
-        Err((code, message)) => ws_rpc_error(response_id, code, &message, None),
+        Err((code, message)) => ws_rpc_error(response_id, code, &message, None, state.secrets()),
     };
     Some(response)
 }
@@ -2646,11 +2847,12 @@ impl Drop for WsTurnGuard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn spawn_ws_turn(
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
     conn_turn_permits: &Arc<tokio::sync::Semaphore>,
+    conn_control_permits: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
     session_id: SessionId,
     prompt: String,
@@ -2661,7 +2863,25 @@ async fn spawn_ws_turn(
         ControlAction::Stop | ControlAction::Approve(_)
     );
     let permits = if immediate_control {
-        (None, None)
+        let Ok(conn_permit) = Arc::clone(conn_control_permits).try_acquire_owned() else {
+            return Some(ws_rpc_error(
+                response_id,
+                -32029,
+                "Too many concurrent control commands on this connection",
+                None,
+                state.secrets(),
+            ));
+        };
+        let Ok(global_permit) = Arc::clone(&state.ws_control_permits).try_acquire_owned() else {
+            return Some(ws_rpc_error(
+                response_id,
+                -32029,
+                "Too many concurrent control commands",
+                None,
+                state.secrets(),
+            ));
+        };
+        (Some(conn_permit), Some(global_permit))
     } else {
         let Ok(conn_permit) = Arc::clone(conn_turn_permits).try_acquire_owned() else {
             return Some(ws_rpc_error(
@@ -2669,6 +2889,7 @@ async fn spawn_ws_turn(
                 -32029,
                 "Too many concurrent turns on this connection",
                 None,
+                state.secrets(),
             ));
         };
         let Ok(global_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
@@ -2677,14 +2898,21 @@ async fn spawn_ws_turn(
                 -32029,
                 "Too many concurrent turns",
                 None,
+                state.secrets(),
             ));
         };
         (Some(conn_permit), Some(global_permit))
     };
-    if let Err(error) =
-        ensure_session_for_agent(&state.agent, &state.store, &session_id, "ws", "hermes").await
+    if !immediate_control
+        && let Err(error) = ensure_session_for_agent(state, &session_id, "ws", "hermes").await
     {
-        return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+        return Some(ws_rpc_error(
+            response_id,
+            -32603,
+            &sanitize_hermes_error_message(&error),
+            None,
+            state.secrets(),
+        ));
     }
     // Pre-book the active-turn slot synchronously so an immediately following
     // `turn.cancel` frame can never race the spawned `begin()` call.
@@ -2694,7 +2922,13 @@ async fn spawn_ws_turn(
         match state.controls.begin(session_id.clone()) {
             Ok(pair) => Some(pair),
             Err(error) => {
-                return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+                return Some(ws_rpc_error(
+                    response_id,
+                    -32603,
+                    &sanitize_hermes_error_message(&error),
+                    None,
+                    state.secrets(),
+                ));
             }
         }
     };
@@ -2755,7 +2989,13 @@ async fn spawn_ws_turn(
                     "usage": output.usage
                 }),
             ),
-            Err(error) => ws_rpc_error(response_id, -32603, &error.to_string(), None),
+            Err(error) => ws_rpc_error(
+                response_id,
+                -32603,
+                &sanitize_hermes_error_message(&error),
+                None,
+                state.secrets(),
+            ),
         };
         let mut shutdown = state.shutdown.clone();
         let _ = send_bounded(
@@ -2875,28 +3115,48 @@ fn ws_rpc_result(id: Value, result: Value) -> Value {
 
 /// Recursively redact every string in a JSON error payload.
 pub(crate) fn redact_json_value(value: Value) -> Value {
+    redact_json_value_with_secrets(value, None)
+}
+
+fn redact_json_value_with_secrets(value: Value, secrets: Option<&SecretScope>) -> Value {
     match value {
-        Value::String(text) => Value::String(Redactor::redact_text(&text, None)),
-        Value::Array(items) => Value::Array(items.into_iter().map(redact_json_value).collect()),
+        Value::String(text) => Value::String(Redactor::redact_text(&text, secrets)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| redact_json_value_with_secrets(item, secrets))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .map(|(key, value)| (Redactor::redact_text(&key, None), redact_json_value(value)))
+                .map(|(key, value)| {
+                    (
+                        Redactor::redact_text(&key, secrets),
+                        redact_json_value_with_secrets(value, secrets),
+                    )
+                })
                 .collect(),
         ),
         Value::Null | Value::Bool(_) | Value::Number(_) => value,
     }
 }
 
-fn ws_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
+fn ws_rpc_error(
+    id: Value,
+    code: i64,
+    message: &str,
+    data: Option<Value>,
+    secrets: Option<&SecretScope>,
+) -> Value {
     let id = if is_valid_json_rpc_id(&id) {
         id
     } else {
         Value::Null
     };
-    let message = Redactor::redact_text(message, None);
+    let message = Redactor::redact_text(message, secrets);
     let mut error = json!({ "code": code, "message": message });
     if let Some(data) = data {
-        error["data"] = redact_json_value(data);
+        error["data"] = redact_json_value_with_secrets(data, secrets);
     }
     let mut map = serde_json::Map::with_capacity(4);
     map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
@@ -2907,6 +3167,41 @@ fn ws_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Val
     );
     map.insert("error".to_owned(), error);
     Value::Object(map)
+}
+
+fn validate_model_name(model: &str) -> Result<(), &'static str> {
+    if model.chars().count() > MAX_MODEL_NAME_CHARS {
+        return Err("model must be at most 256 characters");
+    }
+    if model.chars().any(char::is_control) {
+        return Err("model must not contain control characters");
+    }
+    Ok(())
+}
+
+fn parse_ws_offset(params: &Value) -> Result<usize, (i64, String)> {
+    let Some(raw) = params.get("offset") else {
+        return Ok(0);
+    };
+    if raw.is_null() {
+        return Ok(0);
+    }
+    let Some(value) = raw.as_u64() else {
+        return Err((-32602, "offset must be a non-negative integer".to_owned()));
+    };
+    let offset = usize::try_from(value).map_err(|_| {
+        (
+            -32602,
+            format!("offset must be at most {MAX_WS_PAGINATION_OFFSET}"),
+        )
+    })?;
+    if offset > MAX_WS_PAGINATION_OFFSET {
+        return Err((
+            -32602,
+            format!("offset must be at most {MAX_WS_PAGINATION_OFFSET}"),
+        ));
+    }
+    Ok(offset)
 }
 
 fn required_ws_session(params: &Value) -> Result<SessionId, (i64, String)> {
@@ -2932,7 +3227,7 @@ fn parse_approval_choice(raw: &str) -> Option<ApprovalChoice> {
 }
 
 fn to_value<T: Serialize>(value: &T) -> Result<Value, (i64, String)> {
-    serde_json::to_value(value).map_err(|error| (-32603, error.to_string()))
+    serde_json::to_value(value).map_err(|_| (-32603, "Internal serialization error".to_owned()))
 }
 
 fn validate_plain_echo_token(raw: &str, label: &str) -> Result<String, Response> {
@@ -3059,9 +3354,12 @@ async fn whatsapp_webhook_post(
     } else {
         return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
     };
-    let payload = match serde_json::from_slice::<Value>(&body) {
-        Ok(payload) => payload,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return error_response_with_secrets(
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON payload",
+            state.secrets(),
+        );
     };
     let expected_phone = state
         .config
@@ -3164,9 +3462,12 @@ async fn msgraph_webhook(
     } else {
         false
     };
-    let payload = match serde_json::from_slice::<Value>(&body) {
-        Ok(payload) => payload,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return error_response_with_secrets(
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON payload",
+            state.secrets(),
+        );
     };
     let expected_tenant = state
         .config
@@ -3396,9 +3697,12 @@ async fn webhook_inner(
     ) {
         return response;
     }
-    let payload = match serde_json::from_slice::<Value>(&body) {
-        Ok(payload) => payload,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return error_response_with_secrets(
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON payload",
+            state.secrets(),
+        );
     };
     let event_id = match resolve_webhook_event_id(
         header_event_id,
@@ -3597,29 +3901,39 @@ async fn dispatch_webhook_message(
                 "Sender is temporarily locked out after too many failed pairing attempts",
             ));
         }
-        if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
+        if !claim_webhook_or_duplicate(state, platform, event_id).await? {
             return Ok((StatusCode::OK, json!({ "duplicate": true })));
         }
         let mut claim_guard = WebhookClaimGuard::new(Arc::clone(&state.store), platform, event_id);
-        let pair_outcome = match state.pairing.lock() {
-            Ok(mut gate) => gate.pair(platform, sender_id, &code),
-            Err(_) => {
-                return Err(release_webhook_claim(
-                    &mut claim_guard,
-                    error_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Pairing registry is unavailable",
-                    ),
-                ));
-            }
+        let pair_attempt = state
+            .pairing
+            .lock()
+            .ok()
+            .map(|mut gate| gate.pair(platform, sender_id, &code));
+        let Some(pair_outcome) = pair_attempt else {
+            return Err(release_webhook_claim(
+                state,
+                &mut claim_guard,
+                error_response_with_secrets(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Pairing registry is unavailable",
+                    state.secrets(),
+                ),
+            )
+            .await);
         };
-        if let Err(error) = finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+        if let Err(error) =
+            finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
         {
-            return Err(hermes_error(&error));
+            return Err(hermes_error(&error, state.secrets()));
         }
         return match pair_outcome {
             Ok(()) => Ok((StatusCode::OK, json!({ "paired": true }))),
-            Err(error) => Err(error_response(StatusCode::FORBIDDEN, error.to_string())),
+            Err(error) => Err(error_response_with_secrets(
+                StatusCode::FORBIDDEN,
+                sanitize_hermes_error_message(&error),
+                state.secrets(),
+            )),
         };
     }
     let qualified_sender = format!("{platform}:{sender_id}");
@@ -3631,53 +3945,67 @@ async fn dispatch_webhook_message(
     let paired_sender = match state.pairing.lock() {
         Ok(gate) => gate.is_authorized(platform, sender_id),
         Err(_) => {
-            return Err(error_response(
+            return Err(error_response_with_secrets(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Pairing registry is unavailable",
+                state.secrets(),
             ));
         }
     };
     if !configured_sender && !paired_sender {
-        return Err(error_response(
+        return Err(error_response_with_secrets(
             StatusCode::FORBIDDEN,
             "Sender is not paired",
+            state.secrets(),
         ));
     }
-    if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
+    if !claim_webhook_or_duplicate(state, platform, event_id).await? {
         return Ok((StatusCode::OK, json!({ "duplicate": true })));
     }
     let mut claim_guard = WebhookClaimGuard::new(Arc::clone(&state.store), platform, event_id);
     let session_id = webhook_session(platform, sender_id);
     match control_action(text) {
         ControlAction::Stop => {
-            let outcome = cancel_session(&state.agent, &state.controls, &session_id);
+            let outcome = cancel_session_blocking(
+                Arc::clone(&state.agent),
+                Arc::clone(&state.controls),
+                session_id.clone(),
+                &CONTROL_DB_SEMAPHORE,
+            )
+            .await;
             if let Err(error) =
-                finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+                finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
             {
-                return Err(hermes_error(&error));
+                return Err(hermes_error(&error, state.secrets()));
             }
             return match outcome {
                 Ok(cancelled) => Ok((
                     StatusCode::OK,
                     json!({ "session_id": session_id, "cancelled": cancelled }),
                 )),
-                Err(error) => Err(hermes_error(&error)),
+                Err(error) => Err(hermes_error(&error, state.secrets())),
             };
         }
         _ if shutdown_requested(state.shutdown.as_ref()) => {
             return Err(release_webhook_claim(
+                state,
                 &mut claim_guard,
-                error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
-            ));
+                error_response_with_secrets(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Gateway is shutting down",
+                    state.secrets(),
+                ),
+            )
+            .await);
         }
         ControlAction::Approve(choice) => {
             let resolved = state.approval_broker.as_ref().is_some_and(|broker| {
                 broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
             }) || state.agent.respond_approval(session_id.as_str(), choice);
             if let Err(error) =
-                finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+                finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
             {
-                return Err(hermes_error(&error));
+                return Err(hermes_error(&error, state.secrets()));
             }
             return Ok((
                 StatusCode::OK,
@@ -3687,25 +4015,32 @@ async fn dispatch_webhook_message(
         ControlAction::Pair(_) | ControlAction::None => {}
     }
     if text.trim().is_empty() {
-        if let Err(error) = finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+        if let Err(error) =
+            finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
         {
-            return Err(hermes_error(&error));
+            return Err(hermes_error(&error, state.secrets()));
         }
         return Ok((StatusCode::ACCEPTED, json!({ "accepted": true })));
     }
     let Ok(_turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
         return Err(release_webhook_claim(
+            state,
             &mut claim_guard,
-            error_response(StatusCode::TOO_MANY_REQUESTS, "Too many concurrent turns"),
-        ));
+            error_response_with_secrets(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent turns",
+                state.secrets(),
+            ),
+        )
+        .await);
     };
-    if let Err(error) =
-        ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
-    {
+    if let Err(error) = ensure_session_for_agent(state, &session_id, platform, "hermes").await {
         return Err(release_webhook_claim(
+            state,
             &mut claim_guard,
-            hermes_error(&error),
-        ));
+            hermes_error(&error, state.secrets()),
+        )
+        .await);
     }
     let prebooked = match state.controls.begin(session_id.clone()) {
         Ok(pair) => pair,
@@ -3713,19 +4048,29 @@ async fn dispatch_webhook_message(
             let response = if matches!(error, HermesError::Cancelled(_))
                 && shutdown_requested(state.shutdown.as_ref())
             {
-                error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down")
+                error_response_with_secrets(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Gateway is shutting down",
+                    state.secrets(),
+                )
             } else {
-                hermes_error(&error)
+                hermes_error(&error, state.secrets())
             };
-            return Err(release_webhook_claim(&mut claim_guard, response));
+            return Err(release_webhook_claim(state, &mut claim_guard, response).await);
         }
     };
     if shutdown_requested(state.shutdown.as_ref()) || *prebooked.0.borrow() {
         drop(prebooked);
         return Err(release_webhook_claim(
+            state,
             &mut claim_guard,
-            error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
-        ));
+            error_response_with_secrets(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Gateway is shutting down",
+                state.secrets(),
+            ),
+        )
+        .await);
     }
     let result = run_controlled_turn_prebooked_with_broker(
         state.agent.clone(),
@@ -3742,15 +4087,15 @@ async fn dispatch_webhook_message(
     } else {
         WebhookEventStatus::Failed
     };
-    if let Err(error) = finish_webhook_attempt(&mut claim_guard, event_status) {
-        return Err(hermes_error(&error));
+    if let Err(error) = finish_webhook_attempt(state, &mut claim_guard, event_status).await {
+        return Err(hermes_error(&error, state.secrets()));
     }
     match result {
         Ok(output) => Ok((
             StatusCode::OK,
             json!({ "response": output.content, "usage": output.usage }),
         )),
-        Err(error) => Err(hermes_error(&error)),
+        Err(error) => Err(hermes_error(&error, state.secrets())),
     }
 }
 
@@ -3780,19 +4125,32 @@ fn is_valid_webhook_event_id(event_id: &str) -> bool {
     !event_id.trim().is_empty() && event_id.len() <= 256 && !event_id.chars().any(char::is_control)
 }
 
-fn claim_webhook_or_duplicate(
-    store: &StateStore,
+async fn claim_webhook_or_duplicate(
+    state: &RuntimeState,
     platform: &str,
     event_id: &str,
 ) -> Result<bool, Response> {
-    match store.claim_webhook_event(platform, event_id, Utc::now().timestamp(), 7 * 24 * 60 * 60) {
+    let store = Arc::clone(&state.store);
+    let platform = platform.to_owned();
+    let event_id = event_id.to_owned();
+    match run_blocking_storage(&state.storage_permits, move || {
+        store.claim_webhook_event(
+            &platform,
+            &event_id,
+            Utc::now().timestamp(),
+            7 * 24 * 60 * 60,
+        )
+    })
+    .await
+    {
         Ok(WebhookEventClaim::Claimed) => Ok(true),
         Ok(WebhookEventClaim::Duplicate) => Ok(false),
-        Ok(WebhookEventClaim::CapacityExceeded) => Err(error_response(
+        Ok(WebhookEventClaim::CapacityExceeded) => Err(error_response_with_secrets(
             StatusCode::SERVICE_UNAVAILABLE,
             "Webhook replay ledger is at capacity",
+            state.secrets(),
         )),
-        Err(error) => Err(hermes_error(&error)),
+        Err(error) => Err(hermes_error(&error, state.secrets())),
     }
 }
 
@@ -3861,13 +4219,18 @@ impl Drop for WebhookClaimGuard {
     }
 }
 
-fn release_webhook_claim(
+async fn release_webhook_claim(
+    state: &RuntimeState,
     claim_guard: &mut WebhookClaimGuard,
     original_error: Response,
 ) -> Response {
-    match claim_guard
-        .store
-        .release_webhook_event(&claim_guard.platform, &claim_guard.event_id)
+    let store = Arc::clone(&claim_guard.store);
+    let platform = claim_guard.platform.clone();
+    let event_id = claim_guard.event_id.clone();
+    match run_blocking_storage(&state.storage_permits, move || {
+        store.release_webhook_event(&platform, &event_id)
+    })
+    .await
     {
         Ok(true) => {
             claim_guard.disarm();
@@ -3875,25 +4238,28 @@ fn release_webhook_claim(
         }
         Ok(false) => {
             claim_guard.disarm();
-            error_response(
+            error_response_with_secrets(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Webhook event claim could not be released",
+                state.secrets(),
             )
         }
-        Err(error) => hermes_error(&error),
+        Err(error) => hermes_error(&error, state.secrets()),
     }
 }
 
-fn finish_webhook_attempt(
+async fn finish_webhook_attempt(
+    state: &RuntimeState,
     claim_guard: &mut WebhookClaimGuard,
     status: WebhookEventStatus,
 ) -> HermesResult<()> {
-    let updated = claim_guard.store.finish_webhook_event(
-        &claim_guard.platform,
-        &claim_guard.event_id,
-        status,
-        Utc::now().timestamp(),
-    )?;
+    let store = Arc::clone(&claim_guard.store);
+    let platform = claim_guard.platform.clone();
+    let event_id = claim_guard.event_id.clone();
+    let updated = run_blocking_storage(&state.storage_permits, move || {
+        store.finish_webhook_event(&platform, &event_id, status, Utc::now().timestamp())
+    })
+    .await?;
     claim_guard.disarm();
     if updated {
         Ok(())
@@ -4121,15 +4487,51 @@ fn valid_session_id(id: &str) -> bool {
         })
 }
 
+fn is_session_exists_error(error: &HermesError) -> bool {
+    match error {
+        HermesError::Conflict(_) => true,
+        HermesError::Storage(message) => {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("unique constraint failed")
+                || lower.contains("primary key constraint failed")
+                || lower.contains("already exists")
+        }
+        _ => false,
+    }
+}
+
 async fn ensure_session_for_agent(
-    agent: &Arc<dyn GatewayAgent>,
-    store: &StateStore,
+    state: &RuntimeState,
     id: &SessionId,
     platform: &str,
     model: &str,
 ) -> HermesResult<SessionMetadata> {
-    agent.create_session(id, platform).await?;
-    ensure_session(store, id, platform, model)
+    let agent = Arc::clone(&state.agent);
+    let store = Arc::clone(&state.store);
+    let id_owned = id.clone();
+    let platform_owned = platform.to_owned();
+    let model_owned = model.to_owned();
+    if !agent.uses_blocking_create_session() {
+        let create_result = agent.create_session(id, platform).await;
+        return run_blocking_storage(&state.storage_permits, move || match create_result {
+            Ok(()) => ensure_session(&store, &id_owned, &platform_owned, &model_owned),
+            Err(error) if is_session_exists_error(&error) => {
+                store.get_session(&id_owned)?.ok_or(error)
+            }
+            Err(error) => Err(error),
+        })
+        .await;
+    }
+    run_blocking_storage(&state.storage_permits, move || {
+        match agent.create_session_sync(&id_owned, &platform_owned) {
+            Ok(()) => ensure_session(&store, &id_owned, &platform_owned, &model_owned),
+            Err(error) if is_session_exists_error(&error) => {
+                store.get_session(&id_owned)?.ok_or(error)
+            }
+            Err(error) => Err(error),
+        }
+    })
+    .await
 }
 
 fn ensure_session(
@@ -4155,7 +4557,16 @@ fn ensure_session(
         created_at: now,
         updated_at: now,
     };
-    store.create_session(&metadata)?;
+    match store.create_session(&metadata) {
+        Ok(()) => {}
+        Err(error) if is_session_exists_error(&error) => {
+            if let Some(existing) = store.get_session(id)? {
+                return Ok(existing);
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    }
     store.append_message(
         id,
         &Message::system("You are Hermes, a helpful AI assistant."),
@@ -4163,7 +4574,17 @@ fn ensure_session(
     Ok(metadata)
 }
 
-fn hermes_error(error: &HermesError) -> Response {
+fn sanitize_hermes_error_message(error: &HermesError) -> String {
+    match error {
+        HermesError::Storage(_) => "Internal storage error".to_owned(),
+        HermesError::Io(_) => "Internal I/O error".to_owned(),
+        HermesError::Serialization(_) => "Internal serialization error".to_owned(),
+        HermesError::Config(_) => "Internal configuration error".to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+fn hermes_error(error: &HermesError, secrets: Option<&SecretScope>) -> Response {
     let status = match error {
         HermesError::Validation(_) | HermesError::Protocol(_) => StatusCode::BAD_REQUEST,
         HermesError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -4171,16 +4592,24 @@ fn hermes_error(error: &HermesError) -> Response {
         HermesError::Cancelled(_) | HermesError::Conflict(_) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    error_response(status, error.to_string())
+    error_response_with_secrets(status, sanitize_hermes_error_message(error), secrets)
 }
 
-fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
-    let message = Redactor::redact_text(&message.into(), None);
+fn error_response_with_secrets(
+    status: StatusCode,
+    message: impl Into<String>,
+    secrets: Option<&SecretScope>,
+) -> Response {
+    let message = Redactor::redact_text(&message.into(), secrets);
     (
         status,
         axum::Json(json!({ "error": { "message": message } })),
     )
         .into_response()
+}
+
+fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    error_response_with_secrets(status, message, None)
 }
 
 /// Listen on the configured gateway address until `shutdown` becomes true.
@@ -4200,7 +4629,7 @@ pub async fn serve(state: Arc<GatewayState>, shutdown: watch::Receiver<bool>) ->
             state.config.bind
         ))
     })?;
-    if !ip.is_loopback() && state.bearer_token.is_none() {
+    if !ip.is_loopback() && normalize_secret(state.bearer_token.clone()).is_none() {
         let explicitly_allowed =
             std::env::var("HERMES_GATEWAY_ALLOW_UNAUTHENTICATED").is_ok_and(|value| value == "1");
         if !explicitly_allowed {
@@ -4273,8 +4702,13 @@ async fn serve_runtime(
     runtime: Arc<RuntimeState>,
     mut shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
-    let reclaimed =
-        reclaim_all_stale_webhook_events(&runtime.store, WEBHOOK_PROCESSING_LEASE_SECS)?;
+    let reclaimed = {
+        let store = Arc::clone(&runtime.store);
+        run_blocking_storage(&runtime.storage_permits, move || {
+            reclaim_all_stale_webhook_events(&store, WEBHOOK_PROCESSING_LEASE_SECS)
+        })
+        .await?
+    };
     if reclaimed > 0 {
         tracing::warn!(reclaimed, "reclaimed stale processing webhook events");
     }
@@ -4346,6 +4780,8 @@ pub(crate) struct TestRouterOptions {
     pub(crate) ws_auth_timeout: Duration,
     pub(crate) max_concurrent_turns_global: usize,
     pub(crate) max_concurrent_turns_per_conn: usize,
+    pub(crate) max_concurrent_ws_controls_global: usize,
+    pub(crate) max_concurrent_ws_controls_per_conn: usize,
     pub(crate) max_ws_connections_total: usize,
     pub(crate) max_ws_connections_preauth: usize,
     pub(crate) ws_outgoing_capacity: usize,
@@ -4372,6 +4808,8 @@ impl Default for TestRouterOptions {
             ws_auth_timeout: WS_AUTH_TIMEOUT,
             max_concurrent_turns_global: MAX_CONCURRENT_TURNS_GLOBAL,
             max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+            max_concurrent_ws_controls_global: MAX_CONCURRENT_WS_CONTROLS_GLOBAL,
+            max_concurrent_ws_controls_per_conn: MAX_CONCURRENT_WS_CONTROLS_PER_CONN,
             max_ws_connections_total: MAX_WS_CONNECTIONS_TOTAL,
             max_ws_connections_preauth: MAX_WS_CONNECTIONS_PREAUTH,
             ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
@@ -4444,17 +4882,30 @@ fn build_runtime_for_test_with_options(
         hermes_cron::MissedRunPolicy::RunOnce,
     )?);
     let controls = Arc::new(TurnControls::default());
+    let bearer_token = normalize_secret(options.bearer_token);
+    let webhook_secret = normalize_secret(options.webhook_secret);
+    let whatsapp_app_secret = normalize_secret(options.whatsapp_app_secret);
+    let whatsapp_verify_token = normalize_secret(options.whatsapp_verify_token);
+    let msgraph_client_state = normalize_secret(options.msgraph_client_state);
+    let redaction_secrets = Arc::new(build_gateway_secret_scope(
+        bearer_token.as_ref(),
+        webhook_secret.as_ref(),
+        whatsapp_app_secret.as_ref(),
+        whatsapp_verify_token.as_ref(),
+        msgraph_client_state.as_ref(),
+    ));
     Ok(Arc::new(RuntimeState {
         agent,
         store: store.clone(),
         cron,
         _coordinator: None,
         pairing,
-        bearer_token: options.bearer_token,
-        webhook_secret: options.webhook_secret,
-        whatsapp_app_secret: options.whatsapp_app_secret,
-        whatsapp_verify_token: options.whatsapp_verify_token,
-        msgraph_client_state: options.msgraph_client_state,
+        bearer_token,
+        webhook_secret,
+        whatsapp_app_secret,
+        whatsapp_verify_token,
+        msgraph_client_state,
+        redaction_secrets,
         approval_broker: options.approval_broker,
         telegram_health: options.telegram_health,
         web_dist_dir: options.web_dist_dir,
@@ -4464,6 +4915,12 @@ fn build_runtime_for_test_with_options(
             options.max_concurrent_turns_global,
         )),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
+        storage_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_STORAGE_OPS_GLOBAL,
+        )),
+        ws_control_permits: Arc::new(tokio::sync::Semaphore::new(
+            options.max_concurrent_ws_controls_global,
+        )),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(
             options.max_ws_connections_total,
@@ -4474,6 +4931,7 @@ fn build_runtime_for_test_with_options(
         shutdown: options.shutdown,
         ws_auth_timeout: options.ws_auth_timeout,
         max_concurrent_turns_per_conn: options.max_concurrent_turns_per_conn,
+        max_concurrent_ws_controls_per_conn: options.max_concurrent_ws_controls_per_conn,
         ws_outgoing_capacity: options.ws_outgoing_capacity,
         sse_output_capacity: options.sse_output_capacity,
         stream_send_timeout: options.stream_send_timeout,
@@ -4504,6 +4962,7 @@ pub(crate) async fn serve_for_test(
         whatsapp_app_secret: None,
         whatsapp_verify_token: None,
         msgraph_client_state: None,
+        redaction_secrets: Arc::new(SecretScope::in_memory()),
         approval_broker: None,
         telegram_health: None,
         web_dist_dir: None,
@@ -4511,12 +4970,19 @@ pub(crate) async fn serve_for_test(
         controls: Arc::new(TurnControls::default()),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
         read_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS_GLOBAL)),
+        storage_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_STORAGE_OPS_GLOBAL,
+        )),
+        ws_control_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_WS_CONTROLS_GLOBAL,
+        )),
         readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         ws_conn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_TOTAL)),
         ws_preauth_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_CONNECTIONS_PREAUTH)),
         shutdown: Some(shutdown.clone()),
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         max_concurrent_turns_per_conn: MAX_CONCURRENT_TURNS_PER_CONN,
+        max_concurrent_ws_controls_per_conn: MAX_CONCURRENT_WS_CONTROLS_PER_CONN,
         ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
@@ -4837,6 +5303,7 @@ mod turn_control_tests {
             None,
             Duration::from_millis(40),
             Some((Arc::clone(&controls), sse_session, sse_active.generation)),
+            Arc::new(SecretScope::in_memory()),
         ));
         events_tx
             .send(AgentEvent::TextDelta {
@@ -5897,5 +6364,463 @@ mod security_hardening_tests {
             .await
             .unwrap()
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::assert_is_empty, clippy::too_many_lines)]
+mod hs16_35_tests {
+    use std::sync::{Condvar, Mutex};
+
+    use axum::body::to_bytes;
+
+    use super::*;
+
+    struct DummyAgent;
+
+    #[async_trait]
+    impl GatewayAgent for DummyAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: "ok".to_owned(),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    struct BlockingStopAgent {
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    #[async_trait]
+    impl GatewayAgent for BlockingStopAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: "ok".to_owned(),
+                usage: TokenUsage::default(),
+            })
+        }
+
+        fn stop_session(&self, _session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
+            self.started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (lock, cvar) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cvar.wait(released).unwrap();
+            }
+            Ok(0)
+        }
+    }
+
+    struct RacingCreateAgent {
+        store: Arc<StateStore>,
+    }
+
+    #[async_trait]
+    impl GatewayAgent for RacingCreateAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: "ok".to_owned(),
+                usage: TokenUsage::default(),
+            })
+        }
+
+        fn uses_blocking_create_session(&self) -> bool {
+            true
+        }
+
+        fn create_session_sync(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
+            let now = Utc::now();
+            let meta = SessionMetadata {
+                id: session_id.clone(),
+                title: "winner".to_owned(),
+                platform: platform.to_owned(),
+                provider: "gateway".to_owned(),
+                model: "winner-model".to_owned(),
+                cwd: "/".to_owned(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            };
+            let _ = self.store.create_session(&meta);
+            Err(HermesError::Storage(
+                "UNIQUE constraint failed: sessions.id".to_owned(),
+            ))
+        }
+    }
+
+    fn test_pairing() -> Arc<Mutex<PairingGate>> {
+        Arc::new(Mutex::new(PairingGate::new(b"hs16-35-pairing").unwrap()))
+    }
+
+    async fn response_text(response: Response) -> String {
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn chat_completions_controls_do_not_create_sessions() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions {
+                max_concurrent_turns_global: 0,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        for (prompt, stream) in [
+            ("/stop", false),
+            ("/approve once", false),
+            ("/stop", true),
+            ("/approve deny", true),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-hermes-session-id",
+                HeaderValue::from_static("unknown-ctrl-sess"),
+            );
+            let body = serde_json::to_vec(&json!({
+                "model": "hermes",
+                "stream": stream,
+                "messages": [{"role": "user", "content": prompt}],
+            }))
+            .unwrap();
+            let resp =
+                chat_completions(State(Arc::clone(&runtime)), headers, Bytes::from(body)).await;
+            let _ = response_text(resp).await;
+        }
+        assert!(runtime.store.list_sessions(50, 0).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ws_control_commands_are_capped_and_offloaded_without_creating_sessions() {
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let agent = Arc::new(BlockingStopAgent {
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        });
+        let runtime = build_runtime_for_test_with_options(
+            agent,
+            test_pairing(),
+            TestRouterOptions {
+                max_concurrent_turns_global: 0,
+                max_concurrent_ws_controls_per_conn: 2,
+                max_concurrent_ws_controls_global: 2,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let conn_turn_permits = Arc::new(tokio::sync::Semaphore::new(0));
+        let conn_control_permits = Arc::new(tokio::sync::Semaphore::new(2));
+        let mut tasks = JoinSet::new();
+
+        for i in 1..=2 {
+            let immediate = spawn_ws_turn(
+                &runtime,
+                &tx,
+                &conn_turn_permits,
+                &conn_control_permits,
+                &mut tasks,
+                SessionId(format!("ws-stop-{i}")),
+                "/stop".to_owned(),
+                json!(i),
+            )
+            .await;
+            assert!(
+                immediate.is_none(),
+                "control {i} should spawn: {immediate:?}"
+            );
+        }
+        assert_eq!(tasks.len(), 2);
+
+        // Wait until both blocking stop_session calls entered the blocking pool.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while started.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // 3rd /stop fails fast with JSON-RPC busy error and does not grow JoinSet.
+        let rejected = spawn_ws_turn(
+            &runtime,
+            &tx,
+            &conn_turn_permits,
+            &conn_control_permits,
+            &mut tasks,
+            SessionId("ws-stop-3".to_owned()),
+            "/stop".to_owned(),
+            json!(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rejected["error"]["code"], json!(-32029));
+        assert_eq!(tasks.len(), 2);
+
+        // Release blocked tasks and confirm permits recover and no sessions were created.
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        while tasks.join_next().await.is_some() {}
+        assert!(runtime.store.list_sessions(50, 0).unwrap().is_empty());
+
+        let recovered = spawn_ws_turn(
+            &runtime,
+            &tx,
+            &conn_turn_permits,
+            &conn_control_permits,
+            &mut tasks,
+            SessionId("ws-stop-4".to_owned()),
+            "/stop".to_owned(),
+            json!(4),
+        )
+        .await;
+        assert!(recovered.is_none());
+        while tasks.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn ensure_session_handles_concurrent_race_and_agent_unique_conflict() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        let mut join = JoinSet::new();
+        for _ in 0..8 {
+            let state = Arc::clone(&runtime);
+            join.spawn(async move {
+                ensure_session_for_agent(&state, &SessionId("race-1".to_owned()), "ws", "hermes")
+                    .await
+            });
+        }
+        while let Some(res) = join.join_next().await {
+            assert!(res.unwrap().is_ok());
+        }
+        let messages = runtime
+            .store
+            .load_messages(&SessionId("race-1".to_owned()))
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+
+        // Simulated concurrent race inside blocking agent create_session_sync.
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let race_runtime = build_runtime_for_test_with_options(
+            Arc::new(RacingCreateAgent {
+                store: Arc::clone(&store),
+            }),
+            test_pairing(),
+            TestRouterOptions {
+                store: Some(Arc::clone(&store)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let meta = ensure_session_for_agent(
+            &race_runtime,
+            &SessionId("race-2".to_owned()),
+            "ws",
+            "loser-model",
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta.model, "winner-model");
+        assert!(
+            store
+                .load_messages(&SessionId("race-2".to_owned()))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn hs35_bounds_normalization_redaction_and_headers() {
+        let empty_runtime = build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions {
+                bearer_token: Some(Zeroizing::new("   ".to_owned())),
+                webhook_secret: Some(Zeroizing::new(String::new())),
+                whatsapp_app_secret: Some(Zeroizing::new("\t".to_owned())),
+                whatsapp_verify_token: Some(Zeroizing::new("\n".to_owned())),
+                msgraph_client_state: Some(Zeroizing::new("  ".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(empty_runtime.bearer_token.is_none());
+        assert!(empty_runtime.webhook_secret.is_none());
+        assert!(empty_runtime.whatsapp_app_secret.is_none());
+        assert!(empty_runtime.whatsapp_verify_token.is_none());
+        assert!(empty_runtime.msgraph_client_state.is_none());
+
+        let bearer = "gw-bearer-secret-998877";
+        let webhook = "gw-webhook-secret-665544";
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions {
+                bearer_token: Some(Zeroizing::new(bearer.to_owned())),
+                webhook_secret: Some(Zeroizing::new(webhook.to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        // Storage/IO errors return generic 500 strings without internal paths.
+        let storage_resp = hermes_error(
+            &HermesError::Storage("sqlite /var/lib/hermes/state.db UNIQUE".to_owned()),
+            runtime.secrets(),
+        );
+        assert_eq!(storage_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let storage_body = response_text(storage_resp).await;
+        assert!(
+            storage_body.contains("Internal storage error"),
+            "{storage_body}"
+        );
+        assert!(!storage_body.contains("/var/lib"), "{storage_body}");
+
+        let io_resp = hermes_error(
+            &HermesError::Io(std::io::Error::other("/etc/shadow")),
+            runtime.secrets(),
+        );
+        assert_eq!(io_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let io_body = response_text(io_resp).await;
+        assert!(io_body.contains("Internal I/O error"), "{io_body}");
+        assert!(!io_body.contains("/etc/shadow"), "{io_body}");
+
+        // Gateway configured secrets are redacted in both HTTP and WS errors.
+        let leak_resp = hermes_error(
+            &HermesError::Provider(format!("boom {bearer} {webhook}")),
+            runtime.secrets(),
+        );
+        let leak_body = response_text(leak_resp).await;
+        assert!(!leak_body.contains(bearer), "{leak_body}");
+        assert!(!leak_body.contains(webhook), "{leak_body}");
+        assert!(leak_body.contains("[REDACTED]"), "{leak_body}");
+
+        let ws_err = ws_rpc_error(
+            json!(1),
+            -32603,
+            &format!("msg {bearer}"),
+            Some(json!({"secret": webhook})),
+            runtime.secrets(),
+        )
+        .to_string();
+        assert!(!ws_err.contains(bearer), "{ws_err}");
+        assert!(!ws_err.contains(webhook), "{ws_err}");
+
+        // Model bounds on chat_completions and WS session.create + generic JSON error.
+        let bad_json = chat_completions(
+            State(Arc::clone(&runtime)),
+            HeaderMap::new(),
+            Bytes::from_static(b"{not-json"),
+        )
+        .await;
+        assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            response_text(bad_json)
+                .await
+                .contains("Invalid JSON request body")
+        );
+
+        for bad_model in [
+            "m".repeat(257),
+            "gpt\n4".to_owned(),
+            "gpt\u{0085}4".to_owned(),
+        ] {
+            let body = serde_json::to_vec(&json!({
+                "model": bad_model,
+                "messages": [{"role": "user", "content": "hi"}],
+            }))
+            .unwrap();
+            let resp = chat_completions(
+                State(Arc::clone(&runtime)),
+                HeaderMap::new(),
+                Bytes::from(body),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        }
+
+        let (tx, _rx) = mpsc::channel(4);
+        let p1 = Arc::new(tokio::sync::Semaphore::new(1));
+        let p2 = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut tasks = JoinSet::new();
+        let ws_bad_model = handle_ws_request(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {"model": "x".repeat(257)}}),
+            &runtime,
+            &tx,
+            &p1,
+            &p2,
+            &mut tasks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws_bad_model["error"]["code"], json!(-32602));
+
+        // WS pagination offset bounds on session.list and session.history.
+        for bad_offset in [json!(-1), json!(MAX_WS_PAGINATION_OFFSET + 1), json!("10")] {
+            let list_err = handle_ws_read_request(
+                &json!({"jsonrpc": "2.0", "id": 2, "method": "session.list", "params": {"offset": bad_offset}}),
+                &runtime,
+            )
+            .unwrap();
+            assert_eq!(list_err["error"]["code"], json!(-32602));
+
+            let hist_err = handle_ws_read_request(
+                &json!({"jsonrpc": "2.0", "id": 3, "method": "session.history", "params": {"session_id": "s1", "offset": bad_offset}}),
+                &runtime,
+            )
+            .unwrap();
+            assert_eq!(hist_err["error"]["code"], json!(-32602));
+        }
+
+        // Security headers applied on outer router (/v1/* and /webhooks/*).
+        let router = router_from_runtime(runtime);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        for url in [
+            format!("http://{addr}/v1/models"),
+            format!("http://{addr}/webhooks/unknown"),
+            format!("http://{addr}/healthz"),
+        ] {
+            let resp = client.get(&url).bearer_auth(bearer).send().await.unwrap();
+            assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+            assert_eq!(resp.headers()["x-frame-options"], "DENY");
+            assert_eq!(resp.headers()["referrer-policy"], "no-referrer");
+        }
+        server.abort();
     }
 }

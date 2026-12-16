@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use hermes_core::ApprovalChoice;
@@ -227,10 +228,22 @@ struct SessionSlot {
 /// Its mutex guards are held only for short bookkeeping operations and never
 /// across `.await`, so Layer-1 control operations can run while a Layer-2 turn
 /// is blocked on model output or tool execution.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SessionTurnCoordinator {
-    /// Shared per-session state.
+    /// Shared per-session state for active sessions.
     sessions: Arc<Mutex<HashMap<String, SessionSlot>>>,
+    /// Monotonic generation counter preserved across idle-slot pruning so
+    /// restarting a session never reuses an earlier turn's generation.
+    next_generation: Arc<AtomicU64>,
+}
+
+impl Default for SessionTurnCoordinator {
+    fn default() -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            next_generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
 }
 
 impl SessionTurnCoordinator {
@@ -258,9 +271,7 @@ impl SessionTurnCoordinator {
             )));
         }
 
-        let generation = sessions
-            .get(&session_id)
-            .map_or(1, |slot| slot.generation.saturating_add(1));
+        let generation = self.allocate_generation(sessions.get(&session_id));
         let (cancel_tx, cancel_rx) = watch::channel(false);
         sessions.insert(
             session_id,
@@ -310,6 +321,7 @@ impl SessionTurnCoordinator {
         slot.state = TurnState::Idle;
         slot.approval_tx = None;
         let _ = slot.cancel_tx.send_replace(false);
+        prune_idle_slot(&mut sessions, session_id);
         was_active
     }
 
@@ -326,6 +338,7 @@ impl SessionTurnCoordinator {
         slot.state = TurnState::Idle;
         slot.approval_tx = None;
         let _ = slot.cancel_tx.send_replace(false);
+        prune_idle_slot(&mut sessions, session_id);
         was_active
     }
 
@@ -377,6 +390,7 @@ impl SessionTurnCoordinator {
         if was_active {
             slot.generation = slot.generation.saturating_add(1);
         }
+        prune_idle_slot(&mut sessions, session_id);
         was_active
     }
 
@@ -575,12 +589,34 @@ impl SessionTurnCoordinator {
         self.lock_sessions().len()
     }
 
+    /// Allocate a non-zero generation strictly greater than any previously issued
+    /// generation (and strictly greater than `existing`, if present).
+    fn allocate_generation(&self, existing: Option<&SessionSlot>) -> u64 {
+        let candidate = self.next_generation.fetch_add(1, Ordering::Relaxed).max(1);
+        existing.map_or(candidate, |slot| {
+            candidate.max(slot.generation.saturating_add(1))
+        })
+    }
+
     /// Lock the shared session map, recovering the state after a panic in a
     /// previous holder rather than propagating mutex poisoning.
     fn lock_sessions(&self) -> MutexGuard<'_, HashMap<String, SessionSlot>> {
         match self.sessions.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+/// Remove `session_id` once its slot is idle and has no pending approval.
+fn prune_idle_slot(sessions: &mut HashMap<String, SessionSlot>, session_id: &str) {
+    if sessions
+        .get(session_id)
+        .is_some_and(|slot| !slot.state.is_active() && slot.approval_tx.is_none())
+    {
+        sessions.remove(session_id);
+        if sessions.capacity() > 64 && sessions.len().saturating_mul(4) < sessions.capacity() {
+            sessions.shrink_to_fit();
         }
     }
 }
@@ -615,4 +651,53 @@ fn validate_session_id(session_id: &str) -> GatewayResult<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prunes_idle_slots_without_reusing_generations_or_dropping_active_turns() {
+        let coordinator = SessionTurnCoordinator::new();
+        assert_eq!(coordinator.session_count(), 0);
+
+        let (_rx1, gen1) = coordinator.begin_turn_with_generation("s1").unwrap();
+        assert_eq!(coordinator.session_count(), 1);
+        assert!(coordinator.finish_turn("s1"));
+        assert_eq!(coordinator.session_count(), 0);
+        assert_eq!(coordinator.snapshot("s1").state, TurnState::Idle);
+        assert!(!coordinator.finish_turn("s1"));
+
+        let (_rx2, gen2) = coordinator.begin_turn_with_generation("s1").unwrap();
+        assert!(gen2 > gen1);
+        // Stale generation must not prune or clear the active slot.
+        assert!(!coordinator.finish_turn_for_generation("s1", gen1));
+        assert_eq!(coordinator.session_count(), 1);
+        assert!(coordinator.snapshot("s1").is_active());
+        assert!(coordinator.finish_turn_for_generation("s1", gen2));
+        assert_eq!(coordinator.session_count(), 0);
+
+        // `new_session` notifies cancellation, closes pending approval, and prunes.
+        let (mut rx3, gen3) = coordinator.begin_turn_with_generation("s1").unwrap();
+        let approval_rx = coordinator.request_approval("s1").unwrap();
+        assert!(coordinator.new_session("s1"));
+        assert_eq!(coordinator.session_count(), 0);
+        assert!(*rx3.borrow_and_update());
+        assert!(approval_rx.await.is_err());
+
+        let (_rx4, gen4) = coordinator.begin_turn_with_generation("s1").unwrap();
+        assert!(gen4 > gen3);
+        assert!(coordinator.finish_turn_for_generation("s1", gen4));
+        assert_eq!(coordinator.session_count(), 0);
+
+        // Many transient sessions do not accumulate in the map.
+        for idx in 0..200 {
+            let id = format!("ephemeral-{idx}");
+            let _ = coordinator.begin_turn(&id).unwrap();
+            assert!(coordinator.finish_turn(&id));
+        }
+        assert_eq!(coordinator.session_count(), 0);
+    }
 }

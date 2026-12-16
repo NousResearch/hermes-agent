@@ -648,6 +648,8 @@ def _install_plugin_core(
         from hermes_cli.plugins_provenance import stamp_subdir_tree
         stamp_subdir_tree(record, tmp_target)  # subdirectory sources only; other rows are unchanged
         new_metadata = {**old_metadata, plugin_name: record}
+        if expected_name is not None:  # a restored receipt: settle what publication switches on first
+            _confirm_restore_activation(str(plugin_name), tmp_target, target)
         from hermes_cli.plugins_transaction import publish_plugin
 
         if tracked_edits:
@@ -716,6 +718,50 @@ def _refuse_other_name(plugin_name: str, expected_name: Optional[str]) -> None:
         raise _pc().PluginOperationError(
             f"This source now provides plugin '{plugin_name}', not '{expected_name}' as reviewed; "
             "nothing was installed.", failure_class="invalid_source")
+
+
+def _restore_activation_reasons(plugin_name: str, staged: Path, target: Path) -> list[str]:
+    """What publishing *staged* at *target* switches on without the installer asking: this home's own
+    selection of the name (``plugins.enabled`` / ``memory.provider``), a default-on model provider, and
+    capability grants already recorded for the name (legacy ``allow_*`` keys included)."""
+    from hermes_cli.plugin_capabilities import CAPABILITY_REGISTRY, plugin_capability_granted
+    from pm.plugins_state import is_active_model_provider_dir
+    from pm.workspace import staged_plugin_active
+
+    reasons = []
+    if is_active_model_provider_dir(staged, target):
+        reasons.append("it is a model-provider plugin, which runs as soon as it is installed (no enable step)")
+    elif staged_plugin_active(staged, target):
+        reasons.append("this profile's config already turns it on (plugins.enabled or memory.provider), "
+                       "so it runs as soon as it is installed")
+    granted = sorted(cap for cap in CAPABILITY_REGISTRY if plugin_capability_granted(plugin_name, cap))
+    if granted:
+        reasons.append(f"this profile already grants '{plugin_name}': {', '.join(granted)}; "
+                       "the restored code gets those permissions without a new question")
+    return reasons
+
+
+def _confirm_restore_activation(plugin_name: str, staged: Path, target: Path) -> None:
+    """Before a restored receipt is published, ask the user to accept everything that makes it live at
+    once (:func:`_restore_activation_reasons`); a decline or a session nobody can answer refuses the
+    install before anything is written. Nothing to accept asks nothing: the normal prompts decide."""
+    reasons = _restore_activation_reasons(plugin_name, staged, target)
+    if not reasons:
+        return
+    console = _pc()._console()
+    console.print(f"[yellow]Restoring '{plugin_name}' turns it on immediately:[/yellow]")
+    for reason in reasons:
+        console.print(f"  - {reason}")
+    undo = (f"Run the restore in a terminal to answer, or first run `hermes plugins disable {plugin_name}` "
+            f"and clear plugins.entries.{plugin_name} in config.yaml.")
+    if not _pc()._is_tty():
+        raise _pc().PluginOperationError(
+            f"Plugin '{plugin_name}' would run with existing settings and nobody could approve that "
+            f"(non-interactive); nothing was installed. {undo}", failure_class="non_interactive")
+    if not _pc()._ask_yes(f"  Install '{plugin_name}' and let it run with these settings? [y/N]: "):
+        raise _pc().PluginOperationError(
+            f"Plugin '{plugin_name}' was not installed: you declined running it with existing settings. {undo}",
+            failure_class="other")
 
 
 def _announce_source(identifier: str, console, *, brief: bool,

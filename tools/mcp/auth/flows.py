@@ -460,8 +460,8 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, exp
         except (KeyboardInterrupt, OSError, ValueError):
             return
         line = (line or "").strip()
-        if not line or _result_taken(result):
-            return
+        if not line or _result_taken(result) or result.get("ended"):
+            return  # EOF/blank, the listener won, or the flow timed out: never keep reading for a dead login
         if line.lower() in _SKIP_TOKENS:
             if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
                 return
@@ -675,6 +675,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
                 await asyncio.sleep(0.5)
                 elapsed += 0.5
         finally:
+            result["ended"] = True  # a still-blocked paste reader stops after its current line
             await _close_callback_server(server)
         return _callback_outcome(result, cimd_url)
 

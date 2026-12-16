@@ -255,8 +255,9 @@ fn build_request(
         )
         .into());
     }
-    let timeout_secs = raw_timeout_secs
-        .map(|value| value.clamp(1, limits.max_timeout_secs.clamp(1, MAX_TIMEOUT_SECS)));
+    let timeout_cap = limits.max_timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
+    let timeout_secs =
+        Some(raw_timeout_secs.map_or(timeout_cap, |value| value.clamp(1, timeout_cap)));
     let raw_max_output_bytes = optional_usize(args, "max_output_bytes")?;
     if raw_max_output_bytes == Some(0) {
         return Err(ToolError::InvalidArguments(
@@ -264,7 +265,11 @@ fn build_request(
         )
         .into());
     }
-    let max_output_bytes = raw_max_output_bytes.map(|value| value.min(limits.max_output_bytes));
+    let max_output_bytes = Some(
+        raw_max_output_bytes.map_or(limits.max_output_bytes, |value| {
+            value.min(limits.max_output_bytes)
+        }),
+    );
     Ok(ExecRequest {
         command,
         cwd,
@@ -463,7 +468,7 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::TerminalTool;
+    use super::{HARD_MAX_OUTPUT_BYTES, TerminalTool};
     use crate::trait_def::{Tool, ToolContext};
 
     struct StubTerminal {
@@ -608,6 +613,72 @@ mod tests {
                 .unwrap()
                 .timeout_secs,
             Some(hermes_terminal::MAX_TIMEOUT_SECS)
+        );
+    }
+
+    #[tokio::test]
+    async fn omitted_bounds_default_to_configured_limits_and_respect_hard_caps() {
+        let dir = TempDir::new().unwrap();
+        let stub = Arc::new(StubTerminal::new(TerminalBackendKind::Local, 15, Some(256)));
+        let ctx = make_context(dir.path(), stub.clone());
+
+        // Omitting both bounds resolves to the configured limits instead of
+        // deferring to a possibly larger backend default.
+        TerminalTool::new()
+            .execute(json!({"command": "echo hi"}), &ctx)
+            .await
+            .unwrap();
+        let req = stub.recorded.lock().unwrap().clone().unwrap();
+        assert_eq!(req.timeout_secs, Some(15));
+        assert_eq!(req.max_output_bytes, Some(256));
+
+        // With limits.max_output_bytes == HARD_MAX_OUTPUT_BYTES, both omission
+        // and an oversized request stay at the hard cap: never None, never above.
+        let hard_capped = Arc::new(StubTerminal::new(TerminalBackendKind::Local, 20, None));
+        let hard_capped_ctx = make_context(dir.path(), hard_capped.clone());
+        TerminalTool::new()
+            .execute(json!({"command": "echo hi"}), &hard_capped_ctx)
+            .await
+            .unwrap();
+        let req = hard_capped.recorded.lock().unwrap().clone().unwrap();
+        assert_eq!(req.timeout_secs, Some(20));
+        assert_eq!(req.max_output_bytes, Some(HARD_MAX_OUTPUT_BYTES));
+
+        TerminalTool::new()
+            .execute(
+                json!({
+                    "command": "echo hi",
+                    "max_output_bytes": HARD_MAX_OUTPUT_BYTES * 8
+                }),
+                &hard_capped_ctx,
+            )
+            .await
+            .unwrap();
+        let req = hard_capped.recorded.lock().unwrap().clone().unwrap();
+        assert!(
+            matches!(req.max_output_bytes, Some(bytes) if bytes <= HARD_MAX_OUTPUT_BYTES),
+            "max_output_bytes must never be None or exceed the hard cap"
+        );
+        assert_eq!(req.max_output_bytes, Some(HARD_MAX_OUTPUT_BYTES));
+
+        // Zero values remain invalid even when omitted fields default to caps.
+        assert!(
+            TerminalTool::new()
+                .execute(
+                    json!({"command": "echo hi", "timeout_secs": 0}),
+                    &hard_capped_ctx
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            TerminalTool::new()
+                .execute(
+                    json!({"command": "echo hi", "max_output_bytes": 0}),
+                    &hard_capped_ctx
+                )
+                .await
+                .is_err()
         );
     }
 

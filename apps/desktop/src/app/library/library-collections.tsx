@@ -13,6 +13,7 @@ import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
+import { type MachineLabel, withMachine } from './library-machines'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
 
@@ -82,19 +83,30 @@ export const ItemThumb = memo(function ItemThumb({ chat, className, item }: Thum
 interface ImageCardProps {
   item: ArtifactRecord
   chat: IndexedChat | undefined
+  machine?: string
   onOpen: (item: ArtifactRecord) => void
 }
 
 /** 1163:18113: the thumbnail, the file name, then "chat · date". */
-export const ImageCard = memo(function ImageCard({ chat, item, onOpen }: ImageCardProps) {
+export const ImageCard = memo(function ImageCard({ chat, item, machine, onOpen }: ImageCardProps) {
   return (
-    <button className="library-card" onClick={() => onOpen(item)} type="button">
+    <button
+      aria-label={machine ? withMachine(item.label, machine) : undefined}
+      className="library-card"
+      onClick={() => onOpen(item)}
+      type="button"
+    >
       <ItemThumb chat={chat} className="library-card-thumb" item={item} />
       <span className="library-card-meta">
         <span className="library-card-name">{item.label}</span>
         <span className="library-card-sub">
           {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
         </span>
+        {machine && (
+          <span className="library-machine" data-slot="machine">
+            {machine}
+          </span>
+        )}
       </span>
     </button>
   )
@@ -103,14 +115,21 @@ export const ImageCard = memo(function ImageCard({ chat, item, onOpen }: ImageCa
 interface ImageGridProps {
   items: readonly ArtifactRecord[]
   chats: Record<string, IndexedChat>
+  machine: MachineLabel
   onOpen: (item: ArtifactRecord) => void
 }
 
-export function ImageGrid({ chats, items, onOpen }: ImageGridProps) {
+export function ImageGrid({ chats, items, machine, onOpen }: ImageGridProps) {
   return (
     <div className="library-grid">
       {items.map(item => (
-        <ImageCard chat={chatOfItem(chats, item)} item={item} key={item.id} onOpen={onOpen} />
+        <ImageCard
+          chat={chatOfItem(chats, item)}
+          item={item}
+          key={item.id}
+          machine={machine(item)}
+          onOpen={onOpen}
+        />
       ))}
     </div>
   )
@@ -129,6 +148,7 @@ interface ItemTableProps {
   items: readonly ArtifactRecord[]
   chats: Record<string, IndexedChat>
   filter: ArtifactFilter
+  machine: MachineLabel
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
 }
@@ -139,11 +159,19 @@ interface ItemTableRowProps {
   item: ArtifactRecord
   chat: IndexedChat | undefined
   copyPathLabel: string
+  machine?: string
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
 }
 
-const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onOpen, onOpenChat }: ItemTableRowProps) {
+const ItemTableRow = memo(function ItemTableRow({
+  chat,
+  copyPathLabel,
+  item,
+  machine,
+  onOpen,
+  onOpenChat
+}: ItemTableRowProps) {
   const link = item.kind === 'link'
 
   return (
@@ -157,9 +185,19 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
             <LinkName item={item} />
           </ExternalLink>
         ) : (
-          <button className="library-row-open" onClick={() => onOpen(item)} type="button">
+          <button
+            aria-label={machine ? withMachine(item.label, machine) : undefined}
+            className="library-row-open"
+            onClick={() => onOpen(item)}
+            type="button"
+          >
             {item.label}
           </button>
+        )}
+        {machine && (
+          <span className="library-machine" data-slot="machine">
+            {machine}
+          </span>
         )}
       </td>
       <td className="library-col-location">
@@ -193,7 +231,7 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
   )
 })
 
-export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
+export function ItemTable({ chats, filter, items, machine, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
 
   return (
@@ -214,6 +252,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
               copyPathLabel={copy.copyPath}
               item={item}
               key={item.id}
+              machine={machine(item)}
               onOpen={onOpen}
               onOpenChat={onOpenChat}
             />

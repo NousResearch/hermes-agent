@@ -47,6 +47,7 @@ import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
+import { type MachineLabel, useMachineLabel } from './library-machines'
 import { MarkdownPreviewView } from './library-markdown-view'
 import { $itemIndexScope, useItemIndex } from './use-item-index'
 
@@ -131,6 +132,7 @@ interface LibraryBodyProps {
   images: ArtifactRecord[]
   rows: ArtifactRecord[]
   chats: Record<string, IndexedChat>
+  machine: MachineLabel
   page: number
   onPage: (page: number) => void
   onTab: (tab: ArtifactFilter) => void
@@ -143,6 +145,7 @@ interface LibraryBodyProps {
 function LibraryBody({
   chats,
   images,
+  machine,
   onOpenChat,
   onOpenImage,
   onOpenItem,
@@ -155,7 +158,14 @@ function LibraryBody({
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
+    <ItemTable
+      chats={chats}
+      filter={filter}
+      items={items}
+      machine={machine}
+      onOpen={onOpenItem}
+      onOpenChat={onOpenChat}
+    />
   )
 
   if (tab === 'all') {
@@ -164,7 +174,7 @@ function LibraryBody({
         {images.length > 0 && (
           <PageSection className="library-section">
             <SectionHead count={images.length} label={copy.tabs.image} onViewAll={() => onTab('image')} />
-            <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} onOpen={onOpenImage} />
+            <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} machine={machine} onOpen={onOpenImage} />
           </PageSection>
         )}
         {TABLE_KINDS.map(kind => {
@@ -190,7 +200,7 @@ function LibraryBody({
   return (
     <PageSection className="library-section">
       <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={list.length} />
-      {tab === 'image' ? <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} /> : table(shown)}
+      {tab === 'image' ? <ImageGrid chats={chats} items={shown} machine={machine} onOpen={onOpenImage} /> : table(shown)}
     </PageSection>
   )
 }
@@ -273,6 +283,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const index = useItemIndex({ origin })
   const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
   const { chats } = index
+  const machine = useMachineLabel(chats)
   const { hash, pathname, search: routeSearch } = useLocation()
 
   // Another machine or profile is another list: its facets, searches, pages and preview start over
@@ -503,7 +514,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // Briefing series sit above All and Files, built from the same facet-filtered rows, so a picked
   // format or origin narrows them too; a search shows plain matches instead.
   const briefings = showBriefings(tab, query) && (
-    <BriefingsStrip artifacts={briefingItems} className="library-section" onOpen={openBriefing} />
+    <BriefingsStrip
+      artifacts={briefingItems}
+      className="library-section"
+      machine={machine}
+      onOpen={openBriefing}
+    />
   )
 
   const body = (
@@ -512,6 +528,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       <LibraryBody
         chats={chats}
         images={images}
+        machine={machine}
         onOpenChat={openChat}
         onOpenImage={openPreview}
         onOpenItem={openItem}

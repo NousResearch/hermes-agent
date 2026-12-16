@@ -95,6 +95,8 @@ interface BriefingsStripProps {
   onOpen: (record: ArtifactRecord) => Promise<boolean> | boolean
   available?: (record: ArtifactRecord) => Promise<boolean>
   className?: string
+  /** The machine a series lives on, named on its card when several machines are listed. */
+  machine?: (record: ArtifactRecord) => string | undefined
 }
 
 /** Each declared briefing series with its current edition and the editions it replaced. */
@@ -102,7 +104,8 @@ export function BriefingsStrip({
   artifacts,
   className,
   onOpen,
-  available = briefingEditionAvailable
+  available = briefingEditionAvailable,
+  machine
 }: BriefingsStripProps) {
   const series = useMemo(() => resolveBriefingSeries(artifacts), [artifacts])
   const copy = useBriefingsCopy()
@@ -120,7 +123,13 @@ export function BriefingsStrip({
       <div className="text-[0.625rem] uppercase tracking-[0.08em] text-(--ui-text-tertiary)">{copy.title}</div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-2">
         {series.map(entry => (
-          <BriefingCard available={available} entry={entry} key={entry.key} onOpen={onOpen} />
+          <BriefingCard
+            available={available}
+            entry={entry}
+            key={entry.key}
+            machine={machine?.(entry.current)}
+            onOpen={onOpen}
+          />
         ))}
       </div>
     </section>
@@ -130,10 +139,12 @@ export function BriefingsStrip({
 function BriefingCard({
   available,
   entry,
+  machine,
   onOpen
 }: {
   available: (record: ArtifactRecord) => Promise<boolean>
   entry: BriefingSeries
+  machine?: string
   onOpen: (record: ArtifactRecord) => Promise<boolean> | boolean
 }) {
   const copy = useBriefingsCopy()
@@ -187,6 +198,7 @@ function BriefingCard({
 
   return (
     <article
+      aria-label={machine ? `${entry.series} · ${machine}` : entry.series}
       className="rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-chat-bubble-background) p-2"
       data-series={entry.series}
     >
@@ -195,6 +207,11 @@ function BriefingCard({
         <span className="min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] font-medium">
           {entry.series}
         </span>
+        {machine && (
+          <span className="max-w-[45%] shrink-0 truncate text-[0.625rem] text-(--ui-text-secondary)" data-slot="machine">
+            {machine}
+          </span>
+        )}
         {unread && <span className="text-[0.625rem] font-medium text-(--ui-text-accent)">{copy.unread}</span>}
       </div>
       <div className="mt-1 text-[0.625rem] text-(--ui-text-tertiary)">{copy.current}</div>

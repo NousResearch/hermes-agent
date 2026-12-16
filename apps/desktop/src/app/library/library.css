@@ -320,6 +320,18 @@
   font-size: var(--portal-type-micro-size);
 }
 
+/* The machine an item lives on, shown only when the Library lists several machines. */
+.library-machine {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── Pager (1163:18242): "1–24 of 161 images ‹ 1 2 3 … 7 ›" at the end ── */
 
 .library-pager {

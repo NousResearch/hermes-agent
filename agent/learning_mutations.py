@@ -215,12 +215,15 @@ def _chats_containing(store: Any, words: str, _text: str) -> dict[str, Any]:
     return _found(list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None))))
 
 
-def _saved_by_memory_call(calls: Any, text: str, target: str) -> list[str]:
-    """Ids of ``memory`` calls in one stored assistant row that wrote exactly ``text``."""
-    ids = []
+_ENTRY_TOUCHED = {"replace": "replaced_entries", "remove": "removed_entries", "patch": "patched_entries"}
+
+
+def _memory_saves(calls: Any, text: str, target: str) -> list[tuple[str, list[dict]]]:
+    """``(call id, ops)`` for each ``memory`` call in one stored assistant row with an op writing exactly ``text``."""
+    saves = []
     for call in calls or ():
         fn = (call.get("function") if isinstance(call, dict) else None) or {}
-        if fn.get("name") != "memory":
+        if fn.get("name") != "memory" or not call.get("id"):
             continue
         try:
             args = json.loads(fn.get("arguments") or "{}")
@@ -229,20 +232,44 @@ def _saved_by_memory_call(calls: Any, text: str, target: str) -> list[str]:
         if not isinstance(args, dict) or args.get("target", "memory") != target:
             continue
         ops = args.get("operations") if isinstance(args.get("operations"), list) else [args]
-        if any(isinstance(op, dict) and op.get("action") in ("add", "replace") and op.get("content") == text
-               for op in ops):
-            ids.append(call.get("id"))
-    return [i for i in ids if i]
+        ops = [op if isinstance(op, dict) else {} for op in ops]
+        if any(op.get("action") in ("add", "replace") and op.get("content") == text for op in ops):
+            saves.append((call["id"], ops))
+    return saves
 
 
-def _call_succeeded(rows: Any, call_id: str) -> bool:
-    for row in rows:
-        if row.role == "tool" and row.tool_call_id == call_id and isinstance(row.content, str):
+def _own_result(rows: Any, anchor_at: int, call_id: str) -> Any:
+    """The parsed result answering this call: the first tool row with its id AFTER the calling row and
+    before the next user or assistant row. A reused id's result from another turn answers another call."""
+    for row in rows[anchor_at + 1:]:
+        if row.role != "tool":
+            return None
+        if row.tool_call_id == call_id:
             try:
-                result = json.loads(row.content)
-                return result.get("success") is True and not result.get("staged")
-            except (TypeError, ValueError, AttributeError):
-                return False
+                return json.loads(row.content)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _kept_save(result: Any, ops: list[dict], text: str) -> bool:
+    """The result shows an op saved ``text`` and no later op in the same call took it back out.
+
+    A later replace/remove/patch counts as safe only when the result names the entry it touched and
+    that entry is not ``text``; an unnamed one could have been this entry, so it is no confirmation."""
+    if not isinstance(result, dict) or result.get("success") is not True or result.get("staged"):
+        return False
+    if "already exists" in str(result.get("message") or ""):
+        return False  # the add was a no-op; this call did not save it
+    # op number (1-based, as the result keys it) -> full entry each replace/remove/patch selected
+    touched_by = {act: v if isinstance(v := result.get(key), dict) else {} for act, key in _ENTRY_TOUCHED.items()}
+    for at, op in enumerate(ops, 1):
+        if op.get("action") not in ("add", "replace") or op.get("content") != text:
+            continue
+        touched = [touched_by[o["action"]].get(str(i)) for i, o in enumerate(ops[at:], at + 1)
+                   if o.get("action") in touched_by]
+        if all(t is not None and t != text for t in touched):
+            return True
     return False
 
 
@@ -251,7 +278,8 @@ def _origin_chats(store: Any, words: str, text: str, target: str) -> dict[str, A
 
     Candidates come from the search index (assistant rows); each is confirmed against the stored call
     arguments and that call's own result. Saves the index misses, or patches that produced this text,
-    are not found, so ``none`` means "no confirmed save", never "it came from nowhere"."""
+    are not found, so ``none`` means "no confirmed save", never "it came from nowhere"; an ambiguous
+    record is left unconfirmed rather than guessed."""
     if not store.search.search_available():
         return dict(_UNKNOWN)
     hits = store.search.search_messages(f'"{words}"', role_filter=["assistant"], limit=50, include_inactive=True,
@@ -261,8 +289,9 @@ def _origin_chats(store: Any, words: str, text: str, target: str) -> dict[str, A
         if not hit.session_id or hit.message_id is None or hit.session_id in sessions:
             continue
         rows = store.messages.read_around(hit.session_id, hit.message_id, window=8).window
-        anchor = next((r for r in rows if r.id == hit.message_id), None)
-        if anchor and any(_call_succeeded(rows, cid) for cid in _saved_by_memory_call(anchor.tool_calls, text, target)):
+        at = next((i for i, r in enumerate(rows) if r.id == hit.message_id), None)
+        if at is not None and any(_kept_save(_own_result(rows, at, cid), ops, text)
+                                  for cid, ops in _memory_saves(rows[at].tool_calls, text, target)):
             sessions.append(hit.session_id)
     return _found(sessions)
 

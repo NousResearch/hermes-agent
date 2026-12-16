@@ -313,6 +313,56 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, m
         assert "user profile note" in store.sessions.get("chat-prompt").system_prompt  # suggested, never run
 
 
+def _call(call_id: str, *ops: dict, target: str = "user") -> tuple[dict, ...]:
+    import json
+    args = {"target": target, "operations": list(ops)}
+    return ({"id": call_id, "type": "function", "function": {"name": "memory", "arguments": json.dumps(args)}},)
+
+
+_ADD = {"action": "add", "content": "user profile note"}
+_OK = '{"success": true}'
+
+
+@pytest.mark.parametrize("rows, origin", [
+    # The call id is reused: an earlier turn's success answers a different call; this save failed.
+    ([("assistant", _call("c1", {"action": "add", "content": "other fact"})), ("tool", _OK, "c1"),
+      ("user", "again"), ("assistant", _call("c1", _ADD)),
+      ("tool", '{"success": false, "error": "full"}', "c1")], "none"),
+    # A later op in the same batch took the entry back out (or rewrote it).
+    ([("assistant", _call("c1", _ADD, {"action": "remove", "old_text": "profile note"})),
+      ("tool", '{"success": true, "removed_entries": {"2": "user profile note"}}', "c1")], "none"),
+    ([("assistant", _call("c1", _ADD, {"action": "patch", "old_text": "note", "content": "memo"})),
+      ("tool", '{"success": true, "patched_entries": {"2": "user profile note"}}', "c1")], "none"),
+    # A later destructive op whose result does not name the entry it touched: ambiguous.
+    ([("assistant", _call("c1", _ADD, {"action": "remove", "old_text": "note"})), ("tool", _OK, "c1")], "none"),
+    # The add was a no-op: the entry already existed.
+    ([("assistant", ({"id": "c1", "type": "function", "function": {"name": "memory", "arguments":
+        '{"target": "user", "action": "add", "content": "user profile note"}'}},)),
+      ("tool", '{"success": true, "message": "Entry already exists (no duplicate added)."}', "c1")], "none"),
+    # Control: the same batch also removed a DIFFERENT entry, named by the result.
+    ([("assistant", _call("c1", _ADD, {"action": "remove", "old_text": "stale"})),
+      ("tool", '{"success": true, "removed_entries": {"2": "stale fact"}}', "c1")], "found"),
+])
+def test_forget_receipt_confirms_origin_only_from_the_calls_own_kept_save(home, rows, origin):
+    """An origin is the stored result answering THIS call (the next one, before the next turn) showing
+    the entry was saved and still there when the call finished; anything less is no confirmed origin."""
+    from persistence.conversation.messages import NewMessage as Msg
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("chat-a", "cli"))
+        for role, body, *call_id in rows:
+            if role == "assistant":
+                store.messages.append("chat-a", Msg("assistant", "", tool_calls=body))
+            elif role == "tool":
+                store.messages.append("chat-a", Msg("tool", body, tool_name="memory", tool_call_id=call_id[0]))
+            else:
+                store.messages.append("chat-a", Msg(role, body))
+
+    assert lm.delete_node("memory:profile:2")["receipt"]["origin"]["status"] == origin
+
+
 def test_forget_receipt_reports_unknown_when_lookups_cannot_run(home, monkeypatch):
     """A store that cannot be read is reported as unchecked, never as "nothing found"."""
     from persistence_assembly import open_persistence, profile_scope

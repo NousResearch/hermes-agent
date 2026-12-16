@@ -25,6 +25,7 @@ from functools import partial
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
+from cron.scheduler_failure_copy import is_failure_notice
 from gateway.session_persistence import authority_persistence
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 
@@ -67,10 +68,24 @@ def _item(store, session_id):
     # mark-unread (``set_read(False)`` writes the 0 watermark) does.
     continued = bool((record.model_config or {}).get(CONTINUED))
     unread = record.last_read_at == 0 if continued else bool(summary is not None and summary.unread)
+    preview = str(marker.get('preview') or '')
+    # A continued item is the user's own chat now. Its delivery-time preview is history, and a failure
+    # notice especially must not keep advertising a run that is over: the row would read as a live error
+    # on a session the user is working in. A reply the thread now holds (a re-run that landed its answer,
+    # or the user's own turn) is the row's current content, so it takes the notice's place.
+    if continued and is_failure_notice(preview):
+        preview = _latest_reply(store, session_id)
     return {'session_id': str(session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
-            'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
+            'delivered_at': float(marker.get('delivered_at') or 0), 'preview': preview,
             'unread': unread, 'running': record.ended_at is None and not continued}
+
+
+def _latest_reply(store, session_id):
+    """The current segment's newest assistant reply shaped as a preview (``''`` when none): the row's
+    live content once the item is the user's chat. One batched store read, like the session picker's."""
+    segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
+    return store.sessions.picker_session_facts((), (), (segment,)).last_replies.get(segment) or ''
 
 
 def _list(store, limit):

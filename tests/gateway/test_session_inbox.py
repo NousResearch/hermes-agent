@@ -138,6 +138,47 @@ async def test_a_continued_item_keeps_an_explicit_mark_unread(owner, tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_a_continued_item_drops_its_stale_failure_notice(owner, tmp_path, monkeypatch):
+    """The row's preview is frozen at delivery time. Once the user replies in the item it is their chat,
+    so a failure notice must stop reporting that run as a live error."""
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': notice}})
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == notice
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == ''
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_notice_yields_to_the_reply_the_thread_now_holds(owner, tmp_path, monkeypatch):
+    """A run that failed filed its failure notice as the row's preview; a later delivery into the same
+    thread put the real answer there. The row must show that answer, not the stale notice."""
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': notice}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    owner.persistence.messages.append(sid, NewMessage(
+        role='assistant', content='On this day in 1707, Mount Fuji erupted.', timestamp=4e9))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == (
+        'On this day in 1707, Mount Fuji erupted.')
+
+
+@pytest.mark.asyncio
 async def test_a_conversion_stopped_before_its_policy_commit_finishes_on_the_next_reply(
         owner, tmp_path, monkeypatch):
     """A stop between the policy commit and the prompt/tool clear must not strand a half-converted chat

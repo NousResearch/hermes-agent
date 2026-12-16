@@ -17,6 +17,7 @@ export const deImagePins: ImagePinsCopy = {
     'Änderungen sind ungefähr: Das Modell zeichnet das Bild neu, daher können sich auch Bereiche nahe oder außerhalb deiner Markierungen ändern.',
   checkingSupport: 'Unterstützung für Bildbearbeitung wird geprüft…',
   noBackend: 'Das Senden markierter Korrekturen ist in dieser Hermes-Version noch nicht verfügbar.',
+  recipientUnsupported: 'Das Ziel für dieses Bild lässt sich nicht bestätigen. Prüfe die Endpunkt-URL des Bildanbieters.',
   providerCannotEdit: provider =>
     `${provider} kann keine Bilder bearbeiten. Wechsle zu einem Anbieter mit Bildbearbeitung, um Markierungen zu senden.`,
   supportError: 'Es konnte nicht geprüft werden, ob Bildbearbeitung verfügbar ist.',

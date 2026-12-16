@@ -17,6 +17,7 @@ export const esImagePins: ImagePinsCopy = {
     'Las ediciones son aproximadas: el modelo vuelve a dibujar la imagen, por lo que también pueden cambiar zonas cercanas o alejadas de tus marcadores.',
   checkingSupport: 'Comprobando la compatibilidad con la edición de imágenes…',
   noBackend: 'El envío de correcciones marcadas aún no está disponible en esta versión de Hermes.',
+  recipientUnsupported: 'No se puede verificar el destino de la imagen. Comprueba la URL del servicio de imágenes.',
   providerCannotEdit: provider =>
     `${provider} no puede editar imágenes. Cambia a un proveedor con edición de imágenes para enviar marcadores.`,
   supportError: 'No se pudo comprobar si la edición de imágenes está disponible.',

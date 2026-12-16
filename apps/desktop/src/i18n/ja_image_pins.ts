@@ -15,6 +15,7 @@ export const jaImagePins: ImagePinsCopy = {
   approximate: '編集はおおよそのものです。モデルが画像を描き直すため、ピンの周辺や離れた部分も変わることがあります。',
   checkingSupport: '画像編集の対応状況を確認しています…',
   noBackend: 'ピン付きの修正の送信は、このバージョンの Hermes ではまだ利用できません。',
+  recipientUnsupported: '画像の送信先を確認できません。画像プロバイダーのエンドポイント URL を確認してください。',
   providerCannotEdit: provider =>
     `${provider} は画像を編集できません。ピンを送信するには、画像編集に対応したプロバイダーに切り替えてください。`,
   supportError: '画像編集が利用できるか確認できませんでした。',

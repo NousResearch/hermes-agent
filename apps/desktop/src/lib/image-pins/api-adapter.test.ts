@@ -123,6 +123,11 @@ describe('image pin API adapter', () => {
       provider: 'W30 edit fixture',
       reason: 'provider-cannot-edit'
     })
+    hermesApi.mockResolvedValueOnce({ reason: 'recipient_unsupported', supports_edit: false, target: TARGET })
+    expect(await imagePinApiAdapter.capability({ path: '/a/x.png', sessionId: 's2' })).toMatchObject({
+      kind: 'unsupported',
+      reason: 'recipient-unsupported'
+    })
     expect(hermesApi.mock.calls[0][0]).toMatchObject({
       path: '/api/image-pins/target?profile=default',
       profile: 'default'

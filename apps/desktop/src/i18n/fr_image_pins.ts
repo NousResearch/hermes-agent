@@ -17,6 +17,7 @@ export const frImagePins: ImagePinsCopy = {
     'Les modifications sont approximatives : le modèle redessine l’image, des zones proches ou éloignées de vos repères peuvent aussi changer.',
   checkingSupport: 'Vérification de la prise en charge de l’édition d’images…',
   noBackend: 'L’envoi de corrections repérées n’est pas encore disponible dans cette version de Hermes.',
+  recipientUnsupported: 'Impossible de vérifier la destination de cette image. Vérifiez l’URL du point de terminaison du fournisseur d’images.',
   providerCannotEdit: provider =>
     `${provider} ne peut pas modifier d’images. Choisissez un fournisseur qui prend en charge l’édition d’images pour envoyer les repères.`,
   supportError: 'Impossible de vérifier si l’édition d’images est disponible.',

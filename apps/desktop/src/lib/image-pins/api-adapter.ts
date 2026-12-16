@@ -218,7 +218,8 @@ export function buildImagePinRemovalRequest(batch: ImagePinRemovalBatch): ImageP
   }
 }
 
-const REASONS: Record<string, 'provider-cannot-edit' | 'provider-not-registered'> = {
+const REASONS: Record<string, 'provider-cannot-edit' | 'provider-not-registered' | 'recipient-unsupported'> = {
+  recipient_unsupported: 'recipient-unsupported',
   edit_unsupported: 'provider-cannot-edit',
   provider_not_registered: 'provider-not-registered'
 }

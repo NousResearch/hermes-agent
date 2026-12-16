@@ -15,6 +15,7 @@ export const enImagePins: ImagePinsCopy = {
   approximate: 'Edits are approximate: the model redraws the image, so areas near or beyond your pins may change too.',
   checkingSupport: 'Checking image editing support…',
   noBackend: 'Sending pinned corrections is not available in this version of Hermes yet.',
+  recipientUnsupported: 'Cannot verify where this image would be sent. Check the image provider’s endpoint URL.',
   providerCannotEdit: provider =>
     `${provider} cannot edit images. Switch to a provider with image editing to send pins.`,
   supportError: 'Could not check whether image editing is available.',

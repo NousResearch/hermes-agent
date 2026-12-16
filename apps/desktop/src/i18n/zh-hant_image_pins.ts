@@ -15,6 +15,7 @@ export const zhHantImagePins: ImagePinsCopy = {
   approximate: '編輯結果是近似的：模型會重新繪製圖片，圖釘附近或以外的區域也可能改變。',
   checkingSupport: '正在檢查圖片編輯支援…',
   noBackend: '此版本的 Hermes 尚不支援傳送帶圖釘的修改。',
+  recipientUnsupported: '無法驗證圖片的傳送目的地。請檢查圖片服務商的端點網址。',
   providerCannotEdit: provider => `${provider} 無法編輯圖片。請切換到支援圖片編輯的供應商以傳送圖釘。`,
   supportError: '無法檢查圖片編輯是否可用。',
   needNote: '請至少為一個圖釘填寫修改說明。',

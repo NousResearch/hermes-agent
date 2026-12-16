@@ -15,6 +15,7 @@ export const zhImagePins: ImagePinsCopy = {
   approximate: '编辑结果是近似的：模型会重新绘制图片，图钉附近或以外的区域也可能发生变化。',
   checkingSupport: '正在检查图片编辑支持…',
   noBackend: '此版本的 Hermes 尚不支持发送带图钉的修改。',
+  recipientUnsupported: '无法验证图片的发送目标。请检查图片服务商的端点网址。',
   providerCannotEdit: provider => `${provider} 无法编辑图片。请切换到支持图片编辑的提供方以发送图钉。`,
   supportError: '无法检查图片编辑是否可用。',
   needNote: '请至少为一个图钉填写修改说明。',

@@ -241,6 +241,8 @@ function capabilityMessage(copy: ImagePinsCopy, capability: ImagePinEditCapabili
 
   if (capability.kind === 'unsupported') {
     switch (capability.reason) {
+      case 'recipient-unsupported':
+        return copy.recipientUnsupported
       case 'provider-cannot-edit':
         return capability.provider ? copy.providerCannotEdit(capability.provider) : copy.noBackend
       case 'provider-not-registered':

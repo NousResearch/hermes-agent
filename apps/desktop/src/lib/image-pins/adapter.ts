@@ -43,6 +43,7 @@ export interface ImagePinRoute {
 export type ImagePinUnsupportedReason =
   | 'no-backend'
   | 'no-profile'
+  | 'recipient-unsupported'
   | 'provider-cannot-edit'
   | 'provider-not-registered'
   | 'source-not-local'

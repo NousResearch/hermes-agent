@@ -2042,6 +2042,7 @@
     "imagePins.placeHint",
     "imagePins.providerCannotEdit",
     "imagePins.providerMissing",
+    "imagePins.recipientUnsupported",
     "imagePins.removePin",
     "imagePins.resultReady",
     "imagePins.saveResult",

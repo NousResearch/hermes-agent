@@ -14,6 +14,7 @@ export interface ImagePinsCopy {
   approximate: string
   checkingSupport: string
   noBackend: string
+  recipientUnsupported: string
   providerCannotEdit: (provider: string) => string
   supportError: string
   needNote: string

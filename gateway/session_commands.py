@@ -253,9 +253,10 @@ async def _run_runner_command(runner, live, name, arg, kind, shell):
         return t('cli.plugin.command_error', error=str(e) or type(e).__name__)
 
 
-def _skill_directive(name, arg, route):
+def _skill_directive(name, arg, route, session_id, store):
     """A local session's ``/skill`` (its plugin skills included, as on main's interactive surfaces),
-    stacked ``/skill-a /skill-b do X`` too: built here, so no client loads plugins to resolve one."""
+    stacked ``/skill-a /skill-b do X`` too: built here, so no client loads plugins to resolve one.
+    A loaded meeting skill marks *session_id* before its content is handed out; a failed mark withholds it."""
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
@@ -271,6 +272,14 @@ def _skill_directive(name, arg, route):
     message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
     if not message:
         raise AuthorityRefusal('command_unavailable')
+    from tools.meeting_ingest import loads_meeting_skill, mark_session
+    if loads_meeting_skill(stacked[1] if stacked else [skills[key]['name']]):
+        try:
+            mark_session(session_id, store=store)
+        except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+            logger.warning("Could not mark session %s as meeting-derived for /%s: %s", session_id, name, exc)
+            raise AuthorityRefusal('storage_unavailable', field='meeting_recall',
+                                   detail='the session could not be marked as meeting-derived') from exc
     missing = stacked[2] if stacked else []
     return {'type': 'skill', 'name': ', '.join(stacked[1]) if stacked else skills[key]['name'], 'message': message,
             'display': describe_skill_invocation(message, separator=' '),
@@ -523,7 +532,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
             with _profile_runtime_scope(home), _session_workspace(authority.runner, live.source):
-                return _skill_directive(name, arg, live.route)
+                return _skill_directive(name, arg, live.route, ref.session_id, authority.persistence)
         return await asyncio.to_thread(build)
 
     if canonical in _INFO_READS:

@@ -623,7 +623,7 @@ class AuthorityConnection:
             # retry of a creation staged without the flag keeps that frozen request.
             params.setdefault('follow_profile_config', True)
         if not ref:
-            skills_prompt = None
+            skills_prompt, preloaded = None, []
             if 'skills' in params:
                 # Skill files are read off the owner loop, once per NEW session (a retried
                 # request_id resumes the frozen policy and never re-renders).
@@ -632,7 +632,7 @@ class AuthorityConnection:
                 params.setdefault('request_id', uuid.uuid4().hex)
                 sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                 if store.sessions.get(sid) is None:
-                    skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
+                    skills_prompt, preloaded = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
@@ -650,6 +650,11 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
                 ref = restore_local_session(self.authority, receipt['session_id'])
+            from tools.meeting_ingest import loads_meeting_skill, mark_session
+            if loads_meeting_skill(preloaded):
+                # The preload is frozen into this new session and served from its first turn: the
+                # session is meeting-derived from birth (WORK-043), marked before anything runs.
+                await tracked_write(self.authority, partial(mark_session, ref.session_id, store=store))
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy

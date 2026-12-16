@@ -139,7 +139,7 @@ def test_meeting_session_reaches_no_provider_while_ordinary_sessions_keep_every_
 
 
 @pytest.mark.parametrize("session_id, explicit, runs", [
-    (_MEETING, False, False), (_MEETING, True, True), (_ORDINARY, False, True)])
+    (_MEETING, False, False), (_MEETING, True, True), (_ORDINARY, False, False)])
 def test_background_review_skips_meeting_sessions_at_spawn_and_run(marker, monkeypatch, session_id, explicit, runs):
     import agent.background_review as br
     from agent.turn_finalizer import _mirror_turn_to_memory
@@ -154,7 +154,8 @@ def test_background_review_skips_meeting_sessions_at_spawn_and_run(marker, monke
                            messages=[], review_memory=True, review_skills=True, vetoed=False)
     assert bool(spawned) is (session_id == _ORDINARY)
 
-    # Queued review: the agent rotated away before it ran; the captured session still decides.
+    # Queued review: the agent rotated away before it ran. Only trusted /refine still runs; an automatic
+    # review never feeds the old session's snapshot to a fork bound to the new one.
     target, _ = br.spawn_background_review_thread(agent, [], review_memory=True, review_skills=True,
                                                   task_cfg={}, explicit=explicit)
     agent.session_id = "sess-later"

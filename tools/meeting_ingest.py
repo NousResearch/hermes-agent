@@ -60,6 +60,12 @@ def serves_meeting_content(function_name: str, function_args: Optional[dict]) ->
     return False
 
 
+def loads_meeting_skill(loaded_skill_names) -> bool:
+    """True when skills a slash command or ``-s`` preload resolved and loaded (their canonical names,
+    never the typed text) include a meeting skill: those paths render skill content without ``skill_view``."""
+    return any(_bare_skill_name(name) in MEETING_SKILLS for name in loaded_skill_names or ())
+
+
 def _open_store():
     """A handle on the current profile's session store (the process-shared writer)."""
     from persistence_assembly import open_persistence, profile_scope  # health: allow PLC0415 -- store opens only on a meeting call

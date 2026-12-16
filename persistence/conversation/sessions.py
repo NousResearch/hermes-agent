@@ -7,6 +7,7 @@ The delete and archive verbs return the ids they removed or newly archived; the 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ __all__ = [
     "INTERNAL_LISTING_SOURCES",
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
+    "MEETING_TAG_PREFIX",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
     "RECENT_BROWSE_CANDIDATE_CAP",
@@ -92,6 +94,7 @@ __all__ = [
     "is_automatic_end_reason",
     "is_corrupt_model_config",
     "is_explicit_close_reason",
+    "meeting_tag_session_prefix",
     "normalize_activity_provenance",
     "parse_model_config",
     "sanitize_title",
@@ -144,6 +147,9 @@ LOCAL_CHAT_PREFIX = "local-"
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
+
+#: State-meta key prefix of a durable meeting tag (``agent.meeting_recall``): ``<prefix><session digest>:<tag digest>``.
+MEETING_TAG_PREFIX = "meeting_recall:v1:"
 
 #: The ``model_config`` key ``set_runtime_lock`` writes and ``update_model`` drops.
 RUNTIME_LOCK_KEY = "browser_model_lock"
@@ -199,6 +205,11 @@ ACTIVITY_PROVENANCES: frozenset[str] = frozenset(
         "agent.compression_turnhold",
     }
 )
+
+
+def meeting_tag_session_prefix(session_id: str) -> str:
+    """State-meta key prefix of every meeting tag on *session_id*; the id itself is stored only as a digest."""
+    return MEETING_TAG_PREFIX + hashlib.sha256(("session\0" + session_id).encode()).hexdigest() + ":"
 
 
 def is_automatic_end_reason(reason: object) -> bool:

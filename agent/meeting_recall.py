@@ -13,8 +13,10 @@ added: nothing here deletes or overwrites one, so a tag is monotonic. Two differ
 or a copied store) never pick a winner: every read fails closed on them.
 
 Lineage. A session inherits every tag of its ancestors through ``parent_session_id`` (compression continuations,
-branches and delegated subagents), so compaction and branching keep the boundary without copying rows, and a mark
-made after a branch still reaches it. A ``/new``-style reset child starts a new conversation and stops the walk.
+branches and delegated subagents), and a mark made after a branch still reaches it. A child row also receives
+copies of its lineage's tag rows in the transaction that creates it (the store's ``carry_meeting_tags``), so a
+child holding copied meeting content stays tagged after a supported delete or retire nulls its parent edge. A
+``/new``-style reset child starts a new conversation: it copies nothing and stops the walk.
 
 Profile. The tag carries the digest of the store's profile home key; ``can_recall`` requires it to equal the store
 it reads from. A ``state.db`` copied into another profile (clone, restore elsewhere, moved home) therefore keeps its
@@ -36,6 +38,8 @@ import json
 import logging
 from typing import Any, NamedTuple, Optional
 
+from persistence.conversation.sessions import meeting_tag_session_prefix
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -50,7 +54,6 @@ __all__ = [
 RECALL_OFF = "off"
 RECALL_SAME_MEETING = "same_meeting"
 
-_KEY_PREFIX = "meeting_recall:v1:"
 _MAX_ID_LEN = 512
 # A compression chain is one row per segment; this bounds a corrupt (cyclic or absurd) lineage, never a real one.
 _MAX_LINEAGE = 4096
@@ -78,8 +81,7 @@ def _checked_id(name: str, value: object) -> str:
     return value
 
 
-def _session_prefix(session_id: str) -> str:
-    return f"{_KEY_PREFIX}{_sha('session', session_id)}:"
+_session_prefix = meeting_tag_session_prefix
 
 
 def _tag_key(session_id: str, tag: _Tag) -> str:

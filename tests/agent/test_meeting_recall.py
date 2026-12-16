@@ -92,6 +92,42 @@ def test_tag_survives_compaction_and_branch_and_stays_per_profile(tmp_path):
         assert not can_recall(db_b, "seg1", current_session_id="peer")
 
 
+def _compress(db, parent, child, text):
+    assert db.coordination.try_acquire_compression_lock(session_id=parent, holder="t")
+    try:
+        db.lineage.publish_compression_child(
+            parent, CompressionChild(session_id=child, source="cli"),
+            [NewMessage.from_live({"role": "user", "content": text})], compression_lock_holder="t")
+    finally:
+        db.coordination.release_compression_lock(session_id=parent, holder="t")
+
+
+@pytest.mark.parametrize("child_kind", ["compression", "branch", "plain_child"])
+def test_content_carrying_child_keeps_tag_after_ancestor_delete(tmp_path, child_kind):
+    """Deleting the tagged ancestor (orphaning its children) must not strip the tag from a child that
+    already carries the meeting's content; a /new reset child created alongside stays untagged."""
+    home = tmp_path / "a"
+    with _store(home) as db:
+        _session(db, "seg1")
+        mark_meeting(db, "seg1", meeting_id="standup", workspace="ws")
+        if child_kind == "compression":
+            _compress(db, "seg1", "child", "kept meeting text")
+        else:
+            kind = SessionLineageKind.BRANCH if child_kind == "branch" else SessionLineageKind.NONE
+            _session(db, "child", parent_session_id="seg1", lineage_kind=kind)
+        _session(db, "fresh", parent_session_id="seg1", lineage_kind=SessionLineageKind.RESET)
+        _session(db, "other")
+        rows_before = _meta_rows(db)
+        assert is_meeting(db, "child") and not is_meeting(db, "fresh")
+        assert _meta_rows(db) == rows_before  # lookups never write
+
+        assert "seg1" in db.sessions.delete("seg1", media_root=str(home / "media"))
+        assert db.sessions.get("seg1") is None and db.sessions.get("child") is not None
+        assert is_meeting(db, "child")
+        assert not can_recall(db, "child", current_session_id="other")
+        assert not is_meeting(db, "fresh")
+
+
 def test_sessiondb_facade_reads_the_same_tags(tmp_path):
     home = tmp_path / "a"
     _policy(home, "same_meeting")

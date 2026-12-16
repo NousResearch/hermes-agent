@@ -408,3 +408,64 @@ def test_dispatch_runs_under_the_enqueuing_profile_context(tmp_path, monkeypatch
 
     assert q.pending_count() == 0
     assert seen == [(on_home, on_home, "on")]
+
+
+# ── session rotation while queued (WORK-043) ─────────────────────
+
+
+def _queued_review_harness(monkeypatch, tagged):
+    """Real queue + real wrapper/spawn methods; only the fork body, thread start and the
+    meeting-tag lookup are hooked. ``tagged`` = sessions carrying the meeting marker."""
+    import run_agent
+    from agent import background_review as br
+    from agent import review_idle_queue as riq
+
+    q, clock = _make_queue()
+    monkeypatch.setattr(riq, "QUEUE", q)
+    monkeypatch.setattr(br, "load_background_review_settings", lambda: (True, {"defer": "auto"}))
+    monkeypatch.setattr(riq, "review_targets_managed_local", lambda a, cfg: True)
+    monkeypatch.setattr("agent.memory_manager.meeting_memory_blocked", lambda store, sid: sid in tagged)
+    monkeypatch.setattr(br, "prepare_background_review_run", lambda agent: _Run(cancelled=False))
+    monkeypatch.setattr(br, "finish_background_review_run", lambda agent, run: None)
+    reviewed = []
+    monkeypatch.setattr(br, "_run_review_in_thread",
+                        lambda agent, snap, prompt, **kw: reviewed.append((agent.session_id, snap)))
+
+    class _SyncThread:
+        def __init__(self, target, **kw):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    monkeypatch.setattr(run_agent.threading, "Thread", _SyncThread)
+    agent = types.SimpleNamespace(session_id="sess-A", _delegate_depth=0, persistence=None, _session_db=object())
+    for name in ("_spawn_background_review", "_spawn_background_review_now", "_maybe_requeue_preempted_review"):
+        setattr(agent, name, types.MethodType(getattr(run_agent.AIAgent, name), agent))
+    agent._REVIEW_REQUEUE_MAX_ATTEMPTS = run_agent.AIAgent._REVIEW_REQUEUE_MAX_ATTEMPTS
+
+    def drain():
+        clock["t"] += defer_max_age_s(None) + 1
+        while (item := q._pop_dispatchable()) is not None:
+            item.context.run(q._dispatch, item)
+
+    return agent, q, drain, reviewed
+
+
+@pytest.mark.parametrize("tagged", [{"sess-A"}, set()])
+def test_queued_review_never_runs_a_rotated_sessions_snapshot(monkeypatch, tagged):
+    """Session A's untagged review is queued; A then gets the meeting marker (or not) and the agent
+    rotates to ordinary session B before dispatch. A's snapshot must never reach a reviewer under B."""
+    agent, q, drain, reviewed = _queued_review_harness(monkeypatch, tagged)
+    agent._spawn_background_review([{"role": "user", "content": "A secret"}], review_memory=True)
+    assert q.pending_count() == 1
+    agent.session_id = "sess-B"
+    drain()
+    assert reviewed == []
+
+
+def test_queued_review_still_runs_for_its_own_session(monkeypatch):
+    agent, _q, drain, reviewed = _queued_review_harness(monkeypatch, set())
+    agent._spawn_background_review([{"role": "user", "content": "A notes"}], review_memory=True)
+    drain()
+    assert reviewed == [("sess-A", [{"role": "user", "content": "A notes"}])]

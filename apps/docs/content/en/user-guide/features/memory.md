@@ -268,6 +268,7 @@ For a tagged session:
 
 - **Automatic session search** (keyword, title match, browse, lineage expansion) from another chat returns no snippet, title or id of it.
 - **Automatic memory** skips it: no external memory provider receives its turns, prefetch, end-of-session extraction, compression checkpoint or delegation notes, and no automatic background memory/skill review runs on it.
+- **Built-in memory writes** (`MEMORY.md` / `USER.md`, which every later chat sees) from it need your yes on that exact write. In an interactive session Hermes asks you inline; where no inline approval prompt is available (for example cron, `-q`, unattended platforms, `/refine`), the write is refused, nothing is staged, and the agent tells you to add it yourself by editing the file. Deleting an entry is never blocked.
 - **Direct access stays open:** `session_search(session_id="…")` (read, scroll, search inside it) and `hermes --resume` still open it.
 - Compression continuations, branches and delegated children inherit the tag; a `/new` reset starts untagged.
 - The meeting conversation itself keeps searching its own earlier segments (a compression continuation still finds what was said before compaction), since that is the same chat.
@@ -284,7 +285,7 @@ Tags are stored per profile as hashes (no meeting names or text) in that profile
 
 - The meeting service and any plugin that recorded or transcribed the meeting keep their own copies under their own retention.
 - Files, exports or messages the agent wrote during the meeting session (minutes, tickets, sent summaries) are ordinary content once written.
-- An explicit `memory` tool write the model makes inside the meeting session (`MEMORY.md` / `USER.md`) and a user-run `/refine` are not blocked, since both are deliberate saves.
+- Skills the model writes with `skill_manage` inside the meeting session are not gated.
 - Context-engine plugins and meeting content pasted into an untagged chat are not covered.
 - Ingestion tags each session with its own id, so `same_meeting` currently widens recall only within one meeting session's own lineage.
 

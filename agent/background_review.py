@@ -1118,6 +1118,8 @@ def build_cache_parity_fork(
     # emits go via _print_fn/status_callback, which bypass the stdout redirect.
     review_agent._skip_mcp_refresh = review_agent._persist_disabled = review_agent.suppress_status_output = True
     review_agent._end_session_on_close = False
+    # WORK-043: the fork has no store to read the meeting tag from, so it inherits the verdict (explicit /refine).
+    review_agent._meeting_memory_locked = review_blocked_for_meeting(agent)
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
     # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
@@ -1481,14 +1483,15 @@ def spawn_background_review_thread(
     agent: Any, messages_snapshot: list[dict], review_memory: bool = False,
     review_skills: bool = False, focus: Optional[str] = None,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    explicit: bool = False,
+    explicit: bool = False, review_session_id: Optional[str] = None,
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
     to the chosen prompt; automatic reviews pass ``None``. ``task_cfg`` is the pre-loaded
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
-    memory operation set."""
+    memory operation set. ``review_session_id`` is the session the snapshot belongs to, bound when
+    the review was requested (a queued review dispatches later); defaults to the agent's current one."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
@@ -1500,12 +1503,16 @@ def spawn_background_review_thread(
             f"focus — prioritize it over the general instructions above:\n{focus}"
         )
 
-    # Captured now: a queued review may run after the agent rotated to another session.
-    session_id = getattr(agent, "session_id", None)
+    session_id = review_session_id or getattr(agent, "session_id", None)
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
-        # Re-checked at run time: the meeting tag may have landed while the review waited.
-        if not explicit and review_blocked_for_meeting(agent, session_id):
+        # Re-checked at run time against the SNAPSHOT's session: the meeting tag may have landed while
+        # the review waited, and a fork built now binds the agent's current session, so a snapshot
+        # from a session the agent has since left must never be reviewed under the new one.
+        rotated = getattr(agent, "session_id", None) != session_id
+        if not explicit and (rotated or review_blocked_for_meeting(agent, session_id)):
+            if rotated:
+                logger.info("Queued background review dropped: agent left the review's session")
             finish_background_review_run(agent, review_run)
             return
         _run_review_in_thread(

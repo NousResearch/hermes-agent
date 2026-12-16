@@ -854,11 +854,12 @@ def launch_skills(params):
 
 def render_launch_skills(params, session_id):
     """`-s/--skills` preload blocks for a new session, rendered ONCE at creation and frozen in its
-    policy (the CLI's startup preload). Blocking skill-tree reads: callers run it off the owner
-    loop. A typo among good names is logged and skipped, like the CLI; none resolving refuses."""
+    policy (the CLI's startup preload), with the canonical names that loaded (``(None, [])`` when
+    none were asked). Blocking skill-tree reads: callers run it off the owner loop. A typo among
+    good names is logged and skipped, like the CLI; none resolving refuses."""
     skills = launch_skills(params)
     if not skills:
-        return None
+        return None, []
     from agent.skill_commands import build_preloaded_skills_prompt, format_missing_skills
     prompt, loaded, missing = build_preloaded_skills_prompt(skills, task_id=session_id)
     if not loaded:
@@ -867,7 +868,7 @@ def render_launch_skills(params, session_id):
         import logging
         logging.getLogger(__name__).warning('Skipping %s for session %s; continuing with: %s',
                                             format_missing_skills(missing), session_id, ', '.join(loaded))
-    return prompt or None
+    return prompt or None, loaded
 
 
 def accept_launch_hooks(policy):

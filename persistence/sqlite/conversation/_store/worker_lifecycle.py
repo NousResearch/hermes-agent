@@ -5,6 +5,7 @@ import json
 import time
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
+from persistence.sqlite.conversation._store.meeting_tags import carry_meeting_tags
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
 
 
@@ -96,6 +97,8 @@ def insert_session_row_in_transaction(
         # The upsert keeps an existing parent edge, so a row that already had one is a re-upsert
         # (the legacy server repeats it on every submit): its NULL membership is then the user's auto.
         _inherit_parent_session_metadata(conn, session_id, inherit_project=prior is None or prior[0] is None)
+        if prior is None or prior[0] is None:  # the write that adds the parent edge carries its meeting tags
+            carry_meeting_tags(conn, session_id)
     # The upsert may have just filled a compression tip's created_source (update_token_counts).
     from persistence.sqlite.conversation._store.compression import stamp_compression_ancestors
     stamp_compression_ancestors(conn, session_id)

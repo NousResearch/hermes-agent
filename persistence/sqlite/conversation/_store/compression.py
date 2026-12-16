@@ -10,6 +10,7 @@ from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.core import _session_row_dict
+from persistence.sqlite.conversation._store.meeting_tags import carry_meeting_tags
 from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
@@ -339,6 +340,7 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             (parent["auto_archived"] or 0) if continuation else 0,
             parent["project_id"] if inherit_project else None),
     )
+    carry_meeting_tags(conn, child_session_id)
 
 
 def publish_compression_child(

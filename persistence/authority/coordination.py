@@ -81,7 +81,7 @@ TURN_LEASE_SWEEP_GRACE_SECONDS = 86400.0
 DELEGATION_MAX_DELIVERY_ATTEMPTS = 8
 #: A delivery claim older than this no longer blocks another claimant.
 DELEGATION_CLAIM_STALE_SECONDS = 300.0
-#: A pending completion older than this (completion time, else dispatch time) is dropped instead of replayed.
+#: Maximum replay age from completion, else dispatch. Startup expiry waits for a live claim to settle or go stale.
 DELEGATION_REPLAY_MAX_AGE_SECONDS = 48 * 3600.0
 #: Idle time before the orphan sweep considers a pending row.
 DELEGATION_ORPHAN_STALE_SECONDS = 60.0
@@ -573,7 +573,9 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
-        """One write over the startup select (state not ``running``, delivery ``pending``, an event; completion time then id): rows older than :data:`DELEGATION_REPLAY_MAX_AGE_SECONDS` are dropped with their claim cleared, the rest returned."""
+        """Return pending events for finished delegations in completion time then id order. Past
+        :data:`DELEGATION_REPLAY_MAX_AGE_SECONDS`, skip rows with a live delivery claim and drop
+        the rest in the same write. An offer within the window still needs a claim to deliver."""
         ...
 
     def sweep_orphaned_completions(self, *, now: float, exclude_ids: frozenset[DelegationId] = frozenset(), dead_owners: frozenset[RecordedOwner], lost_ids: frozenset[DelegationId] = frozenset()) -> tuple[PendingCompletion, ...]:

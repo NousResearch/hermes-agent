@@ -1,6 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { CITATION_MARKER_RE } from '@/lib/citation-sources'
 import { connectorOutcomeUnknown } from '@/lib/connector-tools'
 import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { normalizeExternalUrl } from '@/lib/external-link'
@@ -254,7 +255,6 @@ const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjo
 const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 const BACKTICK_NOISE_RE = /`{3,}/g
 
 export const selectMessageRunning = (state: MessageRunningStateSlice) =>

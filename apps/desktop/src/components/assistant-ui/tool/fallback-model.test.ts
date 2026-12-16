@@ -5,6 +5,7 @@ import { setRuntimeI18nLocale } from '@/i18n'
 import {
   buildToolView,
   clampForDisplay,
+  cleanVisibleText,
   countDiffLineStats,
   inlineDiffFromResult,
   isPreviewableTarget,
@@ -14,6 +15,10 @@ import {
   type ToolPart,
   toolPreviewOutcome
 } from './fallback-model'
+
+it('strips the same prose citations as the reader without changing inline code', () => {
+  expect(cleanVisibleText('**Ice**[1] rose 5%[2]…[3] `items[1]`')).toBe('**Ice** rose 5%… `items[1]`')
+})
 
 const part = (overrides: Partial<ToolPart>): ToolPart => ({
   args: {},

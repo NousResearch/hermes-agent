@@ -7,6 +7,7 @@ the ``session.context`` operation it served has no producer and no handler.
 import json
 
 from persistence.core.errors import AuthorityRefusal
+from persistence.sqlite._schema_ddl import _non_continuation_child_sql
 from persistence.workers.vocabulary import SIDECAR_KEYS
 
 
@@ -101,14 +102,38 @@ def worker_mark_meeting(holder, conn, session_id, payload, *, profile_key):
     return {'value': bool(mark_session_meeting(conn, session_id, profile_key))}
 
 
+# ``(id, parent_session_id)`` of ``?`` and each compression ancestor it continues: the continuation edge every
+# lineage walk shares (``_SEGMENT_OF_SQL``: the parent ended ``compression`` and no marker of the child names it).
+_SEGMENTS_SQL = (
+    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
+    + _non_continuation_child_sql("c.", "p.id")
+    + ") SELECT s.id, s.parent_session_id FROM segment JOIN sessions s ON s.id = segment.id")
+
+
+def _segments(conn, session_id):
+    return dict(conn.execute(_SEGMENTS_SQL, (session_id,)).fetchall())
+
+
+def _delegated_by(conn, source, session_id):
+    """Whether this worker's conversation delegated *source*: the first segment of *source*'s compression chain
+    (a compressed child's current segment points at its previous one) is a child of *session_id* or of a
+    compression segment *session_id* continues (the parent rotated while the child ran). A grandchild's first
+    segment hangs off the child, a sibling continuation of this conversation has no parent outside it."""
+    own, chain = _segments(conn, session_id), _segments(conn, source)
+    if not chain or source in own:
+        return False
+    roots = [parent for parent in chain.values() if parent not in chain]
+    return len(roots) == 1 and roots[0] in own
+
+
 def worker_inherit_meeting(holder, conn, session_id, payload):
     """``agent.meeting_recall.inherit_meeting`` for this worker's own session: copy the meeting tags of a subagent
-    it delegated (``parent_session_id`` names this session) before the worker receives its summary."""
+    it delegated (``_delegated_by``) before the worker receives its summary."""
     source = payload.get('source') if set(payload) == {'source'} else None
     if not isinstance(source, str) or not source or source == session_id:
         raise AuthorityRefusal('invalid_params')
-    row = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (source,)).fetchone()
-    if row is None or row[0] != session_id:
+    if not _delegated_by(conn, source, session_id):
         raise AuthorityRefusal('permission_denied')
     from ..conversation._store.meeting_tags import inherit_meeting_tags
     return {'value': bool(inherit_meeting_tags(conn, session_id, source))}

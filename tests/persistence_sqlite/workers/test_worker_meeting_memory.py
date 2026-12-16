@@ -123,6 +123,48 @@ def test_worker_parent_inherits_its_delegated_childs_meeting_tag_through_the_own
         _close(store)
 
 
+def _compressed_delegate(holder, first, tip, delegator):
+    """A child *delegator* delegated (first segment *first*) that compressed into *tip*: the continuation copies
+    the ``_delegate_from`` marker and points at its previous segment, not at the delegator."""
+    from persistence.sqlite.conversation._store.sessions import create_session, end_session
+
+    marker = {"_delegate_from": delegator}
+    create_session(holder, first, "cli", parent_session_id=delegator, model_config=marker)
+    end_session(holder, first, "compression")
+    create_session(holder, tip, "cli", parent_session_id=first, model_config=marker)
+
+
+def test_worker_parent_receives_its_compressed_childs_result_and_restriction_but_no_grandchilds(
+        backend, scope_a, tmp_path):
+    """A child that compressed before finishing hands its summary over by its NEW segment: an ordinary one is
+    delivered, a meeting one carries its tag, while a compressed grandchild and an unrelated chain stay refused
+    and a refusal does not stick in the worker's journal for the rest of the turn."""
+    import pytest
+
+    persistence, store = _worker_on_child(backend, scope_a, tmp_path)
+    try:
+        holder = persistence.holder()
+        _compressed_delegate(holder, "plain-1", "plain-2", "child")
+        _compressed_delegate(holder, "meet-1", "meet-2", "child")
+        _compressed_delegate(holder, "grand-1", "grand-2", "plain-2")
+        _compressed_delegate(holder, "other-1", "other-2", "parent")
+        meeting_recall.mark_meeting(persistence, "meet-1", meeting_id="m1", workspace="w")
+        meeting_recall.mark_meeting(persistence, "grand-1", meeting_id="m2", workspace="w")
+        assert meeting_recall.delegation_cleared(store, "child", "plain-2") is True  # summary delivered
+        assert meeting_recall.is_meeting(store, "child") is False
+        for foreign in ("grand-2", "other-2", "parent"):
+            assert meeting_recall.delegation_cleared(store, "child", foreign) is False
+            assert (store.failure, store.journal["pending"]) == (None, [])  # the refusal did not stick
+        assert meeting_recall.is_meeting(store, "child") is False  # no grandchild or stranger tag leaked
+        assert meeting_recall.delegation_cleared(store, "child", "meet-2") is True
+        assert meeting_recall.is_meeting(persistence, "child") is True
+        with pytest.raises(Exception):  # a store-side refusal outside the meeting gate still sticks
+            store._apply("session.tail_role", {"x": 1})
+        assert store.failure
+    finally:
+        _close(store)
+
+
 def test_worker_meeting_skill_view_marks_through_the_owner_without_opening_the_store(
         backend, scope_a, tmp_path, monkeypatch):
     """A managed worker loading the meeting skill marks its session via the owner's receipt transaction (the

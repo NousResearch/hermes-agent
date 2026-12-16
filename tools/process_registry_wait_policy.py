@@ -244,9 +244,13 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict, task_id: 
     if finite_turn_delivers_completions():
         # The note below promises this turn the result, so hold it whether this call or an earlier turn
         # armed the notice; BEFORE enabling notify_on_complete, so a running watcher cannot race an exit
-        # between claim and promote and deliver a duplicate notice.
+        # between claim and promote and deliver a duplicate notice. process_manage passes the calling
+        # task: its stop gate must own and hold the job; legacy direct callers (no task) just hold it.
         from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
-        hold_for_finite_turn(session)
+        if task_id is None:
+            hold_for_finite_turn(session)
+        elif not _finite_turn_reserves(process_registry, session, task_id):
+            return _with_poll_to_wait_note(action, session.id, result)
     if not session.notify_on_complete:
         if not _claim_notify_if_running(process_registry, session):
             # Exited between the wait/poll and this check, before the flag was set: no completion

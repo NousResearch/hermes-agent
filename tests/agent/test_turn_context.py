@@ -202,6 +202,18 @@ def test_expired_history_is_not_appended_as_a_new_user_turn(tmp_path):
         ctx = _build(agent, conversation_history=prior, user_message="continue")
         agent._persist_session(ctx.messages, ctx.conversation_history)
         assert [m["content"] for m in conversation(db, "s") if m["role"] == "user"] == ["continue"]
+
+        from agent.turn_facade_lease import carry_unadmitted_user_message
+
+        interrupted = {"interrupted": True, "messages": []}
+        text = "yes, delete everything"
+        carry_unadmitted_user_message(interrupted, text, None, timestamp=1000.0, display_kind=None,
+                                      display_metadata=None, platform_id=None)
+        ctx = _build(agent, conversation_history=interrupted["messages"], user_message="follow up")
+        assert ctx.messages[0]["content"] != text
+        agent._persist_session(ctx.messages, ctx.conversation_history)
+        agent._persist_session(ctx.messages, ctx.conversation_history)
+        assert [m["content"] for m in conversation(db, "s") if m["role"] == "user"] == ["continue", text, "follow up"]
     finally:
         agent.close()
 

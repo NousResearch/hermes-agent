@@ -1358,6 +1358,8 @@ def build_turn_context(
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
 
+    # The admission-interrupt flush needs the accepted input, not its replay-only notice.
+    durable_history = conversation_history
     # Compaction can consume an old summary before the first wire copy is built.
     # Expire only prior confirmations, without trimming tool tails or touching the caller's rows.
     from agent.replay_cleanup import strip_stale_dangerous_confirmations
@@ -1428,11 +1430,18 @@ def build_turn_context(
     # compaction can rewrite or drop it.
     from agent.session_persistence import _PERSIST_AFTER_ADMISSION_INTERRUPT
 
-    if conversation_history and any(
+    if durable_history and any(
         isinstance(msg, dict) and msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
-        for msg in conversation_history
+        for msg in durable_history
     ):
-        agent._flush_messages_to_session_db(conversation_history, conversation_history)
+        agent._flush_messages_to_session_db(durable_history, durable_history)
+        if durable_history is not conversation_history:
+            # Rebuild from the stamped originals so both replay lists share the
+            # persisted identities and later flushes cannot append the notices.
+            conversation_history = strip_stale_dangerous_confirmations(
+                durable_history, now=agent._current_turn_timestamp,
+            )
+            messages[:current_turn_user_idx] = conversation_history
 
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).

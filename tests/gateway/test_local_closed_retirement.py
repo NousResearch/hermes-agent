@@ -77,12 +77,14 @@ async def test_closed_local_session_leaves_memory_and_resumes_with_its_source(tm
 
 @pytest.mark.asyncio
 async def test_one_shot_viewer_close_releases_cua_driver_before_default_idle_window(tmp_path, monkeypatch):
-    """An ended gateway-viewer session loses its driver now, without touching another live session."""
-    from agent.runtime_scope import bind_profile_scope
+    """An ended gateway-viewer session loses its driver now, without touching another live session.
+    The gateway is multiplexed (the default), so the turns cached each driver under the owning profile."""
+    from agent import secret_scope
+    from gateway.run import _profile_runtime_scope
     from tests.computer_use_fakes import NoopBackend, reset_backend
     from tools.computer_use import tool as cu
 
-    runner, authority, db = await _owner(tmp_path, monkeypatch)
+    _runner, authority, db = await _owner(tmp_path, monkeypatch)
     reset_backend()
 
     class Backend(NoopBackend):
@@ -96,7 +98,8 @@ async def test_one_shot_viewer_close_releases_cua_driver_before_default_idle_win
     monkeypatch.setattr(cu, "_new_backend", lambda mode: Backend())
     try:
         ended, survivor = _create(authority, "completed"), _create(authority, "resumable")
-        with bind_profile_scope(tmp_path, hydrate_secrets=False):
+        monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", True)
+        with _profile_runtime_scope(tmp_path, hydrate_secrets=False):
             dead_backend = cu._get_backend(ended.session_id)
             live_backend = cu._get_backend(survivor.session_id)
             # The actual default is 30 minutes; an ended one-shot should not wait for it.
@@ -105,7 +108,7 @@ async def test_one_shot_viewer_close_releases_cua_driver_before_default_idle_win
         await async_wait_until(lambda: dead_backend.stopped, timeout=10,
                                what="closed session's cua-driver to stop")
         assert not live_backend.stopped
-        assert db.get_session(ended.session_id)["end_reason"] == "tui_shutdown"
+        assert session_row(db, ended.session_id)["end_reason"] == "tui_shutdown"
     finally:
         reset_backend()
         db.close()

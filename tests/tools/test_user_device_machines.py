@@ -143,6 +143,86 @@ def test_dispatch_routes_named_machine_to_isolated_ssh_task_and_refuses_unknown(
     assert "error" in unsupported and "not supported" in unsupported["error"]
 
 
+def test_machine_children_share_transport_but_inherit_private_shell_and_cwd(monkeypatch, tmp_path):
+    import tools.terminal_tool as terminal
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store.save_connection({"kind": "ssh", "label": "Devbox", "host": "devbox.lan", "agentExec": True})
+    monkeypatch.setattr(terminal, "_session_cwd", {})
+    monkeypatch.setattr(terminal, "_container_aliases", {})
+    monkeypatch.setattr(terminal, "_task_env_overrides", {})
+    terminal.register_container_alias("child", "chat")
+    terminal.register_container_alias("sibling", "chat")
+    terminal.register_container_alias("nested", "child")
+
+    class RecordingSSH(SSHEnvironment):
+        def __init__(self):
+            self._snapshot_path = "root.sh"
+
+        def execute(self, command, cwd="", **kwargs):
+            return {"output": json.dumps([cwd, self._shell_state_paths()]), "returncode": 0,
+                    "cwd_observed": True, "cwd": command.removeprefix("cd ") if command.startswith("cd ") else cwd}
+
+    env = RecordingSSH()
+    monkeypatch.setattr(terminal, "_acquire_env", lambda plan, task_id: env)
+
+    def run(owner, command="pwd"):
+        def call(args, kwargs):
+            assert kwargs["task_id"] == ssh_machine_env_key("devbox", "chat")
+            return terminal.terminal_tool(**args, **kwargs)
+
+        result = device_dispatch("terminal", {"device": "devbox", "command": command},
+                                 {"task_id": owner}, "tc", call)
+        return json.loads(json.loads(result)["output"])
+
+    assert run("chat", "cd /project") == ["~", ["root.sh"]]
+    cwd, paths = run("child", "cd /work")
+    assert cwd == "/project"
+    assert run("chat") == ["/project", ["root.sh"]]
+    assert paths[1:] == ["root.sh"]
+    assert run("child") == ["/work", paths]
+    nested_cwd, nested_paths = run("nested")
+    assert nested_cwd == "/work" and nested_paths[1:] == paths
+    sibling_cwd, sibling_paths = run("sibling")
+    assert sibling_cwd == "/project" and sibling_paths[1:] == ["root.sh"]
+    assert len({paths[0], nested_paths[0], sibling_paths[0], "root.sh"}) == 4
+
+
+def test_machine_file_shell_follows_caller_cwd_until_host_changes(monkeypatch, tmp_path):
+    import tools.terminal_tool as terminal
+    from tools.builtin.files.operations import Shell
+    from tools.user_device.binding import current_process_owner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(terminal, "_session_cwd", {})
+    monkeypatch.setattr(terminal, "_container_aliases", {})
+    monkeypatch.setattr(terminal, "_task_env_overrides", {})
+    monkeypatch.setattr("tools.user_device.dispatch.cleanup_vm", lambda task: None)
+    terminal.register_container_alias("child", "chat")
+    machine = {"kind": "ssh", "id": "devbox", "label": "Devbox", "host": "old.lan", "agentExec": True}
+    store.save_connection(machine)
+    env = SimpleNamespace(env_type="ssh", cwd="~", execute=lambda command, cwd: {"output": cwd})
+    shell = Shell(env)
+
+    def dispatch(owner, cwd=None):
+        def call(args, kwargs):
+            assert current_process_owner() == owner
+            if cwd:
+                env.cwd = cwd
+                terminal.record_session_cwd(terminal.session_cwd_key(kwargs["task_id"]), cwd)
+            return shell.run("pwd").stdout
+
+        return device_dispatch("terminal" if cwd else "read_file", {"device": "devbox"},
+                               {"task_id": owner}, "tc", call)
+
+    dispatch("chat", "/project")
+    dispatch("child", "/work")
+    assert dispatch("chat") == "/project"
+    assert dispatch("child") == "/work"
+    store.save_connection({**machine, "host": "new.lan"})
+    assert dispatch("child") == "~"
+
+
 def test_ssh_environment_supports_alias_without_explicit_user(monkeypatch):
     monkeypatch.setattr(SSHEnvironment, "_establish_connection", lambda self: None)
     monkeypatch.setattr(SSHEnvironment, "_detect_remote_home", lambda self: "/home/alice")

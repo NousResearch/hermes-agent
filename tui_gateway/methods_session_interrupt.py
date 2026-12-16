@@ -123,11 +123,13 @@ def _(rid, params: dict) -> dict:
                 logger.debug("session.interrupt wake resume failed", exc_info=True)
 
 
-def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str) -> dict:
+def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str,
+                      voice: str | None = None) -> dict:
     """``agent.<verb>(text)``; on acceptance record it on the live turn (mid-turn resume rebuilds the bubble)
-    and purge queued self-copies so post-turn drain cannot re-fire the old prompt."""
+    and purge queued self-copies so post-turn drain cannot re-fire the old prompt. ``voice``: the client
+    heard it said aloud (``params.voice_aside``, agent/voice_turn_route.py)."""
     try:
-        accepted = getattr(session["agent"], verb)(text)
+        accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
     except Exception as exc:
         return _err(rid, 5000, f"{verb} failed: {exc}")
     if accepted:
@@ -170,6 +172,8 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
     def _(rid, params: dict) -> dict:
         if not (text := (params.get("text") or "").strip()):
             return _err(rid, 4002, "text is required")
+        from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
+        voice = voice_aside_mode(params.get("voice_aside"))
         session, err = _sess_nowait(params, rid)
         if err:
             return err
@@ -192,7 +196,7 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         # row (#64578). 'rejected' makes the client queue it as a normal next prompt.
         if verb == "steer" and not session.get("running"):
             return _ok(rid, {"status": "rejected", "text": text})
-        return _apply_correction(rid, session, verb, text, accepted_status)
+        return _apply_correction(rid, session, verb, text, accepted_status, voice)
 
 
 # Inject text into the next tool result without interrupting (AIAgent.steer(): no new user turn, no role

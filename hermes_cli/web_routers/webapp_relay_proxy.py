@@ -32,6 +32,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import AnyHttpUrl
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
@@ -41,12 +42,13 @@ _log = logging.getLogger(__name__)
 router = APIRouter()
 
 _PREFIX = "/api/relay/"
+_TRANSFER_PIN = "x-hermes-transfer-url"
 _HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
                          "trailer", "transfer-encoding", "upgrade"})
 #: Request headers that never cross to the other gateway: this one's credentials and the browser's
 #: provenance. The saved connection's credential replaces them.
 _DROP_REQUEST = _HOP_BY_HOP | frozenset({
-    "host", "cookie", "authorization", "origin", "referer", "x-hermes-session-token", "forwarded",
+    _TRANSFER_PIN, "host", "cookie", "authorization", "origin", "referer", "x-hermes-session-token", "forwarded",
     "x-real-ip", "x-hermes-gateway-ticket", "x-hermes-window-ticket", "x-hermes-background"})
 #: Response headers that cross back from the gateway: what describes the body. Anything else would
 #: let the gateway act on this one's origin (cookies, CORS, HSTS, service workers, site-data
@@ -106,10 +108,19 @@ def _background(request: Request) -> bool:
 
 
 async def _resolve(state, connection_id: str, rejected: Optional[reach.Target] = None,
-                   background: bool = False) -> Optional[reach.Target]:
+                   background: bool = False, actor_token: str = "") -> Optional[reach.Target]:
+    """*actor_token*: the viewer a Hermes Cloud machine's pass is minted for (``passes.actor_of``):
+    the request's own sign-in, or the one its socket ticket recorded."""
     if not _available(state):
         return None
-    return await reach.resolve_target(connection_id, rejected=rejected, background=background)
+    return await reach.resolve_target(connection_id, rejected=rejected, background=background,
+                                      actor_token=actor_token)
+
+
+def _actor(request: Request) -> str:
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    return actor_of(getattr(request.state, "session", None))
 
 
 def _target(scope, gateway_id: str, *, drop_query: frozenset[str] = frozenset()) -> Optional[str]:
@@ -174,6 +185,22 @@ def _relayed_location(value: str, gateway_url: str, base: str) -> Optional[str]:
     return f"{base}{_without_dot_segments(value[:end])}{value[end:]}"
 
 
+class _TransferTargetChanged(Exception):
+    """The saved route no longer names the gateway confirmed by the user."""
+
+
+def _transfer_base(value: str) -> str:
+    """Use Pydantic's WHATWG URL parser, matching Desktop's transferDestination."""
+    try:
+        url = AnyHttpUrl(value)
+    except ValueError as exc:
+        raise _TransferTargetChanged from exc
+    path = url.path or ""
+    authority = str(url).partition("#")[0].partition("?")[0].removesuffix(path)
+    # Desktop's URL parser escapes a literal caret in a path; Pydantic leaves it alone.
+    return authority + (path.rstrip("/").replace("^", "%5E") or "/")
+
+
 async def _send(request: Request, row: reach.Target, method: str, target: str, headers: dict[str, str],
                 has_body: bool) -> tuple[reach.Target, httpx.Response]:
     """Send the request to *row*; a sign-in the remote answers 401 to earns one forced refresh and
@@ -181,15 +208,30 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     client = relay_client(request.app.state)
 
     async def once(to: reach.Target) -> httpx.Response:
-        upstream = client.build_request(method, f"{to.base_url}{target}", headers={**headers, **to.headers},
-                                        content=request.stream() if has_body else None)
+        # A pin can only refuse a send, never select a route, including after a credential refresh.
+        pins = request.headers.getlist(_TRANSFER_PIN)
+        base = to.base_url
+        if pins:
+            # HTTPX parses some raw saved addresses differently. Dispatch exactly what we checked.
+            checked = _transfer_base(base)
+            if len(pins) != 1 or _transfer_base(pins[0]) != checked:
+                raise _TransferTargetChanged
+            base = checked.rstrip("/")
+        try:
+            upstream = client.build_request(method, f"{base}{target}", headers={**headers, **to.headers},
+                                            content=request.stream() if has_body else None)
+        except (httpx.InvalidURL, ValueError) as exc:
+            if pins:
+                raise _TransferTargetChanged from exc
+            raise
         return await client.send(upstream, stream=True)
 
     response = await once(row)
     if response.status_code != 401 or not row.bearer or has_body:
         return row, response
     await response.aclose()
-    rotated = await _resolve(request.app.state, row.connection_id, rejected=row, background=_background(request))
+    rotated = await _resolve(request.app.state, row.connection_id, rejected=row, background=_background(request),
+                             actor_token=row.actor_token)
     if rotated is None or rotated.bearer == row.bearer:
         return row, await once(row)
     return rotated, await once(rotated)
@@ -213,7 +255,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
     state = request.app.state
     _signed_in(request)
     try:
-        row = await _resolve(state, connection_id, background=_background(request))
+        row = await _resolve(state, connection_id, background=_background(request), actor_token=_actor(request))
     except reach.Asleep as exc:
         return _refusal("machine_asleep", connection_id, str(exc), 409)
     except reach.SignInRequired as exc:
@@ -231,6 +273,8 @@ async def relay_http(request: Request, connection_id: str, path: str):
     has_body = method not in {"GET", "HEAD", "OPTIONS"} or request.headers.get("content-length") not in (None, "0")
     try:
         sent = await _send(request, row, method, target, headers, has_body)
+    except _TransferTargetChanged:
+        return _refusal("transfer_target_changed", connection_id, "Transfer gateway changed.", 409)
     except reach.SignInRequired as exc:
         return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:
@@ -407,7 +451,8 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):
                 return
-        row = await _resolve(ws.app.state, connection_id) if admitted is not None else None
+        actor = str((getattr(ws, "_hermes_auth_identity", None) or {}).get("portal_token") or "")
+        row = await _resolve(ws.app.state, connection_id, actor_token=actor) if admitted is not None else None
         target = raw_target if row else None
         if not target or row is None:
             credential = None

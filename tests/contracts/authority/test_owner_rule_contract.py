@@ -193,3 +193,22 @@ def test_a_history_claim_reads_the_rows_stamp_through_the_rule(backend, scope_a)
         store.runtime.mutate(epoch, principal_id="p", session_id="c-login", request_id="claim", expected_revision=0, command=rt.Rename("t"), history=claim, owner=None)
     store.runtime.mutate(epoch, principal_id="p", session_id="c-login", request_id="claim", expected_revision=0, command=rt.Rename("t"), history=claim, owner=RULE)
     assert store.sessions.get(SessionId("c-login")).title == "t"
+
+
+def test_deleting_a_resumed_gui_chat_takes_its_nous_stamped_segments(backend, scope_a):
+    # CONTRACT (#148004): the host owner resumes a compressed gui chat a dashboard Nous login stamped; its delete takes the
+    # older nous:-stamped segments. A walk anchored on another OS user, or reaching a cli row with the stamp, stops.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    for root, tip, root_source, tip_owner in (("g-root", "g-tip", "gui", "nous:alice"), ("c-root", "c-tip", "cli", "nous:alice"),
+                                              ("s-root", "s-tip", "gui", STRANGER)):
+        store.sessions.create(NewSession(session_id=SessionId(root), source=root_source, user_id="nous:alice"))
+        store.sessions.create(NewSession(session_id=SessionId(tip), source="gui", user_id=tip_owner, parent_session_id=SessionId(root)))
+        store.sessions.end(SessionId(root), "compression")
+    for tip in ("g-tip", "c-tip"):
+        store.bindings.reserve(epoch=epoch, binding=dataclasses.replace(_legacy(tip), principal_id=OWNER), owner=RULE)
+    assert tuple(store.runtime.delete_footprint(SessionId("c-tip"), owner=RULE).targets) == ("c-tip",)
+    assert tuple(store.runtime.delete_footprint(SessionId("s-tip"), owner=RULE).targets) == ("s-tip",)
+    _delete(store, epoch, "g-tip", "del", owner=RULE)
+    assert store.sessions.get(SessionId("g-root")) is None
+    assert store.sessions.get(SessionId("c-root")) is not None and store.sessions.get(SessionId("s-root")) is not None

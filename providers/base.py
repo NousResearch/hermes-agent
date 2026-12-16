@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -57,6 +57,36 @@ class PKCEStartResult(TypedDict, total=False):
 
     session: Required[PKCESession]
     on_complete: Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
+
+
+class AccountUsagePolicy(TypedDict, total=False):
+    """Optional ``account_usage_policy()`` return value: how surfaces fetch and show account usage.
+
+    Every field is optional and normalized defensively (``agent.account_usage.account_usage_policy``):
+    an unknown or malformed value falls back to its default and never raises. A plugin returns a
+    plain ``dict``, so it never needs to import this class.
+
+    ``fetch_mode``: ``"background"`` (default; catalog reads refresh the cache) or ``"on_demand"``
+    (only an explicit picker/``/usage``/``/status`` read fetches; catalog reads never poll).
+    ``display_mode``: ``"low_only"`` (default; a chip only when nearly spent) or ``"persistent"``
+    (one pooled allowance, always shown). ``show_in_status``: include the usage block in
+    ``/status`` (default False). These three are orthogonal and honored for any declared policy.
+
+    Persistent display only (a ``low_only`` chip ignores them and its rows never carry them):
+    ``precision``: decimal places, 0 or 1 (default 1). ``warn_used_percent``/``danger_used_percent``:
+    threshold colors (defaults 80/95). ``show_unavailable``: say ``Usage temporarily unavailable``
+    instead of hiding a failed read (default True). ``summary_label``: heading of the pooled
+    allowance in ``/usage`` and ``/status`` (fallback: the snapshot title).
+    """
+
+    fetch_mode: str
+    display_mode: str
+    precision: int
+    warn_used_percent: float
+    danger_used_percent: float
+    show_in_status: bool
+    show_unavailable: bool
+    summary_label: str
 
 
 def _profile_user_agent() -> str:
@@ -273,6 +303,14 @@ class ProviderProfile:
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
     # Keyword-only so a plugin subclass's own positional option keeps its slot.
     login_args: tuple = field(default=(), kw_only=True)
+    # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
+    # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
+    # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
+    login_dir_env_var: str = field(default="", kw_only=True)
+    # CLI logins this provider serves itself, by credential-source id (``"claude_code"``). While it is
+    # registered, built-in providers stop borrowing that login, so it neither shows them as signed in
+    # nor bills a second route through it (agent.credential_sources.cli_login_served_by).
+    serves_cli_logins: tuple = field(default=(), kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.
@@ -350,6 +388,10 @@ class ProviderProfile:
 
     # ── Hooks (override in subclass for complex providers) ───
 
+    # String-only hooks must not coerce a command-backed key or fall back to
+    # another login. Only hooks accepting the callable itself may opt in.
+    supports_callable_usage_key: ClassVar[bool] = False
+
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
     ) -> AccountUsageSnapshot | None:
@@ -359,6 +401,14 @@ class ProviderProfile:
         usage fetcher owns the provider. Implementations may make their
         provider-specific request and must return an ``AccountUsageSnapshot``
         or ``None``; exceptions fail open at the dispatch boundary.
+        """
+        return None
+
+    def account_usage_policy(self) -> Mapping[str, Any] | None:
+        """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
+
+        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
+        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 
@@ -742,6 +792,16 @@ class ProviderProfile:
         """One sentence appended to every "No usable credentials found" surface (runtime resolution, CLI and
         Desktop readiness), e.g. the provider's own sign-in command; None = the generic message alone."""
         return None
+
+    def missing_command_hint(self) -> str | None:
+        """External-process providers: the next step when ``process_command`` resolves nowhere, e.g. the
+        CLI's install command (pure, no subprocess); None = the generic "Install it" sentence."""
+        return None
+
+    def login_env(self) -> dict[str, str]:
+        """External-process providers: env assignments the CLI's own sign-in needs for THIS profile's login
+        (e.g. its config directory), shown before the binary in sign-in hints. Pure, no subprocess."""
+        return {}
 
     # ── Lane L3: Responses-route quirks and message-level reasoning carriers ───
     # Every field and hook below applies only on hosts the profile declares in ``hostnames``;

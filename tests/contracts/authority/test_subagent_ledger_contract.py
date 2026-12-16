@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId, SessionId, StorageProbe
+from persistence import DelegationId, JsonValue, SessionId, StorageProbe
 from persistence.authority.coordination import DelegationRecovery, DeliveryState, OwnerStamp
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
@@ -470,6 +470,61 @@ def test_supersede_for_session_cancels_every_waiting_child_of_its_units(coord):
     assert doc(coord, "manual")["auto_cancel"] == {"state": "superseded", "note": "n"}
     assert coord.supersede_subagents_for_session(note="n", parent_session_id="p-1") == 2  # res, and the manual claim again
     assert coord.get_subagent(subagent_id="other").state is S.RESUMABLE
+
+
+@pytest.mark.parametrize("promised_only", [False, True])
+def test_session_stop_prevents_a_running_child_from_promising_a_late_retry(coord, promised_only):
+    _dispatch(coord, "u-1", parent="p-1", origin_session="sk-1")
+    _dispatch(coord, "u-2", parent="p-2", origin_session="sk-2")
+    for sid, unit in (("late", "u-1"), ("done", "u-1"), ("dead", "u-1"), ("other", "u-2")):
+        seed(coord, sid, S.RUNNING, now=T0, unit_id=unit)
+    limited = write(S.RESUMABLE, unit_id="u-1", auto_promised=True)
+    stale = coord.get_subagent(subagent_id="late")
+    dead = coord.get_subagent(subagent_id="dead")
+    plan = SubagentRecovery(subagent_id="dead", owner_pid=dead.owner_pid, owner_started_at=dead.owner_started_at, write=limited)
+    unit = next(r for r in coord.list_inflight_delegations() if r.delegation_id == "u-1")
+    result: dict[str, JsonValue] = {"status": "unknown", "error": "will resume", "waiting_to_resume": ["dead"],
+                                    "resumable_subagent_ids": ["dead"], "results": [{"status": "completed", "summary": "kept"}]}
+    recovery = DelegationRecovery(delegation_id=unit.delegation_id, expected_state=unit.state, expected_updated_at=unit.updated_at,
+                                  completed_at=T0 + 5, event=result, result=result, delivery="delivered",
+                                  cancelled_error="1/2 child results were recorded. Parent session stopped.")
+    # CONTRACT: stopping does not count a running child as pending or release its owner or pin.
+    assert coord.supersede_subagents_for_session(note="n", session_key="sk-1", promised_only=promised_only) == 0
+    marked = coord.get_subagent(subagent_id="late")
+    assert (marked.state, marked.owner_pid, marked.owner_started_at, marked.pinned) == (S.RUNNING, PID, BIRTH, True)
+    assert coord.supersede_subagents_for_session(note="later close", session_key="sk-1", promised_only=promised_only) == 0
+    assert coord.get_subagent(subagent_id="late") == marked
+    assert not coord.put_subagent(subagent_id="late", write=limited, expected=stale, now=T0 + 1)
+    assert coord.put_subagent(subagent_id="late", write=limited, expected=marked, now=T0 + 1)
+    seed(coord, "done", S.COMPLETED, now=T0 + 1, unit_id="u-1")
+    seed(coord, "other", S.RESUMABLE, now=T0 + 1, unit_id="u-2", auto_promised=True)
+    # CONTRACT: the late resumable stop lands superseded with its debt cleared and its pin kept; a completed outcome stands.
+    late = coord.get_subagent(subagent_id="late")
+    assert (late.state, late.pinned, late.owed, late.document["auto_note"]) == (S.SUPERSEDED, True, False, "n")
+    assert coord.get_subagent(subagent_id="done").state is S.COMPLETED
+    assert coord.get_subagent(subagent_id="other").state is S.RESUMABLE and coord.get_subagent(subagent_id="other").owed
+    # CONTRACT: a repeated start write cannot erase the stop before a stale recovery plan runs.
+    seed(coord, "dead", S.RUNNING, now=T0 + 1, unit_id="u-1")
+    assert coord.recover_abandoned_delegations(recoveries=[recovery], subagent_recoveries=(plan,), limits=LIMITS) == 1
+    saved = coord.get_delegation(delegation_id=unit.delegation_id)
+    assert saved.delivery_state == DeliveryState.DROPPED and not coord.take_replayable_completions()
+    assert saved.result["results"] == result["results"] and "waiting_to_resume" not in saved.result
+    assert saved.result["error"] == recovery.cancelled_error and "resumable_subagent_ids" not in saved.result
+    dead = coord.get_subagent(subagent_id="dead")
+    assert (dead.state, dead.owed) == (S.SUPERSEDED, False)
+    assert coord.list_auto_resume_candidates(owed_only=True) == (coord.get_subagent(subagent_id="other"),)
+
+
+@pytest.mark.parametrize("decision", [S.STOPPED, S.SUPERSEDED])
+def test_manual_claim_keeps_a_cancel_through_start_and_recovery(coord, decision):
+    _claimed(coord)
+    assert coord.cancel_manual_subagent_claim(subagent_id="sa-1", state=decision, note="cancelled")
+    seed(coord, state=S.RUNNING, now=T0 + 3)
+    plan = SubagentRecovery(subagent_id="sa-1", owner_pid=PID, owner_started_at=BIRTH, write=write(auto_promised=True))
+    coord.recover_abandoned_delegations(recoveries=(), subagent_recoveries=(plan,), limits=LIMITS)
+    row = coord.get_subagent(subagent_id="sa-1")
+    # CONTRACT: a cancelled claim cannot regain a retry or a dismissed pin by starting before hand-back.
+    assert (row.state, row.pinned, row.owed) == (decision, decision != S.STOPPED, False)
 
 
 def test_dismiss_under_compare_and_swap(coord):

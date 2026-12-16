@@ -1,0 +1,21 @@
+name: qiksy-bridge
+title: Qiksy Bridge
+repo: https://github.com/lesnyak-cyber/qiksy-mcp
+sha: 0eb50eeae7c25cffead69937e3fc96b8586455d4
+subdir: hermes
+version: "1.89.5"
+description: "Browser MCP for the Chrome you already have open, with your logins: read a page as an accessibility tree, fill a whole form in one call, click, screenshot a page or one element, read console errors and failed requests with the server's body. Agent Plugins v1 package (plugin.json + mcp.json + skills/): one stdio server, qiksy-mcp (MIT, source in this repository), plus a skill for its tools. Needs the free Qiksy Bridge Chrome extension and a pairing token in QIKSY_MCP_TOKEN. Disclosure — runs npx -y qiksy-mcp@1.89.5 (downloaded from npm on first start, same code as the pinned tree), which listens on 127.0.0.1:7333 for the extension and refuses connections without the token. With Agent control switched on in the extension, the agent clicks, types, submits and navigates in your signed-in tabs; plugin.json declares the server untrusted, so Hermes asks before those actions. Runs lsof/ps (netstat/tasklist on Windows) to name a process holding the port; the real-input tools run osascript (macOS), PowerShell (Windows) or xdotool (Linux) to move the real pointer and keyboard. Writes nothing into the project on start. Its trusted-token list and form recipes live under ~/.qiksy/; reports default to <project>/qiksy-reports/, and an explicit output path is written only inside those folders or one listed in QIKSY_OUT_DIRS, never over a file the server did not create. No telemetry, no third-party calls."
+maintainer: lesnyak-cyber
+tier: community
+category: web
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/lesnyak-cyber/qiksy-mcp/blob/0eb50eeae7c25cffead69937e3fc96b8586455d4/hermes/README.md
+readme: true
+platforms: []
+known_issues:
+  - Install the Qiksy Bridge extension from the Chrome Web Store separately, turn on Agent bridge (MCP) in its popup and put the generated token in QIKSY_MCP_TOKEN.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

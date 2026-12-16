@@ -83,11 +83,17 @@
   /* The artworks' grounds (Prod - Desktop › Brand 16291:10506, each row's Background fill): brand blue
      under black .94 and white .05 (Vanilla 16292:10768), black .90 (Wing 16292:13812), black .96
      (Angel 16292:17116, Ascend 16292:20301); Karborn lays black .98 on the blue and lightens it with a
-     blue .10 filter (16292:35757). Light paints #f2f2f2 under both of its artworks (16292:26683). */
+     blue .10 filter (16292:35757). Light paints #f2f2f2 under both of its artworks (16292:26683).
+     HADESK-861 "After B" darkens the rail's default (Vanilla / no artwork) ground to white .02 /
+     black .94 / the brand tint at .20 over the navy, the first rung of the three-column ladder. */
   --portal-artwork-ground-vanilla: color-mix(
     in srgb,
-    var(--portal-raw-pure-white) 5%,
-    color-mix(in srgb, var(--portal-raw-black) 94%, var(--portal-surface-tint))
+    var(--portal-raw-pure-white) 2%,
+    color-mix(
+      in srgb,
+      var(--portal-raw-black) 94%,
+      color-mix(in srgb, var(--portal-surface-tint) 20%, var(--portal-raw-navy))
+    )
   );
   --portal-artwork-ground-wing: color-mix(
     in srgb,
@@ -108,19 +114,19 @@
   /* Panels over the artwork are veils, Figma's three-layer fills (top layer first), so the art reads
      through each at its own strength: navy, the brand blue under black, where the previous design
      put chat on a neutral (white 5% on black). The stage of a new chat and a page body
-     (Panel/flexible 16292:18060, 16292:19906): white .05 / black .80 / blue .40, about 89% opaque,
-     #0E0E23 where it is solid. */
+     (Panel/flexible 16292:18060, 16292:19906): white .05 / black .85 / blue .35 (HADESK-861 "After B":
+     the stage's #0D0D1C rung, shared by Settings and Connections bodies). */
   --portal-surface-stage-veil: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 5%,
-    color-mix(in srgb, var(--portal-raw-black) 80%, color-mix(in srgb, var(--portal-surface-tint) 40%, transparent))
+    color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 35%, transparent))
   );
-  /* A conversation strengthens it to focus the transcript (05 · Workspace/Chat 16292:18949): white .05 /
-     black .85 / blue .60, about 94% opaque. */
+  /* A conversation strengthens it to focus the transcript (05 · Workspace/Chat 16292:18949):
+     white .05 / black .85 / blue .35 (HADESK-861 "After B"). */
   --portal-surface-stage-veil-conversation: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 5%,
-    color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 60%, transparent))
+    color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 35%, transparent))
   );
   /* The stage flattened onto the canvas: what covers inside a conversation paint (the docked
      composer's floor, overlays on the transcript) where the art itself is not repainted. */
@@ -130,30 +136,31 @@
     color-mix(
       in srgb,
       var(--portal-raw-black) 85%,
-      color-mix(in srgb, var(--portal-surface-tint) 60%, var(--portal-surface-canvas))
+      color-mix(in srgb, var(--portal-surface-tint) 35%, var(--portal-surface-canvas))
     )
   );
   /* The chat sidebar's opaque fill (the shared sidebar surface, sheets): its veil flattened onto the
-     canvas. */
+     canvas. HADESK-861 "After B": white .02 / black .85 / blue .30 — the sidebar's #0A0A17 rung,
+     between the rail and the stage. */
   --portal-sidebar-background: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
     color-mix(
       in srgb,
       var(--portal-raw-black) 85%,
-      color-mix(in srgb, var(--portal-surface-tint) 70%, var(--portal-surface-canvas))
+      color-mix(in srgb, var(--portal-surface-tint) 30%, var(--portal-surface-canvas))
     )
   );
   /* Routed pages lay their nav and body on the window canvas like chat (06 · Settings/Account
      16292:19723): the band shows the art, the body is the new chat's stage, flattened here for what
-     covers it. */
+     covers it. HADESK-861 "After B" keeps Settings, Connections and every page body on the stage's rung. */
   --portal-page-background: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 5%,
     color-mix(
       in srgb,
-      var(--portal-raw-black) 80%,
-      color-mix(in srgb, var(--portal-surface-tint) 40%, var(--portal-surface-canvas))
+      var(--portal-raw-black) 85%,
+      color-mix(in srgb, var(--portal-surface-tint) 35%, var(--portal-surface-canvas))
     )
   );
   --portal-page-sidebar-background: var(--portal-sidebar-background);
@@ -169,19 +176,16 @@
   --portal-surface-elevated: var(--portal-raw-elevated-dark);
   /* Model picker, filter, provider, effort, and help floating menus: opaque #202033 on dark, elevated white on light. */
   --portal-surface-floating: var(--portal-raw-floating-dark);
-  /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. */
+  /* Cards of grouped rows (1036:7576, 18563:9589): HADESK-861 "After B" lifts them off the page as
+     content groups — white .07 / black .55 / blue .20, no outer rim. */
   --portal-surface-card: color-mix(
     in srgb,
-    var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent))
+    var(--portal-raw-pure-white) 7%,
+    color-mix(in srgb, var(--portal-raw-black) 55%, color-mix(in srgb, var(--portal-surface-tint) 20%, transparent))
   );
-  /* Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 /
-     blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. */
-  --portal-settings-card: color-mix(
-    in srgb,
-    var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent))
-  );
+  /* Global Settings' and Connections' cards share that lifted fill (18563:9589); their dividers
+     light/10 and section heads at .8 ink. */
+  --portal-settings-card: var(--portal-surface-card);
   --portal-settings-divider: var(--portal-raw-ink-10);
   /* The first-time splash's cards (Onboarding 18695:17163 "Information", the artwork cards): white .02
      / black .60 / blue .20 over the stage. */
@@ -340,11 +344,12 @@
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 5%, var(--ui-chat-surface-background));
 
   /* The chat sidebar, side tool panels and page navs (Panel 16292:18203): white .02 / black .85 /
-     blue .70, about 96% opaque, so the art still reads through. */
+     blue .30 (HADESK-861 "After B": one rung with the sidebar's own fill), so the art still reads
+     through. */
   --portal-sidebar-panel-background: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 70%, transparent))
+    color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 30%, transparent))
   );
   /* Agent orb cyanotype duotone masks (Figma Artwork 17032:1351). */
   --portal-orb-mask-blue: var(--portal-raw-blue);
@@ -514,13 +519,32 @@
   --portal-status-chip-fill: var(--portal-surface-chrome);
 }
 
-/* Window Glass (macOS default): the native material shows only on the canvas — the rails and the
-   band — tinted with the portal canvas at the user's Glass intensity (0 = solid). styles.css clears
-   the shell's own canvas paint for Glass; <body> is the canvas's one painter. Panels, cards and the
-   artwork above it render exactly as without Glass. These rules are unlayered on purpose: they hold
-   under Glass too (styles.css `@layer base`). */
+/* Window Glass (macOS default): <body> is the canvas's one painter, tinted with the portal canvas at
+   the user's Glass intensity (0 = solid), and portal-artwork.css takes the art off the canvas so the
+   native material shows. Scope 'sidebar' (the default) is classic's Finder shape (styles.css): the
+   material left of the sidebar's edge (--glass-rail-edge, store/translucency.ts), the opaque canvas
+   right of it, so the content column keeps opaque layers under its text. These rules are unlayered on
+   purpose: they hold under Glass too (styles.css `@layer base`). */
 :root[data-shell='portal'][data-hermes-glass] body {
   background: color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent);
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'] body {
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent)
+      var(--glass-rail-edge, 0px),
+    var(--portal-surface-canvas) var(--glass-rail-edge, 0px)
+  );
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'][dir='rtl'] body {
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent)
+      var(--glass-rail-edge, 0px),
+    var(--portal-surface-canvas) var(--glass-rail-edge, 0px)
+  );
 }
 
 /* A page's band is canvas like every other screen's: under Glass it shows the material (a route

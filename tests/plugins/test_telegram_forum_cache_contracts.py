@@ -4,18 +4,20 @@ import asyncio
 import json
 import sqlite3
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 import persistence_assembly
 from gateway.channel_directory import build_channel_directory
-from gateway.config import GatewayConfig, Platform
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import MessageType
 from gateway.session import SessionSource, SessionStore
 from hermes_constants import get_hermes_home
 from persistence import StoreQuarantined, StoreReplaced
 from persistence_assembly import open_persistence, profile_scope
+from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.plugins.test_telegram_forum_names import adapter, dispatch, label, message, registered_app
 
 
@@ -315,3 +317,63 @@ async def test_cache_table_failure_preserves_dm_nonforum_and_configured_director
     finally:
         await owner.disconnect()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_uninitialized_new_adapter_skips_cache_without_opening_db(monkeypatch, caplog):
+    bare = object.__new__(TelegramAdapter)
+    bare.config = PlatformConfig(
+        enabled=True,
+        token="123456:public-test-fixture",
+        extra={"group_topics": {"-100123": [{"thread_id": 42, "name": "Pinned", "skill": "research"}]}},
+    )
+
+    def fail_open(*args, **kwargs):
+        raise AssertionError("open_persistence must not be called when _update_receipt_dir is unset")
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence", fail_open)
+
+    # Configured topic still resolves; unconfigured forum topic falls back to (None, None) with no warning.
+    assert bare._resolve_group_topic_binding(message(thread=42), "42") == ("Pinned", "research")
+    assert bare._resolve_group_topic_binding(message(thread=99), "99") == (None, None)
+    assert await bare.list_channels() == []
+
+    # _build_observed_message_event skips observation side effects and delegates cleanly.
+    sentinel = SimpleNamespace(tag="delegated")
+    bare._build_message_event = lambda msg, msg_type, update_id=None: sentinel
+    bare._sender_may_name_topics = lambda msg: (_ for _ in ()).throw(AssertionError("should not observe"))
+    assert bare._build_observed_message_event(message(), MessageType.TEXT, update_id=7) is sentinel
+
+    # Direct lifecycle calls lazily initialize lock/epoch state without AttributeError.
+    bare._resume_group_topic_cache()
+    assert bare._group_topic_cache_generation() == 1
+    assert "forum topic cache" not in caplog.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_new_adapter_with_receipt_dir_lazily_initializes_cache_state():
+    seeded = object.__new__(TelegramAdapter)
+    seeded.config = PlatformConfig(enabled=True, token="123456:public-test-fixture", extra={})
+    seeded._update_receipt_dir = get_hermes_home()
+    try:
+        assert seeded._resolve_group_topic_binding(message(thread=42), "42") == (None, None)
+        assert hasattr(seeded, "_group_topic_db_lock")
+        assert seeded._telegram_group_topic_cache_db is not None
+    finally:
+        seeded._release_telegram_group_topic_cache_db()
+
+
+@pytest.mark.asyncio
+async def test_is_group_forum_and_observed_builder_guard_synthetic_messages_without_chat():
+    assert TelegramAdapter._is_group_forum(None) is False
+    assert TelegramAdapter._is_group_forum(SimpleNamespace()) is False
+    assert TelegramAdapter._is_group_forum(SimpleNamespace(chat=None)) is False
+    assert TelegramAdapter._is_group_forum(SimpleNamespace(chat=SimpleNamespace(is_forum=True))) is False
+
+    owner = adapter()
+    try:
+        sentinel = SimpleNamespace(tag="synthetic")
+        owner._build_message_event = lambda msg, msg_type, update_id=None: sentinel
+        assert owner._build_observed_message_event(SimpleNamespace(), MessageType.VIDEO, update_id=1) is sentinel
+    finally:
+        await owner.disconnect()

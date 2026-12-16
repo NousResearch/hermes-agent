@@ -104,7 +104,7 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         _build_message_event: Any
 
     def _group_topic_namespace(self) -> dict[str, str]:
-        token = self.config.token or ""
+        token = getattr(getattr(self, "config", None), "token", None) or ""
         public_id, separator, _ = token.partition(":")
         # Prefer the stable public bot id (survives token rotation); malformed/test credentials
         # still get an isolated non-reversible identity, never a raw credential in SQLite/logs.
@@ -114,8 +114,12 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
 
     @staticmethod
     def _is_group_forum(message) -> bool:
-        chat = message.chat
-        return str(chat.type) in {"group", "supergroup"} and getattr(chat, "is_forum", False) is True
+        chat = getattr(message, "chat", None)
+        return (
+            chat is not None
+            and str(getattr(chat, "type", "")) in {"group", "supergroup"}
+            and getattr(chat, "is_forum", False) is True
+        )
 
     async def _handle_forum_topic_status_update(self, update, context) -> None:
         """Textless service events learn labels and return, without entering the agent path."""
@@ -152,7 +156,7 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
 
     def _build_observed_message_event(self, message, msg_type, update_id=None):
         """Ingress-only builder: a display lookup is not proof this bot received traffic."""
-        if self._is_group_forum(message):
+        if getattr(self, "_update_receipt_dir", None) is not None and self._is_group_forum(message):
             thread_id = self._effective_message_thread_id(message)
             if thread_id and self._sender_may_name_topics(message):
                 self._optional_group_topic_cache(lambda store: self._observe_group_topic_message(store, message, thread_id))
@@ -168,7 +172,8 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
 
     def _resolve_group_topic_binding(self, message, thread_id: str) -> tuple:
         name = skill = None
-        for chat_id, _, topic in configured_group_topics(self.config.extra.get("group_topics")):
+        group_topics = (getattr(getattr(self, "config", None), "extra", None) or {}).get("group_topics")
+        for chat_id, _, topic in configured_group_topics(group_topics):
             if chat_id == str(message.chat.id) and str(topic["thread_id"]) == thread_id:
                 name, skill = topic.get("name"), topic.get("skill")
                 break
@@ -197,7 +202,8 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         return self._optional_group_topic_cache(discover, fallback=fallback)
 
     def _merge_group_topic_channels(self, sessions, topics) -> list[dict]:
-        configured = list(configured_group_topics(self.config.extra.get("group_topics")))
+        group_topics = (getattr(getattr(self, "config", None), "extra", None) or {}).get("group_topics")
+        configured = list(configured_group_topics(group_topics))
         owned = {(topic["chat_id"], topic["thread_id"]) for topic in topics}
         explicit = {(chat_id, str(topic["thread_id"])) for chat_id, _, topic in configured}
         origins: dict[str, tuple[dict[str, Any], str]] = {}

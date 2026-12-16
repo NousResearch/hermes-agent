@@ -44,12 +44,18 @@ class TelegramGroupTopicCacheMixin:
         self._group_topic_cache_epoch = 0
         self._group_topic_cache_stopped = False
 
+    def _ensure_group_topic_cache_state(self) -> None:
+        if not hasattr(self, "_group_topic_db_lock"):
+            self._init_group_topic_cache()
+
     def _resume_group_topic_cache(self) -> None:
+        self._ensure_group_topic_cache_state()
         with self._group_topic_db_lock:
             self._group_topic_cache_epoch += 1
             self._group_topic_cache_stopped = False
 
     def _group_topic_cache_generation(self):
+        self._ensure_group_topic_cache_state()
         with self._group_topic_db_lock:
             if self._group_topic_cache_stopped:
                 raise GroupTopicCacheStopped()
@@ -101,6 +107,9 @@ class TelegramGroupTopicCacheMixin:
 
     def _optional_group_topic_cache(self, operation, fallback=None):
         """Metadata failures never discard user input; identity/programming guards still raise."""
+        if getattr(self, "_update_receipt_dir", None) is None:
+            return fallback
+
         def run():
             with self._group_topic_cache_operation() as store:
                 return operation(store)

@@ -27,6 +27,7 @@ import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
 import { $cronJobs } from '@/store/cron'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
 import {
   $globalNavCollapsed,
   $globalNavDragWidth,
@@ -47,8 +48,11 @@ import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
-import { $selectedStoredSessionId } from '@/store/session'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, idsShareLineage } from '@/store/session'
+import { $focusedSessionIsTile, $focusedTreePaneId, TILE_PANE_PREFIX } from '@/store/session-focus'
+import { $sessionTiles, focusOpenSession, type SessionTile } from '@/store/session-states'
+import { tilesShareOwner } from '@/store/session-tile-identity'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -66,7 +70,9 @@ import {
   isOverlayView,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
+  routeSessionId,
   sessionRoute,
+  sessionRouteOwner,
   SETTINGS_ROUTE
 } from '../../routes'
 import { routineNeedsAttention } from '../../routines/routine-model'
@@ -82,6 +88,71 @@ import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 interface SimplifiedGlobalNavProps {
   onNavigate: (item: SidebarNavItem) => void
   footer?: ReactNode
+}
+
+function focusedTile(pane = $focusedTreePaneId.get()) {
+  if (!pane?.startsWith(TILE_PANE_PREFIX)) {
+    return undefined
+  }
+
+  const id = pane.slice(TILE_PANE_PREFIX.length)
+
+  return $sessionTiles.get().find(tile => tile.storedSessionId === id)
+}
+
+/** A page fronts the workspace, clearing tile focus. Keep the main URL and the focused tile
+ *  separately because routing to the tile's id would pull it out of the split. */
+function rememberChat(pathname: string, search = '', hash = '') {
+  return {
+    main: routeSessionId(pathname),
+    route: pathname + search + hash,
+    owner: sessionRouteOwner(search),
+    runtime: $activeSessionId.get(),
+    generation: $primaryGatewayGeneration.get(),
+    profile: $activeGatewayProfile.get(),
+    tile: focusedTile()
+  }
+}
+
+function restoreTile(tile: SessionTile) {
+  const open = $sessionTiles.get().find(candidate => {
+    const sameRuntime = tile.runtimeId && candidate.runtimeId === tile.runtimeId
+
+    return (
+      (candidate.storedSessionId === tile.storedSessionId || sameRuntime) &&
+      candidate.ownerProfile === tile.ownerProfile &&
+      tilesShareOwner(tile, candidate)
+    )
+  })
+
+  if (open) {
+    focusOpenSession(open.storedSessionId, {
+      ownerRoute: open.ownerRoute,
+      workspaceMode: open.workspaceMode ?? 'sessions'
+    })
+  }
+}
+
+function restoreChat(chat: ReturnType<typeof rememberChat> | null) {
+  if (!chat || chat.generation !== $primaryGatewayGeneration.get() || chat.profile !== $activeGatewayProfile.get()) {
+    return null
+  }
+
+  // A continuation can advance the stored id before the list knows its lineage. The live runtime
+  // stays the same in that gap. A different conversation or a fresh draft supersedes the return.
+  const selected = $selectedStoredSessionId.get()
+  const sameRuntime = chat.runtime && chat.runtime === $activeSessionId.get()
+  const continued = selected && chat.main && (sameRuntime || idsShareLineage(chat.main, selected, $sessions.get()))
+
+  if (selected !== chat.main && !continued) {
+    return null
+  }
+
+  if (chat.tile && !$focusedSessionIsTile.get()) {
+    restoreTile(chat.tile)
+  }
+
+  return selected && selected !== chat.main ? sessionRoute(selected, chat.owner) : chat.route
 }
 
 /** Only Chats keeps a list panel beside the stage (HADESK-265 §6). */
@@ -786,7 +857,8 @@ function useGlobalNavResize() {
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash } = useLocation()
+  const returnToChat = useRef<ReturnType<typeof rememberChat> | null>(null)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
   // tile returns to the layout it sits in instead of being pulled into the main pane.
@@ -953,6 +1025,27 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const primaryItems = items.slice(0, pluginSplit)
   const pluginItems = items.slice(pluginSplit)
 
+  // Back/forward can cover the chat without a rail click. Follow focus changes even when the
+  // URL stays put. The workspace only counts as a chat when it isn't showing a page.
+  useLayoutEffect(() => {
+    if (routeView === 'chat') {
+      returnToChat.current = rememberChat(pathname, search, hash)
+    }
+
+    return $focusedTreePaneId.listen(pane => {
+      const tile = focusedTile(pane)
+
+      if (tile) {
+        // A deep link can open a page before any main chat has been shown.
+        const id = $selectedStoredSessionId.get()
+        returnToChat.current ??= rememberChat(id ? sessionRoute(id) : NEW_CHAT_ROUTE)
+        returnToChat.current.tile = tile
+      } else if (pane === 'workspace' && routeView === 'chat' && returnToChat.current) {
+        returnToChat.current.tile = undefined
+      }
+    })
+  }, [routeView, pathname, search, hash])
+
   const renderRailItem = (item: (typeof items)[number]) => (
     <RailButton
       active={item.active}
@@ -964,9 +1057,18 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       metric={item.metric}
       onNavigate={() => {
         RAIL_LANDINGS[item.area]?.()
+        if (item.area === 'chat') {
+          onNavigate({ ...item, route: restoreChat(returnToChat.current) ?? item.route })
+
+          return
+        }
+
+        if (routeView === 'chat') {
+          returnToChat.current = rememberChat(pathname, search, hash)
+        }
         onNavigate(item)
       }}
-      panel={panelFor(item.area, item.active)}
+      panel={panelFor(item.area, item.area === 'chat' ? routeView === 'chat' : item.active)}
       spot={item.spot}
       unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
     >

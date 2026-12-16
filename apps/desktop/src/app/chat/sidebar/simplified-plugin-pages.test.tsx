@@ -1,5 +1,6 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { useEffect } from 'react'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { group, split } from '@/components/pane-shell/tree/model'
@@ -8,11 +9,14 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $sessionTiles, rekeySessionTile } from '@/store/session-states'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { AppContextMenu } from '../../context-menu/app-context-menu'
 import { $contextMenu } from '../../context-menu/store'
-import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
+import { navigateToWorkspacePage, ROUTES_AREA, sessionRoute, SIDEBAR_NAV_AREA, syncWorkspaceRoute } from '../../routes'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
 
@@ -40,6 +44,95 @@ it.each([
   )
   fireEvent.click(screen.getByRole('button', { name: label }))
   expect(onNavigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route }))
+})
+
+it.each(['covered', 'refocused', 'revisited', 'continued'])('Chats restores the %s chat after a plugin page', mode => {
+  const owner = { connectionId: 'remote', profile: 'work' }
+  const main = sessionRoute('main', owner)
+  const layout = (id: string) =>
+    split('row', [group(['workspace'], { id: 'primary' }), group([`session-tile:${id}`], { id: 'side' })])
+  const dispose = registry.registerMany([
+    { area: ROUTES_AREA, id: 'board-page', data: { path: '/board' }, render: () => null },
+    { area: SIDEBAR_NAV_AREA, id: 'board', data: { path: '/board', label: 'Board' } }
+  ])
+
+  function Rail() {
+    const navigate = useNavigate()
+    const { pathname, search } = useLocation()
+    useEffect(() => syncWorkspaceRoute(pathname), [pathname])
+
+    return (
+      <>
+        <SimplifiedGlobalNav onNavigate={item => item.route && navigateToWorkspacePage(navigate, item.route)} />
+        <button onClick={() => navigate(-1)}>Back</button>
+        <output>{pathname + search}</output>
+      </>
+    )
+  }
+
+  try {
+    $activeSessionId.set('main-runtime')
+    $selectedStoredSessionId.set('main')
+    $sessionTiles.set([{ storedSessionId: 'second', runtimeId: 'side-runtime' }])
+    $layoutTree.set(layout('second'))
+    noteActiveTreeGroup(mode === 'revisited' ? null : 'side')
+    render(
+      <MemoryRouter initialEntries={[main]}>
+        <RootTooltipProvider>
+          <Rail />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+    const route = screen.getByRole('status')
+    const board = screen.getByRole('button', { name: 'Board' })
+    fireEvent.click(board)
+    expect(route.textContent).toBe('/board')
+    expect($focusedStoredSessionId.get()).toBe('main')
+
+    if (mode === 'revisited') {
+      fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      expect(route.textContent).toBe('/board')
+    }
+    if (mode === 'refocused' || mode === 'revisited') {
+      act(() => noteActiveTreeGroup('side'))
+    }
+    if (mode === 'revisited') {
+      // Clicking inside the page after choosing a tile must not erase that choice.
+      act(() => noteActiveTreeGroup('primary'))
+      fireEvent.click(board)
+    }
+    if (mode === 'continued') {
+      // Both runtimes can advance to a new stored id before the list refreshes.
+      act(() => {
+        $selectedStoredSessionId.set('main-next')
+        rekeySessionTile('second', 'second-next', 'side-runtime')
+        $layoutTree.set(layout('second-next'))
+      })
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+    expect({ route: route.textContent, focused: $focusedStoredSessionId.get() }).toEqual({
+      route: mode === 'continued' ? sessionRoute('main-next', owner) : main,
+      focused: mode === 'continued' ? 'second-next' : 'second'
+    })
+
+    if (mode === 'refocused') {
+      // Picking the main chat does not change the URL. Back still needs to see that choice.
+      act(() => noteActiveTreeGroup('primary'))
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      expect(route.textContent).toBe('/board')
+      fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+      expect($focusedStoredSessionId.get()).toBe('main')
+    }
+  } finally {
+    cleanup()
+    dispose()
+    $sessionTiles.set([])
+    $activeSessionId.set(null)
+    $selectedStoredSessionId.set(null)
+    syncWorkspaceRoute('/')
+  }
 })
 
 it('keeps plugin pages reachable and respects visibility, preferences, and unloading', () => {

@@ -11,6 +11,7 @@
 
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
+import { evaluateExperiments } from '@/lib/experiments'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 /**
@@ -46,6 +47,10 @@ export interface FreeTierNotice {
   ctaUrl?: string
   dismissible?: boolean
   expiresAt?: number // epoch ms
+  /** Cohort key: the notice renders only when `evaluateExperiments` puts the viewer in a treatment. */
+  experiment?: string
+  /** The exact variant this notice belongs to; omit to show it for any treatment (never `control`). */
+  experimentVariant?: string
 }
 
 const PORTAL_ORIGIN = 'https://portal.nousresearch.com'
@@ -140,6 +145,19 @@ function sanitizeNotice(raw: unknown): FreeTierNotice | null {
     notice.expiresAt = record.expiresAt
   }
 
+  // Cohort fields are identifiers, not copy: trim them like text, keep only a
+  // non-empty value. A malformed value leaves the notice ungated.
+  const experiment = text(record.experiment)
+  const experimentVariant = text(record.experimentVariant)
+
+  if (experiment) {
+    notice.experiment = experiment
+  }
+
+  if (experimentVariant) {
+    notice.experimentVariant = experimentVariant
+  }
+
   return notice
 }
 
@@ -160,8 +178,8 @@ function ownerKey(connectionId: null | string | undefined): string | null {
   return id ? id : null
 }
 
-/** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
-export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
+/** The notices the cache may hold: malformed entries dropped, links trusted, expired notices retired. */
+export function sanitizeFreeTierNotices(notices: readonly unknown[]): FreeTierNotice[] {
   const now = Date.now()
   const seen = new Set<string>()
   const next: FreeTierNotice[] = []
@@ -183,8 +201,65 @@ export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConn
     next.push(notice)
   }
 
+  return next
+}
+
+/** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
+export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
+  const next = sanitizeFreeTierNotices(notices)
+
   $freeTierNotices.set(next)
   $freeTierNoticeConnectionId.set(next.length ? ownerKey(ownerConnectionId) : null)
+}
+
+export type ExperimentEvaluator = (experiments: readonly string[]) => Promise<Record<string, string>>
+
+/**
+ * Keep the notices the viewer's experiment assignments allow.
+ *
+ * `evaluateExperiments` starts the viewer's conversion window, so it runs only
+ * when at least one candidate is cohort-gated — never on startup, an empty
+ * list, or plain copy (#169583's discipline). One batched call covers every
+ * key. A notice without an `experiment` always stays; `control` (also what an
+ * offline client, a signed-out viewer, a timeout, a rejection, or an older
+ * server resolves to) hides treatment copy so the ordinary experience wins.
+ */
+export async function filterNoticesByExperiments(
+  notices: readonly FreeTierNotice[],
+  evaluate: ExperimentEvaluator = evaluateExperiments,
+  dismissed: ReadonlySet<string> = new Set()
+): Promise<FreeTierNotice[]> {
+  const keys = [
+    ...new Set(
+      notices
+        .filter(notice => notice.dismissible === false || !dismissed.has(freeTierNoticeDismissKey(notice)))
+        .map(notice => notice.experiment)
+        .filter((key): key is string => Boolean(key))
+    )
+  ]
+
+  if (!keys.length) {
+    return [...notices]
+  }
+
+  let variants: Record<string, string>
+
+  try {
+    variants = await evaluate(keys)
+  } catch {
+    variants = {}
+  }
+
+  return notices.filter(notice => {
+    if (!notice.experiment) {
+      return true
+    }
+
+    const assigned = variants[notice.experiment]
+    const variant = typeof assigned === 'string' && assigned ? assigned : 'control'
+
+    return notice.experimentVariant ? variant === notice.experimentVariant : variant !== 'control'
+  })
 }
 
 /**

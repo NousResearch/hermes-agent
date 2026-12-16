@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $dismissedFreeTierNoticeIds,
@@ -9,7 +9,9 @@ import {
   $limitCardFreeTierNotice,
   $trayFreeTierNotice,
   dismissFreeTierNotice,
+  filterNoticesByExperiments,
   type FreeTierNotice,
+  freeTierNoticeDismissKey,
   limitCardNoticeForOwner,
   sanitizePortalNoticeUrl,
   setFreeTierNotices
@@ -285,5 +287,117 @@ describe('expiry clock', () => {
     $freeTierNoticeClock.set(now + 1_001)
 
     expect($limitCardFreeTierNotice.get()).toBeNull()
+  })
+})
+
+describe('experiment-gated notices', () => {
+  const evaluate = (variants: Record<string, string>) => async () => variants
+
+  it('sanitizes and keeps experiment identifiers', () => {
+    setFreeTierNotices([
+      notice({ id: 'gated', experiment: '  trial-banner  ', experimentVariant: '  treatment  ' })
+    ])
+
+    expect($freeTierNotices.get()).toEqual([
+      {
+        experiment: 'trial-banner',
+        experimentVariant: 'treatment',
+        id: 'gated',
+        placement: 'tray',
+        title: 'A free-tier note'
+      }
+    ])
+  })
+
+  it('treats blank experiment fields as absent', () => {
+    setFreeTierNotices([notice({ experiment: '   ', experimentVariant: '' })])
+
+    expect($freeTierNotices.get()).toEqual([{ id: 'notice-1', placement: 'tray', title: 'A free-tier note' }])
+  })
+
+  it('never evaluates when no notice carries a cohort key', async () => {
+    const evaluator = vi.fn(evaluate({ control: 'control' }))
+    const plain = [notice({ id: 'plain' })]
+
+    await expect(filterNoticesByExperiments(plain, evaluator)).resolves.toEqual(plain)
+    await expect(filterNoticesByExperiments([], evaluator)).resolves.toEqual([])
+    expect(evaluator).not.toHaveBeenCalled()
+  })
+
+  it('evaluates every unique key once, batched', async () => {
+    const evaluator = vi.fn(evaluate({ 'key-a': 'a', 'key-b': 'b' }))
+    const notices = [
+      notice({ id: 'a1', experiment: 'key-a' }),
+      notice({ id: 'b1', experiment: 'key-b' }),
+      notice({ id: 'a2', experiment: 'key-a', experimentVariant: 'a' }),
+      notice({ id: 'plain' })
+    ]
+
+    const kept = await filterNoticesByExperiments(notices, evaluator)
+
+    expect(evaluator).toHaveBeenCalledTimes(1)
+    expect(evaluator).toHaveBeenCalledWith(['key-a', 'key-b'])
+    expect(kept.map(entry => entry.id)).toEqual(['a1', 'b1', 'a2', 'plain'])
+  })
+
+  it('keeps only the ordinary experience on control', async () => {
+    const evaluator = vi.fn(evaluate({ 'key-a': 'control', 'key-b': 'control' }))
+    const notices = [
+      notice({ id: 'treatment', experiment: 'key-a' }),
+      notice({ id: 'variant', experiment: 'key-b', experimentVariant: 'a' }),
+      notice({ id: 'plain' })
+    ]
+
+    expect((await filterNoticesByExperiments(notices, evaluator)).map(entry => entry.id)).toEqual(['plain'])
+  })
+
+  it('falls back to the ordinary experience when evaluation rejects', async () => {
+    const evaluator = vi.fn(async () => {
+      throw new Error('offline')
+    })
+    const notices = [notice({ id: 'treatment', experiment: 'key-a' }), notice({ id: 'plain' })]
+
+    await expect(filterNoticesByExperiments(notices, evaluator)).resolves.toEqual([notice({ id: 'plain' })])
+  })
+
+  it('treats an unknown or missing variant as control', async () => {
+    const evaluator = vi.fn(async () => ({ 'key-a': '' }) as Record<string, string>)
+    const notices = [
+      notice({ id: 'any-treatment', experiment: 'key-a' }),
+      notice({ id: 'variant-a', experiment: 'key-b', experimentVariant: 'a' })
+    ]
+
+    await expect(filterNoticesByExperiments(notices, evaluator)).resolves.toEqual([])
+  })
+
+  it('selects the assigned variant when variants share a placement', async () => {
+    const notices = [
+      notice({ id: 'variant-a', placement: 'limit_card', experiment: 'trial-copy', experimentVariant: 'a' }),
+      notice({ id: 'variant-b', placement: 'limit_card', experiment: 'trial-copy', experimentVariant: 'b' }),
+      notice({ id: 'plain', placement: 'tray' })
+    ]
+
+    const keepA = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'a' }))
+    expect(keepA.map(entry => entry.id)).toEqual(['variant-a', 'plain'])
+
+    const keepB = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'b' }))
+    expect(keepB.map(entry => entry.id)).toEqual(['variant-b', 'plain'])
+
+    const keepControl = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'control' }))
+    expect(keepControl.map(entry => entry.id)).toEqual(['plain'])
+  })
+
+  it('does not evaluate a cohort key whose only notice the person put away', async () => {
+    const evaluator = vi.fn(evaluate({ 'key-a': 'a' }))
+    const putAway = new Set([freeTierNoticeDismissKey(notice({ id: 'gated' }))])
+
+    const kept = await filterNoticesByExperiments(
+      [notice({ id: 'gated', experiment: 'key-a' })],
+      evaluator,
+      putAway
+    )
+
+    expect(evaluator).not.toHaveBeenCalled()
+    expect(kept).toEqual([notice({ id: 'gated', experiment: 'key-a' })])
   })
 })

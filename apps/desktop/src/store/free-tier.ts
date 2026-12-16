@@ -1,7 +1,12 @@
 import { atom, computed } from 'nanostores'
 
 import { runFreeTierChallenge } from '@/store/free-tier-challenge'
-import { type FreeTierNotice, setFreeTierNotices } from '@/store/free-tier-notices'
+import {
+  $dismissedFreeTierNoticeIds,
+  filterNoticesByExperiments,
+  sanitizeFreeTierNotices,
+  setFreeTierNotices
+} from '@/store/free-tier-notices'
 import { setModeContext } from '@/store/interface-mode'
 import { $onboardingSurfaceClear, onboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $connection } from '@/store/session'
@@ -58,6 +63,9 @@ function activeFreeTierConnectionId(): null | string {
   return connection?.connectionId?.trim() || (connection?.mode === 'local' ? 'local' : null)
 }
 
+/** Only the newest `refreshFreeTierStatus` may publish notices; older awaits are stale. */
+let freeTierRefreshSequence = 0
+
 /**
  * Pull the current status. No polling loop of its own: callers ride an existing
  * cadence (the ambient status snapshot) or a seam that just changed the answer
@@ -82,10 +90,15 @@ export async function refreshFreeTierStatus(
   isCurrent?: () => boolean,
   ownerConnectionId: null | string = activeFreeTierConnectionId()
 ): Promise<FreeTierStatus | null> {
+  // Concurrent calls race: only the newest may write notices. A profile or
+  // connection switch after an await is handled by the same latch.
+  const sequence = ++freeTierRefreshSequence
+  const stale = () => sequence !== freeTierRefreshSequence || Boolean(isCurrent && !isCurrent())
+
   try {
     const status = await requestGateway<FreeTierStatus>('free_tier.status')
 
-    if (!isFreeTierStatus(status) || (isCurrent && !isCurrent())) {
+    if (!isFreeTierStatus(status) || stale()) {
       return $freeTierStatus.get()
     }
 
@@ -94,10 +107,29 @@ export async function refreshFreeTierStatus(
     // older one sends none, which clears the cache rather than leaving stale
     // copy behind. `setFreeTierNotices` validates every entry and every link.
     const statusWithNotices = status as FreeTierStatus & { notices?: unknown }
-    setFreeTierNotices(
-      Array.isArray(statusWithNotices.notices) ? (statusWithNotices.notices as FreeTierNotice[]) : [],
-      ownerConnectionId
+    const upcoming = Array.isArray(statusWithNotices.notices) ? statusWithNotices.notices : []
+
+    if (!upcoming.length) {
+      // Nothing to gate: publish synchronously and never evaluate experiments.
+      setFreeTierNotices([], ownerConnectionId)
+      void runFreeTierChallenge(status.challenge, requestGateway)
+
+      return status
+    }
+
+    // Evaluation makes one batched call, only for notices that carry a cohort
+    // key. A stale scope after it must not publish notices for the old owner.
+    const notices = await filterNoticesByExperiments(
+      sanitizeFreeTierNotices(upcoming),
+      undefined,
+      new Set($dismissedFreeTierNoticeIds.get())
     )
+
+    if (stale()) {
+      return $freeTierStatus.get()
+    }
+
+    setFreeTierNotices(notices, ownerConnectionId)
     // A client that connected after the `free_tier.challenge` event still has
     // a window to open; the run is de-duplicated per URL.
     void runFreeTierChallenge(status.challenge, requestGateway)

@@ -1533,6 +1533,39 @@ class GatewayAgent:
             balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
             balance.unmetered |= self.spend_ceiling_prior_unmetered
 
+    def _fold_settled_spend(self, settled):
+        """The gateway's balance for this connection's budgeted run (``session.stats``
+        ``invocation_spend``): it also settled the completions of work this run started, which this
+        client never ran. Only ever raises the total (a repeat read changes nothing)."""
+        if getattr(self, "spend_ceiling_usd", None) is None or not isinstance(settled, dict):
+            return
+        spent = settled.get("spent_usd")
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+        if settled.get("unmetered") is True:
+            self.spend_ceiling_prior_unmetered = True
+        balance = vars(self).get("_invocation_spend")
+        if balance is not None:
+            balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
+            balance.unmetered |= bool(getattr(self, "spend_ceiling_prior_unmetered", False))
+
+    def settled_spend_receipt(self, result):
+        """*result* with its spend report raised to what the gateway settled for this run by now (the
+        one-shot's final receipt). A total at or past the limit is a ceiling stop: the gateway stopped a
+        completion there."""
+        report = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None
+        if not isinstance(report, dict) or getattr(self, "spend_ceiling_usd", None) is None:
+            return result
+        self._refresh_stats()
+        spent = max(float(report.get("estimated_usd") or 0.0), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+        report = {**report, "estimated_usd": round(spent, 6)}
+        if getattr(self, "spend_ceiling_prior_unmetered", False):
+            report["cost_status"] = "unknown"
+        ceiling = report.get("ceiling_usd")
+        if not report.get("stop") and isinstance(ceiling, (int, float)) and spent >= ceiling:
+            report.update(stop="ceiling", overshoot_usd=round(spent - ceiling, 6))
+        return {**result, "spend_ceiling": report}
+
     def _paint_owed(self, turn, out, complete, stream_callback):
         """After a replay gap, the reply once (``owed_reply``): a reuse this terminal showed whole stays
         the only copy; otherwise main's panel shows what streaming did not."""
@@ -1599,6 +1632,7 @@ class GatewayAgent:
         stats = stats.get("usage") if isinstance(stats, dict) and isinstance(stats.get("usage"), dict) else stats
         if not (isinstance(stats, dict) and isinstance(stats.get("api_calls"), int)):
             return False
+        self._fold_settled_spend(stats.get("invocation_spend"))
         if turn is None or self._owns(turn):
             self._state().apply_usage(stats)
         return True

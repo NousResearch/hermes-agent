@@ -263,3 +263,44 @@ def test_a_malformed_durable_producer_reads_as_unknown(tmp_path, monkeypatch):
         {'work': {**bad, 'p:ok': ['sub', 2.0], 'p:plain': [None, None]}, 'sessions': {}}))
     assert [producer_of('p', k.split(':')[1]) for k in bad] == [None] * len(bad)
     assert (producer_of('p', 'ok'), producer_of('p', 'plain')) == (('sub', 2.0), (None, None))
+
+
+@pytest.mark.asyncio
+async def test_settled_balance_reaches_only_its_own_run_and_owners_end_with_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from gateway.session_cli_turn import settle_attached_spend
+    from gateway.session_contract import SessionActor
+    from gateway.session_usage import stats
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        _target(runner, authority, ref)
+        _spawning(runner, {'BUDGET': [('process', 'proc_budget')]})
+        other = SessionActor(actor.subject, actor.profile_id, actor.capabilities, 'other-client')
+        mine, theirs = await authority.attach(actor, ref), await authority.attach(other, ref)
+        await authority.submit(actor, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True, 'spend_ceiling':
+            {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.25, 'unmetered': False}}, 'queue'))
+        await authority.submit(other, Submission('b-1', ref, {'text': 'B', 'finite': True, 'spend_ceiling':
+            {'usd': 2.0, 'require_pricing': False, 'spent_usd': 0.0, 'unmetered': False}}, 'queue'))
+        await authority._drain(ref)
+        live = authority.sessions[ref.session_id]
+        assert live.spend_owners == {}, 'an executed admission keeps no owner entry'
+        # The gateway settles a completion of proc_budget (this client never ran it) into run A's balance.
+        settle_attached_spend(authority, ref, mine.subscription_id,
+                              {'result': {'api_calls': 1, 'spend_ceiling': {'estimated_usd': 0.7, 'model_calls': 1,
+                                                                             'cost_status': 'estimated'}}})
+
+        async def read(subscription, who):
+            conn = SimpleNamespace(authority=authority, actor=who, subscriptions={ref.session_id: subscription})
+            return (await stats(conn, ref, {'session_id': ref.session_id})).get('invocation_spend')
+        assert await read(mine.subscription_id, actor) == {'spent_usd': 0.7, 'unmetered': False}
+        assert await read(mine.subscription_id, actor) == {'spent_usd': 0.7, 'unmetered': False}, 'a re-read is idempotent'
+        assert await read(theirs.subscription_id, other) == {'spent_usd': 0.0, 'unmetered': False}, 'never A\'s spend'
+        assert await read(None, actor) is None
+        await authority.submit(actor, Submission('a-2', ref, {'text': 'A2', 'finite': True, 'spend_ceiling':
+            {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.25, 'unmetered': False}}, 'queue'))
+        assert live.spend_owners  # queued, not yet executed
+        await authority.detach(actor, mine.subscription_id)
+        assert mine.subscription_id not in live.spend_limits and live.spend_owners == {}, 'detach drops its owners'
+        assert await read(mine.subscription_id, actor) is None
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)

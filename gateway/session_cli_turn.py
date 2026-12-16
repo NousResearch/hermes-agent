@@ -304,6 +304,23 @@ def _profile_home(authority):
         return None
 
 
+def drop_spend_subscription(live, subscription):
+    """*subscription* detached: its balance and every admission it owns go (a reconnect never inherits
+    them; what those admissions already started stays budgeted through ``agent/spend_ceiling``)."""
+    live.spend_limits.pop(subscription, None)
+    for admission_id in [a for a, owner in live.spend_owners.items() if owner == subscription]:
+        del live.spend_owners[admission_id]
+
+
+def invocation_balance(live, subscription):
+    """The gateway-held balance of *subscription*'s budgeted run (its own turns plus the completions
+    of work it started), None for any other caller: one subscription never reads another's."""
+    held = live.spend_limits.get(subscription) if live is not None and subscription else None
+    if held is None:
+        return None
+    return {'spent_usd': round(float(held['spent_usd']), 6), 'unmetered': bool(held['unmetered'])}
+
+
 # Automation identity types (``session_automation._IDENTITY_ORIGINS``) whose producer id is background
 # work a turn started: a process (exit, watch match, liveness tick) or an async delegation.
 _BACKGROUND_KINDS = {'completion': 'process', 'watch_match': 'process', 'watch_disabled': 'process',

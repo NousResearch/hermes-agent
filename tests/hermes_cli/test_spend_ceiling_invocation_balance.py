@@ -105,3 +105,30 @@ def test_strict_run_refuses_a_follow_up_after_a_turn_whose_worker_left_no_result
         bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="a2")), owner)
     refused = spend_ceiling.stop_before_call(owner, 0)
     assert refused and refused[2]["cause"] == "response_unmetered", "a lost worker's spend read as zero"
+
+
+def test_final_receipt_carries_the_gateway_settled_completion_spend():
+    """A completion of work this run started ran (and was charged) in the gateway after the client's last
+    turn: the one-shot's final receipt reports the gateway's settled balance, not only its own turns."""
+    from hermes_cli.cli_single_query import _settled_spend_result
+    client = _client(1.0)
+    client.__dict__["_invocation_spend"] = spend_ceiling.InvocationSpend()
+    settled = {"spent_usd": 0.4, "unmetered": False}
+    client.session_id = "s-1"
+    client.connection = SimpleNamespace(call=lambda *a, **k: {"api_calls": 3, "invocation_spend": settled})
+    client._state = lambda: SimpleNamespace(info={}, apply_usage=lambda _s: None)
+    own = {"completed": True, "api_calls": 1, "spend_ceiling": {"ceiling_usd": 1.0, "estimated_usd": 0.1,
+                                                                "model_calls": 1, "cost_status": "estimated"}}
+    client._tally_spend(own)
+    cli = SimpleNamespace(agent=client)
+    assert _settled_spend_result(cli, own)["spend_ceiling"]["estimated_usd"] == pytest.approx(0.4)
+    assert _settled_spend_result(cli, own)["spend_ceiling"]["estimated_usd"] == pytest.approx(0.4), "idempotent"
+    assert client._invocation_spend.spent_usd == pytest.approx(0.4) and not own["spend_ceiling"].get("stop")
+    settled.update(spent_usd=1.05)  # the gateway stopped a completion at the limit
+    stopped = _settled_spend_result(cli, own)
+    assert stopped["spend_ceiling"]["stop"] == "ceiling"
+    assert spend_ceiling.exit_code_for(stopped) == spend_ceiling.SPEND_CEILING_EXIT_CODE
+    plain = _client(None)
+    plain.connection = client.connection
+    plain._state = client._state
+    assert _settled_spend_result(SimpleNamespace(agent=plain), {"final_response": "x"}) == {"final_response": "x"}

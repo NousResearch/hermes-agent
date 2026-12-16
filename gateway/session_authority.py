@@ -503,7 +503,8 @@ class SessionAuthority:
         for subscription, member in list(live.subscribers.items()):
             if self.events.get(member.transport_id) is transport:
                 del live.subscribers[subscription]
-                live.spend_limits.pop(subscription, None)
+                from gateway.session_cli_turn import drop_spend_subscription
+                drop_spend_subscription(live, subscription)
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 
@@ -513,7 +514,8 @@ class SessionAuthority:
                 if live.subscribers[subscription_id] != actor:
                     raise AuthorityRefusal('permission_denied')
                 del live.subscribers[subscription_id]
-                live.spend_limits.pop(subscription_id, None)
+                from gateway.session_cli_turn import drop_spend_subscription
+                drop_spend_subscription(live, subscription_id)
                 transport = self.events.get(actor.transport_id)
                 if transport is not None:
                     live.event_stream.fanout.detach(transport)

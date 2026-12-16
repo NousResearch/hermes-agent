@@ -195,6 +195,19 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     )
 
 
+def _settled_spend_result(cli, result):
+    """*result* with the final receipt's spend raised to the gateway-settled balance of this run
+    (completions it started included); unchanged without a gateway client."""
+    settle = getattr(getattr(cli, "agent", None), "settled_spend_receipt", None)
+    if not callable(settle):
+        return result
+    try:
+        return settle(result)
+    except Exception:  # health: allow BLE001 -- the receipt falls back to this client's own total
+        logger.debug("settled spend read failed", exc_info=True)
+        return result
+
+
 def _print_spend_ceiling_record(result) -> None:
     """The machine-readable spend-ceiling stop (ceiling, estimate, overshoot, calls) on stderr for CI logs,
     for both one-shot paths (-Q and -q); the exit code says which stop it was. A running tally alone is not a stop."""
@@ -372,6 +385,9 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             _report_turn(result)
 
     # Emitted from the settled result, after every follow-up / steer / goal turn that could replace it.
+    result = _settled_spend_result(cli, result)
+    if _exit_code == 0:
+        _exit_code = _single_query_exit_code(result)
     _print_spend_ceiling_record(result)
 
     if emitter is None:
@@ -659,7 +675,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             except Exception as _goal_exc:
                 logger.debug("kanban goal loop failed: %s", _goal_exc)
         _steer.report_undelivered_steers(_take_steers())  # handed back by a goal turn
-        _print_spend_ceiling_record(getattr(cli, "_last_turn_result", None))  # same record as -Q
+        cli._last_turn_result = _settled_spend_result(cli, getattr(cli, "_last_turn_result", None))
+        _print_spend_ceiling_record(cli._last_turn_result)  # same record as -Q
         cli._print_exit_summary(clear_screen=False)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.

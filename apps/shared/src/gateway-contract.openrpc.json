@@ -24014,6 +24014,25 @@
         "title": "InterruptStatus",
         "type": "string"
       },
+      "InvocationSpendBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "unmetered": {
+            "title": "Unmetered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "spent_usd",
+          "unmetered"
+        ],
+        "title": "InvocationSpendBalance",
+        "type": "object"
+      },
       "KanbanRunParams": {
         "additionalProperties": false,
         "properties": {
@@ -44120,6 +44139,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "invocation_spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvocationSpendBalance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

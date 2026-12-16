@@ -159,6 +159,9 @@ async def execute_finite_admission(authority, ref, row):
             response = await execute_admission(authority, ref, row)
         # The execution's own result, read as it returns: settlement later moves it out of pending_results.
         captured = authority.pending_results.get(row['admission_id'])
+        live = authority.sessions.get(ref.session_id)
+        if live is not None:  # executed: only a re-run after a lost worker (it raised) still needs its owner
+            live.spend_owners.pop(row['admission_id'], None)
         return response
     finally:
         settle_attached_spend(authority, ref, subscription, captured)

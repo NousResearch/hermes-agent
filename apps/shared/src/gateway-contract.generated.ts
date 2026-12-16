@@ -5288,6 +5288,11 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  invocation_spend?: InvocationSpendBalance | null
+}
+export interface InvocationSpendBalance {
+  spent_usd: number
+  unmetered: boolean
 }
 export interface SessionAccountUsageParams {
   session_id: string

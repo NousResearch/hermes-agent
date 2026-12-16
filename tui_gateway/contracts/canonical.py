@@ -261,6 +261,11 @@ class SessionStatsParams(Params):
     session_id: str
 
 
+class InvocationSpendBalance(Result):
+    spent_usd: float
+    unmetered: bool
+
+
 class SessionStats(Result):
     """``gateway/session_usage.py::usage_stats``: session-cumulative counters (the agent's ``session_*``),
     context / compressor figures, rolling latency and throughput, rate-limit state, live subagents."""
@@ -291,6 +296,9 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # The caller's own `--max-budget-usd` run as the gateway settled it (its turns and the completions of
+    # work it started); absent for any other caller (``gateway/session_cli_turn.invocation_balance``).
+    invocation_spend: InvocationSpendBalance | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

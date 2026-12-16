@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RealtimeSocketLiveSession } from './realtime-socket-live'
 import type { VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
+import { voiceFinishedNote } from './voice-progress'
 
 // Protocol test: the real transport over a real WebSocket against a local server that replays
 // the event sequences ElevenLabs and Fish document. ElevenLabs speaks the OpenAI Realtime
@@ -258,6 +259,45 @@ describe('ElevenLabs Realtime over a real socket (documented event sequences)', 
 describe('Fish Audio Realtime over a real socket', () => {
   beforeEach(() => installServer('bearer', 'ek-fish-test'))
 
+  async function expectReadout(count: number, passage: string) {
+    await vi.waitFor(() => expect(sentOfType('response.create')).toHaveLength(count))
+    const request = script.received.findLastIndex(event => event.type === 'response.create')
+    expect(script.received[request - 1]).toMatchObject({
+      item: { content: [{ text: expect.stringContaining(JSON.stringify(passage)) }], role: 'system' },
+      type: 'conversation.item.create'
+    })
+    expect(script.received[request]).toMatchObject({ response: { tool_choice: 'none' } })
+  }
+
+  it('sends every sentence after the one-sentence status note, including streamed follow-ups', async () => {
+    const session = new RealtimeSocketLiveSession('fish-live', handlers())
+    await session.start([])
+
+    try {
+      await vi.waitFor(() => expect(sentOfType('response.create')).toHaveLength(1))
+      const peer = script.peer()
+      emit(peer, ...spokenResponse('greet', 'Hi.'))
+      const opening = 'It leaves at noon.'
+      const rest = 'Platform six. Bring your ticket.'
+      const result = `${opening} ${rest}`
+
+      session.think('task', voiceFinishedNote(result, false))
+      session.speak('task', result)
+      await expectReadout(2, result)
+      emit(peer, ...spokenResponse('result', result))
+      // When the opening arrived while Hermes was still writing, only the remainder is owed.
+      session.speak('next', opening)
+      session.think('next', voiceFinishedNote(result, false))
+      session.speak('next', rest)
+      await expectReadout(3, opening)
+      emit(peer, ...spokenResponse('opening', opening))
+      await expectReadout(4, rest)
+      expect(userTexts()).toEqual([])
+    } finally {
+      session.close()
+    }
+  })
+
   it('acknowledges a hand-off immediately, uses the late transcript and lets Fish continue before reading the result', async () => {
     const h = handlers()
     const session = new RealtimeSocketLiveSession('fish-live', h)
@@ -310,19 +350,11 @@ describe('Fish Audio Realtime over a real socket', () => {
       await vi.waitFor(() => expect(items()).toHaveLength(3))
       expect(sentOfType('response.create')).toHaveLength(1)
       emit(peer, continuation.at(-1)!)
-      await vi.waitFor(() => expect(sentOfType('response.create')).toHaveLength(2))
+      await expectReadout(2, 'It leaves at 12:34.')
       // Without fresh input after the tool continuation, Fish can complete the request silently.
       expect(items()).toHaveLength(4)
-      expect(script.received.at(-2)).toMatchObject({ item: { role: 'system' }, type: 'conversation.item.create' })
-      expect(JSON.stringify(items())).not.toContain('It leaves at 12:34.')
-      expect(sentOfType('response.create')[1]).toMatchObject({
-        response: { instructions: expect.stringContaining('It leaves at 12:34.'), tool_choice: 'none' }
-      })
       emit(peer, ...spokenResponse('train', 'It leaves at 12:34.'))
-      await vi.waitFor(() => expect(sentOfType('response.create')).toHaveLength(3))
-      expect(sentOfType('response.create')[2]).toMatchObject({
-        response: { instructions: expect.stringContaining('Platform six.'), tool_choice: 'none' }
-      })
+      await expectReadout(3, 'Platform six.')
       emit(peer, ...spokenResponse('platform', 'Platform six.'))
       await vi.waitFor(() =>
         expect(h.onTranscript).toHaveBeenCalledWith(

@@ -986,6 +986,14 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
 })
 
 describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
+  function expectReadout(socket: FakeSocket, text: string) {
+    expect(socket.sent.at(-2)).toMatchObject({
+      item: { content: [{ text: expect.stringContaining(JSON.stringify(text)) }], role: 'system' },
+      type: 'conversation.item.create'
+    })
+    expect(socket.sent.at(-1)).toMatchObject({ response: { tool_choice: 'none' }, type: 'response.create' })
+  }
+
   beforeEach(() => {
     vi.useFakeTimers()
     installApi('')
@@ -1054,13 +1062,11 @@ describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
     expect(creates()).toHaveLength(0)
     socket.receive({ response: { id: 'auto', status: 'completed' }, type: 'response.done' })
     expect(creates()).toHaveLength(1)
-    expect(creates()[0]).toMatchObject({
-      response: { instructions: expect.stringContaining('It leaves at noon.'), tool_choice: 'none' }
-    })
+    expectReadout(socket, 'It leaves at noon.')
     socket.receive({ response: { id: 'first' }, type: 'response.created' })
     socket.receive({ response: { id: 'first', status: 'completed' }, type: 'response.done' })
     expect(creates()).toHaveLength(2)
-    expect(creates()[1]).toMatchObject({ response: { instructions: expect.stringContaining('Platform six.') } })
+    expectReadout(socket, 'Platform six.')
     session.close()
   })
 
@@ -1075,9 +1081,7 @@ describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
     expect(creates()).toHaveLength(0)
     vi.advanceTimersByTime(1)
     expect(creates()).toHaveLength(1)
-    expect(creates()[0]).toMatchObject({
-      response: { instructions: expect.stringContaining('It leaves at noon.'), tool_choice: 'none' }
-    })
+    expectReadout(socket, 'It leaves at noon.')
     vi.advanceTimersByTime(10_000)
     expect(creates()).toHaveLength(1)
     session.close()
@@ -1094,7 +1098,8 @@ describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
     session.speak('new', 'New answer.')
     const creates = socket.sent.filter(event => event.type === 'response.create')
     expect(creates).toHaveLength(1)
-    expect(creates[0]).toMatchObject({ response: { instructions: expect.stringContaining('New answer.') } })
+    expectReadout(socket, 'New answer.')
+    expect(JSON.stringify(socket.sent)).not.toContain('Old answer.')
     session.close()
   })
 

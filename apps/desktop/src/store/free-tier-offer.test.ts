@@ -119,6 +119,20 @@ describe('sign-in offer after a finished task', () => {
     expect(claims(requestGateway)).toBe(1)
   })
 
+  it('drops a held offer when a fresh status says the identity is gone', async () => {
+    const requestGateway = gateway({ statuses: [status(null)] })
+    own(requestGateway)
+    syncFreeTierOffer(status(0), requestGateway)
+    $openAppWindows.set(1)
+    await vi.advanceTimersByTimeAsync(0)
+    $freeTierStatus.set(status(null, false))
+
+    $openAppWindows.set(0)
+    syncFreeTierOffer($freeTierStatus.get(), requestGateway)
+    expect($freeTierSignIn.get().status).toBe('closed')
+    expect(claims(requestGateway)).toBe(1)
+  })
+
   it('due now: claims once and opens the offer', async () => {
     const requestGateway = gateway({ statuses: [status(null)] })
 

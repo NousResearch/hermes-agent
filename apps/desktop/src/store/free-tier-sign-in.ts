@@ -15,7 +15,7 @@ import { LONG_POLL_MIN_GAP_MS, pause, restOfLongPollGap } from '@/lib/long-poll'
 import { activeGatewayRoute, gatewayActivationEpoch } from '@/store/gateway'
 import type { AppHandoffStatus, FreeTierStatus, OAuthPollResponse } from '@/types/hermes'
 
-import { type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
+import { $freeTierStatus, type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
 import { $localModelOfferPending } from './local-model-offer'
 import { onboardingSurfaceActive } from './onboarding-presence'
 
@@ -183,7 +183,7 @@ export function syncFreeTierOffer(status: FreeTierStatus | null, requestGateway:
 
   clearOfferTimer()
   // The backend already consumed the due time. Resume a held claim before checking for another.
-  if (showClaimedOffer()) {
+  if (showClaimedOffer(status)) {
     return
   }
 
@@ -225,8 +225,10 @@ const offerBlocked = () =>
   $freeTierSignIn.get().status !== 'closed'
 
 // The dialog owner re-syncs when the last app window closes. Explicit sign-in takes precedence.
-function showClaimedOffer(): boolean {
-  if (!heldOffer?.isCurrent() || $freeTierSignIn.get().status !== 'closed') {
+function showClaimedOffer(status: FreeTierStatus | null): boolean {
+  const identityGone = status && !status.available && !status.has_guest
+
+  if (identityGone || !heldOffer?.isCurrent() || $freeTierSignIn.get().status !== 'closed') {
     heldOffer = null
 
     return false
@@ -268,7 +270,7 @@ async function claimFreeTierOffer(requestGateway: FreeTierRequester, kind: FreeT
 
   if (claimed) {
     heldOffer = { isCurrent: () => isCurrent() && generation === attempt, kind }
-    showClaimedOffer()
+    showClaimedOffer($freeTierStatus.get())
   }
 
   // The claim settled the offer either way; re-read so the cached due time drops.

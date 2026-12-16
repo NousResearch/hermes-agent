@@ -1830,30 +1830,35 @@ mod tests {
                 .unwrap()
         );
 
-        // Even with a backdated created_at = 1, the new claim evicts oldest terminal
-        // row `done-1` — NOT `proc-1` and NOT itself!
-        assert_eq!(
-            store
-                .claim_webhook_event_with_cap("webhook", "proc-2", 1, 600, 3)
-                .unwrap(),
-            WebhookEventClaim::Claimed
-        );
-        assert_eq!(
-            store
-                .claim_webhook_event_with_cap("webhook", "proc-1", 40, 600, 3)
-                .unwrap(),
-            WebhookEventClaim::Duplicate
-        );
+        // Unexpired terminal rows must NEVER be evicted before TTL; return CapacityExceeded.
         assert_eq!(
             store
                 .claim_webhook_event_with_cap("webhook", "proc-2", 40, 600, 3)
                 .unwrap(),
-            WebhookEventClaim::Duplicate
+            WebhookEventClaim::CapacityExceeded
         );
-        // `done-1` was evicted, so claiming it again succeeds by evicting `done-2`.
+        for retained in ["proc-1", "done-1", "done-2"] {
+            assert_eq!(
+                store
+                    .claim_webhook_event_with_cap("webhook", retained, 40, 600, 3)
+                    .unwrap(),
+                WebhookEventClaim::Duplicate,
+                "unexpired row {retained} must remain intact"
+            );
+        }
+
+        // Once `done-1` (created_at=20) expires at now=621 (ttl=600), it is pruned and
+        // `proc-2` can be claimed while `proc-1` and `done-2` remain intact.
         assert_eq!(
             store
-                .claim_webhook_event_with_cap("webhook", "proc-3", 50, 600, 3)
+                .claim_webhook_event_with_cap("webhook", "proc-2", 621, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        // Once `done-2` (created_at=30) expires at now=631, it is pruned and `proc-3` is claimed.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-3", 631, 600, 3)
                 .unwrap(),
             WebhookEventClaim::Claimed
         );

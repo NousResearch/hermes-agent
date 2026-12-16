@@ -42,6 +42,7 @@ const COMPRESSION_COLUMNS: &str =
 
 const WEBHOOK_EVENT_PRUNE_LIMIT: usize = 1_000;
 const WEBHOOK_EVENT_MAX_ROWS: i64 = 100_000;
+const WEBHOOK_EVENT_MAX_ROWS_PER_PLATFORM: i64 = 25_000;
 const MAX_WEBHOOK_PLATFORM_BYTES: usize = 64;
 const MAX_WEBHOOK_EVENT_ID_BYTES: usize = 256;
 
@@ -228,10 +229,11 @@ impl StateStore {
     /// Existing `processing`, `completed`, and `failed` rows are all treated as
     /// duplicates while retained. Expired `completed` and `failed` rows older
     /// than `ttl_secs` are pruned in bounded batches (up to
-    /// `WEBHOOK_EVENT_PRUNE_LIMIT` per call). Active `processing` rows are never
-    /// pruned or evicted; if the table stays at capacity after bounded eviction
-    /// of non-processing rows, returns [`WebhookEventClaim::CapacityExceeded`]
-    /// without inserting a new row or dropping any active claim.
+    /// `WEBHOOK_EVENT_PRUNE_LIMIT` per call). Unexpired rows and active
+    /// `processing` rows are never evicted; if the table remains at the global
+    /// cap or the platform remains at its per-platform quota after pruning
+    /// expired rows, returns [`WebhookEventClaim::CapacityExceeded`] without
+    /// inserting a new row or dropping any existing entry.
     pub fn claim_webhook_event(
         &self,
         platform: &str,
@@ -239,16 +241,17 @@ impl StateStore {
         now_secs: i64,
         ttl_secs: i64,
     ) -> HermesResult<WebhookEventClaim> {
-        self.claim_webhook_event_with_cap(
+        self.claim_webhook_event_with_caps(
             platform,
             event_id,
             now_secs,
             ttl_secs,
             WEBHOOK_EVENT_MAX_ROWS,
+            WEBHOOK_EVENT_MAX_ROWS_PER_PLATFORM,
         )
     }
 
-    #[cfg_attr(not(test), allow(clippy::too_many_arguments))]
+    #[cfg(test)]
     pub(crate) fn claim_webhook_event_with_cap(
         &self,
         platform: &str,
@@ -256,6 +259,21 @@ impl StateStore {
         now_secs: i64,
         ttl_secs: i64,
         max_rows: i64,
+    ) -> HermesResult<WebhookEventClaim> {
+        self.claim_webhook_event_with_caps(
+            platform, event_id, now_secs, ttl_secs, max_rows, max_rows,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn claim_webhook_event_with_caps(
+        &self,
+        platform: &str,
+        event_id: &str,
+        now_secs: i64,
+        ttl_secs: i64,
+        max_rows: i64,
+        max_rows_per_platform: i64,
     ) -> HermesResult<WebhookEventClaim> {
         validate_webhook_platform(platform)?;
         validate_webhook_event_id(event_id)?;
@@ -269,7 +287,7 @@ impl StateStore {
             .execute(
                 "DELETE FROM webhook_events WHERE rowid IN (
                      SELECT rowid FROM webhook_events
-                     WHERE status != 'processing' AND created_at < ?1
+                     WHERE status IN ('completed', 'failed') AND created_at < ?1
                      ORDER BY created_at ASC, rowid ASC
                      LIMIT ?2
                  )",
@@ -293,28 +311,41 @@ impl StateStore {
             .query_row("SELECT COUNT(*) FROM webhook_events", [], |row| row.get(0))
             .storage()?;
         if count >= max_rows {
-            let needed = count
-                .saturating_sub(max_rows)
-                .saturating_add(1)
-                .min(prune_limit);
-            if needed > 0 {
-                transaction
-                    .execute(
-                        "DELETE FROM webhook_events WHERE rowid IN (
-                             SELECT rowid FROM webhook_events
-                             WHERE status != 'processing'
-                               AND NOT (platform = ?1 AND event_id = ?2)
-                             ORDER BY created_at ASC, rowid ASC
-                             LIMIT ?3
-                         )",
-                        params![platform, event_id, needed],
+            transaction.commit().storage()?;
+            return Ok(WebhookEventClaim::CapacityExceeded);
+        }
+        let effective_platform_cap = max_rows_per_platform.min(max_rows);
+        let mut platform_count: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM webhook_events WHERE platform = ?1",
+                params![platform],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if platform_count >= effective_platform_cap {
+            let pruned_platform = transaction
+                .execute(
+                    "DELETE FROM webhook_events WHERE rowid IN (
+                         SELECT rowid FROM webhook_events
+                         WHERE platform = ?1
+                           AND status IN ('completed', 'failed')
+                           AND created_at < ?2
+                         ORDER BY created_at ASC, rowid ASC
+                         LIMIT ?3
+                     )",
+                    params![platform, cutoff, prune_limit],
+                )
+                .storage()?;
+            if pruned_platform > 0 {
+                platform_count = transaction
+                    .query_row(
+                        "SELECT COUNT(*) FROM webhook_events WHERE platform = ?1",
+                        params![platform],
+                        |row| row.get(0),
                     )
                     .storage()?;
             }
-            let remaining: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM webhook_events", [], |row| row.get(0))
-                .storage()?;
-            if remaining >= max_rows {
+            if platform_count >= effective_platform_cap {
                 transaction.commit().storage()?;
                 return Ok(WebhookEventClaim::CapacityExceeded);
             }
@@ -421,6 +452,47 @@ impl StateStore {
             Err(poisoned) => poisoned.into_inner(),
         };
         panic!("poisoning StateStore lock for readiness testing");
+    }
+
+    /// Inspect a webhook replay-ledger row's status without mutating it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database lock is poisoned or the query fails.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn webhook_event_status_for_test(
+        &self,
+        platform: &str,
+        event_id: &str,
+    ) -> HermesResult<Option<String>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT status FROM webhook_events WHERE platform = ?1 AND event_id = ?2",
+                params![platform, event_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .storage()
+    }
+
+    /// Count webhook replay-ledger rows with a given status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database lock is poisoned or the query fails.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn count_webhook_events_by_status_for_test(&self, status: &str) -> HermesResult<i64> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM webhook_events WHERE status = ?1",
+                params![status],
+                |row| row.get(0),
+            )
+            .storage()
     }
 
     /// Persist a new session record.
@@ -1884,4 +1956,78 @@ fn set_private_file_mode(path: &Path) -> HermesResult<()> {
 fn set_private_file_mode(path: &Path) -> HermesResult<()> {
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod webhook_ledger_tests {
+    use super::*;
+
+    #[test]
+    fn webhook_event_per_platform_quota_isolates_platforms_and_v6_index_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let store = StateStore::open(&db).unwrap();
+        for id in ["s-1", "s-2"] {
+            assert_eq!(
+                store
+                    .claim_webhook_event_with_caps("slack", id, 100, 600, 5, 2)
+                    .unwrap(),
+                WebhookEventClaim::Claimed
+            );
+            assert!(
+                store
+                    .finish_webhook_event("slack", id, WebhookEventStatus::Completed, 101)
+                    .unwrap()
+            );
+        }
+        // Slack hits its per-platform quota (2) even though global cap is 5; unexpired rows stay intact.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_caps("slack", "s-3", 200, 600, 5, 2)
+                .unwrap(),
+            WebhookEventClaim::CapacityExceeded
+        );
+        // Another platform still has quota.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_caps("telegram", "t-1", 200, 600, 5, 2)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        // Once Slack's rows expire, they are pruned and Slack can claim again.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_caps("slack", "s-3", 701, 600, 5, 2)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        drop(store);
+
+        let conn = Connection::open(&db).unwrap();
+        let idx_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_events_status_created_at'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 1);
+
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT rowid FROM webhook_events WHERE status = 'processing' AND created_at < 500 ORDER BY created_at ASC LIMIT 100",
+            )
+            .unwrap();
+        let plan: String = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plan.contains("idx_webhook_events_status_created_at"),
+            "expected composite status/created_at index in plan:\n{plan}"
+        );
+    }
 }

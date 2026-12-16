@@ -68,8 +68,8 @@ mod tests {
     use crate::server::{
         DASHBOARD_CSP, GatewayAgent, TestRouterOptions, TurnControls, TurnOutput,
         build_router_for_test, build_router_for_test_with_options,
-        build_router_for_test_with_web_dist, run_controlled_turn, spawn_ws_event_forwarder,
-        stable_chunks, verify_webhook_signature,
+        build_router_for_test_with_web_dist, canonical_webhook_signing_bytes, run_controlled_turn,
+        spawn_ws_event_forwarder, stable_chunks, verify_webhook_signature,
     };
 
     type HmacSha256 = Hmac<Sha256>;
@@ -356,6 +356,43 @@ mod tests {
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(body.as_bytes());
         hex::encode(mac.finalize().into_bytes())
+    }
+
+    fn signed_webhook_headers_at(
+        secret: &str,
+        platform: &str,
+        timestamp: &str,
+        event_id: Option<&str>,
+        body: &str,
+    ) -> Vec<(&'static str, String)> {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(&canonical_webhook_signing_bytes(
+            platform,
+            timestamp,
+            event_id,
+            body.as_bytes(),
+        ));
+        let mut headers = vec![
+            (
+                "x-hermes-signature",
+                hex::encode(mac.finalize().into_bytes()),
+            ),
+            ("x-webhook-timestamp", timestamp.to_owned()),
+        ];
+        if let Some(id) = event_id {
+            headers.push(("x-event-id", id.to_owned()));
+        }
+        headers
+    }
+
+    fn signed_webhook_headers(
+        secret: &str,
+        platform: &str,
+        event_id: Option<&str>,
+        body: &str,
+    ) -> Vec<(&'static str, String)> {
+        let timestamp = chrono::Utc::now().timestamp().to_string();
+        signed_webhook_headers_at(secret, platform, &timestamp, event_id, body)
     }
 
     #[tokio::test]
@@ -677,15 +714,8 @@ mod tests {
         let fixture = paired_fixture();
         let body =
             json!({ "sender_id": "alice", "event_id": "event-hello", "text": "hello" }).to_string();
-        let signature = signature("webhook-test-secret", &body);
-        let response = request(
-            fixture.router,
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature)],
-        )
-        .await;
+        let headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &body);
+        let response = request(fixture.router, "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(response.status, 200, "{}", response.body);
         assert_eq!(response.json()["response"], "gateway test response");
         assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 1);
@@ -701,7 +731,13 @@ mod tests {
             "POST",
             "/webhooks/webhook",
             &body,
-            &[("x-hermes-signature", "00".repeat(32))],
+            &[
+                ("x-hermes-signature", "00".repeat(32)),
+                (
+                    "x-webhook-timestamp",
+                    chrono::Utc::now().timestamp().to_string(),
+                ),
+            ],
         )
         .await;
         assert_eq!(response.status, 401);
@@ -713,15 +749,8 @@ mod tests {
         let fixture = fixture(None, Some("webhook-test-secret"));
         let body = json!({ "sender_id": "mallory", "event_id": "event-unpaired", "text": "hello" })
             .to_string();
-        let signature = signature("webhook-test-secret", &body);
-        let response = request(
-            fixture.router,
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature)],
-        )
-        .await;
+        let headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &body);
+        let response = request(fixture.router, "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(response.status, 403);
         assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 0);
     }
@@ -731,13 +760,13 @@ mod tests {
         let fixture = fixture(None, Some("webhook-test-secret"));
         let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
         let pair = json!({ "sender_id": "bob", "event_id": "event-pair", "text": format!("/pair {code}") }).to_string();
-        let pair_signature = signature("webhook-test-secret", &pair);
+        let pair_headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &pair);
         let response = request(
             fixture.router.clone(),
             "POST",
             "/webhooks/webhook",
             &pair,
-            &[("x-hermes-signature", pair_signature)],
+            &pair_headers,
         )
         .await;
         assert_eq!(response.status, 200);
@@ -808,15 +837,8 @@ mod tests {
         let fixture = paired_fixture();
         let body = json!({ "sender_id": "alice", "event_id": "control-event", "text": "/stop" })
             .to_string();
-        let signature = signature("webhook-test-secret", &body);
-        let response = request(
-            fixture.router,
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature)],
-        )
-        .await;
+        let headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &body);
+        let response = request(fixture.router, "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(response.status, 200);
         assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 0);
     }
@@ -856,15 +878,13 @@ mod tests {
 
         let stop = json!({ "sender_id": "alice", "event_id": "shutdown-stop", "text": "/stop" })
             .to_string();
+        let stop_headers = signed_webhook_headers("shutdown-stop-webhook", "webhook", None, &stop);
         let response = request(
             router.clone(),
             "POST",
             "/webhooks/webhook",
             &stop,
-            &[(
-                "x-hermes-signature",
-                signature("shutdown-stop-webhook", &stop),
-            )],
+            &stop_headers,
         )
         .await;
         assert_eq!(response.status, 200, "{}", response.body);
@@ -887,17 +907,9 @@ mod tests {
                 "text": text,
             })
             .to_string();
-            let response = request(
-                router.clone(),
-                "POST",
-                "/webhooks/webhook",
-                &body,
-                &[(
-                    "x-hermes-signature",
-                    signature("shutdown-stop-webhook", &body),
-                )],
-            )
-            .await;
+            let headers = signed_webhook_headers("shutdown-stop-webhook", "webhook", None, &body);
+            let response =
+                request(router.clone(), "POST", "/webhooks/webhook", &body, &headers).await;
             assert_eq!(response.status, 503, "{text}: {}", response.body);
         }
         assert!(!pairing.lock().unwrap().is_authorized("webhook", "bob"));
@@ -907,15 +919,8 @@ mod tests {
     async fn layer_one_approve_bypasses_the_agent() {
         let fixture = paired_fixture();
         let body = json!({ "sender_id": "alice", "event_id": "control-event", "text": "/approve session" }).to_string();
-        let signature = signature("webhook-test-secret", &body);
-        let response = request(
-            fixture.router,
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature)],
-        )
-        .await;
+        let headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &body);
+        let response = request(fixture.router, "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(response.status, 200);
         assert_eq!(response.json()["accepted"], true);
         assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 0);
@@ -2740,13 +2745,14 @@ mod tests {
         assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
 
         // Explicit x-hermes-signature fallback still works when signed with webhook_secret.
-        let fallback_sig = signature("fallback-secret", &missing_state);
+        let fallback_headers =
+            signed_webhook_headers("fallback-secret", "msgraph", None, &missing_state);
         let fallback_ok = request(
             router,
             "POST",
             "/webhooks/msgraph",
             &missing_state,
-            &[("x-hermes-signature", fallback_sig)],
+            &fallback_headers,
         )
         .await;
         assert_eq!(fallback_ok.status, 200, "{}", fallback_ok.body);
@@ -2773,7 +2779,8 @@ mod tests {
             "text": "run once"
         })
         .to_string();
-        let generic_signature = signature("webhook-test-secret", &generic_body);
+        let generic_headers =
+            signed_webhook_headers("webhook-test-secret", "webhook", None, &generic_body);
         let whatsapp_body = json!({
             "object": "whatsapp_business_account",
             "entry": [{
@@ -2810,7 +2817,7 @@ mod tests {
                 "POST",
                 "/webhooks/webhook",
                 &generic_body,
-                &[("x-hermes-signature", generic_signature.clone())],
+                &generic_headers,
             )
             .await;
             assert_eq!(generic.status, 200, "{}", generic.body);
@@ -2860,15 +2867,8 @@ mod tests {
             "text": "retry me"
         })
         .to_string();
-        let signature = signature("webhook-test-secret", &body);
-        let rejected = request(
-            router.clone(),
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature.clone())],
-        )
-        .await;
+        let headers = signed_webhook_headers("webhook-test-secret", "webhook", None, &body);
+        let rejected = request(router.clone(), "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(rejected.status, 429, "{}", rejected.body);
         assert_eq!(agent.calls.load(Ordering::SeqCst), 0);
         drop(first_controls);
@@ -2885,14 +2885,7 @@ mod tests {
             },
         )
         .unwrap();
-        let retried = request(
-            router,
-            "POST",
-            "/webhooks/webhook",
-            &body,
-            &[("x-hermes-signature", signature)],
-        )
-        .await;
+        let retried = request(router, "POST", "/webhooks/webhook", &body, &headers).await;
         assert_eq!(retried.status, 200, "{}", retried.body);
         assert_eq!(retried.json()["outcome"], "accepted");
         assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
@@ -2903,20 +2896,19 @@ mod tests {
         let fixture = paired_fixture();
         let body = json!({ "sender_id": "alice", "text": "timestamped" }).to_string();
         let timestamp = chrono::Utc::now().timestamp().to_string();
-        let signed = signature(
+        let signed_headers = signed_webhook_headers_at(
             "webhook-test-secret",
-            &format!("{timestamp}\ntimestamp-event-1\n{body}"),
+            "webhook",
+            &timestamp,
+            Some("timestamp-event-1"),
+            &body,
         );
         let accepted = request(
             fixture.router.clone(),
             "POST",
             "/webhooks/webhook",
             &body,
-            &[
-                ("x-hermes-signature", signed),
-                ("x-webhook-timestamp", timestamp.clone()),
-                ("x-event-id", "timestamp-event-1".to_owned()),
-            ],
+            &signed_headers,
         )
         .await;
         assert_eq!(accepted.status, 200, "{}", accepted.body);
@@ -2930,53 +2922,51 @@ mod tests {
             "text": "hello"
         })
         .to_string();
-        let legacy_sig = signature("webhook-test-secret", &legacy_body);
+        let mut injected_headers = signed_webhook_headers_at(
+            "webhook-test-secret",
+            "webhook",
+            &timestamp,
+            None,
+            &legacy_body,
+        );
+        injected_headers.push(("x-event-id", "forged-replay-id".to_owned()));
         let injected = request(
             fixture.router.clone(),
             "POST",
             "/webhooks/webhook",
             &legacy_body,
-            &[
-                ("x-hermes-signature", legacy_sig),
-                ("x-event-id", "forged-replay-id".to_owned()),
-            ],
+            &injected_headers,
         )
         .await;
         assert_eq!(injected.status, 401);
 
         // Changing X-Event-Id on a timestamp+event-id signed webhook returns 401.
-        let tampered_ts_sig = signature(
-            "webhook-test-secret",
-            &format!("{timestamp}\ntimestamp-event-1\n{body}"),
-        );
+        let mut tampered_headers = signed_headers;
+        tampered_headers[2].1 = "timestamp-event-tampered".to_owned();
         let tampered = request(
             fixture.router.clone(),
             "POST",
             "/webhooks/webhook",
             &body,
-            &[
-                ("x-hermes-signature", tampered_ts_sig),
-                ("x-webhook-timestamp", timestamp.clone()),
-                ("x-event-id", "timestamp-event-tampered".to_owned()),
-            ],
+            &tampered_headers,
         )
         .await;
         assert_eq!(tampered.status, 401);
 
         // Signed X-Event-Id conflicting with payload event_id returns 400.
-        let conflict_sig = signature(
+        let conflict_headers = signed_webhook_headers_at(
             "webhook-test-secret",
-            &format!("header-only-id\n{legacy_body}"),
+            "webhook",
+            &timestamp,
+            Some("header-only-id"),
+            &legacy_body,
         );
         let conflict = request(
             fixture.router.clone(),
             "POST",
             "/webhooks/webhook",
             &legacy_body,
-            &[
-                ("x-hermes-signature", conflict_sig),
-                ("x-event-id", "header-only-id".to_owned()),
-            ],
+            &conflict_headers,
         )
         .await;
         assert_eq!(conflict.status, 400);
@@ -2992,6 +2982,7 @@ mod tests {
                     "x-hermes-signature",
                     signature("webhook-test-secret", &body),
                 ),
+                ("x-webhook-timestamp", timestamp.clone()),
                 ("x-event-id", "dup-a".to_owned()),
                 ("x-event-id", "dup-b".to_owned()),
             ],
@@ -3026,19 +3017,19 @@ mod tests {
         })
         .to_string();
         let stale_timestamp = (chrono::Utc::now().timestamp() - 301).to_string();
-        let stale_signature = signature(
+        let stale_headers = signed_webhook_headers_at(
             "webhook-test-secret",
-            &format!("{stale_timestamp}.{stale_body}"),
+            "webhook",
+            &stale_timestamp,
+            None,
+            &stale_body,
         );
         let stale = request(
             fixture.router,
             "POST",
             "/webhooks/webhook",
             &stale_body,
-            &[
-                ("x-hermes-signature", stale_signature),
-                ("x-webhook-timestamp", stale_timestamp),
-            ],
+            &stale_headers,
         )
         .await;
         assert_eq!(stale.status, 401);
@@ -3157,13 +3148,14 @@ mod tests {
             "text": "/approve"
         })
         .to_string();
-        let approve_sig = signature("webhook-test-secret", &approve_body);
+        let approve_headers =
+            signed_webhook_headers("webhook-test-secret", "webhook", None, &approve_body);
         let first = request(
             router.clone(),
             "POST",
             "/webhooks/webhook",
             &approve_body,
-            &[("x-hermes-signature", approve_sig.clone())],
+            &approve_headers,
         )
         .await;
         assert_eq!(first.status, 200, "{}", first.body);
@@ -3177,7 +3169,7 @@ mod tests {
             "POST",
             "/webhooks/webhook",
             &approve_body,
-            &[("x-hermes-signature", approve_sig)],
+            &approve_headers,
         )
         .await;
         assert_eq!(replay.status, 200, "{}", replay.body);
@@ -3192,13 +3184,14 @@ mod tests {
             "text": "/pair WRONG123"
         })
         .to_string();
-        let bad_pair_sig = signature("webhook-test-secret", &bad_pair_body);
+        let bad_pair_headers =
+            signed_webhook_headers("webhook-test-secret", "webhook", None, &bad_pair_body);
         let first_pair = request(
             router.clone(),
             "POST",
             "/webhooks/webhook",
             &bad_pair_body,
-            &[("x-hermes-signature", bad_pair_sig.clone())],
+            &bad_pair_headers,
         )
         .await;
         assert_eq!(first_pair.status, 403);
@@ -3208,7 +3201,7 @@ mod tests {
                 "POST",
                 "/webhooks/webhook",
                 &bad_pair_body,
-                &[("x-hermes-signature", bad_pair_sig.clone())],
+                &bad_pair_headers,
             )
             .await;
             assert_eq!(dup.status, 200, "{}", dup.body);

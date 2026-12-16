@@ -6,7 +6,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -63,6 +63,21 @@ pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Maximum length accepted for echoed WhatsApp `hub.challenge` and MS Graph `validationToken` values.
 const MAX_WEBHOOK_ECHO_TOKEN_CHARS: usize = 512;
+/// Maximum number of messages accepted in a single inbound webhook batch.
+const MAX_WEBHOOK_BATCH_MESSAGES: usize = 64;
+/// Maximum clock skew accepted for `x-webhook-timestamp` headers (5 minutes).
+const WEBHOOK_TIMESTAMP_MAX_SKEW_SECS: u64 = 300;
+/// Lease TTL after which an abandoned `processing` webhook row is reclaimed as `failed` (15 min).
+const WEBHOOK_PROCESSING_LEASE_SECS: i64 = 900;
+/// Interval between periodic stale webhook processing-claim reclaim sweeps.
+const WEBHOOK_RECLAIM_INTERVAL: Duration = Duration::from_mins(1);
+/// Batch size matching `hermes-storage`'s `WEBHOOK_EVENT_PRUNE_LIMIT`.
+const WEBHOOK_RECLAIM_BATCH_LIMIT: usize = 1_000;
+/// Maximum concurrent blocking cleanup tasks spawned when abandoned webhook claim guards drop.
+const MAX_CONCURRENT_WEBHOOK_CLEANUPS: usize = 16;
+
+static WEBHOOK_CLEANUP_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_WEBHOOK_CLEANUPS)));
 
 /// Maximum number of pure read-only RPCs executing concurrently on one WebSocket.
 const WS_CONCURRENT_READ_LIMIT: usize = 2;
@@ -3016,27 +3031,45 @@ async fn whatsapp_webhook_post(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if let Err(response) = optional_single_header(&headers, "x-event-id") {
-        return response;
-    }
-    if let Err(response) = optional_single_header(&headers, "x-webhook-timestamp") {
-        return response;
-    }
-    let verified = if let Some(hub_sig) = hub_sig {
-        verify_whatsapp_hub_signature(secret.as_bytes(), &body, hub_sig)
-    } else if let Some(hermes_sig) = hermes_sig {
-        verify_webhook_signature(secret.as_bytes(), &body, hermes_sig)
-    } else {
-        false
+    let header_event_id = match optional_single_header(&headers, "x-event-id") {
+        Ok(value) => value,
+        Err(response) => return response,
     };
-    if !verified {
+    let timestamp = match optional_single_header(&headers, "x-webhook-timestamp") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let valid_hermes_sig = if let Some(hub_sig) = hub_sig {
+        if !verify_whatsapp_hub_signature(secret.as_bytes(), &body, hub_sig) {
+            return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
+        }
+        false
+    } else if let Some(hermes_sig) = hermes_sig {
+        if let Err(response) = verify_hermes_webhook_headers(
+            "whatsapp",
+            timestamp,
+            header_event_id,
+            hermes_sig,
+            &body,
+            &[secret.as_bytes()],
+        ) {
+            return response;
+        }
+        true
+    } else {
         return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
-    }
+    };
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    if let Some(messages) = extract_whatsapp_cloud_messages(&payload) {
+    let expected_phone = state
+        .config
+        .whatsapp_phone_number_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let Some(messages) = extract_whatsapp_cloud_messages(&payload, expected_phone) {
         if messages.is_empty() {
             return (
                 StatusCode::ACCEPTED,
@@ -3046,12 +3079,35 @@ async fn whatsapp_webhook_post(
         }
         return process_webhook_messages(&state, "whatsapp", messages).await;
     }
+    if let Some(expected_phone) = expected_phone {
+        let reporting_phone = payload
+            .pointer("/entry/0/changes/0/value/metadata/phone_number_id")
+            .or_else(|| payload.get("phone_number_id"))
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if reporting_phone != Some(expected_phone) {
+            return (
+                StatusCode::ACCEPTED,
+                axum::Json(json!({ "accepted": true, "processed": 0 })),
+            )
+                .into_response();
+        }
+    }
+    let payload_event_id = webhook_payload_event_id("whatsapp", &payload);
+    let event_id = if valid_hermes_sig {
+        match resolve_webhook_event_id(header_event_id, payload_event_id) {
+            Ok(event_id) => event_id,
+            Err(response) => return response,
+        }
+    } else {
+        payload_event_id
+    };
     process_webhook_message(
         &state,
         "whatsapp",
         WebhookMessage {
             sender_id: webhook_sender("whatsapp", &payload),
-            event_id: webhook_payload_event_id("whatsapp", &payload),
+            event_id,
             text: webhook_text(&payload).unwrap_or_default(),
         },
     )
@@ -3080,26 +3136,44 @@ async fn msgraph_webhook(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if let Err(response) = optional_single_header(&headers, "x-event-id") {
-        return response;
-    }
-    if let Err(response) = optional_single_header(&headers, "x-webhook-timestamp") {
-        return response;
-    }
-    let valid_hermes_sig = hermes_sig.is_some_and(|sig| {
-        verify_webhook_signature(client_state_secret.as_bytes(), &body, sig)
-            || state
-                .webhook_secret
-                .as_ref()
-                .is_some_and(|secret| verify_webhook_signature(secret.as_bytes(), &body, sig))
-    });
-    if hermes_sig.is_some() && !valid_hermes_sig {
-        return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
-    }
+    let header_event_id = match optional_single_header(&headers, "x-event-id") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let timestamp = match optional_single_header(&headers, "x-webhook-timestamp") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let valid_hermes_sig = if let Some(sig) = hermes_sig {
+        let mut secrets = Vec::with_capacity(2);
+        secrets.push(client_state_secret.as_bytes());
+        if let Some(secret) = state.webhook_secret.as_ref() {
+            secrets.push(secret.as_bytes());
+        }
+        if let Err(response) = verify_hermes_webhook_headers(
+            "msgraph",
+            timestamp,
+            header_event_id,
+            sig,
+            &body,
+            &secrets,
+        ) {
+            return response;
+        }
+        true
+    } else {
+        false
+    };
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
+    let expected_tenant = state
+        .config
+        .msgraph_tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     if let Some(items) = payload.get("value").and_then(Value::as_array) {
         if items.is_empty() {
             if !valid_hermes_sig {
@@ -3128,7 +3202,7 @@ async fn msgraph_webhook(
                 "Invalid Microsoft Graph clientState",
             );
         }
-        let messages = extract_msgraph_messages(items);
+        let messages = extract_msgraph_messages(items, expected_tenant);
         if messages.is_empty() {
             return (
                 StatusCode::ACCEPTED,
@@ -3144,12 +3218,32 @@ async fn msgraph_webhook(
             "Missing Microsoft Graph clientState",
         );
     }
+    if let Some(expected_tenant) = expected_tenant {
+        let reporting_tenant = payload
+            .get("tenantId")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if !reporting_tenant.is_some_and(|tenant| tenant.eq_ignore_ascii_case(expected_tenant)) {
+            return (
+                StatusCode::ACCEPTED,
+                axum::Json(json!({ "accepted": true, "processed": 0 })),
+            )
+                .into_response();
+        }
+    }
+    let event_id = match resolve_webhook_event_id(
+        header_event_id,
+        webhook_payload_event_id("msgraph", &payload),
+    ) {
+        Ok(event_id) => event_id,
+        Err(response) => return response,
+    };
     process_webhook_message(
         &state,
         "msgraph",
         WebhookMessage {
             sender_id: webhook_sender("msgraph", &payload),
-            event_id: webhook_payload_event_id("msgraph", &payload),
+            event_id,
             text: webhook_text(&payload).unwrap_or_default(),
         },
     )
@@ -3163,6 +3257,103 @@ async fn webhook(
     body: Bytes,
 ) -> Response {
     webhook_inner(state, &platform, headers, body).await
+}
+
+/// Build the canonical length-prefixed HMAC input for `x-hermes-signature`.
+///
+/// Format: `v1:<plat_len>:<platform>:<ts_len>:<timestamp>:<has_id>:<id_len>:<event_id>:<body>`.
+pub(crate) fn canonical_webhook_signing_bytes(
+    platform: &str,
+    timestamp: &str,
+    event_id: Option<&str>,
+    body: &[u8],
+) -> Vec<u8> {
+    let (has_id, id_str) = match event_id {
+        Some(id) => ('1', id),
+        None => ('0', ""),
+    };
+    let header = format!(
+        "v1:{}:{platform}:{}:{timestamp}:{has_id}:{}:{id_str}:",
+        platform.len(),
+        timestamp.len(),
+        id_str.len(),
+    );
+    let mut signed = Vec::with_capacity(header.len() + body.len());
+    signed.extend_from_slice(header.as_bytes());
+    signed.extend_from_slice(body);
+    signed
+}
+
+fn validate_webhook_timestamp(ts: &str) -> Result<(), Response> {
+    if ts.is_empty() || !ts.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Invalid webhook timestamp",
+        ));
+    }
+    let Ok(timestamp_secs) = ts.parse::<i64>() else {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Invalid webhook timestamp",
+        ));
+    };
+    if Utc::now().timestamp().abs_diff(timestamp_secs) > WEBHOOK_TIMESTAMP_MAX_SKEW_SECS {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Expired webhook timestamp",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_hermes_webhook_headers(
+    platform: &str,
+    timestamp: Option<&str>,
+    header_event_id: Option<&str>,
+    signature: &str,
+    body: &[u8],
+    secrets: &[&[u8]],
+) -> Result<(), Response> {
+    if let Some(event_id) = header_event_id
+        && !is_valid_webhook_event_id(event_id)
+    {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid webhook event id",
+        ));
+    }
+    let Some(ts) = timestamp else {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Missing webhook timestamp",
+        ));
+    };
+    validate_webhook_timestamp(ts)?;
+    let signed = canonical_webhook_signing_bytes(platform, ts, header_event_id, body);
+    if !secrets
+        .iter()
+        .any(|secret| verify_webhook_signature(secret, &signed, signature))
+    {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Invalid webhook signature",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_webhook_event_id(
+    header_event_id: Option<&str>,
+    payload_event_id: Option<String>,
+) -> Result<Option<String>, Response> {
+    match (header_event_id, payload_event_id) {
+        (Some(header_id), Some(payload_id)) if header_id != payload_id => Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "Conflicting webhook event id between header and payload",
+        )),
+        (Some(header_id), _) => Ok(Some(header_id.to_owned())),
+        (None, payload_id) => Ok(payload_id),
+    }
 }
 
 async fn webhook_inner(
@@ -3195,65 +3386,26 @@ async fn webhook_inner(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if let Some(event_id) = header_event_id
-        && !is_valid_webhook_event_id(event_id)
-    {
-        return error_response(StatusCode::BAD_REQUEST, "Invalid webhook event id");
-    }
-    if let Some(ts) = timestamp {
-        if ts.is_empty() || !ts.bytes().all(|byte| byte.is_ascii_digit()) {
-            return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook timestamp");
-        }
-        let Ok(timestamp_secs) = ts.parse::<i64>() else {
-            return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook timestamp");
-        };
-        if Utc::now().timestamp().abs_diff(timestamp_secs) > 300 {
-            return error_response(StatusCode::UNAUTHORIZED, "Expired webhook timestamp");
-        }
-    }
-    let verified = match (timestamp, header_event_id) {
-        (None, None) => verify_webhook_signature(secret.as_bytes(), &body, signature),
-        (Some(ts), None) => {
-            let mut signed = Vec::with_capacity(ts.len() + 1 + body.len());
-            signed.extend_from_slice(ts.as_bytes());
-            signed.push(b'.');
-            signed.extend_from_slice(&body);
-            verify_webhook_signature(secret.as_bytes(), &signed, signature)
-        }
-        (None, Some(event_id)) => {
-            let mut signed = Vec::with_capacity(event_id.len() + 1 + body.len());
-            signed.extend_from_slice(event_id.as_bytes());
-            signed.push(b'\n');
-            signed.extend_from_slice(&body);
-            verify_webhook_signature(secret.as_bytes(), &signed, signature)
-        }
-        (Some(ts), Some(event_id)) => {
-            let mut signed = Vec::with_capacity(ts.len() + 1 + event_id.len() + 1 + body.len());
-            signed.extend_from_slice(ts.as_bytes());
-            signed.push(b'\n');
-            signed.extend_from_slice(event_id.as_bytes());
-            signed.push(b'\n');
-            signed.extend_from_slice(&body);
-            verify_webhook_signature(secret.as_bytes(), &signed, signature)
-        }
-    };
-    if !verified {
-        return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
+    if let Err(response) = verify_hermes_webhook_headers(
+        platform,
+        timestamp,
+        header_event_id,
+        signature,
+        &body,
+        &[secret.as_bytes()],
+    ) {
+        return response;
     }
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let payload_event_id = webhook_payload_event_id(platform, &payload);
-    let event_id = match (header_event_id, payload_event_id) {
-        (Some(header_id), Some(payload_id)) if header_id != payload_id => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "Conflicting webhook event id between header and payload",
-            );
-        }
-        (Some(header_id), _) => Some(header_id.to_owned()),
-        (None, payload_id) => payload_id,
+    let event_id = match resolve_webhook_event_id(
+        header_event_id,
+        webhook_payload_event_id(platform, &payload),
+    ) {
+        Ok(event_id) => event_id,
+        Err(response) => return response,
     };
     process_webhook_message(
         &state,
@@ -3278,6 +3430,12 @@ async fn process_webhook_messages(
     platform: &str,
     mut messages: Vec<WebhookMessage>,
 ) -> Response {
+    if messages.len() > MAX_WEBHOOK_BATCH_MESSAGES {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Webhook batch exceeds maximum of {MAX_WEBHOOK_BATCH_MESSAGES} messages"),
+        );
+    }
     if messages.len() == 1 {
         return process_webhook_message(state, platform, messages.remove(0)).await;
     }
@@ -3424,16 +3582,30 @@ async fn dispatch_webhook_message(
                 "Gateway is shutting down",
             ));
         }
+        let sender_locked = match state.pairing.lock() {
+            Ok(gate) => gate.is_locked() || gate.is_sender_locked(platform, sender_id),
+            Err(_) => {
+                return Err(error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Pairing registry is unavailable",
+                ));
+            }
+        };
+        if sender_locked {
+            return Err(error_response(
+                StatusCode::FORBIDDEN,
+                "Sender is temporarily locked out after too many failed pairing attempts",
+            ));
+        }
         if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
             return Ok((StatusCode::OK, json!({ "duplicate": true })));
         }
+        let mut claim_guard = WebhookClaimGuard::new(Arc::clone(&state.store), platform, event_id);
         let pair_outcome = match state.pairing.lock() {
             Ok(mut gate) => gate.pair(platform, sender_id, &code),
             Err(_) => {
                 return Err(release_webhook_claim(
-                    &state.store,
-                    platform,
-                    event_id,
+                    &mut claim_guard,
                     error_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Pairing registry is unavailable",
@@ -3441,12 +3613,8 @@ async fn dispatch_webhook_message(
                 ));
             }
         };
-        if let Err(error) = finish_webhook_attempt(
-            &state.store,
-            platform,
-            event_id,
-            WebhookEventStatus::Completed,
-        ) {
+        if let Err(error) = finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+        {
             return Err(hermes_error(&error));
         }
         return match pair_outcome {
@@ -3454,11 +3622,12 @@ async fn dispatch_webhook_message(
             Err(error) => Err(error_response(StatusCode::FORBIDDEN, error.to_string())),
         };
     }
+    let qualified_sender = format!("{platform}:{sender_id}");
     let configured_sender = state
         .config
         .allow_from
         .iter()
-        .any(|allowed| allowed == sender_id || allowed == &format!("{platform}:{sender_id}"));
+        .any(|allowed| allowed == &qualified_sender);
     let paired_sender = match state.pairing.lock() {
         Ok(gate) => gate.is_authorized(platform, sender_id),
         Err(_) => {
@@ -3477,16 +3646,14 @@ async fn dispatch_webhook_message(
     if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
         return Ok((StatusCode::OK, json!({ "duplicate": true })));
     }
+    let mut claim_guard = WebhookClaimGuard::new(Arc::clone(&state.store), platform, event_id);
     let session_id = webhook_session(platform, sender_id);
     match control_action(text) {
         ControlAction::Stop => {
             let outcome = cancel_session(&state.agent, &state.controls, &session_id);
-            if let Err(error) = finish_webhook_attempt(
-                &state.store,
-                platform,
-                event_id,
-                WebhookEventStatus::Completed,
-            ) {
+            if let Err(error) =
+                finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+            {
                 return Err(hermes_error(&error));
             }
             return match outcome {
@@ -3499,9 +3666,7 @@ async fn dispatch_webhook_message(
         }
         _ if shutdown_requested(state.shutdown.as_ref()) => {
             return Err(release_webhook_claim(
-                &state.store,
-                platform,
-                event_id,
+                &mut claim_guard,
                 error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
             ));
         }
@@ -3509,12 +3674,9 @@ async fn dispatch_webhook_message(
             let resolved = state.approval_broker.as_ref().is_some_and(|broker| {
                 broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
             }) || state.agent.respond_approval(session_id.as_str(), choice);
-            if let Err(error) = finish_webhook_attempt(
-                &state.store,
-                platform,
-                event_id,
-                WebhookEventStatus::Completed,
-            ) {
+            if let Err(error) =
+                finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+            {
                 return Err(hermes_error(&error));
             }
             return Ok((
@@ -3525,21 +3687,15 @@ async fn dispatch_webhook_message(
         ControlAction::Pair(_) | ControlAction::None => {}
     }
     if text.trim().is_empty() {
-        if let Err(error) = finish_webhook_attempt(
-            &state.store,
-            platform,
-            event_id,
-            WebhookEventStatus::Completed,
-        ) {
+        if let Err(error) = finish_webhook_attempt(&mut claim_guard, WebhookEventStatus::Completed)
+        {
             return Err(hermes_error(&error));
         }
         return Ok((StatusCode::ACCEPTED, json!({ "accepted": true })));
     }
     let Ok(_turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
         return Err(release_webhook_claim(
-            &state.store,
-            platform,
-            event_id,
+            &mut claim_guard,
             error_response(StatusCode::TOO_MANY_REQUESTS, "Too many concurrent turns"),
         ));
     };
@@ -3547,9 +3703,7 @@ async fn dispatch_webhook_message(
         ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
     {
         return Err(release_webhook_claim(
-            &state.store,
-            platform,
-            event_id,
+            &mut claim_guard,
             hermes_error(&error),
         ));
     }
@@ -3563,20 +3717,13 @@ async fn dispatch_webhook_message(
             } else {
                 hermes_error(&error)
             };
-            return Err(release_webhook_claim(
-                &state.store,
-                platform,
-                event_id,
-                response,
-            ));
+            return Err(release_webhook_claim(&mut claim_guard, response));
         }
     };
     if shutdown_requested(state.shutdown.as_ref()) || *prebooked.0.borrow() {
         drop(prebooked);
         return Err(release_webhook_claim(
-            &state.store,
-            platform,
-            event_id,
+            &mut claim_guard,
             error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
         ));
     }
@@ -3595,7 +3742,7 @@ async fn dispatch_webhook_message(
     } else {
         WebhookEventStatus::Failed
     };
-    if let Err(error) = finish_webhook_attempt(&state.store, platform, event_id, event_status) {
+    if let Err(error) = finish_webhook_attempt(&mut claim_guard, event_status) {
         return Err(hermes_error(&error));
     }
     match result {
@@ -3649,29 +3796,106 @@ fn claim_webhook_or_duplicate(
     }
 }
 
+struct WebhookClaimGuard {
+    store: Arc<StateStore>,
+    platform: String,
+    event_id: String,
+    armed: bool,
+}
+
+impl WebhookClaimGuard {
+    fn new(store: Arc<StateStore>, platform: &str, event_id: &str) -> Self {
+        Self {
+            store,
+            platform: platform.to_owned(),
+            event_id: event_id.to_owned(),
+            armed: true,
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WebhookClaimGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                platform = %self.platform,
+                event_id = %self.event_id,
+                "abandoned webhook claim dropped outside a Tokio runtime; awaiting periodic reclaim"
+            );
+            return;
+        };
+        let Ok(permit) = Arc::clone(&WEBHOOK_CLEANUP_SEMAPHORE).try_acquire_owned() else {
+            tracing::warn!(
+                platform = %self.platform,
+                event_id = %self.event_id,
+                "webhook claim cleanup pool saturated; awaiting periodic reclaim"
+            );
+            return;
+        };
+        let store = Arc::clone(&self.store);
+        let platform = std::mem::take(&mut self.platform);
+        let event_id = std::mem::take(&mut self.event_id);
+        handle.spawn_blocking(move || {
+            let _permit = permit;
+            if let Err(error) = store.finish_webhook_event(
+                &platform,
+                &event_id,
+                WebhookEventStatus::Failed,
+                Utc::now().timestamp(),
+            ) {
+                tracing::warn!(
+                    %error,
+                    %platform,
+                    %event_id,
+                    "failed to mark abandoned webhook claim as failed; awaiting periodic reclaim"
+                );
+            }
+        });
+    }
+}
+
 fn release_webhook_claim(
-    store: &StateStore,
-    platform: &str,
-    event_id: &str,
+    claim_guard: &mut WebhookClaimGuard,
     original_error: Response,
 ) -> Response {
-    match store.release_webhook_event(platform, event_id) {
-        Ok(true) => original_error,
-        Ok(false) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Webhook event claim could not be released",
-        ),
+    match claim_guard
+        .store
+        .release_webhook_event(&claim_guard.platform, &claim_guard.event_id)
+    {
+        Ok(true) => {
+            claim_guard.disarm();
+            original_error
+        }
+        Ok(false) => {
+            claim_guard.disarm();
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Webhook event claim could not be released",
+            )
+        }
         Err(error) => hermes_error(&error),
     }
 }
 
 fn finish_webhook_attempt(
-    store: &StateStore,
-    platform: &str,
-    event_id: &str,
+    claim_guard: &mut WebhookClaimGuard,
     status: WebhookEventStatus,
 ) -> HermesResult<()> {
-    if store.finish_webhook_event(platform, event_id, status, Utc::now().timestamp())? {
+    let updated = claim_guard.store.finish_webhook_event(
+        &claim_guard.platform,
+        &claim_guard.event_id,
+        status,
+        Utc::now().timestamp(),
+    )?;
+    claim_guard.disarm();
+    if updated {
         Ok(())
     } else {
         Err(HermesError::Storage(
@@ -3696,7 +3920,10 @@ fn verify_whatsapp_hub_signature(secret: &[u8], body: &[u8], header: &str) -> bo
     Redactor::constant_time_eq(&expected, &provided)
 }
 
-fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<WebhookMessage>> {
+fn extract_whatsapp_cloud_messages(
+    payload: &Value,
+    expected_phone_number_id: Option<&str>,
+) -> Option<Vec<WebhookMessage>> {
     let entries = payload.get("entry")?.as_array()?;
     let mut messages = Vec::new();
     for entry in entries {
@@ -3704,11 +3931,19 @@ fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<WebhookMessage
             continue;
         };
         for change in changes {
-            let Some(items) = change
-                .get("value")
-                .and_then(|value| value.get("messages"))
-                .and_then(Value::as_array)
-            else {
+            let Some(value) = change.get("value") else {
+                continue;
+            };
+            if let Some(expected) = expected_phone_number_id {
+                let reporting = value
+                    .pointer("/metadata/phone_number_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim);
+                if reporting != Some(expected) {
+                    continue;
+                }
+            }
+            let Some(items) = value.get("messages").and_then(Value::as_array) else {
                 continue;
             };
             for item in items {
@@ -3722,15 +3957,27 @@ fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<WebhookMessage
                     ),
                     text: text.to_owned(),
                 });
+                if messages.len() > MAX_WEBHOOK_BATCH_MESSAGES {
+                    return Some(messages);
+                }
             }
         }
     }
     Some(messages)
 }
 
-fn extract_msgraph_messages(items: &[Value]) -> Vec<WebhookMessage> {
+fn extract_msgraph_messages(
+    items: &[Value],
+    expected_tenant_id: Option<&str>,
+) -> Vec<WebhookMessage> {
     let mut messages = Vec::new();
     for item in items {
+        if let Some(expected) = expected_tenant_id {
+            let reporting = item.get("tenantId").and_then(Value::as_str).map(str::trim);
+            if !reporting.is_some_and(|tenant| tenant.eq_ignore_ascii_case(expected)) {
+                continue;
+            }
+        }
         let resource = item.get("resourceData").unwrap_or(item);
         let Some(text) = resource
             .pointer("/body/content")
@@ -3757,6 +4004,9 @@ fn extract_msgraph_messages(items: &[Value]) -> Vec<WebhookMessage> {
             ),
             text: text.to_owned(),
         });
+        if messages.len() > MAX_WEBHOOK_BATCH_MESSAGES {
+            break;
+        }
     }
     messages
 }
@@ -3969,24 +4219,89 @@ pub async fn serve(state: Arc<GatewayState>, shutdown: watch::Receiver<bool>) ->
     serve_runtime(listener, runtime, shutdown).await
 }
 
+fn reclaim_all_stale_webhook_events(store: &StateStore, lease_secs: i64) -> HermesResult<usize> {
+    let now_secs = Utc::now().timestamp();
+    let mut total = 0_usize;
+    loop {
+        let reclaimed = store.reclaim_stale_processing_webhook_events(now_secs, lease_secs)?;
+        total = total.saturating_add(reclaimed);
+        if reclaimed < WEBHOOK_RECLAIM_BATCH_LIMIT {
+            return Ok(total);
+        }
+    }
+}
+
+fn spawn_webhook_reclaim_task(
+    store: Arc<StateStore>,
+    interval: Duration,
+    lease_secs: i64,
+    mut shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = wait_for_shutdown(&mut shutdown) => break,
+                _ = ticker.tick() => {
+                    let store = Arc::clone(&store);
+                    match tokio::task::spawn_blocking(move || {
+                        reclaim_all_stale_webhook_events(&store, lease_secs)
+                    })
+                    .await
+                    {
+                        Ok(Ok(reclaimed)) if reclaimed > 0 => {
+                            tracing::warn!(reclaimed, "reclaimed stale processing webhook events");
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "failed periodic webhook reclaim sweep");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "periodic webhook reclaim task aborted");
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 async fn serve_runtime(
     listener: TcpListener,
     runtime: Arc<RuntimeState>,
     mut shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
-    let reclaimed = runtime
-        .store
-        .reclaim_stale_processing_webhook_events(Utc::now().timestamp(), 86_400)?;
+    let reclaimed =
+        reclaim_all_stale_webhook_events(&runtime.store, WEBHOOK_PROCESSING_LEASE_SECS)?;
     if reclaimed > 0 {
         tracing::warn!(reclaimed, "reclaimed stale processing webhook events");
     }
+    let mut reclaim_task = spawn_webhook_reclaim_task(
+        Arc::clone(&runtime.store),
+        WEBHOOK_RECLAIM_INTERVAL,
+        WEBHOOK_PROCESSING_LEASE_SECS,
+        shutdown.clone(),
+    );
     let controls = Arc::clone(&runtime.controls);
-    axum::serve(listener, router_from_runtime(runtime))
+    let serve_result = axum::serve(listener, router_from_runtime(runtime))
         .with_graceful_shutdown(async move {
             wait_for_shutdown(&mut shutdown).await;
             controls.begin_shutdown();
         })
-        .await?;
+        .await;
+    if serve_result.is_ok() {
+        if tokio::time::timeout(Duration::from_secs(1), &mut reclaim_task)
+            .await
+            .is_err()
+        {
+            reclaim_task.abort();
+        }
+    } else {
+        reclaim_task.abort();
+    }
+    serve_result?;
     Ok(())
 }
 
@@ -4107,6 +4422,18 @@ pub(crate) fn build_router_for_test_with_options(
     pairing: Arc<Mutex<PairingGate>>,
     options: TestRouterOptions,
 ) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
+    let runtime = build_runtime_for_test_with_options(agent, pairing, options)?;
+    let store = Arc::clone(&runtime.store);
+    let controls = Arc::clone(&runtime.controls);
+    Ok((router_from_runtime(runtime), store, controls))
+}
+
+#[cfg(test)]
+fn build_runtime_for_test_with_options(
+    agent: Arc<dyn GatewayAgent>,
+    pairing: Arc<Mutex<PairingGate>>,
+    options: TestRouterOptions,
+) -> HermesResult<Arc<RuntimeState>> {
     let store = match options.store {
         Some(store) => store,
         None => Arc::new(StateStore::open_in_memory()?),
@@ -4117,7 +4444,7 @@ pub(crate) fn build_router_for_test_with_options(
         hermes_cron::MissedRunPolicy::RunOnce,
     )?);
     let controls = Arc::new(TurnControls::default());
-    let runtime = Arc::new(RuntimeState {
+    Ok(Arc::new(RuntimeState {
         agent,
         store: store.clone(),
         cron,
@@ -4151,8 +4478,7 @@ pub(crate) fn build_router_for_test_with_options(
         sse_output_capacity: options.sse_output_capacity,
         stream_send_timeout: options.stream_send_timeout,
         ws_read_hook: options.ws_read_hook,
-    });
-    Ok((router_from_runtime(runtime), store, controls))
+    }))
 }
 
 #[cfg(test)]
@@ -5063,5 +5389,513 @@ mod security_hardening_tests {
         assert_eq!(victim_rx.await.unwrap(), ApprovalChoice::ApproveOnce);
 
         server.abort();
+    }
+
+    fn sign_hmac_bytes(secret: &str, bytes: &[u8]) -> String {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(bytes);
+        hex::encode(mac.finalize().into_bytes())
+    }
+
+    async fn raw_http_post(
+        addr: SocketAddr,
+        path: &str,
+        body: &str,
+        headers: &[(&str, String)],
+    ) -> (u16, String) {
+        let mut req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            use std::fmt::Write as _;
+            let _ = write!(req, "{name}: {value}\r\n");
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        let raw = raw_http(addr, &req).await;
+        let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, resp_body.to_owned())
+    }
+
+    fn canonical_headers(
+        secret: &str,
+        platform: &str,
+        timestamp: &str,
+        event_id: Option<&str>,
+        body: &str,
+    ) -> Vec<(&'static str, String)> {
+        let sig = sign_hmac_bytes(
+            secret,
+            &canonical_webhook_signing_bytes(platform, timestamp, event_id, body.as_bytes()),
+        );
+        let mut out = vec![
+            ("x-hermes-signature", sig),
+            ("x-webhook-timestamp", timestamp.to_owned()),
+        ];
+        if let Some(id) = event_id {
+            out.push(("x-event-id", id.to_owned()));
+        }
+        out
+    }
+
+    struct CountingAgent(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait]
+    impl GatewayAgent for CountingAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(TurnOutput {
+                content: format!("ok:{prompt}"),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    struct GateAgent {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl GatewayAgent for GateAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(TurnOutput {
+                content: "done".to_owned(),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    async fn spawn_hs04_router() -> (
+        SocketAddr,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"hs04-pairing").unwrap()));
+        {
+            let mut gate = pairing.lock().unwrap();
+            for (platform, sender) in [
+                ("telegram", "100"),
+                ("slack", "100"),
+                ("whatsapp", "15550001"),
+                ("msgraph", "user-1"),
+            ] {
+                let code = gate.issue_code().unwrap();
+                gate.pair(platform, sender, &code).unwrap();
+            }
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let config = GatewayConfig {
+            allow_from: vec!["bare-alice".to_owned(), "webhook:scoped-bob".to_owned()],
+            whatsapp_phone_number_id: Some("phone-123".to_owned()),
+            msgraph_tenant_id: Some("tenant-abc".to_owned()),
+            ..GatewayConfig::default()
+        };
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(CountingAgent(Arc::clone(&calls))),
+            pairing,
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("shared-sec".to_owned())),
+                whatsapp_app_secret: Some(Zeroizing::new("wa-sec".to_owned())),
+                msgraph_client_state: Some(Zeroizing::new("ms-state".to_owned())),
+                config,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, calls, server)
+    }
+
+    #[tokio::test]
+    async fn hs04_webhook_binds_platform_timestamp_and_allow_from() {
+        let (addr, calls, server) = spawn_hs04_router().await;
+        let ts = Utc::now().timestamp().to_string();
+
+        // Missing timestamp -> 401 even with legacy raw signature.
+        let body = json!({"sender_id": "scoped-bob", "event_id": "e1", "text": "hi"}).to_string();
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/webhook",
+            &body,
+            &[(
+                "x-hermes-signature",
+                sign_hmac_bytes("shared-sec", body.as_bytes()),
+            )],
+        )
+        .await;
+        assert_eq!(status, 401);
+
+        // Signature for `telegram` replayed against `slack` -> 401.
+        let cross = json!({"event": {"user": "100", "text": "hi"}, "event_id": "x1", "update_id": "x1", "message": {"from": {"id": "100"}, "text": "hi"}}).to_string();
+        let tg_headers = canonical_headers("shared-sec", "telegram", &ts, None, &cross);
+        let (status, _) = raw_http_post(addr, "/webhooks/slack", &cross, &tg_headers).await;
+        assert_eq!(status, 401);
+
+        // `allow_from` ignores bare IDs and scopes `platform:sender_id` to that platform only.
+        let bare = json!({"sender_id": "bare-alice", "event_id": "a1", "text": "hi"}).to_string();
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/webhook",
+            &bare,
+            &canonical_headers("shared-sec", "webhook", &ts, None, &bare),
+        )
+        .await;
+        assert_eq!(status, 403);
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/webhook",
+            &body,
+            &canonical_headers("shared-sec", "webhook", &ts, None, &body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let slack_bob =
+            json!({"user_id": "scoped-bob", "event_id": "sb1", "text": "hi"}).to_string();
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/slack",
+            &slack_bob,
+            &canonical_headers("shared-sec", "slack", &ts, None, &slack_bob),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs04_webhook_filters_whatsapp_phone_and_msgraph_tenant() {
+        let (addr, calls, server) = spawn_hs04_router().await;
+        let ts = Utc::now().timestamp().to_string();
+
+        // WhatsApp `x-hermes-signature` requires timestamp + platform="whatsapp" + phone_number_id.
+        let wa_missing_phone = json!({
+            "entry": [{"changes": [{"value": {"messages": [{"from": "15550001", "id": "w0", "text": {"body": "hi"}}]}}]}]
+        })
+        .to_string();
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/whatsapp",
+            &wa_missing_phone,
+            &[(
+                "x-hermes-signature",
+                sign_hmac_bytes("wa-sec", wa_missing_phone.as_bytes()),
+            )],
+        )
+        .await;
+        assert_eq!(status, 401);
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/whatsapp",
+            &wa_missing_phone,
+            &canonical_headers("wa-sec", "webhook", &ts, None, &wa_missing_phone),
+        )
+        .await;
+        assert_eq!(status, 401);
+        let (status, resp) = raw_http_post(
+            addr,
+            "/webhooks/whatsapp",
+            &wa_missing_phone,
+            &canonical_headers("wa-sec", "whatsapp", &ts, None, &wa_missing_phone),
+        )
+        .await;
+        assert_eq!(status, 202, "{resp}");
+        assert!(resp.contains("\"processed\":0"), "{resp}");
+        let wa_ok = json!({
+            "entry": [{"changes": [{"value": {
+                "metadata": {"phone_number_id": "phone-123"},
+                "messages": [{"from": "15550001", "id": "w1", "text": {"body": "hi"}}]
+            }}]}]
+        })
+        .to_string();
+        let (status, resp) = raw_http_post(
+            addr,
+            "/webhooks/whatsapp",
+            &wa_ok,
+            &canonical_headers("wa-sec", "whatsapp", &ts, None, &wa_ok),
+        )
+        .await;
+        assert_eq!(status, 200, "{resp}");
+
+        // MS Graph filters by configured `tenantId` (case-insensitive, missing/wrong skipped).
+        for tenant_opt in [None, Some("other-tenant")] {
+            let mut item = json!({
+                "clientState": "ms-state",
+                "id": format!("m-{tenant_opt:?}"),
+                "resourceData": {"id": format!("m-{tenant_opt:?}"), "from": {"user": {"id": "user-1"}}, "body": {"content": "hi"}}
+            });
+            if let Some(t) = tenant_opt {
+                item.as_object_mut()
+                    .unwrap()
+                    .insert("tenantId".to_owned(), json!(t));
+            }
+            let payload = json!({"value": [item]}).to_string();
+            let (status, resp) = raw_http_post(addr, "/webhooks/msgraph", &payload, &[]).await;
+            assert_eq!(status, 202, "{resp}");
+            assert!(resp.contains("\"processed\":0"), "{resp}");
+        }
+        let ms_ok = json!({
+            "value": [{
+                "clientState": "ms-state",
+                "tenantId": "TENANT-ABC",
+                "resourceData": {"id": "m-ok", "from": {"user": {"id": "user-1"}}, "body": {"content": "hi"}}
+            }]
+        })
+        .to_string();
+        let (status, resp) = raw_http_post(addr, "/webhooks/msgraph", &ms_ok, &[]).await;
+        assert_eq!(status, 200, "{resp}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs05_webhook_batch_cap_and_locked_out_pair_skip_ledger() {
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"hs05-pairing").unwrap()));
+        let code = pairing.lock().unwrap().issue_code().unwrap();
+        pairing
+            .lock()
+            .unwrap()
+            .pair("whatsapp", "15550001", &code)
+            .unwrap();
+        let (router, store, _controls) = build_router_for_test_with_options(
+            Arc::new(NoopAgent),
+            Arc::clone(&pairing),
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("hs05-sec".to_owned())),
+                whatsapp_app_secret: Some(Zeroizing::new("wa-sec".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let ts = Utc::now().timestamp().to_string();
+
+        let messages = (0..=MAX_WEBHOOK_BATCH_MESSAGES)
+            .map(|idx| json!({"from": "15550001", "id": format!("wamid.{idx}"), "text": {"body": "hi"}}))
+            .collect::<Vec<_>>();
+        let batch =
+            json!({"entry": [{"changes": [{"value": {"messages": messages}}]}]}).to_string();
+        let hub_sig = format!("sha256={}", sign_hmac_bytes("wa-sec", batch.as_bytes()));
+        let (status, resp) = raw_http_post(
+            addr,
+            "/webhooks/whatsapp",
+            &batch,
+            &[("x-hub-signature-256", hub_sig)],
+        )
+        .await;
+        assert_eq!(status, 413, "{resp}");
+        assert_eq!(
+            store
+                .claim_webhook_event("whatsapp", "wamid.0", Utc::now().timestamp(), 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+
+        // 5 distinct invalid `/pair` attempts lock out `mallory`; 6th must not write to the ledger.
+        for idx in 1..=5 {
+            let body = json!({
+                "sender_id": "mallory",
+                "event_id": format!("pair-{idx}"),
+                "text": format!("/pair WRONG{idx}")
+            })
+            .to_string();
+            let (status, _) = raw_http_post(
+                addr,
+                "/webhooks/webhook",
+                &body,
+                &canonical_headers("hs05-sec", "webhook", &ts, None, &body),
+            )
+            .await;
+            assert_eq!(status, 403);
+        }
+        assert!(
+            pairing
+                .lock()
+                .unwrap()
+                .is_sender_locked("webhook", "mallory")
+        );
+        let locked_body = json!({
+            "sender_id": "mallory",
+            "event_id": "pair-6-after-lock",
+            "text": "/pair WRONG6"
+        })
+        .to_string();
+        let (status, _) = raw_http_post(
+            addr,
+            "/webhooks/webhook",
+            &locked_body,
+            &canonical_headers("hs05-sec", "webhook", &ts, None, &locked_body),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            store
+                .claim_webhook_event("webhook", "pair-6-after-lock", Utc::now().timestamp(), 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hs15_aborted_webhook_claim_marked_failed_and_periodic_reclaim_runs() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"hs15-pairing").unwrap()));
+        let code = pairing.lock().unwrap().issue_code().unwrap();
+        pairing
+            .lock()
+            .unwrap()
+            .pair("webhook", "alice", &code)
+            .unwrap();
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(GateAgent {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            }),
+            pairing,
+            TestRouterOptions {
+                store: Some(Arc::clone(&store)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let task = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                let msg = WebhookMessage {
+                    sender_id: Some("alice".to_owned()),
+                    event_id: Some("abort-evt-1".to_owned()),
+                    text: "slow".to_owned(),
+                };
+                let _ = dispatch_webhook_message(&runtime, "webhook", &msg).await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while store
+            .webhook_event_status_for_test("webhook", "abort-evt-1")
+            .unwrap()
+            .as_deref()
+            != Some("failed")
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "aborted claim remained in status {:?}",
+                store
+                    .webhook_event_status_for_test("webhook", "abort-evt-1")
+                    .unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            store
+                .claim_webhook_event("webhook", "abort-evt-1", Utc::now().timestamp(), 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+
+        // Periodic reclaim drains > WEBHOOK_RECLAIM_BATCH_LIMIT stale rows while preserving fresh ones.
+        let now = Utc::now().timestamp();
+        for idx in 0..(WEBHOOK_RECLAIM_BATCH_LIMIT + 5) {
+            assert_eq!(
+                store
+                    .claim_webhook_event(
+                        "webhook",
+                        &format!("stale-{idx}"),
+                        now - 1_000,
+                        7 * 86_400
+                    )
+                    .unwrap(),
+                WebhookEventClaim::Claimed
+            );
+        }
+        assert_eq!(
+            store
+                .claim_webhook_event("webhook", "fresh-processing", now - 10, 7 * 86_400)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let reclaim_task = spawn_webhook_reclaim_task(
+            Arc::clone(&store),
+            Duration::from_millis(20),
+            900,
+            shutdown_rx,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while store
+            .count_webhook_events_by_status_for_test("processing")
+            .unwrap()
+            > 1
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "stale processing rows were not reclaimed; remaining={}",
+                store
+                    .count_webhook_events_by_status_for_test("processing")
+                    .unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            store
+                .webhook_event_status_for_test("webhook", "fresh-processing")
+                .unwrap()
+                .as_deref(),
+            Some("processing")
+        );
+        assert_eq!(
+            store
+                .webhook_event_status_for_test(
+                    "webhook",
+                    &format!("stale-{}", WEBHOOK_RECLAIM_BATCH_LIMIT + 4),
+                )
+                .unwrap()
+                .as_deref(),
+            Some("failed")
+        );
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(1), reclaim_task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

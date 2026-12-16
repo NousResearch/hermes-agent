@@ -267,10 +267,16 @@ pub struct GatewayConfig {
     pub port: u16,
     /// Expose OpenAI-compatible `/v1/chat/completions` API.
     pub enable_openai_api: bool,
-    /// Allowlisted user IDs for paired DM platforms.
+    /// Allowlisted `platform:sender_id` entries for multi-platform webhooks (bare IDs are ignored).
     pub allow_from: Vec<String>,
     /// Admin user IDs permitted to execute `/login` and `/config`.
     pub allow_admin_from: Vec<String>,
+    /// Optional Meta WhatsApp Cloud API `metadata.phone_number_id` required on inbound webhooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whatsapp_phone_number_id: Option<String>,
+    /// Optional Microsoft Graph `tenantId` required on inbound webhooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msgraph_tenant_id: Option<String>,
 }
 
 impl Default for GatewayConfig {
@@ -281,6 +287,8 @@ impl Default for GatewayConfig {
             enable_openai_api: true,
             allow_from: Vec::new(),
             allow_admin_from: Vec::new(),
+            whatsapp_phone_number_id: None,
+            msgraph_tenant_id: None,
         }
     }
 }

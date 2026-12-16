@@ -847,7 +847,8 @@ class AuthorityConnection:
             # unchanged, which still answer ``permission_denied`` for an unentitled actor.
             self.authority.authorize(self.actor, ref, 'session:read')
             try:
-                snapshot = await self.authority.attach(self.actor, ref)
+                snapshot = await self.authority.attach(
+                    self.actor, ref, replay_from=self.replay_cursors.pop(ref.session_id, None))
             except AuthorityRefusal:
                 snapshot = None
             if snapshot is not None:

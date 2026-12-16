@@ -75,3 +75,27 @@ async def test_an_actor_without_session_read_is_still_refused(authority):
     with pytest.raises(RuntimeStoreError, match='permission_denied'):
         await connection.submit(SessionRef('p', 's'), {'text': 'hello', 'submission_id': 'r2'})
     assert 's' not in connection.subscriptions
+
+
+@pytest.mark.asyncio
+async def test_events_missed_before_a_sibling_submit_still_reach_the_reconnected_client(tmp_path, monkeypatch):
+    """Reconnect: replay, then a submit, then resume. The submit's attach is this socket's join,
+    so it owes the events published since the replay."""
+    from tests.gateway.test_tui_detach_end_stamp import _call, _native, _owner
+    from tests.waiting import async_wait_until
+
+    _db, owner = await _owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(owner, '_schedule', lambda ref: None)
+    sid = (await _call(_native(owner, tmp_path), 'session.create', request_id='c1'))['session_id']
+    client = _native(owner, tmp_path)
+    frames = []
+    client.transport.write = lambda frame: frames.append(frame) or True
+    stream = owner.sessions[sid].event_stream
+    epoch, sequence = stream.watermark()
+    await _call(client, 'session.events.since', session_id=sid, replay_epoch=epoch, last_sequence=sequence)
+    stream.publish(sid, {'marker': 'zq-gap-frame'}, event_type='session.info')
+
+    await _call(client, 'prompt.submit', session_id=sid, text='hello', submission_id='r1')
+    await _call(client, 'session.resume', session_id=sid)
+
+    await async_wait_until(lambda: any('zq-gap-frame' in str(f) for f in frames), timeout=5)

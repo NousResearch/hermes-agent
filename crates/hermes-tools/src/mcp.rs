@@ -131,23 +131,31 @@ pub struct JsonRpcResponse {
 
 impl JsonRpcResponse {
     fn into_result(self, expected_id: u64) -> HermesResult<Value> {
+        self.into_result_with_token(expected_id, None)
+    }
+
+    fn into_result_with_token(
+        self,
+        expected_id: u64,
+        bearer_token: Option<&str>,
+    ) -> HermesResult<Value> {
         if self.jsonrpc != "2.0" {
             return Err(HermesError::Protocol(format!(
                 "unsupported JSON-RPC version '{}'",
-                sanitize_mcp_error_text(&self.jsonrpc)
+                sanitize_mcp_error_text_with_token(&self.jsonrpc, bearer_token)
             )));
         }
         if self.id != json!(expected_id) {
             return Err(HermesError::Protocol(format!(
                 "MCP response id {} does not match request id {expected_id}",
-                sanitize_mcp_error_text(&self.id.to_string())
+                sanitize_mcp_error_text_with_token(&self.id.to_string(), bearer_token)
             )));
         }
         if let Some(error) = self.error {
-            let message = sanitize_mcp_error_text(&error.message);
+            let message = sanitize_mcp_error_text_with_token(&error.message, bearer_token);
             let data = error.data.as_ref().map_or_else(
                 || "no data".to_owned(),
-                |data| sanitize_mcp_error_text(&data.to_string()),
+                |data| sanitize_mcp_error_text_with_token(&data.to_string(), bearer_token),
             );
             return Err(HermesError::Protocol(format!(
                 "MCP JSON-RPC error {}: {message} ({data})",
@@ -168,6 +176,32 @@ pub fn sanitize_mcp_error_text(raw: &str) -> String {
         .filter(|character| !character.is_control())
         .take(300)
         .collect()
+}
+
+fn scrub_bearer_token(raw: &str, bearer_token: Option<&str>) -> String {
+    match bearer_token.filter(|token| !token.is_empty()) {
+        Some(token) => raw.replace(token, "[REDACTED]"),
+        None => raw.to_owned(),
+    }
+}
+
+fn sanitize_mcp_error_text_with_token(raw: &str, bearer_token: Option<&str>) -> String {
+    sanitize_mcp_error_text(&scrub_bearer_token(raw, bearer_token))
+}
+
+fn sanitized_endpoint_for_output(url: &Url) -> String {
+    if url.cannot_be_a_base() {
+        return "[REDACTED_URL]".to_owned();
+    }
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    let mut output = format!("{}://{host}", url.scheme());
+    if let Some(port) = url.port() {
+        let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
+    }
+    output.push_str(url.path());
+    output
 }
 
 /// Description and JSON schema advertised for one MCP tool.
@@ -426,6 +460,13 @@ fn validate_discovered_names(descriptors: &[McpToolDescriptor]) -> HermesResult<
 }
 
 fn parse_tools_list(result: Value) -> HermesResult<Vec<McpToolDescriptor>> {
+    parse_tools_list_with_token(result, None)
+}
+
+fn parse_tools_list_with_token(
+    result: Value,
+    bearer_token: Option<&str>,
+) -> HermesResult<Vec<McpToolDescriptor>> {
     let tools = match result {
         Value::Object(mut map) => match map.remove("tools") {
             Some(Value::Array(tools)) => tools,
@@ -447,7 +488,8 @@ fn parse_tools_list(result: Value) -> HermesResult<Vec<McpToolDescriptor>> {
             tools.len()
         )));
     }
-    Ok(serde_json::from_value(Value::Array(tools))?)
+    serde_json::from_value(Value::Array(tools))
+        .map_err(|error| scrub_serialization_error(error.into(), bearer_token))
 }
 
 fn filter_allowed_discovered(
@@ -541,7 +583,7 @@ impl std::fmt::Debug for McpHttpClient {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("McpHttpClient")
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &sanitized_endpoint_for_output(&self.endpoint))
             .finish_non_exhaustive()
     }
 }
@@ -565,6 +607,11 @@ impl McpHttpClient {
         let endpoint = Url::parse(endpoint).map_err(|error| {
             HermesError::Validation(format!("invalid MCP HTTP endpoint: {error}"))
         })?;
+        if !endpoint.username().is_empty() || endpoint.password().is_some() {
+            return Err(HermesError::Validation(
+                "MCP HTTP endpoint must not contain embedded credentials".to_owned(),
+            ));
+        }
         Ok(Self {
             endpoint,
             allow_private,
@@ -625,9 +672,18 @@ impl McpHttpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
-        if self.bearer_token.is_some() && !self.allow_private && self.endpoint.scheme() != "https" {
+        let bearer = self.bearer_token.as_deref().map(String::as_str);
+        let is_loopback = self.endpoint.host().is_some_and(|host| match host {
+            url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(address) => address.is_loopback(),
+            url::Host::Ipv6(address) => address.is_loopback(),
+        });
+        let allows_plaintext =
+            self.allow_private && is_loopback && self.endpoint.scheme() == "http";
+        if bearer.is_some() && self.endpoint.scheme() != "https" && !allows_plaintext {
             return Err(HermesError::Validation(
-                "refusing to send MCP bearer token over a non-HTTPS endpoint".to_owned(),
+                "refusing to send MCP bearer token over a non-HTTPS endpoint (only loopback HTTP is permitted when private access is allowed)"
+                    .to_owned(),
             ));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -637,6 +693,18 @@ impl McpHttpClient {
             self.allow_private,
         )
         .await?;
+        if bearer.is_some()
+            && validated_url.scheme() != "https"
+            && (pinned_addrs.is_empty()
+                || !pinned_addrs
+                    .iter()
+                    .all(|addr| addr.ip().to_canonical().is_loopback()))
+        {
+            return Err(HermesError::Validation(
+                "refusing to send MCP bearer token over a non-HTTPS endpoint (resolved address is not loopback)"
+                    .to_owned(),
+            ));
+        }
         let client = http_client(&validated_url, &pinned_addrs)?;
         let mut request_builder = client
             .post(validated_url)
@@ -645,32 +713,36 @@ impl McpHttpClient {
                 "application/json, text/event-stream",
             )
             .json(&request);
-        if let Some(token) = self.bearer_token.as_ref() {
-            request_builder = request_builder.header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", token.as_str()),
-            );
+        if let Some(token) = bearer {
+            request_builder =
+                request_builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let response = request_builder
             .send()
             .await
-            .map_err(|err| http_error(err, None))?
+            .map_err(|err| http_error(err, None, bearer))?
             .error_for_status()
-            .map_err(|err| http_error(err, None))?;
-        let response: JsonRpcResponse = read_http_json(response, Some(id)).await?;
-        response.into_result(id)
+            .map_err(|err| http_error(err, None, bearer))?;
+        let response: JsonRpcResponse = read_http_json(response, Some(id), bearer).await?;
+        response.into_result_with_token(id, bearer)
     }
 }
 
 #[async_trait]
 impl McpClient for McpHttpClient {
     async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
-        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
+        let bearer_token = self.bearer_token.as_deref().map(String::as_str);
+        let descriptors =
+            parse_tools_list_with_token(self.request("tools/list", json!({})).await?, bearer_token)
+                .map_err(|error| scrub_serialization_error(error, bearer_token))?;
         pin_and_filter_discovered(&self.pins, descriptors, self.allowed_tools.as_ref())
     }
 
     async fn list_tools_unpinned(&self) -> HermesResult<Vec<McpToolDescriptor>> {
-        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
+        let bearer_token = self.bearer_token.as_deref().map(String::as_str);
+        let descriptors =
+            parse_tools_list_with_token(self.request("tools/list", json!({})).await?, bearer_token)
+                .map_err(|error| scrub_serialization_error(error, bearer_token))?;
         validate_discovered_names(&descriptors)?;
         Ok(filter_allowed_discovered(
             descriptors,
@@ -1322,7 +1394,11 @@ fn http_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> He
         })
 }
 
-async fn read_http_json<T>(response: Response, expected_id: Option<u64>) -> HermesResult<T>
+async fn read_http_json<T>(
+    response: Response,
+    expected_id: Option<u64>,
+    bearer_token: Option<&str>,
+) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -1345,14 +1421,14 @@ where
         )));
     }
     if event_stream {
-        return read_http_sse_json(response, expected_id).await;
+        return read_http_sse_json(response, expected_id, bearer_token).await;
     }
     let mut response = response;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| http_error(err, None))?
+        .map_err(|err| http_error(err, None, bearer_token))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
             return Err(HermesError::Protocol(format!(
@@ -1361,7 +1437,8 @@ where
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    serde_json::from_slice(&bytes)
+        .map_err(|err| scrub_serialization_error(err.into(), bearer_token))
 }
 
 #[derive(Default)]
@@ -1447,7 +1524,11 @@ where
     Ok(Some(serde_json::from_value(value)?))
 }
 
-async fn read_http_sse_json<T>(mut response: Response, expected_id: Option<u64>) -> HermesResult<T>
+async fn read_http_sse_json<T>(
+    mut response: Response,
+    expected_id: Option<u64>,
+    bearer_token: Option<&str>,
+) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -1456,7 +1537,7 @@ where
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| http_error(err, None))?
+        .map_err(|err| http_error(err, None, bearer_token))?
     {
         total_bytes = total_bytes.saturating_add(chunk.len());
         if total_bytes > MAX_MCP_RESPONSE_BYTES {
@@ -1465,13 +1546,16 @@ where
             )));
         }
         for payload in decoder.push_chunk(&chunk)? {
-            if let Some(parsed) = match_sse_payload(&payload, expected_id)? {
+            if let Some(parsed) = match_sse_payload(&payload, expected_id)
+                .map_err(|err| scrub_serialization_error(err, bearer_token))?
+            {
                 return Ok(parsed);
             }
         }
     }
     if let Some(payload) = decoder.finish_eof()?
-        && let Some(parsed) = match_sse_payload(&payload, expected_id)?
+        && let Some(parsed) = match_sse_payload(&payload, expected_id)
+            .map_err(|err| scrub_serialization_error(err, bearer_token))?
     {
         return Ok(parsed);
     }
@@ -1485,13 +1569,27 @@ where
     }
 }
 
-fn http_error(error: reqwest::Error, secrets: Option<&SecretScope>) -> HermesError {
+fn scrub_serialization_error(error: HermesError, bearer_token: Option<&str>) -> HermesError {
+    match error {
+        HermesError::Serialization(message) => {
+            HermesError::Serialization(sanitize_mcp_error_text_with_token(&message, bearer_token))
+        }
+        other => other,
+    }
+}
+
+fn http_error(
+    error: reqwest::Error,
+    secrets: Option<&SecretScope>,
+    bearer_token: Option<&str>,
+) -> HermesError {
     let raw_url = error.url().map(|url| url.as_str().to_owned());
     let mut detail = error.without_url().to_string();
     if let Some(url) = raw_url {
         detail = detail.replace(&url, "[REDACTED_URL]");
     }
-    let detail = sanitize_mcp_error_text(&Redactor::redact_text(&detail, secrets));
+    let detail = Redactor::redact_text(&scrub_bearer_token(&detail, bearer_token), secrets);
+    let detail = sanitize_mcp_error_text(&detail);
     HermesError::Tool(format!("MCP HTTP request failed: {detail}"))
 }
 
@@ -2387,7 +2485,7 @@ mod tests {
             .unwrap_err();
         let mut secrets = SecretScope::in_memory();
         secrets.set("MCP_KEY", "synthetic-mcp-secret-42").unwrap();
-        let rendered = http_error(raw_err, Some(&secrets)).to_string();
+        let rendered = http_error(raw_err, Some(&secrets), None).to_string();
         assert!(!rendered.contains("synthetic-mcp-secret-42"), "{rendered}");
         assert!(!rendered.contains("apikey="), "{rendered}");
         assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
@@ -2454,6 +2552,305 @@ mod tests {
         ] {
             let err = validate_mcp_arguments(&descriptor, &bad).unwrap_err();
             assert!(matches!(err, HermesError::Validation(_)), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn http_client_debug_omits_query_fragment_and_userinfo() {
+        let client = McpHttpClient::new(
+            "https://mcp.example.invalid:8443/v1/mcp?token=synthetic-q-secret#frag-secret",
+        )
+        .unwrap()
+        .with_bearer_token("opaque-debug-bearer-999");
+        let rendered = format!("{client:?}");
+        assert!(
+            rendered.contains("https://mcp.example.invalid:8443/v1/mcp"),
+            "{rendered}"
+        );
+        for leaked in [
+            "synthetic-q-secret",
+            "token=",
+            "frag-secret",
+            "opaque-debug-bearer-999",
+        ] {
+            assert!(!rendered.contains(leaked), "{rendered}");
+        }
+
+        let direct = McpHttpClient {
+            endpoint: Url::parse(
+                "https://alice-user:bob-pass@mcp.example.invalid/v1?k=qsecret#fsecret",
+            )
+            .unwrap(),
+            allow_private: false,
+            pins: Arc::new(ToolPinStore::new()),
+            allowed_tools: None,
+            next_id: AtomicU64::new(1),
+            bearer_token: Some(zeroize::Zeroizing::new(
+                "opaque-direct-bearer-888".to_owned(),
+            )),
+        };
+        let direct_rendered = format!("{direct:?}");
+        assert!(
+            direct_rendered.contains("https://mcp.example.invalid/v1"),
+            "{direct_rendered}"
+        );
+        for leaked in [
+            "alice-user",
+            "bob-pass",
+            "qsecret",
+            "fsecret",
+            "opaque-direct-bearer-888",
+        ] {
+            assert!(!direct_rendered.contains(leaked), "{direct_rendered}");
+        }
+        assert_eq!(
+            sanitized_endpoint_for_output(
+                &Url::parse("mailto:alice:secret@example.invalid").unwrap()
+            ),
+            "[REDACTED_URL]"
+        );
+    }
+
+    #[test]
+    fn http_client_rejects_embedded_credentials() {
+        for raw in [
+            "https://alice-user:supersecret-pw@mcp.example.invalid/mcp",
+            "https://alice-only@mcp.example.invalid/mcp",
+            "https://:supersecret-pw@mcp.example.invalid/mcp",
+            "http://alice-user:supersecret-pw@127.0.0.1:8080/mcp",
+        ] {
+            for result in [
+                McpHttpClient::new(raw),
+                McpHttpClient::new_allow_private(raw),
+            ] {
+                let err = result.unwrap_err();
+                assert!(matches!(err, HermesError::Validation(_)), "{raw}: {err}");
+                let rendered = err.to_string();
+                for leaked in [
+                    "alice-user",
+                    "alice-only",
+                    "supersecret-pw",
+                    "mcp.example.invalid",
+                ] {
+                    assert!(!rendered.contains(leaked), "{raw}: {rendered}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_client_rejects_non_loopback_plaintext_bearer_even_when_allow_private() {
+        for endpoint in [
+            "http://10.0.0.5:8080/mcp",
+            "http://192.168.1.10/mcp",
+            "http://[fc00::1]:8080/mcp",
+            "ftp://127.0.0.1/mcp",
+        ] {
+            let client = McpHttpClient::new_allow_private(endpoint)
+                .unwrap()
+                .with_bearer_token("opaque-mcp-tok");
+            let err = client.tools_call("echo", json!({})).await.unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "{endpoint}: {err}"
+            );
+            assert!(err.to_string().contains("non-HTTPS"), "{endpoint}: {err}");
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|| async {
+                axum::Json(json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}))
+            }),
+        );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let local = McpHttpClient::new_allow_private(format!("http://{addr}/mcp"))
+            .unwrap()
+            .with_bearer_token("opaque-mcp-tok");
+        assert_eq!(
+            local.tools_call("echo", json!({})).await.unwrap(),
+            json!({"ok": true})
+        );
+    }
+
+    #[tokio::test]
+    async fn http_and_json_rpc_errors_redact_opaque_bearer_token() {
+        const TOKEN: &str = "opaque-mcp-tok-xyz-777";
+        let token = TOKEN;
+        let cases = [
+            JsonRpcResponse {
+                jsonrpc: format!("1.0-{token}"),
+                id: json!(1),
+                result: None,
+                error: None,
+            },
+            JsonRpcResponse {
+                jsonrpc: "2.0".to_owned(),
+                id: json!(token),
+                result: None,
+                error: None,
+            },
+            JsonRpcResponse {
+                jsonrpc: "2.0".to_owned(),
+                id: json!(1),
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32_000,
+                    message: format!("denied for {token}"),
+                    data: Some(json!({"echo": token})),
+                }),
+            },
+        ];
+        for response in cases {
+            let rendered = response
+                .into_result_with_token(1, Some(token))
+                .unwrap_err()
+                .to_string();
+            assert!(!rendered.contains(token), "{rendered}");
+            assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        }
+
+        // Token crossing the 300-char truncation boundary is scrubbed before truncation.
+        let boundary = JsonRpcResponse {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(1),
+            result: None,
+            error: Some(JsonRpcError {
+                code: -32_001,
+                message: format!("{}{token}", "a".repeat(295)),
+                data: None,
+            }),
+        };
+        let boundary_rendered = boundary
+            .into_result_with_token(1, Some(token))
+            .unwrap_err()
+            .to_string();
+        assert!(!boundary_rendered.contains("opaque"), "{boundary_rendered}");
+
+        // Empty bearer token must not rewrite every character boundary.
+        assert_eq!(scrub_bearer_token("plain error", Some("")), "plain error");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/status",
+                axum::routing::get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/rpc-err",
+                axum::routing::post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "error": {"code": -32_600, "message": format!("bad {TOKEN}")}
+                    }))
+                }),
+            )
+            .route(
+                "/bad-type",
+                axum::routing::post(|| async {
+                    axum::Json(json!({"jsonrpc": "2.0", "id": 1, "error": TOKEN}))
+                }),
+            )
+            .route(
+                "/bad-sse",
+                axum::routing::post(|| async {
+                    let body =
+                        format!("data: {{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":\"{TOKEN}\"}}\n\n");
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        body,
+                    )
+                }),
+            );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = Client::builder().no_proxy().build().unwrap();
+        let raw_status_err = http
+            .get(format!("http://{addr}/status"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err()
+            .without_url();
+        assert!(
+            raw_status_err.to_string().contains("Internal Server Error"),
+            "{raw_status_err}"
+        );
+        let scrubbed_status =
+            http_error(raw_status_err, None, Some("Internal Server Error")).to_string();
+        assert!(
+            !scrubbed_status.contains("Internal Server Error"),
+            "{scrubbed_status}"
+        );
+        assert!(scrubbed_status.contains("[REDACTED]"), "{scrubbed_status}");
+
+        let raw_query_err = http
+            .get(format!("http://{addr}/status?k={TOKEN}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        let scrubbed_query = http_error(raw_query_err, None, Some(TOKEN)).to_string();
+        assert!(!scrubbed_query.contains(TOKEN), "{scrubbed_query}");
+        assert!(!scrubbed_query.contains("k="), "{scrubbed_query}");
+
+        for path in ["/rpc-err", "/bad-type", "/bad-sse"] {
+            let client = McpHttpClient::new_allow_private(format!("http://{addr}{path}"))
+                .unwrap()
+                .with_bearer_token(token);
+            let rendered = client
+                .tools_call("echo", json!({}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(!rendered.contains(token), "{path}: {rendered}");
+            assert!(rendered.contains("[REDACTED]"), "{path}: {rendered}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_list_tools_redacts_opaque_bearer_token_in_malformed_entry() {
+        const TOKEN: &str = "opaque-list-tools-token-xyz";
+        for unpinned in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = axum::Router::new().route(
+                "/mcp",
+                axum::routing::post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"tools": [TOKEN]}
+                    }))
+                }),
+            );
+            let _server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let client = McpHttpClient::new_allow_private(format!("http://{addr}/mcp"))
+                .unwrap()
+                .with_bearer_token(TOKEN);
+            let result = if unpinned {
+                client.list_tools_unpinned().await
+            } else {
+                client.list_tools().await
+            };
+            let rendered = result.unwrap_err().to_string();
+            assert!(!rendered.contains(TOKEN), "unpinned={unpinned}: {rendered}");
+            assert!(
+                rendered.contains("[REDACTED]"),
+                "unpinned={unpinned}: {rendered}"
+            );
         }
     }
 }

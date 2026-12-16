@@ -65,6 +65,13 @@ def redact_trajectory_value(value: Any) -> Any:
     return value
 
 
+def _trajectory_gpt_prefix(msg: dict[str, Any]) -> str:
+    """Leading ``<think>`` block from native reasoning tokens, if any."""
+    if msg.get("reasoning") and msg["reasoning"].strip():
+        return f"<think>\n{msg['reasoning']}\n</think>\n"
+    return ""
+
+
 def convert_scratchpad_to_think(content: str) -> str:
     """Convert <REASONING_SCRATCHPAD> tags to <think> tags."""
     if not content or "<REASONING_SCRATCHPAD>" not in content:

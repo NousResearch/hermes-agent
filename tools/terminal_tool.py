@@ -39,6 +39,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 
 from agent.delegation_context import is_delegated_child_context
+from agent.tool_decision import note as _note_tool_decision
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -1647,8 +1648,7 @@ def _pre_exec_block(
 def _guard_refusal(result_json: str, source: str) -> _Rejected:
     """A pre-exec guard refused the command: these guards run ahead of the approval gate (which
     notes its own verdicts), so note the ``tool_decision`` policy block here."""
-    from agent.tool_decision import note
-    note("blocked_by_policy", source)
+    _note_tool_decision("blocked_by_policy", source)
     return _Rejected(result_json)
 
 

@@ -27,7 +27,7 @@ from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
-from agent.trajectory import convert_scratchpad_to_think
+from agent.trajectory import _trajectory_gpt_prefix, convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
 )
@@ -110,13 +110,6 @@ _TRAJECTORY_SYSTEM_PROMPT = (
     "Each function call should be enclosed within <tool_call> </tool_call> XML tags.\n"
     "Example:\n<tool_call>\n{{'name': <function-name>,'arguments': <args-dict>}}\n</tool_call>"
 )
-
-
-def _trajectory_gpt_prefix(msg: dict[str, Any]) -> str:
-    """Leading ``<think>`` block from native reasoning tokens, if any."""
-    if msg.get("reasoning") and msg["reasoning"].strip():
-        return f"<think>\n{msg['reasoning']}\n</think>\n"
-    return ""
 
 
 def _with_think_block(content: str) -> str:

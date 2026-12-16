@@ -65,6 +65,8 @@ def new_dispatch_id() -> str:
 class DispatchTurn(str):
     """Internal turn carrier; hook boundaries strip the private dispatch identity."""
 
+    dispatch_id: str
+
     def __new__(cls, turn_id):
         if isinstance(turn_id, cls):
             return turn_id

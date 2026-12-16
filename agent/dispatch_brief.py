@@ -26,7 +26,11 @@ _MAX_SUBJECT_CHARS = 500
 # Below this an envelope is shorter than the boilerplate it would have to beat, so there is
 # nothing to gain from rewriting the turn's text.
 _MIN_BRIEF_CHARS = 600
+# A real brief opens with its identity preamble before the wake header: "You are ...", the agent
+# and company ids, the API base. A question with a wake pasted under it has none.
+_MIN_PREAMBLE_CHARS = 120
 
+_HEADING_RE = re.compile(r"^##[ \t]+.*$", re.MULTILINE)
 # The section header a dispatching harness writes above the payload: "## <...> Wake Payload".
 _WAKE_SECTION_RE = re.compile(r"^##[ \t]+[^\n]{0,80}?\bWake Payload\b[^\n]*$", re.MULTILINE)
 # The payload's own one-line summary — the only line of the envelope that names the task.
@@ -69,19 +73,53 @@ def _task_context_subject(text: str) -> str:
     return f"{key} {title_text}".strip()
 
 
+def _wake_sections(text: str) -> tuple[str, str] | None:
+    """``(wake section, the section after it)`` of a dispatch brief; ``None`` when ``text`` is
+    not one.
+
+    The wake header has to be the text's FIRST ``##`` heading and sit behind a real identity
+    preamble. A question with a wake pasted under it, or a kanban card whose body quotes
+    another card's wake, also carries the header — but reading its subject out of the quoted
+    payload would answer the wrong task, so those stay ordinary text.
+    """
+    wake = _WAKE_SECTION_RE.search(text)
+    if wake is None:
+        return None
+    first = _HEADING_RE.search(text)
+    if first is None or first.start() != wake.start():
+        return None
+    preamble = text[:wake.start()].strip()
+    if len(preamble) < _MIN_PREAMBLE_CHARS:
+        return None
+    # A question typed above a pasted wake still has the wake's own preamble behind it, but its
+    # first lines are the question — a brief's preamble never asks one.
+    if any(line.rstrip().endswith(("?", "？")) for line in preamble.splitlines()):
+        return None
+    rest = text[wake.end():]
+    nxt = _HEADING_RE.search(rest)
+    if nxt is None:
+        return rest, ""
+    after = rest[nxt.end():]
+    nxt2 = _HEADING_RE.search(after)
+    return rest[:nxt.start()], (after[:nxt2.start()] if nxt2 is not None else after)
+
+
 def task_subject(text: Any) -> str:
     """The task subject of a harness-dispatched brief; ``""`` when ``text`` is not one.
 
     Guarded by the payload's own header plus a length floor, so an ordinary message — however
-    long — keeps its own text as the query.
+    long — keeps its own text as the query. The subject is read from the wake section only: a
+    ``- issue:`` line further down (submitted evidence, a quoted card) is not this task's.
     """
     if not isinstance(text, str) or len(text) < _MIN_BRIEF_CHARS:
         return ""
-    if _WAKE_SECTION_RE.search(text) is None:
+    sections = _wake_sections(text)
+    if sections is None:
         return ""
-    match = _ISSUE_SUBJECT_RE.search(text)
+    wake, after = sections
+    match = _ISSUE_SUBJECT_RE.search(wake)
     subject = match.group("subject").strip().strip('"').strip() if match else ""
-    return _bound(subject or _task_context_subject(text))
+    return _bound(subject or _task_context_subject(wake) or _task_context_subject(after))
 
 
 def memory_query(text: Any) -> str:

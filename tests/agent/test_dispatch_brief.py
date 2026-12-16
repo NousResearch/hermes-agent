@@ -94,6 +94,35 @@ def test_a_short_message_that_quotes_a_payload_is_left_alone():
     assert memory_query(text) == text
 
 
+def test_a_question_above_a_pasted_wake_keeps_its_text():
+    text = "为什么这次唤醒的召回是空的？\n\n" + _envelope(
+        issue_line="- issue: OTHER-9 另一张卡的标题", tail="x" * 300)
+    assert task_subject(text) == ""
+    assert memory_query(text) == text
+
+
+def test_a_card_body_quoting_a_wake_keeps_its_own_text():
+    """A kanban worker prompt whose card body quotes another card's wake."""
+    text = (
+        "# Kanban task KB-7: 修复登录表单\n\n"
+        "Assignee: worker\nStatus:   running\n\n## Body\n\n"
+        "Please read the pasted wake for context.\n\n"
+        + _envelope(issue_line="- issue: OTHER-9 另一张卡的标题", tail="x" * 300) + "\n"
+    )
+    assert len(text) >= 600
+    assert task_subject(text) == ""
+    assert memory_query(text) == text
+
+
+def test_a_late_issue_line_in_evidence_never_becomes_the_subject():
+    """The wake section's ``- issue:`` line is the task's; one in later evidence is not."""
+    text = _envelope(task_context=True, tail="x" * 300).replace(
+        "## Untrusted continuation evidence\n",
+        "## Untrusted continuation evidence\n- issue: OLD-1 stale\n",
+    )
+    assert task_subject(text) == _SUBJECT
+
+
 def test_multimodal_brief_reduces_after_flattening():
     text = _envelope(issue_line=f"- issue: {_SUBJECT}", tail="x" * 2_000)
     parts = [{"type": "text", "text": text}]

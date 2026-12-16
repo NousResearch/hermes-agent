@@ -21,7 +21,8 @@ describe('crash recovery notice', () => {
 
     first.beginRun()
     expect(first.take()).toEqual([])
-    // Process dies here: no markCleanExit.
+    // Process dies here. An early Linux relaunch exits before tracking its own run.
+    createCrashRecoveryTracker({ store, version: '1.0.1' }).markCleanExit()
 
     const second = createCrashRecoveryTracker({ store, version: '1.0.1', now: () => 200 })
     second.beginRun()

@@ -846,8 +846,9 @@ class GatewaySlashCommandsMixin(
         return event_muted(event, self._voice_key_for_source(event.source))
 
     async def _handle_voice_command(self, event: MessageEvent) -> str:
-        """Handle /voice [on|off|tts|channel|leave|status] command."""
-        args = event.get_command_args().strip().lower()
+        """Handle /voice [on|off|tts|channel|join|leave|status] command."""
+        raw_args = event.get_command_args().strip()
+        args = raw_args.lower()
         chat_id = event.source.chat_id
         # Voice state belongs to the (bot, chat) pair: resolve the adapter that received the
         # command and key the mode by its owning profile so two multiplexed bots in one chat keep
@@ -872,8 +873,12 @@ class GatewaySlashCommandsMixin(
             mode, reply_key = _VOICE_MODE_BY_ARG[args]
             _set_mode(mode)
             return t(reply_key)
-        if args in {"channel", "join"}:
-            return await self._handle_voice_channel_join(event)
+        if args in {"channel", "join"} or args.startswith(("channel ", "join ")):
+            # An optional channel name after "join"/"channel" enables an
+            # autonomous join to a named channel (no user presence required).
+            parts = raw_args.split(None, 1)
+            target_name = parts[1].strip() if len(parts) > 1 else ""
+            return await self._handle_voice_channel_join(event, target_name=target_name)
         if args == "leave":
             return await self._handle_voice_channel_leave(event)
         if args == "status":

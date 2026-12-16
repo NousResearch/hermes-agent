@@ -244,16 +244,33 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         return next((int(gid) for gid, text_ch_id in list(bindings.items())
                      if str(text_ch_id) in chats), None)
 
-    async def _handle_voice_channel_join(self, event: MessageEvent) -> str:
+    async def _handle_voice_channel_join(self, event: MessageEvent, target_name: str = "") -> str:
+        """Join a Discord voice channel.
+
+        With no ``target_name`` this joins the requesting user's current voice
+        channel. With a ``target_name`` it resolves a channel by name and joins
+        autonomously — the user does not need to be connected to voice.
+        """
         adapter = self._delivery_adapter_for(event.source)
         if not hasattr(adapter, "join_voice_channel"):
             return t("gateway.voice.channel_unsupported")
         guild_id = self._get_guild_id(event)
+        # A named join can be triggered from a context with no guild (a DM or a
+        # scheduled job): fall back to the sole guild the bot belongs to.
+        if not guild_id and target_name and hasattr(adapter, "get_first_guild_id"):
+            guild_id = adapter.get_first_guild_id()
         if not guild_id:
             return t("gateway.voice.channel_guild_only")
-        voice_channel = await adapter.get_user_voice_channel(guild_id, event.source.user_id)
-        if not voice_channel:
-            return t("gateway.voice.channel_not_in_voice")
+        if target_name:
+            if not hasattr(adapter, "get_voice_channel_by_name"):
+                return t("gateway.voice.channel_named_unsupported")
+            voice_channel = await adapter.get_voice_channel_by_name(guild_id, target_name)
+            if not voice_channel:
+                return t("gateway.voice.channel_not_found", name=target_name)
+        else:
+            voice_channel = await adapter.get_user_voice_channel(guild_id, event.source.user_id)
+            if not voice_channel:
+                return t("gateway.voice.channel_not_in_voice")
         # Wire callbacks BEFORE join so voice input arriving right after connection is not lost.
         self._bind_voice_input_callback(adapter)
         voice_profile = self._adapter_profile_for_source(event.source)

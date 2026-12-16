@@ -14,16 +14,22 @@ def parse(monkeypatch):
     monkeypatch.setattr(tg, 'ParseMode', SimpleNamespace(MARKDOWN_V2='MarkdownV2'))
 
 @pytest.mark.asyncio
-async def test_rich_refusal_recounts_before_legacy_flood():
+@pytest.mark.parametrize('commentary', [False, True])
+async def test_rich_refusal_recounts_before_legacy_flood(commentary):
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token='fake', extra={'rich_messages': True}))
     adapter._telegram_chat_outbound_slot_secs = 0
     bot = _Bot()
-    async def reject(*args, **kwargs):
-        raise RuntimeError('Bad Request: unsupported rich message')
-    bot.do_api_request = reject
+    bot.do_api_request = AsyncMock(side_effect=RuntimeError('Bad Request: unsupported rich message'))
     adapter._bot = bot
     text = '\n\n'.join('<details><summary>Section</summary>\n\n' + _body(18000) + '\n\n</details>' for _ in range(4))
-    await adapter._send_with_retry('4242', text)
+    if commentary:
+        consumer = GatewayStreamConsumer(adapter, '4242')
+        consumer.on_commentary(text)
+        consumer.finish(text)
+        await consumer.run()
+    else:
+        await adapter._send_with_retry('4242', text)
+    bot.do_api_request.assert_awaited()
     sends = sum(k == 'send' for k, _ in bot.calls)
     assert bot.files == [text.encode()]
     assert sends <= 8
@@ -62,6 +68,39 @@ async def test_discord_tool_long_reply_uses_file(monkeypatch, forum, attached):
         messages = [c['json'] for c in calls[1:]]
         words = [word for msg in messages for word in msg['content'].split() if word.startswith('w')]
         assert words == text.split()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('platform', ['discord', 'telegram'])
+async def test_commentary_checks_cap_before_direct_send(platform, monkeypatch):
+    from pathlib import Path
+    from gateway.platforms.base import SendResult
+    from plugins.platforms.discord.adapter import DiscordAdapter
+
+    config = PlatformConfig(enabled=True, token='fake', extra={'rich_messages': True})
+    if platform == 'discord':
+        adapter = DiscordAdapter(config)
+        text = _body(60000)
+    else:
+        adapter = TelegramAdapter(config)
+        adapter._bot = SimpleNamespace(do_api_request=AsyncMock())
+        text = '\n\n'.join('<details><summary>Section</summary>\n\n' + _body(18000) + '\n\n</details>' for _ in range(10))
+        from plugins.platforms.telegram.rich_parts import rich_part_count
+        count = rich_part_count(adapter, text)
+        assert count is not None and count > adapter.MAX_SPLIT_MESSAGES
+
+    files = []
+    async def upload(chat_id, path, **kwargs):
+        files.append(Path(path).read_bytes())
+        return SendResult(success=True, message_id='42')
+
+    monkeypatch.setattr(adapter, 'send_reply_document', upload)
+    adapter.send = AsyncMock(return_value=SendResult(success=True))
+    consumer = GatewayStreamConsumer(adapter, '4242')
+    consumer.on_commentary(text)
+    consumer.finish(text)
+    await consumer.run()
+    assert files == [text.encode()]
+    adapter.send.assert_not_awaited()
 
 @pytest.mark.asyncio
 async def test_file_segment_remains_known_as_delivered():

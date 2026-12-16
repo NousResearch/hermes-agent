@@ -76,6 +76,26 @@ async def test_telegram_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_telegram_spoken_gate_reads_mounted_voice_note(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    adapter = _telegram(True)
+    adapter.config.extra["local_bot_api_root"] = str(tmp_path)
+    (tmp_path / "voice").mkdir()
+    (tmp_path / "voice/file_1.oga").write_bytes(OGG)
+    msg = _voice_note()
+    download = AsyncMock(side_effect=RuntimeError("not available over HTTP"))
+    msg.voice.get_file = AsyncMock(return_value=SimpleNamespace(
+        file_path="/server/123:example/voice/file_1.oga", download_as_bytearray=download))
+    transcribe, calls = _stt("hermes, hello")
+    with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
+        await adapter._handle_media_message(SimpleNamespace(message=msg, update_id=1), SimpleNamespace())
+
+    download.assert_not_awaited()
+    assert len(calls) == 1
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_the_turn_reuses_the_gate_transcript(tmp_path):
     """The runner's STT pass finds the gate's transcript by clip content (native admission
     re-captures the clip under a new path), so the provider is billed once."""

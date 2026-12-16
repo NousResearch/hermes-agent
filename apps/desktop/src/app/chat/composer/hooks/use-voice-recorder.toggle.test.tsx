@@ -7,10 +7,12 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { openDictationStream } from '@/lib/voice-stream'
 
 import { useVoiceRecorder } from './use-voice-recorder'
 
 const rig = vi.hoisted(() => ({
+  gate: 'on' as 'off' | 'on' | 'unchecked',
   handle: { cancel: vi.fn(), start: vi.fn(), stop: vi.fn() },
   notify: vi.fn(),
   partial: null as ((text: string) => void) | null,
@@ -42,6 +44,9 @@ vi.mock('@/lib/stt-lease', () => ({
 vi.mock('@/lib/voice-client-direct', () => ({
   fetchVoiceClientConfigFor: vi.fn().mockResolvedValue({ stt: { preview: true, streaming: false } })
 }))
+
+// The agent's speech-to-text switch, read fresh per take.
+vi.mock('@/lib/stt-gate', () => ({ readOwnerSttGate: vi.fn(async () => rig.gate) }))
 
 vi.mock('@/lib/voice-stream', () => ({
   openDictationStream: vi.fn(async (_owner: unknown, _rate: number, onPartial: (text: string) => void) => {
@@ -76,6 +81,7 @@ function mount(onTranscribeAudio: (audio: Blob) => Promise<string>) {
 const take = { audio: new Blob(['pcm']), durationMs: 2_000, heardSpeech: true }
 
 beforeEach(() => {
+  rig.gate = 'on'
   rig.partial = null
   rig.recording.value = false
   rig.notify.mockReset()
@@ -110,6 +116,26 @@ describe('dictation on/off', () => {
     expect(onTranscriptAndSend).not.toHaveBeenCalled()
     await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
     expect(view.result.current.voiceActivityState.partial).toBe('')
+  })
+
+  it("streams nothing to the provider when the agent's speech-to-text is off or cannot be checked", async () => {
+    for (const gate of ['off', 'unchecked'] as const) {
+      rig.gate = gate
+      vi.mocked(openDictationStream).mockClear()
+      const onTranscribeAudio = vi.fn().mockRejectedValue(new Error('Speech-to-text is disabled in settings.'))
+      const { onTranscript, view } = mount(onTranscribeAudio)
+
+      act(() => view.result.current.dictate())
+      await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+      act(() => view.result.current.dictate())
+
+      // The clip goes to the gated transcription, which refuses; no live wire was opened.
+      await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledOnce())
+      await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+      expect(openDictationStream).not.toHaveBeenCalled()
+      expect(onTranscript).not.toHaveBeenCalled()
+      view.unmount()
+    }
   })
 
   it('a call taking the mic: resolves once the mic is released and the words are in the draft', async () => {

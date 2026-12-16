@@ -3,12 +3,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
-import { knownVoiceMaxRecordingSeconds, rememberSttEnabled, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
+import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 import type { VoiceActivityState, VoiceStatus } from '../types'
@@ -325,9 +326,14 @@ export function useVoiceRecorder({
 
     const open = (sampleRate: number) => {
       opening = (async () => {
-        const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
+        // The same per-agent gate as every transcription: audio streams to the provider only when
+        // this agent's speech-to-text is on now. Closed, the clip's own transcription refuses.
+        const [config, gate] = await Promise.all([
+          fetchVoiceClientConfigFor(owner).catch(() => null),
+          readOwnerSttGate(owner)
+        ])
         // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
-        const stt = config?.stt
+        const stt = gate === 'on' ? config?.stt : undefined
         const opened =
           stt?.streaming || stt?.preview
             ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
@@ -407,10 +413,7 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    const config = await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
-    rememberSttEnabled(owner, config)
-
-    return rememberVoiceMaxRecordingSeconds(owner, config)
+    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
   } catch {
     return null
   }

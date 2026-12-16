@@ -4,7 +4,6 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
-import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -15,6 +14,7 @@ import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isGatewayStagedKind, isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { assertOwnerSttEnabled } from '@/lib/stt-gate'
 import { normalize } from '@/lib/text'
 import type { VoiceAside } from '@/lib/voice-aside'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
@@ -49,7 +49,6 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { $signUpRequired } from '@/store/visitor-access'
-import { ownerSttEnabled } from '@/store/voice-prefs'
 
 import type {
   ClientSessionState,
@@ -818,14 +817,12 @@ export function usePromptActions({
 
   const transcribeVoiceAudio = useCallback(
     async (audio: Blob, owner?: ResolvedOwner) => {
-      // The recording's own agent decides, not the profile the app's socket serves.
-      const enabled = owner
-        ? await ownerSttEnabled(owner, () => hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
-        : sttEnabled
-
-      if (!enabled) {
+      if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
+
+      // The recording's own agent decides, read fresh for this take (fails closed).
+      await assertOwnerSttEnabled(owner, copy)
 
       // Client-direct first: mic audio goes straight to the profile's STT
       // provider (config + key fetched from the connected gateway), cutting
@@ -846,7 +843,7 @@ export function usePromptActions({
 
       return result.transcript
     },
-    [copy.sttDisabled, sttEnabled]
+    [copy, sttEnabled]
   )
 
   // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not

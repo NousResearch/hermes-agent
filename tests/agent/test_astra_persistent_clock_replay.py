@@ -96,6 +96,30 @@ def test_timing_items_from_a_finished_turn_are_not_replayed_after_a_new_user_mes
     assert any(i.get("type") == "reasoning" for i in wire["input"])  # encrypted reasoning still replays
 
 
+@pytest.mark.parametrize("nudge", [
+    {"_verification_stop_synthetic": True, "_turn_continuation": True},  # verify-on-stop gate
+    {"_turn_continuation": True},  # incomplete-response / late-note continuation
+])
+def test_internal_continuation_row_keeps_the_turns_timing_items(nudge):
+    transport = _transport()
+    _, messages = _first_turn(transport, "gpt-6.3-astra")
+    messages += [{"role": "assistant", "content": "done?"}, {"role": "user", "content": "Verify first.", **nudge}]
+    wire = _build(transport, "gpt-6.3-astra", messages)
+    deadline = [i for i in wire["input"] if i.get("type") == "reasoning_deadline"]
+    assert deadline == [{"type": "reasoning_deadline", "id": "rd_1", "deadline": DEADLINE, "reason": "activated"}]
+
+
+def test_incomplete_dedup_merge_keeps_prior_timing_items_with_ids():
+    from agent.native_compaction import merge_interim_reasoning_items
+    prior = [{"type": "reasoning_deadline", "id": "rd_1", "deadline": DEADLINE, "reason": "activated"},
+             {"type": "reasoning", "id": "rs_1", "encrypted_content": "a"},
+             {"type": "clock_call", "id": "cc_1", "call_id": "k", "status": "completed"}]
+    newer = [{"type": "reasoning", "id": "rs_2", "encrypted_content": "b"},
+             {"type": "clock_call", "id": "cc_1", "call_id": "k", "status": "completed"}]
+    merged = merge_interim_reasoning_items(prior, newer)
+    assert [i["id"] for i in merged] == ["rd_1", "rs_2", "cc_1"]
+
+
 def test_effort_toggle_mid_turn_drops_timing_items():
     transport = _transport()
     _, messages = _first_turn(transport, "gpt-6.3-astra")

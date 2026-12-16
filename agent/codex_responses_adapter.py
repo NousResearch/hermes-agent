@@ -900,9 +900,12 @@ def _chat_messages_to_responses_input(
     def emit(new_items: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         items.extend(new_items)
         item_sources.extend([msg] * len(new_items))
-    # Timing items replay only for the unfinished turn: a new user turn renews the deadline (``turn_start``).
+    # Timing items replay only for the unfinished turn: a new user turn renews the deadline (``turn_start``);
+    # an internal continuation row (stop-gate nudge, incomplete retry) stays inside the same turn.
+    from agent.message_metadata import is_turn_continuation
     current_turn_start = max(
-        (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=-1,
+        (i for i, m in enumerate(messages)
+         if isinstance(m, dict) and m.get("role") == "user" and not is_turn_continuation(m)), default=-1,
     )
     for msg_index, msg in enumerate(messages):
         if not isinstance(msg, dict):

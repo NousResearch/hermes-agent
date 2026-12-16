@@ -66,6 +66,19 @@ def test_continuation_replays_identically_then_renews_deadline_only(agent):
     assert renewed["input"][-1]["role"] == "developer"
 
 
+def test_internal_continuation_keeps_the_root_turn_deadline(agent):
+    agent._current_turn_id = "turn-1"
+    history = [user("hi")]
+    first = cpt.apply_codex_persistent_turn(req(history), agent, now=T0)["input"]
+    history += [{"role": "assistant", "content": [{"type": "output_text", "text": "done?"}]}, user("Verify first.")]
+    nudged = cpt.apply_codex_persistent_turn(req(history), agent, now=T0 + 600)
+    assert nudged["input"][:3] == first and len(dev_texts(nudged)) == 2  # no reset, no replacement deadline
+    agent._current_turn_id = "turn-2"
+    history += [{"role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}, user("next")]
+    assert dev_texts(cpt.apply_codex_persistent_turn(req(history), agent, now=T0 + 900))[-1].endswith(
+        f"Deadline: {cpt.format_deadline(T0 + 900 + 86400)}.")  # a real new turn renews it
+
+
 def test_new_turn_gets_full_budget_and_switch_off_retires_both(agent):
     history = [user("hi")]
     cpt.apply_codex_persistent_turn(req(history), agent, now=T0)

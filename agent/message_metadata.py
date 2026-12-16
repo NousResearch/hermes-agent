@@ -264,6 +264,19 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     return fields
 
 
+# A user-role row the loop appends to keep the CURRENT turn going (stop-gate nudge, incomplete/length
+# continuation, late notes), not a new user turn: per-turn state such as a Persistent deadline must not renew.
+TURN_CONTINUATION = "_turn_continuation"
+_CONTINUATION_FLAGS = (
+    TURN_CONTINUATION, "_verification_stop_synthetic", "_pre_verify_synthetic", "_kanban_stop_synthetic",
+    "_length_continuation_nudge", "_empty_recovery_synthetic", "_dropped_toolcall_nudge",
+)
+
+
+def is_turn_continuation(msg: Any) -> bool:
+    return isinstance(msg, Mapping) and msg.get("role") == "user" and any(msg.get(f) for f in _CONTINUATION_FLAGS)
+
+
 def is_compaction_scaffolding(msg: Mapping[str, Any]) -> bool:
     """Compaction sent its summary and restatement rows unstamped; a replay stamp would break the cached prefix."""
     return bool(scaffolding_replay_fields(msg))

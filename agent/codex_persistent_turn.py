@@ -130,7 +130,12 @@ def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tupl
     return state.catalog if state.catalog is not None else (None, None)
 
 
-def _turn_identity(items: list[Any]) -> Optional[str]:
+def _turn_identity(items: list[Any], agent: Any = None) -> Optional[str]:
+    # The loop's root-turn id survives internal continuation rows (stop-gate nudges, incomplete
+    # retries), which are user-role on the wire; counting wire user items would renew the deadline.
+    root = getattr(agent, "_current_turn_id", None)
+    if isinstance(root, str) and root:
+        return _hash(["turn", root])
     users = [i for i, item in enumerate(items) if _role(item) == "user"]
     return None if not users else _hash([len(users), items[users[-1]]])
 
@@ -212,7 +217,7 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     base = list(items)
     _validate_ledger(state, base)
 
-    turn_id = _turn_identity(base)
+    turn_id = _turn_identity(base, agent)
     if turn_id != state.turn_id:
         state.turn_id, state.turn_start, state.renewal = turn_id, now, None
 

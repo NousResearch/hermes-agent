@@ -708,9 +708,11 @@ async def test_reply_batches_preserve_context_and_pending_delivery(
     )
     first = _make_event(first_text, **first_context)
     second = _make_event("second", **second_context)
+    # A merged turn keeps one reply context, so only chunks quoting different messages flush apart;
+    # a plain chunk joins and the turn keeps the quote.
     expected = (
-        [replace(first, text=f"{first_text}\nsecond")]
-        if boundary in {"same", "long-continuation"}
+        [replace(first, text=f"{first_text}\nsecond", **(context if boundary == "plain-first" else {}))]
+        if boundary in {"same", "long-continuation", "plain-first", "plain-last"}
         else [replace(first), replace(second)]
     )
 
@@ -752,8 +754,8 @@ async def test_reply_boundary_flush_waits_for_the_batch_still_dispatching():
     adapter.handle_message = AsyncMock(side_effect=handle)
     adapter._enqueue_text_event(_make_event("first"))
     await async_wait_until(lambda: dispatched == ["first"], timeout=2.0)
-    adapter._enqueue_text_event(_make_event("second"))
-    adapter._enqueue_text_event(_make_event("third", reply_to_message_id="r1", reply_to_text="quoted"))
+    adapter._enqueue_text_event(_make_event("second", reply_to_message_id="r0", reply_to_text="quoted 0"))
+    adapter._enqueue_text_event(_make_event("third", reply_to_message_id="r1", reply_to_text="quoted 1"))
     for _ in range(20):
         await asyncio.sleep(0)
     assert dispatched == ["first"]

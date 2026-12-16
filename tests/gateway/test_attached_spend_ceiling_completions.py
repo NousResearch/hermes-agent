@@ -461,3 +461,48 @@ async def test_cold_budget_history_reads_off_loop_and_a_budgeted_run_admitted_me
         assert authority.sessions[ref.session_id].budgeted_run is True
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_managed_run_after_a_ceiling_keeps_its_completion_unbound(tmp_path, monkeypatch):
+    """A session ran a --max-budget-usd run, then a plain run in a managed worker started background work.
+    The worker's memory ends with its turn: that completion still runs unbound after the worker exits,
+    while the budgeted run's own work and work recorded nowhere stay refused."""
+    import json
+    from agent import spend_ceiling
+    from gateway.session_cli_turn import cli_turn
+    from gateway.session_managed_worker import worker_turn_scope
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        seen = []
+
+        async def managed_turn(event):  # the worker side of a managed turn, in its own memory
+            seen.append((event.text, cli_turn(event.message_id).get('spend_ceiling')))
+            if event.text in ('BUDGET', 'PLAIN'):
+                key = f'proc_{event.text.lower()}'
+                request = {'producer_v1': list(spend_ceiling.current_producer())}
+                with monkeypatch.context() as m, worker_turn_scope({'policy': {'request_json': json.dumps(request)}}):
+                    m.setattr('agent.runtime_session_store.is_worker_process', lambda: True)
+                    spend_ceiling.record_producer('process', key)
+                spend_ceiling._PRODUCED.pop(('process', key), None)  # the worker exits with its turn
+            return 'ok'
+        runner._handle_message = managed_turn
+        budgeted = await authority.attach(actor, ref)
+        await authority.submit(actor, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True, 'spend_ceiling':
+            {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.0, 'unmetered': False}}, 'queue'))
+        await authority._drain(ref)
+        await authority.detach(actor, budgeted.subscription_id)
+        await authority.submit(actor, Submission('p-1', ref, {'text': 'PLAIN'}, 'queue'))
+        await authority._drain(ref)
+
+        async def complete(name):
+            evt = _process_event(authority, ref, target, name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            await authority._drain(ref)
+            return seen[-1][1]
+        assert await complete('proc_plain') is None, 'the plain run\'s completion runs unbound after its worker exits'
+        assert (await complete('proc_budget'))['unattributed'] is True, 'the budgeted run\'s work stays refused'
+        assert await complete('proc_nowhere') == {'usd': 0.0, **UNATTRIBUTED}, 'unknown work still fails closed'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)

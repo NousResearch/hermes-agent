@@ -4,11 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import {
-  bindDesktopMetrics,
-  captureDesktopMetricsGate,
-  resetDesktopMetricsForTests
-} from '@/store/desktop-metrics'
+import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-test-locks'
 import { $portalPreferred, $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'

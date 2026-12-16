@@ -39,7 +39,7 @@ describe('default profile preference', () => {
     ['removed', true],
     ['chosen', false],
     [undefined, false]
-  ] as const)('a cross-window %s default keeps this window\'s pick: %s', (change, kept) => {
+  ] as const)("a cross-window %s default keeps this window's pick: %s", (change, kept) => {
     let listener!: (route: DesktopProfileRoute | null, change?: 'chosen' | 'removed' | 'renamed') => void
     const onDefaultChanged = vi.fn(callback => {
       listener = callback

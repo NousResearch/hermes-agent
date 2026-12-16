@@ -508,7 +508,13 @@ describe('useComposerActions audio and video clips', () => {
         activeSessionId: null,
         currentCwd: '/Users/me/project',
         requestGateway: vi.fn(),
-        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+        scope: {
+          add,
+          remove: vi.fn(() => null),
+          target: 'main',
+          update: vi.fn(() => true),
+          updateIfCurrent: vi.fn(() => true)
+        }
       })
     )
 
@@ -1104,7 +1110,12 @@ describe('useComposerActions pickContextPaths', () => {
   })
 
   it('keeps classic file picks as @file: refs unless attachImages is opted in, and keeps unsupported image formats as @file:', async () => {
-    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/icon.svg', '/workspace/fav.ico', '/workspace/scan.tiff'])
+    const selectPaths = vi.fn(async () => [
+      '/client/shot.PNG',
+      '/workspace/icon.svg',
+      '/workspace/fav.ico',
+      '/workspace/scan.tiff'
+    ])
     const readFileDataUrl = vi.fn(async () => PREVIEW)
 
     Object.defineProperty(window, 'hermesDesktop', {
@@ -1479,10 +1490,7 @@ describe('batch attachment ingestion (HADESK-593)', () => {
     const first = new File(['first'], 'image.png', { type: 'image/png' })
     const second = new File(['second'], 'image.png', { type: 'image/png' })
 
-    await Promise.all([
-      result.current.attachImageBlob(first),
-      result.current.attachImageBlob(second)
-    ])
+    await Promise.all([result.current.attachImageBlob(first), result.current.attachImageBlob(second)])
 
     const attachments = $composerAttachments.get()
 

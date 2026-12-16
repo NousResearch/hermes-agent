@@ -625,6 +625,41 @@ cron:
   retry_unreachable: false   # default true; disables the automatic re-runs
 ```
 
+### Automatic re-runs after a gateway restart
+
+When the gateway stops or restarts while a scheduled run is in flight, its
+shutdown marks that run interrupted (never `ok`) and tells the job's owner.
+The occurrence is not lost: once the gateway is back, the scheduler re-runs it
+**1 minute** after the stop (in practice, on the first tick after the
+restart). A re-run that the next restart interrupts again is retried after
+**5**, then **15** minutes; after that the job waits for its next scheduled
+occurrence, so a crash loop cannot keep re-running it. The re-run is a new
+run: the agent starts the task again, so it may repeat work the interrupted
+run already did.
+
+Only a scheduled occurrence that the gateway's own shutdown interrupted is
+re-run. A run you cancelled, a run that timed out or failed on its own, a
+manual run-now, a one-shot job and a paused or disabled job are not. The
+re-run never fires after the schedule's own next occurrence when that comes
+sooner (that occurrence is the retry), it does not count toward the job's
+`repeat` limit, and the interrupted run's own failure report is held back
+while the re-run is pending. Any run that ends some other way resets the ladder. The gateway log names
+each one (`run interrupted by the gateway stopping — automatic re-run 1/3`).
+
+A gateway that is killed outright (SIGKILL, out of memory) has no shutdown to
+book the run, so nothing is re-run: such a run is recorded as `unknown`, and
+an agent job is paused for you to check, because whether its side effects ran
+is unknown.
+
+The switch is per profile. A profile's own `config.yaml` decides for its
+jobs; a profile that does not set it follows the profile the gateway was
+launched with, then the default (on):
+
+```yaml
+cron:
+  retry_interrupted: false   # default true; an interrupted run waits for its next occurrence
+```
+
 ### Holding a job through a closed provider usage window
 
 The mirror case: the provider says exactly how long it will stay closed. When

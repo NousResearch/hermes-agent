@@ -1059,6 +1059,8 @@ gateway:
   auto_resume_interrupted: true   # false = this profile's interrupted turns wait for a person
 ```
 
+A cron run the restart interrupted is not resumed this way: the scheduler re-runs it after the restart instead (`cron.retry_interrupted`, see [Cron](../features/cron.md#automatic-re-runs-after-a-gateway-restart)).
+
 Each profile's own `config.yaml` (`profiles/<name>/config.yaml`) decides for that profile's sessions. A profile that does not set the key follows the profile the gateway was launched with (on a multiplexing host, the default profile), and that one falls back to the shipped default, `true`. Turning it off stops every boot-time resume of that profile's turns, including the older `resume_pending` resume of a messaging chat; `desktop.auto_continue` keeps bounding the resume as described above. It does not change what happens when you send the next message yourself.
 
 An unreadable `config.yaml` turns resuming off for that profile until it is fixed. A turn older than the window, past its attempts, or with resuming disabled stays as before. A person's chat shows the lost turn and waits for `/discard` or `/reset`, and an unattended automation turn settles as interrupted. The gateway log names each resumed turn (`Turn <id> lost when the gateway stopped is queued to resume`).

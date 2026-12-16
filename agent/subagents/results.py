@@ -376,12 +376,7 @@ def _carry_child_meeting_tags(results, child_by_index, parent_agent) -> None:
 
     for entry in results:
         child_sid = getattr(child_by_index.get(entry.get("task_index")), "session_id", None)
-        if not child_sid:
-            continue
-        try:
-            meeting_recall.inherit_meeting(store, parent_sid, from_session_id=child_sid)
-        except Exception:  # health: allow BLE001 -- unknown restriction: deliver nothing rather than leak it
-            logger.warning("Meeting tag carry from subagent %s failed; summary withheld", child_sid, exc_info=True)
+        if not meeting_recall.delegation_cleared(store, parent_sid, child_sid):
             entry.pop("tool_trace", None)  # the child's tool arguments carry the same content
             entry["summary"] = _MEETING_CARRY_WITHHELD
 

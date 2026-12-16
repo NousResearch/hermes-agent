@@ -304,19 +304,6 @@ class MemoryManager:
             logger.debug("Automatic memory skipped for meeting session %s", session_id or self._session_id)
         return blocked
 
-    def _inherit_child_meeting(self, child_session_id: str) -> bool:
-        """Carry a delegated child's meeting tag onto the receiving session before its summary goes anywhere, so
-        ``_meeting_blocked`` then sees it. False (skip the hook) when the carry fails: the summary must not reach
-        a provider while the receiver's restriction is unknown."""
-        if not child_session_id or self._session_store is None or not self._session_id:
-            return True
-        try:
-            meeting_recall.inherit_meeting(self._session_store, self._session_id, from_session_id=child_session_id)
-        except Exception:  # health: allow BLE001 -- a memory gate fails closed on any store or shape error
-            logger.warning("Meeting tag carry from a delegated child failed; delegation note withheld", exc_info=True)
-            return False
-        return True
-
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
                        providers: Optional[list[MemoryProvider]] = None, exc_info: bool = False) -> list[Any]:
         """Call ``call(provider)`` per provider, logging+swallowing failures; returns successes in order.
@@ -903,7 +890,8 @@ class MemoryManager:
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
         if (self._fork_turn_hooks_suppressed() or not self._owner_allows("on_delegation")
-                or not self._inherit_child_meeting(child_session_id) or self._meeting_blocked()):
+                or not meeting_recall.delegation_cleared(self._session_store, self._session_id, child_session_id)
+                or self._meeting_blocked()):
             return
         task, result = _redact_for_provider(task, result)
         self._each_provider(

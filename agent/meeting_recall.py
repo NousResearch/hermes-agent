@@ -217,6 +217,18 @@ def is_meeting(store: Any, session_id: str) -> bool:
     return bool(_lineage_tags(store, session_id))
 
 
+def delegation_cleared(store: Any, parent_id: str, child_id: str | None) -> bool:
+    """Require a successful restriction transfer before handing off a stored child result."""
+    if not child_id or store is None or not parent_id:
+        return True  # no persisted handoff
+    try:
+        inherit_meeting(store, parent_id, from_session_id=child_id)
+    except Exception:
+        logger.exception("Meeting restriction transfer failed; withholding child result")
+        return False
+    return True
+
+
 def inherit_meeting(store: Any, session_id: str, *, from_session_id: str) -> bool:
     """Copy every tag of *from_session_id*'s lineage onto *session_id* itself, before *session_id* receives its
     content (a delegation parent reading a child's summary). Lineage runs child-to-parent, so without this a parent

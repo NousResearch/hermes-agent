@@ -61,6 +61,87 @@ def _server(tmp_path: Path, body: str) -> list[str]:
     return [sys.executable, str(script)]
 
 
+@pytest.mark.parametrize("mode", ["auto", "real", "profile"])
+@pytest.mark.parametrize("parent", ["stale-hint", "profile", "routed", "routed-no-hint", "bad-hint", "unset"])
+def test_acp_child_home_respects_selected_home_and_profile_mode(monkeypatch, tmp_path, mode, parent):
+    real_home = tmp_path / "user"
+    real_home.mkdir()
+    profile_home = tmp_path / "profile" / "home"
+    profile_home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile_home.parent))
+    monkeypatch.setenv("TERMINAL_HOME_MODE", mode)
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setenv("HERMES_REAL_HOME", str(real_home))
+    if parent == "stale-hint":
+        monkeypatch.setenv("HOME", str(real_home))
+        monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path / "stale"))
+    elif parent == "profile":
+        monkeypatch.setenv("HOME", str(profile_home))
+    elif parent in {"routed", "routed-no-hint", "bad-hint"}:
+        launch = tmp_path / "launch"
+        (launch / "home").mkdir(parents=True)
+        monkeypatch.setattr("hermes_constants._PINNED_PROCESS_HERMES_HOME", str(launch))
+        if parent != "routed":
+            from hermes_constants import get_real_home
+
+            monkeypatch.delenv("HERMES_REAL_HOME")
+            monkeypatch.delenv("HOME", raising=False)
+            real_home = Path(get_real_home())
+            if parent == "bad-hint":
+                # Deterministically simulate an account removed since the hint was set.
+                expand = Path.expanduser
+
+                def expand_home(path):
+                    if str(path) == "~former-account":
+                        raise RuntimeError("home unavailable")
+                    return expand(path)
+
+                monkeypatch.setattr(Path, "expanduser", expand_home)
+                monkeypatch.setenv("HERMES_REAL_HOME", "~former-account")
+        monkeypatch.setenv("HOME", str(launch / "home"))
+    else:
+        monkeypatch.delenv("HOME", raising=False)
+
+    probe = """import json, os
+from pathlib import Path
+Path("homes.json").write_text(json.dumps([os.environ["HOME"], os.environ["HERMES_REAL_HOME"]]), encoding="utf-8")
+"""
+    command, *args = _server(tmp_path, probe + _CATALOG_SERVER)
+    ACPClient(command=command, args=args, acp_cwd=str(tmp_path)).list_models(timeout_seconds=30)
+    home, hint = json.loads((tmp_path / "homes.json").read_text(encoding="utf-8"))
+    assert home == str(profile_home if mode == "profile" else real_home)
+    assert hint == str(real_home)
+
+
+@pytest.mark.parametrize("indirect", [False, True], ids=["direct", "parent-relative"])
+def test_acp_preserves_selected_profile_home_before_directory_exists(monkeypatch, tmp_path, indirect):
+    from agent.acp_client import _build_subprocess_env
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "cache").mkdir()
+    parent = tmp_path / "cache" / ".." if indirect else tmp_path
+    monkeypatch.setenv("HOME", str(parent / "home"))
+    monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path / "user"))
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
+    env = _build_subprocess_env()
+    assert env["HOME"] == str(tmp_path / "home")
+    assert env["HERMES_REAL_HOME"] == str(tmp_path / "user")
+
+
+def test_acp_home_falls_back_to_scratch_without_account_or_system_temp(monkeypatch, tmp_path):
+    from agent import acp_client
+    from hermes_constants import get_scratch_dir
+
+    def no_temp():
+        raise OSError("no system temp directory")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setattr("hermes_constants._iter_real_home_candidates", list)
+    monkeypatch.setattr(acp_client.tempfile, "gettempdir", no_temp)
+    assert acp_client._resolve_home_dir() == str(get_scratch_dir(prune=False))
+
+
 def test_subclass_launch_fallback_reads_its_env_vars_in_order(monkeypatch, tmp_path):
     for name in ("VENDOR_ACP_COMMAND", "VENDOR_CLI_PATH", "VENDOR_ACP_ARGS"):
         monkeypatch.delenv(name, raising=False)

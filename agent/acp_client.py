@@ -90,31 +90,58 @@ def _acp_supported(command: str, args: list[str]) -> bool | None:
     return verdict
 
 
-def _resolve_home_dir() -> str:
-    """Stable HOME for child ACP processes; the temp dir as a last resort so the child never starts HOME-less."""
-    if home := os.environ.get("HOME", "").strip():
-        return home
-    if (expanded := os.path.expanduser("~")) and expanded != "~":
-        return expanded
-    try:
-        import pwd
+def _home_key(path: str | Path) -> str | None:
+    from hermes_constants import hermes_home_key
 
-        return pwd.getpwuid(os.getuid()).pw_dir.strip() or tempfile.gettempdir()  # windows-footgun: ok — POSIX fallback inside try/except (pwd import fails on Windows)
-    except Exception:
+    try:
+        return hermes_home_key(path)
+    except (OSError, RuntimeError):
+        return None  # A stale ~user hint may no longer expand.
+
+
+def _resolve_home_dir() -> str:
+    """Prefer an explicit user HOME over a stale hint, never a profile's isolated HOME."""
+    from hermes_constants import (
+        _iter_real_home_candidates,
+        get_hermes_home,
+        get_routing_process_hermes_home,
+        get_scratch_dir,
+    )
+
+    # A host can launch under one profile and serve a different one.
+    profile_homes = {
+        _home_key(get_hermes_home() / "home"),
+        _home_key(get_routing_process_hermes_home() / "home"),
+    }
+    selected = os.environ.get("HOME", "").strip()
+    if selected and (key := _home_key(selected)) and key not in profile_homes:
+        return selected
+    for candidate in _iter_real_home_candidates():
+        if (key := _home_key(candidate)) and key not in profile_homes:
+            return candidate
+    try:
         return tempfile.gettempdir()
+    except (OSError, RuntimeError):
+        return str(get_scratch_dir(prune=False))
 
 
 def _build_subprocess_env() -> dict[str, str]:
     # Lazy: the env policy imports hermes_cli.config, and provider plugins import this module
     # while hermes_cli.config is still initializing (discovery runs from it).
-    from hermes_constants import apply_subprocess_home_env
+    from hermes_constants import apply_subprocess_home_env, get_hermes_home
     from terminal_backends.local import hermes_subprocess_env
 
     # An ACP agent drives a model and needs LLM provider credentials; the central helper still
     # strips Tier-1 secrets (bot tokens, GitHub auth, infra).
     # See #29157.
     env = hermes_subprocess_env(inherit_credentials=True)
-    env["HOME"] = _resolve_home_dir()
+    env["HERMES_REAL_HOME"] = _resolve_home_dir()
+    # The shared policy only injects a profile HOME once its directory exists.
+    # Keep an already selected active profile even before the first launch.
+    parent = os.environ.get("HOME", "").strip()
+    active = get_hermes_home() / "home"
+    parent_key = _home_key(parent) if parent else None
+    env["HOME"] = str(active) if parent_key and parent_key == _home_key(active) else env["HERMES_REAL_HOME"]
     apply_subprocess_home_env(env)
     return env
 

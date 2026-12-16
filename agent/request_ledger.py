@@ -6,6 +6,14 @@ the producing tool, the skill a ``skill_view`` loaded, the connector (MCP server
 served it, and the size of the body carried. Content never leaves this function; the request ledger
 stores the names and the size.
 
+Every name is bounded before it is recorded, because a managed worker journals the record and the
+owner's receipt refuses the whole usage write over one bad field (``_valid_request`` in
+``persistence/sqlite/workers/_receipt.py``), which would wedge that worker's every later write. A name
+longer than :data:`_FIELD_MAX` or holding a non-printable character is left blank (a call id like that
+drops its result), a skill is named only when ``skill_view`` did not report a failure (the argument of
+a failed call names nothing it loaded), and naming stops at :data:`_RESULTS_MAX` results or
+:data:`_METADATA_BUDGET` encoded bytes. The request's counters, route and cost are recorded either way.
+
 The size is what keeps a cleared result from being charged for every later turn: context management
 replaces old bodies in place (the pruned placeholder, the duplicate marker, a one-line summary or an
 excerpt), always smaller than the body first sent, and the store skips a result carried smaller than
@@ -31,6 +39,25 @@ _DEFERRED_BRIDGE = "tool_call"
 _HOSTED_CONNECTOR_PREFIX = "connectors__"
 _MCP_TOOLSET_PREFIX = "mcp-"
 _PARKED_MCP_PREFIX = "mcp__"  # a parked MCP tool reached through the deferred bridge: mcp__<server>__<tool>
+_FIELD_MAX = 512  # the owner receipt's bound on each name (persistence/sqlite/workers/_receipt.py)
+_RESULTS_MAX = 4096  # the owner receipt's bound on results per request
+_METADATA_BUDGET = 512 * 1024  # encoded bytes of names per request, well inside the 4 MiB journal and receipt
+
+
+def _identifier(value: Any) -> str:
+    """*value* as a recordable name: a printable string of at most :data:`_FIELD_MAX` characters, else ``''``."""
+    return value if isinstance(value, str) and len(value) <= _FIELD_MAX and value.isprintable() else ""
+
+
+def _reports_failure(content: Any) -> bool:
+    """Whether a tool body is a JSON object reporting failure (``success`` false or a non-empty ``error``)."""
+    if not isinstance(content, str) or not content.lstrip().startswith("{"):
+        return False
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and (body.get("success") is False or bool(body.get("error")))
 
 
 def _carried_size(content: Any) -> int:
@@ -105,15 +132,22 @@ def included_results(messages: list[dict]) -> tuple[IncludedResult, ...]:
     calls = _call_index(messages)
     carried: list[IncludedResult] = []
     seen: set[str] = set()
+    budget = _METADATA_BUDGET
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("role") != "tool":
             continue
-        call_id = msg.get("tool_call_id")
-        if not isinstance(call_id, str) or not call_id or call_id in seen:
+        call_id = _identifier(msg.get("tool_call_id"))
+        if not call_id or call_id in seen:
             continue
         seen.add(call_id)
         tool_name, skill, connector = calls.get(call_id, (msg.get("tool_name") or "", "", ""))
-        carried.append(IncludedResult(call_id, tool_name or "", skill, connector, _carried_size(msg.get("content"))))
+        if skill and _reports_failure(msg.get("content")):
+            skill = ""
+        names = (call_id, _identifier(tool_name), _identifier(skill), _identifier(connector))
+        budget -= len(json.dumps(names))
+        if budget < 0 or len(carried) >= _RESULTS_MAX:
+            break
+        carried.append(IncludedResult(*names, _carried_size(msg.get("content"))))
     return tuple(carried)
 
 

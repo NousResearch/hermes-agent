@@ -11,7 +11,8 @@
 # github-actions is the exception: action pins (we use full commit SHAs per
 # supply-chain policy) must be updated when upstream actions publish
 # patches — usually themselves security fixes. Dependabot opens a PR with
-# the new SHA and release notes; we review and merge like any other PR.
+# the new SHA and release notes. On kwonye’s fork, only the two Docker/shell
+# linter pins may auto-merge after independent CI; other action pins stay manual.
 #
 # Security-update PRs for source dependencies (opened ONLY when a CVE is
 # published affecting a currently-pinned version) are enabled separately
@@ -36,6 +37,10 @@ updates:
       prefix: "chore(actions)"
       include: "scope"
     groups:
+      fork-docker-linter-pins:
+        patterns:
+          - "hadolint/hadolint-action"
+          - "ludeeus/action-shellcheck"
       # Batch routine action bumps into one PR per week to reduce noise.
       # Security updates still open individually and bypass grouping.
       actions-minor-patch:

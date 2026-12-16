@@ -36,7 +36,8 @@ from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
     unauthorized_owner_hint,
 )
-from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session import (
+    SessionSource, build_session_context, label_shared_sender, resolve_verified_sender_note, wrap_with_verified_sender_note)
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -1670,8 +1671,8 @@ class GatewayInboundMixin(
         return message_text
 
     @staticmethod
-    def _prepend_inbound_reply_context(event: MessageEvent, source: SessionSource, message_text: str) -> str:
-        """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
+    def _prepend_inbound_reply_context(event: MessageEvent, source: SessionSource, message_text: str, sender_note: Optional[str] = None) -> str:
+        """Prepend the reply-to pointer, verified sender note, then the Discord triggering-message note (outermost)."""
         if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer even when the quoted text is already in history:
             # it's disambiguation (*which* prior message), not deduplication.
@@ -1681,6 +1682,9 @@ class GatewayInboundMixin(
             own = bool(getattr(event, "reply_to_is_own_message", False))
             replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
             message_text = f"{reply_pointer(str(reply_text), own_message=own, replied_to=replied_to)}\n\n{message_text}"
+        # Shared sessions: envelope identity sits outside reply quotes and enrichments; forged openers are defanged.
+        if sender_note is not None:
+            message_text = wrap_with_verified_sender_note(message_text, sender_note)
 
         # Discord: the triggering message id goes on the per-turn user message, never the cached
         # system prompt — it changes every turn and would bust the agent-cache signature. It is
@@ -1800,7 +1804,8 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        note = resolve_verified_sender_note(event, source, config=getattr(self, "config", None))
+        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}", sender_note=note)
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

@@ -4,6 +4,7 @@ A leaf module: adapters, helpers and the runner import it, so it must not import
 gateway.platforms.*.
 """
 
+import dataclasses
 import re
 import time
 import unicodedata
@@ -44,6 +45,32 @@ def clean_attachment_filename(name: object) -> str:
         keep = f"{dot}{ext}" if stem and len(ext) <= 16 else ""
         base = base[: _MAX_FILENAME_CHARS - len(keep)] + keep
     return base
+
+
+def envelope_sender_id(event: Any) -> Optional[str]:
+    """Envelope author id of *event*: the sender an adapter preserved when it re-scoped ``source``
+    (``MessageEvent.envelope_sender``), else ``source.user_id``."""
+    sender = getattr(event, "envelope_sender", None) or getattr(event, "source", None)
+    user_id = getattr(sender, "user_id", None)
+    return str(user_id) if isinstance(user_id, (str, int)) else None  # non-id stand-ins read as unknown
+
+
+def same_envelope_sender(a: Any, b: Any) -> bool:
+    """True when two events come from the same author."""
+    return envelope_sender_id(a) == envelope_sender_id(b)
+
+
+def absorb_envelope_sender(accumulated: Any, incoming: Any) -> None:
+    """Call wherever *incoming* is merged into *accumulated*. A batch holding more than one author
+    has no single verified sender: its ``envelope_sender`` becomes an id-less stand-in, so no
+    gateway-verified sender note is emitted (the text is still defanged). Sticky: once cleared,
+    no later event restores an id."""
+    if same_envelope_sender(accumulated, incoming):
+        return
+    base = getattr(accumulated, "envelope_sender", None) or getattr(accumulated, "source", None)
+    if isinstance(base, SessionSource):
+        accumulated.envelope_sender = dataclasses.replace(
+            base, user_id=None, user_name=None, user_id_alt=None, is_bot=False)
 
 
 # The producers ``MessageEvent.turn_origin`` can name: each one only Hermes itself runs.
@@ -158,6 +185,10 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # Authenticated author when an adapter re-scopes ``source`` to a sender-less shared source
+    # (Telegram observed-group mode): the gateway-verified sender note and sender-aware batching
+    # read it. None means ``source`` still carries the sender. Appended for positional compat.
+    envelope_sender: Optional[SessionSource] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -309,6 +340,7 @@ class MessageEvent:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
+        absorb_envelope_sender(self, other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
@@ -319,6 +351,7 @@ class MessageEvent:
         instead of to the first sender while it carries the second sender's text. Literal text from
         either input (``allow_gateway_control`` off) keeps the merged turn literal."""
         self.absorb_reply_expected(other)
+        absorb_envelope_sender(self, other)
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""

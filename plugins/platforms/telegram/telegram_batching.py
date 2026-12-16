@@ -70,7 +70,7 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     if existing is None:
         pending[key] = event
         return key
-    existing.absorb_reply_expected(event)
+    existing.absorb_turn_input(event)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
     existing.extend_media(event)
     captions = command_first(caption_text(existing), caption_text(event), merge_caption) \

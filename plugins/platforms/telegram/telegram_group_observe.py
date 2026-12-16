@@ -29,7 +29,8 @@ def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEven
             event, source=dataclasses.replace(event.source, shared_session=True), channel_prompt=channel_prompt)
     return dataclasses.replace(
         event, text=adapter._telegram_group_observe_attributed_text(event),
-        source=adapter._telegram_group_observe_shared_source(event.source), channel_prompt=channel_prompt)
+        source=adapter._telegram_group_observe_shared_source(event.source), channel_prompt=channel_prompt,
+        envelope_sender=event.envelope_sender or event.source)  # keeps the verified-sender note
 
 
 # video_analyze is in the opt-in ``video`` toolset, so its hint keeps a fallback the default bundle has.

@@ -6,6 +6,7 @@ import { $previewReloadRequests, $previewTabs, adoptPersistedBrowserTab, preview
 import { isBrowserWindow } from '@/store/windows'
 
 import { PreviewPane } from './preview-pane'
+import { ReportOwnerFollowsFocus } from './report-owner-messages'
 
 interface PreviewTilePaneProps {
   /** The tab's own Close, for body states that offer one (a failed load). */
@@ -52,14 +53,16 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   }
 
   return (
-    <PreviewPane
-      embedded
-      onClose={onClose}
-      onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
-      reloadRequest={reloadRequest}
-      sessionId={tab?.sessionId}
-      tabId={tabId}
-      target={target}
-    />
+    <ReportOwnerFollowsFocus.Provider value={Boolean(tab?.pinned)}>
+      <PreviewPane
+        embedded
+        onClose={onClose}
+        onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
+        reloadRequest={reloadRequest}
+        sessionId={tab?.sessionId}
+        tabId={tabId}
+        target={target}
+      />
+    </ReportOwnerFollowsFocus.Provider>
   )
 }

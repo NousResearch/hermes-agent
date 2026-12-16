@@ -9,7 +9,6 @@ the update. (An update that saw no such backend: ``test_update_verify_without_ol
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +19,7 @@ import pytest
 
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
 from tests.gateway.fixtures.local_recovery_probe import child_env
+from tests.loopback_ports import listen_port as _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLAN = "gateway migrate --backends --apply --dry-run"  # after the profile-qualified `hermes`
@@ -42,12 +42,6 @@ print_old_backend_notice(UpdatePlan(runtimes=[RuntimeRecord("serve", "default", 
 """
 # The only systemctl verbs the report may use: it asks systemd, never tells it anything.
 _SYSTEMCTL_READS = {"show", "show-environment", "list-unit-files"}
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _home(tmp_path):
@@ -323,7 +317,7 @@ def test_a_notice_that_raises_never_fails_the_update(broken, monkeypatch, capsys
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
     monkeypatch.setattr(update_cmd_maint, "_refresh_dashboard_after_update", lambda **kwargs: set())
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected: [
         {"profile": "default", "pid": 1234, "state": "current"}])
     cleared = []
@@ -602,7 +596,7 @@ def test_notice_runs_after_clearing_restart_marker_and_still_prints_when_restart
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
     monkeypatch.setattr(update_cmd_maint, "_refresh_dashboard_after_update", lambda **kwargs: set())
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: order.append("migrate"))
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: order.append("migrate"))
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected: [
         {"profile": "default", "pid": 1234, "state": "current"}])
     monkeypatch.setattr(update_cmd_fleet, "_clear_fleet_restart_pending_marker", lambda: order.append("clear"))
@@ -659,7 +653,7 @@ def test_keyboard_interrupt_in_notice_leaves_every_required_step_done(monkeypatc
         {"profile": "default", "pid": 1234, "state": "current"}])
     monkeypatch.setattr(update_receipt, "finalize_update_receipt", lambda *args, **kwargs: steps.append("receipt"))
     monkeypatch.setattr(update_cmd_fleet, "_clear_fleet_restart_pending_marker", lambda: steps.append("clear"))
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: steps.append("migrate"))
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: steps.append("migrate"))
 
     def interrupt_notice(*args, **kwargs):
         steps.append("notice")

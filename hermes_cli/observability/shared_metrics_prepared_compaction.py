@@ -17,15 +17,17 @@ from typing import Any
 PREPARED_COMPACTION_MARK = PREPARED_COMPACTION_METRIC = "hermes.prepared_compaction.count"
 PREPARED_COMPACTION_EVENTS = frozenset({
     "auto_disabled", "compaction_failed", "discarded", "internal_error", "pass_cancelled", "pass_completed",
-    "pass_failed", "pass_started", "skipped_busy", "used",
+    "pass_failed", "pass_started", "saved", "skipped_busy", "used",
 })
-PREPARED_COMPACTION_ORIGINS = frozenset({"none", "tool_batch", "turn_end"})
+PREPARED_COMPACTION_ORIGINS = frozenset({"none", "restored", "tool_batch", "turn_end"})
 PREPARED_COMPACTION_REASONS = frozenset({
-    "agent_released", "aux_fallback_main", "compaction_aborted", "fresh_required", "head_moved", "host_cancelled",
-    "none", "other_session", "pass_failed_while_waiting", "provider_context", "rewound",
+    "agent_released", "aux_fallback_main", "chat_closed", "compaction_aborted", "fresh_required", "head_moved",
+    "host_cancelled", "none", "other_session", "pass_failed_while_waiting", "provider_context", "rewound",
     "running_not_fit", "session_boundary", "shape_changed", "superseded", "text_changed",
-    "transcript_shorter", "wait_timeout",
+    "transcript_shorter", "user_reset", "wait_timeout", "would_grow",
 })
+# ``session_boundary`` (shipped) is no longer emitted: it split into ``user_reset`` (/new, /reset) and
+# ``chat_closed`` (the chat closed; a completed summary is then ``saved`` on the session row instead).
 PREPARED_COMPACTION_WAIT_BUCKETS = frozenset({"none", "lt_1s", "1s_to_5s", "5s_to_30s", "30s_to_120s", "gte_120s"})
 _WAIT_THRESHOLDS = ((1, "lt_1s"), (5, "1s_to_5s"), (30, "5s_to_30s"), (120, "30s_to_120s"))
 # failure_class (the compression vocabulary) is added by the contract, which owns that set.
@@ -42,7 +44,7 @@ def prepare_ahead_state(config: Any) -> str:
 
     compression = config.get("compression") if isinstance(config, dict) else None
     value = compression.get("prepare_ahead") if isinstance(compression, dict) else None
-    return "on" if is_truthy_value(value, default=False) else "off"
+    return "on" if is_truthy_value(value, default=True) else "off"
 
 
 def wait_bucket(seconds: Any) -> str:

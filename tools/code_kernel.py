@@ -1,5 +1,5 @@
 """Session-persistent Python kernels for execute_code: one child per (owner, mode,
-interpreter, cwd, tool-set), one code cell per call, state survives across calls.
+interpreter, tool-set), one code cell per call, state survives across cwd changes.
 
 Constraints, in order: (1) SAME security envelope as per-call (``_build_child_env``
 scrubbing, ``_rpc_server_loop`` token + per-cell tool budget, ANSI strip + secret
@@ -68,6 +68,62 @@ _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
+# Only terminal-initiated cwd changes override Python's own os.chdir between cells.
+_LAST_TERMINAL_CWD = None
+# Relative PYTHONPATH components (an empty one means the cwd) were made absolute against the
+# launch directory at startup; a terminal cd re-roots them so imports resolve where a fresh
+# kernel in that directory would.
+def _rooted(root, component):
+    return os.path.normpath(os.path.join(root, component))
+
+
+def _capture_pythonpath_block():
+    """Keep one record per configured component, even when startup deduplicated its path."""
+    components = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    if all(os.path.isabs(part) for part in components):
+        return []
+    try:
+        launch = os.getcwd()
+    except OSError:
+        return []
+    # Skip the runner. Startup hooks may insert paths anywhere before we run.
+    owners = {entry: entry for entry in reversed(sys.path[1:]) if isinstance(entry, str)}
+    block = []
+    for part in components:
+        path = _rooted(launch, part)
+        if path in owners:
+            block.append((part, owners[path]))
+    return block
+
+
+_PYTHONPATH_BLOCK = _capture_pythonpath_block()
+
+
+def _move_to_terminal_cwd(new_cwd):
+    global _PYTHONPATH_BLOCK
+    os.chdir(new_cwd)
+    if not _PYTHONPATH_BLOCK:
+        return
+    root = os.getcwd()
+    # Identify startup strings by identity so a cell's equal-valued additions stay put.
+    slots = {id(entry): i for i, entry in reversed(list(enumerate(sys.path))) if i}
+    moved, owners, replacements = [], {}, {}
+    position = 0
+    for part, entry in _PYTHONPATH_BLOCK:
+        slot = slots.get(id(entry))
+        if slot is None:  # a cell removed this entry
+            continue
+        replacements.setdefault(slot, [])
+        # A duplicate that becomes distinct belongs after all preceding components,
+        # not necessarily beside the entry it shared in the previous directory.
+        position = max(position, slot)
+        path = _rooted(root, part)
+        if path not in owners:
+            owners[path] = path
+            replacements[position].append(path)
+        moved.append((part, owners[path]))
+    sys.path[:] = [path for i, entry in enumerate(sys.path) for path in replacements.get(i, (entry,))]
+    _PYTHONPATH_BLOCK = moved
 
 
 def _clip(text):
@@ -121,14 +177,22 @@ def _starting_directory():
 
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
-    started_in = _starting_directory()
+    global _LAST_TERMINAL_CWD
     out, err = io.StringIO(), io.StringIO()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
     stale_modules = _scan_edited_modules(True)
+    started_in = ""
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            # The session's terminal cwd moves the cell, not the kernel. Only a CHANGED terminal
+            # cwd overrides a cell's own os.chdir, so Python-side chdir still persists otherwise.
+            terminal_cwd = request.get("cwd")
+            if terminal_cwd and terminal_cwd != _LAST_TERMINAL_CWD:
+                _move_to_terminal_cwd(terminal_cwd)
+                _LAST_TERMINAL_CWD = terminal_cwd
+            started_in = _starting_directory()
             exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)
@@ -1055,9 +1119,17 @@ def execute_in_session_kernel(
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
     missing_cwd: str = "",
 ) -> str:
-    """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
+    """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
-    key = (_resolve_owner(task_id) or "", mode, child_python, child_cwd, tuple(sorted(sandbox_tools)))
+    # One physical directory for spawn and every cell: a lexical abspath would collapse ``..``
+    # after a symlink, which the OS does not.
+    child_cwd = os.path.realpath(child_cwd) if child_cwd else ""
+    # A relative interpreter (relative VIRTUAL_ENV) names a different python in each directory:
+    # anchor it where it would launch so the key and the spawn mean the same binary. The final
+    # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
+    if not os.path.isabs(child_python):
+        child_python = os.path.join(child_cwd or os.getcwd(), child_python)
+    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
     from agent.delegation_context import is_delegated_child_context
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
@@ -1099,7 +1171,10 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
             kernel.cell_authority = authority
-            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code}) + "\n").encode("utf-8"))
+            # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
+            # and with no usable rung the cell moves back to the staging dir the kernel launched in.
+            cell_cwd = child_cwd or kernel.tmpdir  # already physical and absolute
+            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)
             result = _cell_result(

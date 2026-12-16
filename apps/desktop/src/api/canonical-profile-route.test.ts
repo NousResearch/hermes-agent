@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, test } from 'vitest'
 
-import { HermesGateway } from './client'
+import { type GatewayDialTarget, HermesGateway } from './client'
 
 // R5: the primary socket serves every multiplexed profile and the authority selects one PER
 // REQUEST from `profile`. A sibling session's rebuilt requests (CAS mutations, prompt replies,
@@ -47,6 +47,46 @@ test('a sibling profile route survives canonical request translation', async () 
       ['session.mutate', 'sibling'],
       ['session.resume', 'sibling'],
       ['approval.respond', 'sibling']
+    ])
+  } finally {
+    client.close()
+
+    for (const socket of server.clients) { socket.terminate() }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+// #162250 / #164361: a shared remote secondary is dialed for one profile, but a dashboard/OAuth
+// grant binds the socket to the launch profile. An unpinned resume (cold, or the first one after a
+// reconnect cleared the learned routes) must still name the dialed profile; a learned one wins.
+test('a shared remote socket names its dialed profile on unpinned session requests', async () => {
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const sent: any[] = []
+  server.on('connection', (socket: any) => {
+    socket.on('message', (bytes: Buffer) => {
+      const frame = JSON.parse(bytes.toString())
+      if (frame.method !== 'client.capabilities') { sent.push(frame) }
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: frame.method === 'session.resume' ? { session_id: frame.params.session_id, messages: [] } : { server_requests: [] } }))
+    })
+  })
+  const target: GatewayDialTarget = { connectionId: 'c', mode: 'remote', profile: 'work', sharedRemote: true }
+  const client = new HermesGateway({ dialTarget: () => target })
+  const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?native_dial=fixture&ticket=one-use`
+
+  try {
+    await client.connect(url)
+    await client.request('session.resume', { session_id: 'a' })
+    await client.request('session.resume', { session_id: 'b', profile: 'default' })
+    await client.request('session.resume', { session_id: 'b' })
+    client.close()
+    await client.connect(url)
+    await client.request('session.resume', { session_id: 'a' })
+
+    expect(sent.map(frame => [frame.params.session_id, frame.params.profile])).toEqual([
+      ['a', 'work'], ['b', 'default'], ['b', undefined], ['a', 'work']
     ])
   } finally {
     client.close()

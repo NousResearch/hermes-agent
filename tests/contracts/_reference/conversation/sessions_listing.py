@@ -18,6 +18,7 @@ from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
+    PREVIEW_MAX_CHARS,
     SKILL_SCAFFOLD_PREFIX,
     CronRunEntry,
     CronRunIdentity,
@@ -53,7 +54,7 @@ from session_rules.legacy_local import same_owner
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 # The store's reset boundaries: a child riding its parent's routing key after one is a legacy reset child.
 _RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspended", "resume_pending_expired")
 _CRON_PRINCIPAL_ID = "cron-owner"

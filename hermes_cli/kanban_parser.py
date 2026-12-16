@@ -212,7 +212,7 @@ _SPECS = [
                   "complete (or the turn budget runs out, which blocks the card for "
                   "review). Best for open-ended cards one shot rarely finishes."),
         _arg("--goal-max-turns", type=int, metavar="N", dest="goal_max_turns",
-             help="Turn budget for --goal workers (default 20). Ignored without --goal."),
+             help="Turn budget for --goal workers (default 250). Ignored without --goal."),
         _arg("--initial-status", choices=sorted(kb.VALID_INITIAL_STATUSES), default="running",
              help="Initial card status. Use 'blocked' for cards "
                   "that require immediate human ops (R3 gate) "

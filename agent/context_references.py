@@ -17,11 +17,12 @@ from typing import Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     IS_WINDOWS,
     harden_git_argv,
-    noninteractive_repo_git_env,
+    workspace_git,
     windows_hide_flags,
 )
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
@@ -546,14 +547,15 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
     # their commands are emptied, and git is not spawned when they cannot be discovered.
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
+    git, env = guarded
     try:
         if own_home is not None:
-            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
+            _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -586,14 +588,6 @@ async def _default_url_fetcher(url: str) -> str:
     return content
 
 
-def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 # Desktop persists a large plain-text paste as a `.txt` under this Hermes-managed
 # directory (apps/desktop/electron/composer-paste.ts) and attaches it as `@file:`.
 # The chat's cwd is rarely an ancestor of it, so it is the one anchored root the
@@ -621,7 +615,7 @@ def _agent_staged_path(path: Path) -> bool:
     """
     try:
         from terminal_backends.credential_files import get_cache_directory_mounts
-        return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
+        return any(is_within(path, Path(entry["host_path"]).expanduser().resolve())
                    for entry in get_cache_directory_mounts())
     except Exception:
         return False
@@ -634,8 +628,8 @@ def _resolve_path(cwd: Path, target: str, *, allowed_root: Path | None = None) -
     resolved = (cwd / Path(os.path.expanduser(target))).resolve()  # `/` keeps an absolute target as-is
     if (
         allowed_root is not None
-        and not _is_under(resolved, allowed_root)
-        and not any(_is_under(resolved, root) for root in _composer_paste_roots())
+        and not is_within(resolved, allowed_root)
+        and not any(is_within(resolved, root) for root in _composer_paste_roots())
         and not _agent_staged_path(resolved)
     ):
         raise ValueError("path is outside the allowed workspace")
@@ -687,12 +681,12 @@ def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
         raise ValueError("path belongs to another Hermes profile and cannot be attached")
 
 
-def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+def _ensure_git_repo_outside_other_profiles(cwd: Path, git: str, env: dict, own_home: Path) -> None:
     """Refuse git output from a repository that holds another profile's home (a dotfiles repo
     tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
     would carry that profile's files. A bare repository or git dir has no work tree to judge."""
     def rev_parse(flag: str) -> Path | None:
-        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
         return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
     common = rev_parse("--git-common-dir")
     if common is None:

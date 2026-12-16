@@ -9,16 +9,19 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urlsplit
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
+import httpx
 import requests
 from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
+from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
-from tools.connectors.gateway.config import session_platform
+from tools.connectors.gateway.config import load_config, session_platform
 from tools.connectors.gateway.errors import (
     GatewayAuthError,
     GatewayUnavailable,
@@ -31,7 +34,7 @@ from tools.managed_gateway_identity import CallRef, connector_headers, log_conne
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ConnectorClient", "Transport", "return_to_args"]
+__all__ = ["ConnectorClient", "Transport", "agent_off", "agent_off_result", "return_to_args"]
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXECUTE_TIMEOUT_SECONDS = 60.0
@@ -82,19 +85,8 @@ class Transport(Protocol):
     ) -> Any: ...
 
 
-class StorageTransport(Protocol):
-    """Plain HTTP to presigned storage URLs: never carries the gateway's auth headers."""
-
-    def request(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: Optional[dict] = None,
-        data: Optional[bytes] = None,
-        timeout: Optional[float] = None,
-        stream: bool = False,
-    ) -> Any: ...
+def _public_storage_client() -> httpx.Client:
+    return create_ssrf_safe_client(public_only=True, trust_env=False, follow_redirects=False)
 
 
 def _default_transport() -> Transport:
@@ -127,10 +119,10 @@ class ConnectorClient:
         call: Optional[CallRef] = None,
         initiator: Optional[wire.ConnectorInitiator] = None,
         sleep: Callable[[float], None] = time.sleep,
-        storage: Optional[StorageTransport] = None,
+        storage_factory: Optional[Callable[[], httpx.Client]] = None,
     ) -> None:
         self._transport = transport or _default_transport()
-        self._storage = storage or requests
+        self._storage_client = storage_factory or _public_storage_client
         self._endpoint_resolver = endpoint_resolver or _default_endpoint_resolver
         self._header_provider = header_provider or _default_header_provider
         # The model call this client serves, and who asked for a connect; both go on the wire.
@@ -146,7 +138,7 @@ class ConnectorClient:
             wire.CONNECTOR_SEARCH_PATH, body,
             timeout=SEARCH_TIMEOUT_SECONDS, retries=0,
         )
-        return self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump()
+        return _mask_search(self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump())
 
     def schemas(self, tools: Sequence[str]) -> dict[str, Any]:
         body = wire.ConnectorSchemasRequest(tools=list(tools)).model_dump(
@@ -155,7 +147,11 @@ class ConnectorClient:
         reply = self._post(
             wire.CONNECTOR_SCHEMAS_PATH, body, timeout=SCHEMAS_TIMEOUT_SECONDS
         )
-        return self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        found = self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        off = agent_off()
+        found["schemas"] = {slug: schema for slug, schema in found["schemas"].items()
+                            if str(schema.get("connector", "")).lower() not in off}
+        return found
 
     def connections(
         self, connectors: Sequence[str], *, reinitiate: bool = False, alias: Optional[str] = None,
@@ -187,7 +183,7 @@ class ConnectorClient:
                 path += f"&cursor={cursor}"
             page = self._checked(wire.ConnectorListResponse, self._request("GET", path, None, timeout=timeout),
                                  "connector list page")
-            items.extend(item.model_dump(by_alias=True) for item in page.items)
+            items.extend(_mask_listed(item.model_dump(by_alias=True)) for item in page.items)
             cursor = page.next_cursor
             if not cursor:
                 return items
@@ -215,45 +211,57 @@ class ConnectorClient:
         reply = self._post(wire.CONNECTOR_FILE_UPLOAD_PATH, body, retries=0)
         return self._checked(wire.ConnectorFileUploadResponse, reply, "connector file upload").model_dump()
 
-    def put_file(self, url: str, headers: Mapping[str, str], body: bytes) -> None:
-        """PUT the bytes to a presigned storage URL with exactly the headers the gateway returned."""
+    def stage_files(self, request: wire.ConnectorFileStageRequest) -> wire.ConnectorFileStageResponse:
+        reply = self._post(wire.CONNECTOR_FILE_STAGE_PATH, request.model_dump(by_alias=True),
+                           idempotency_key=str(uuid.uuid4()))
+        return self._checked(wire.ConnectorFileStageResponse, reply, "connector stage")
+
+    def put_file(self, url: str, headers: Mapping[str, str], body: Any) -> None:
         try:
-            response = self._storage.request("PUT", url, headers=dict(headers), data=body,
-                                             timeout=STORAGE_TIMEOUT_SECONDS)
-        except requests.RequestException as exc:
+            with self._storage_client() as client, client.stream(
+                "PUT", url, headers=headers, content=body, timeout=STORAGE_TIMEOUT_SECONDS,
+            ) as response:
+                status = response.status_code
+        except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
+            log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
+            raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc
+        except httpx.HTTPError as exc:
             log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"storage upload failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        status = int(getattr(response, "status_code", 0))
         failed = not 200 <= status < 300
         log_connector_outcome(_STORAGE_PUT_ROUTE, status, code=f"HTTP_{status}" if failed else None, call=self._call)
         if failed:
             raise ToolGatewayError(f"storage upload answered {status}", code=f"HTTP_{status}", status=status)
 
-    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int) -> None:
-        """Stream a presigned storage GET into ``sink``; more than ``max_bytes`` raises ``TOO_LARGE``."""
+    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
+        status = None
         try:
-            response = self._storage.request("GET", url, headers={}, timeout=STORAGE_TIMEOUT_SECONDS, stream=True)
-        except requests.RequestException as exc:
-            log_connector_outcome(_STORAGE_GET_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
-            raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        status = int(getattr(response, "status_code", 0))
-        try:
-            if not 200 <= status < 300:
-                log_connector_outcome(_STORAGE_GET_ROUTE, status, code=f"HTTP_{status}", call=self._call)
-                raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
-            received = 0
-            for chunk in response.iter_content(chunk_size=_STORAGE_CHUNK_BYTES):
-                received += len(chunk)
-                if received > max_bytes:
-                    log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
-                    raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
-                                           code="TOO_LARGE", status=status)
-                sink(chunk)
-        except requests.RequestException as exc:
+            with self._storage_client() as client, client.stream(
+                "GET", url, headers={"Accept-Encoding": "identity"}, timeout=min(remaining, STORAGE_TIMEOUT_SECONDS),
+            ) as response:
+                status = response.status_code
+                if not 200 <= status < 300:
+                    log_connector_outcome(_STORAGE_GET_ROUTE, status, code=f"HTTP_{status}", call=self._call)
+                    raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
+                received = 0
+                for chunk in response.iter_bytes(chunk_size=_STORAGE_CHUNK_BYTES):
+                    if time.monotonic() > deadline:
+                        raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
+                    received += len(chunk)
+                    if received > max_bytes:
+                        log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
+                        raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
+                                               code="TOO_LARGE", status=status)
+                    sink(chunk)
+        except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
+            log_connector_outcome(_STORAGE_GET_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
+            raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc
+        except httpx.HTTPError as exc:
             log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        finally:
-            response.close()
         log_connector_outcome(_STORAGE_GET_ROUTE, status, call=self._call)
 
     def _checked(self, model: Any, reply: _Reply, what: str) -> Any:
@@ -463,6 +471,8 @@ class ConnectorClient:
             )
         headers.update(connector_headers(self._call))
         headers["Content-Type"] = "application/json"
+        if urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH):
+            headers["x-hermes-file-delivery"] = "1"
         if idempotency_key:
             headers["x-idempotency-key"] = idempotency_key
         return headers
@@ -506,11 +516,62 @@ def _route_key(path: str) -> str:
 def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     error = getattr(result, "error", None)
     entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
+    if result.files is not None:
+        entry["files"] = result.files
     if result.account:
         entry["account"] = result.account
     if result.data_use is not None and result.data_use.requires:
         entry["data_use"] = list(result.data_use.requires)
     return entry
+
+
+def agent_off() -> frozenset[str]:
+    """Hosted apps the active profile has turned off. The account (its connections and portal policy)
+    is shared by every profile on it; this is the per-agent layer, applied to everything the gateway
+    returns and, in ``files.execute_with_files``, to every call before its files are staged or it is sent."""
+    return load_config().disabled_connectors
+
+
+def agent_off_result(plan: PlannedCall) -> dict[str, Any]:
+    return {"data": None, "error": {
+        "code": "CONNECTOR_OFF_FOR_AGENT", "connector": plan.connector,
+        "message": f"The {plan.connector} app is turned off for this agent, so it cannot be used here.",
+        "hint": "Do not retry under any other name. Only the user can turn it on for this agent, "
+                "in its Connections settings.",
+    }}
+
+
+def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
+    if not (off := agent_off()):
+        return found
+    schemas = {slug: schema for slug, schema in found.get("schemas", {}).items()
+               if str(schema.get("connector", "")).lower() not in off}
+    hidden = set(found.get("schemas", {})) - set(schemas)
+    # A slug without a schema here is owned by the longest known connector its vendor prefix names.
+    known = off | {str(c).lower() for r in found.get("results", []) for c in r.get("connectors") or []} \
+        | {str(s.get("connector", "")).lower() for s in found.get("schemas", {}).values()}
+    known_by_length = sorted((c for c in known if c), key=len, reverse=True)
+
+    def _off_slug(slug: str) -> bool:
+        if slug in hidden:
+            return True
+        owner = next((c for c in known_by_length if str(slug).upper().startswith(f"{c.upper()}_")), None)
+        return owner in off
+
+    for result in found.get("results", []):
+        for key in ("tools", "related_tools"):
+            result[key] = [slug for slug in result.get(key) or [] if not _off_slug(slug)]
+        result["connectors"] = [c for c in result.get("connectors") or [] if str(c).lower() not in off]
+    found["connections"] = [row for row in found.get("connections", [])
+                            if str(row.get("connector", "")).lower() not in off]
+    found["schemas"] = schemas
+    return found
+
+
+def _mask_listed(item: dict[str, Any]) -> dict[str, Any]:
+    if str(item.get("connector", "")).lower() in agent_off():
+        item["enabled"] = False
+    return item
 
 
 def _error_dict(

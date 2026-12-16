@@ -20,6 +20,7 @@ from gateway.outbound.senders import (
     _sanitize_error_text, _send_matrix_via_adapter)
 from tools.context import run_async
 from tools.registry import tool_error
+from hermes_cli.profile_env import load_env_file
 
 # A bare Slack user id (session metadata / home-channel config) is opened as a DM; same shape the
 # slack plugin's target parser turns into ``user:U...``.
@@ -292,7 +293,6 @@ def _send_only_pconfig(entry, pconfig):
 def _not_configured_error(platform_name, platform, entry):
     """Name the resolved home and what each credential source held, so the user edits the file this
     process actually read (a hardcoded ``~/.hermes`` does not exist on a Windows or profile home)."""
-    from agent.secret_scope import load_env_file
     from gateway.config import _getenv
     from gateway.config_env import _ENV_ENABLE_CREDENTIALS
     from hermes_constants import get_hermes_home

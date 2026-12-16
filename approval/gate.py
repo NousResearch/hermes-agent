@@ -1257,7 +1257,8 @@ def _presence(approval_callback=None) -> tuple:
         is_cli = is_gateway = is_ask = False
     elif is_ask and _is_unattended_platform_approval_context() \
             and (_gateway_notify_cb(get_current_session_key()) is None
-                 or _get_session_platform() in approval_context._NOTIFIER_BLIND_APPROVAL_PLATFORMS):
+                 or _get_session_platform() in approval_context._NOTIFIER_BLIND_APPROVAL_PLATFORMS
+                 or approval_context.is_api_turn_without_approver()):
         # start_gateway() sets HERMES_EXEC_ASK process-wide, so an api_server/webhook turn
         # inside that gateway still reads as "ask" here even though _is_gateway_approval_context()
         # already excluded the platform. /v1/runs and streaming chat register their notify
@@ -1523,6 +1524,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    if machine_id := current_machine_id():
+        description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,

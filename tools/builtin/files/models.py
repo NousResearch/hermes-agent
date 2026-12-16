@@ -373,6 +373,11 @@ def _with_local_line_endings(content: str, start: int, end: int, replacement: st
     from that region keep their ending, new lines take the ending of the line they
     replace, else of the line the match sits on. Only the region is consulted, so the
     rest of the file is written back byte for byte however far apart the edits are."""
+    if end > start and start and content[start - 1:start + 1] == "\r\n":
+        # Include the whole first ending for alignment. Its CR stays in the unedited prefix.
+        whole = replacement if replacement.startswith("\r\n") else "\r" + replacement
+        aligned = _with_local_line_endings(content, start - 1, end, whole)
+        return aligned.removeprefix("\r")
     if end > start and content[end - 1:end + 1] == "\r\n":
         # A span ending between CR and LF owns half a CRLF: judge the whole ending.
         return _with_local_line_endings(content, start, end + 1, replacement + "\n")[:-1]

@@ -152,6 +152,16 @@ def test_new_lines_take_the_ending_of_the_lines_they_replace(tmp_path, mode):
     assert target.read_bytes() == b"keep\nx = 9\r\nnew\r\ny = 8\r\nlast"
 
 
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
+def test_patch_beginning_on_lf_borrows_the_preceding_cr(tmp_path, mode):
+    target = tmp_path / "f.txt"
+    copies = 2 if mode == "replace_all" else 1
+    target.write_bytes(b"a\r\nb\r\nc\r\n" * copies)
+    replacement = "\r\nx\r\nb" if mode == "replace_all" else "\nx\nb"
+    _edit(mode, target, "\nb", replacement)
+    assert target.read_bytes() == b"a\r\nx\r\nb\r\nc\r\n" * copies
+
+
 _DISTANT_V4A = """*** Begin Patch
 *** Update File: {path}
 @@

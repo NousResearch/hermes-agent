@@ -98,9 +98,15 @@ def test_nested_disable_matches_gate_manifest(monkeypatch):
 
 def test_bare_disable_that_is_the_entrypoint_key_keeps_one_row(monkeypatch, tmp_path):
     # ``demo`` is the entry point's exact key, so it names the entry point, not the nested copy.
+    # The remaining row is not enabled. A disabled row would say "disabled via config" or that
+    # both lists name it; an enabled row would have enabled set and no error.
     rows = _load(monkeypatch, tmp_path, ["demo"], disabled=("demo",)).list_plugins()
     demo_rows = [row for row in rows if row["name"] == "demo"]
     assert [row["key"] for row in demo_rows] == ["demo/demo_pkg"]
+    assert demo_rows[0]["enabled"] is False
+    assert demo_rows[0]["error"] == (
+        "not enabled in config (run `hermes plugins enable demo/demo_pkg` to activate)"
+    )
 
 
 def test_nested_disabled_by_key_lets_the_entrypoint_load(monkeypatch, tmp_path):

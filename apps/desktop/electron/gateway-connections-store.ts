@@ -590,13 +590,7 @@ export function decryptLegacyTokens(
   userData: string,
   decrypt: (secret: unknown) => string
 ): Record<string, LegacyTokenEntry> {
-  let legacy: Record<string, SecretEnvelope> = {}
-
-  try {
-    legacy = readDoc<Record<string, SecretEnvelope>>(path.join(userData, 'native-oauth-tokens.json')).doc || {}
-  } catch {
-    legacy = {}
-  }
+  const legacy = readDoc<Record<string, SecretEnvelope>>(path.join(userData, 'native-oauth-tokens.json')).doc || {}
 
   return Object.fromEntries(
     Object.entries(legacy).map(([baseUrl, secret]) => {
@@ -691,20 +685,13 @@ export function readLegacyUserDataRegistry(
   log?: (message: string) => void
 ): ConnectionRegistry {
   const file = path.join(userData, 'connections.json')
-  let registry: ConnectionRegistry
+  const read = readDoc<Record<string, unknown>>(file)
 
-  try {
-    const read = readDoc<Record<string, unknown>>(file)
-
-    if (read.corrupt) {
-      log?.(`[connections] ${file} could not be parsed; it is left in place and imports nothing.`)
-    }
-
-    registry = read.doc || read.corrupt ? normalizeRegistry(read.doc) : migrateV1ToRegistry(v1Config)
-  } catch (error) {
-    log?.(`[connections] ${(error as Error).message}; importing the v1 connection only.`)
-    registry = migrateV1ToRegistry(v1Config)
+  if (read.corrupt) {
+    log?.(`[connections] ${file} could not be parsed; it is left in place and imports nothing.`)
   }
+
+  const registry = read.doc || read.corrupt ? normalizeRegistry(read.doc) : migrateV1ToRegistry(v1Config)
 
   return reconcileRegistryDrift(registry, v1Config).registry
 }
@@ -717,7 +704,7 @@ export interface GatewayConnectionsStore {
   read(): ConnectionRegistry
   /** `read`, but a store that cannot be read throws instead of answering a local-only list. */
   readStrict(): ConnectionRegistry
-  write(registry: ConnectionRegistry): void
+  write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): void
   invalidate(): void
   /** A NativeTokenStoreIo over the tokens file, keyed by connection id (unbound URLs fall back). */
   nativeTokenIo(log?: (message: string) => void): NativeTokenStoreIo
@@ -882,18 +869,20 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     }
   }
 
-  function write(registry: ConnectionRegistry): void {
-    const base = cache || read()
+  function write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): void {
+    const base = editBase ?? cache ?? read()
     const baseRevision = cacheRevision
     const plain = plainSecrets(registry, deps.decrypt).registry
 
     withStoreLockSync(file, stillOurs => {
       const { corrupt, doc } = readDoc<StoreDoc>(file)
       const disk = normalizeRegistry(doc)
-      const moved = revisionOf(doc) !== baseRevision && base
+      const moved = editBase !== undefined || revisionOf(doc) !== baseRevision
       const next = moved ? rebaseRegistry(base, plain, disk) : normalizeRegistry(plain)
 
       const stored = land(doc, corrupt, stillOurs, next)
+      // Cleanup can throw after the registry replacement already landed.
+      onCommitted?.()
       dropTokens(signedInIdsGone(disk, stored), disk, stored)
     })
   }

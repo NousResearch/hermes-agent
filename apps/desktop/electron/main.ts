@@ -8007,8 +8007,8 @@ function forgetDesktopGlobalRouteIfRemoved() {
   }
 }
 
-function writeDesktopConnectionsRegistry(registry) {
-  gatewayConnectionsStore.write(registry)
+function writeDesktopConnectionsRegistry(...args: Parameters<typeof gatewayConnectionsStore.write>) {
+  gatewayConnectionsStore.write(...args)
   // A remove or re-point drops that entry's sign-in on disk; the URL-keyed cache follows.
   _nativeTokenCache.forgetMemory()
 }

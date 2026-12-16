@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 
 import { afterEach, test } from 'vitest'
 
+import { applyConnectionConfigAtomically } from './connection-config-apply'
 import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
 import {
   createGatewayConnectionsStore,
@@ -622,4 +623,47 @@ test('concurrent Electron remove preserves disconnectedCloudMachines alongside a
   ].join('\n')
   const { stdout } = await promisify(execFile)(python, ['-c', script], { env })
   assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
+})
+for (const name of ['connections.json', 'native-oauth-tokens.json']) {
+  test(`retries migration after a temporary read failure for ${name}`, () => {
+    const { root, userData } = scratch()
+    const store = storeFor(root, userData)
+    const file = path.join(userData, name)
+    fs.mkdirSync(file)
+    store.read()
+    fs.rmdirSync(file)
+    writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+    writeJson(path.join(userData, 'native-oauth-tokens.json'), { [hand.url]: sealed(JSON.stringify(tokenSet('legacy'))) })
+
+    assert.ok(store.read().connections.some(row => row.id === hand.id))
+    assert.equal(createNativeTokenCache(store.nativeTokenIo(), url => url).load(hand.url)?.accessToken, 'legacy')
+  })
+}
+
+test('Apply and its rollback preserve a Webapp addition observed during preflight', async () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const previousRegistry = store.read()
+  const ids = () => store.readStrict().connections.map(row => row.id)
+  let applied: string[] = []
+
+  await assert.rejects(applyConnectionConfigAtomically({
+    previousRegistry,
+    nextRegistry: normalizeRegistry({ version: 2, connections: [hand] }),
+    previousConfig: {}, nextConfig: {}, writeConfig: () => {},
+    writeRegistry: store.write,
+    preflight: async () => {
+      const doc = readJson(store.file)
+      doc.connections.push({ id: 'web', kind: 'ssh', label: 'Web', host: 'w' })
+      writeJson(store.file, { ...doc, revision: doc.revision + 1 })
+      store.invalidate()
+      assert.deepEqual(ids(), ['local', 'web'])
+    },
+    apply: async () => {
+      applied = ids()
+      throw new Error('activation failed')
+    }
+  }), /activation failed/)
+  assert.deepEqual(applied, ['local', 'web', 'hand'])
+  assert.deepEqual(ids(), ['local', 'web'])
 })

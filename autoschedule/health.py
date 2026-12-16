@@ -111,7 +111,7 @@ def run_health(
     for name, command in default_checks(python):
         try:
             report.results.append(_from_result(name, command, runner(command)))
-        except Exception as exc:  # timeout, OSError, missing tool — bounded verdict
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # timeout, OSError, missing tool — bounded verdict
             # A tool the runner could not even start is an environment verdict,
             # not a gate verdict; it must not read as "the code is red".
             missing = _MODULE_MISSING in str(exc)

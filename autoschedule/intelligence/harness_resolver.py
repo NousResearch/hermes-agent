@@ -126,7 +126,7 @@ class ExecutionHarness(ABC):
 
         try:
             available = await self.is_available()
-        except Exception as exc:  # a broken probe is not availability
+        except (OSError, RuntimeError) as exc:  # a broken probe is not availability
             available = False
             warnings.append(f"availability probe failed: {exc}")
         if not available:
@@ -713,7 +713,7 @@ class OpenCodeHarness(ExecutionHarness):
         try:
             result = await _probe(["opencode", "--version"])
             return result.returncode == 0
-        except Exception:
+        except (OSError, RuntimeError):
             return False
 
     async def get_capabilities(self) -> HarnessProfile:
@@ -755,7 +755,7 @@ class CodexHarness(ExecutionHarness):
         try:
             result = await _probe(["codex", "--version"])
             return result.returncode == 0
-        except Exception:
+        except (OSError, RuntimeError):
             return False
 
     async def get_capabilities(self) -> HarnessProfile:
@@ -797,7 +797,7 @@ class ClaudeCodeHarness(ExecutionHarness):
         try:
             result = await _probe(["claude", "--version"])
             return result.returncode == 0
-        except Exception:
+        except (OSError, RuntimeError):
             return False
 
     async def get_capabilities(self) -> HarnessProfile:
@@ -840,7 +840,7 @@ class DockerIsolatedHarness(ExecutionHarness):
         try:
             result = await _probe(["docker", "version"])
             return result.returncode == 0
-        except Exception:
+        except (OSError, RuntimeError):
             return False
 
     async def get_capabilities(self) -> HarnessProfile:
@@ -875,7 +875,7 @@ class DockerIsolatedHarness(ExecutionHarness):
             result = await _probe(["docker", "info"])
             if result.returncode != 0:
                 issues.append("Docker daemon not running")
-        except Exception:
+        except (OSError, RuntimeError):
             issues.append("Docker not available")
 
         return EnvironmentValidation(valid=len(issues) == 0, issues=issues)

@@ -169,7 +169,7 @@ class AutoScheduleScheduler:
                 try:
                     self._run_discovery_cycle()
                     last_scan = now
-                except Exception as e:
+                except (OSError, RuntimeError) as e:
                     logger.error(f"Discovery cycle failed: {e}")
 
             # Check if planning is due
@@ -177,13 +177,13 @@ class AutoScheduleScheduler:
                 try:
                     self._run_planning_cycle()
                     last_planning = now
-                except Exception as e:
+                except (OSError, RuntimeError) as e:
                     logger.error(f"Planning cycle failed: {e}")
 
             # Tick - check running jobs, timeouts, etc.
             try:
                 self._tick()
-            except Exception as e:
+            except (OSError, RuntimeError) as e:
                 logger.error(f"Scheduler tick failed: {e}")
 
             # Sleep until next tick
@@ -203,7 +203,7 @@ class AutoScheduleScheduler:
                 tasks = self.task_discovery.discover_tasks(project)
                 all_tasks.extend(tasks)
                 project.available_tasks = len(tasks)
-            except Exception as e:
+            except (OSError, RuntimeError) as e:
                 logger.error(f"Task discovery failed for {project.name}: {e}")
 
         # Normalize and deduplicate tasks
@@ -328,7 +328,7 @@ class AutoScheduleScheduler:
                     f"{planned_count} jobs would be scheduled (no queue writes)"
                 )
 
-        except Exception as e:
+        except (OSError, RuntimeError) as e:
             logger.error(f"Planning cycle failed: {e}")
             cycle.errors.append(str(e))
             cycle.status = "failed"
@@ -350,7 +350,7 @@ class AutoScheduleScheduler:
             if self._on_cycle_complete:
                 try:
                     self._on_cycle_complete(cycle)
-                except Exception as e:
+                except (OSError, RuntimeError) as e:
                     logger.error(f"Cycle complete callback failed: {e}")
 
         return cycle
@@ -497,7 +497,7 @@ class AutoScheduleScheduler:
             return
         try:
             callback(*args)
-        except Exception as e:
+        except (OSError, RuntimeError) as e:
             logger.error(f"Callback failed: {e}")
 
     def _lookup_project(self, job: ScheduledJob):

@@ -148,7 +148,7 @@ def execute_job(
                 )
             )
             continue
-        except Exception as exc:  # a missing binary, an OSError, …
+        except (OSError, subprocess.SubprocessError) as exc:  # a missing binary, an OSError, …
             outcome.steps.append(
                 StepOutcome(
                     step_id=str(step.get("step_id", "?")),

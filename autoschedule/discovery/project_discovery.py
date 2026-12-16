@@ -185,7 +185,7 @@ class ProjectDiscoveryEngine:
                 data = json.loads(package_json.read_text())
                 if "name" in data:
                     return data["name"]
-            except Exception:
+            except (json.JSONDecodeError, OSError):
                 pass
 
         # Try pyproject.toml (tomllib only: stdlib since 3.11, and
@@ -204,7 +204,7 @@ class ProjectDiscoveryEngine:
                     and "name" in data["tool"]["poetry"]
                 ):
                     return data["tool"]["poetry"]["name"]
-            except Exception:
+            except (tomllib.TOMLDecodeError, OSError, KeyError):
                 pass
 
         # Try go.mod
@@ -215,7 +215,7 @@ class ProjectDiscoveryEngine:
                 match = re.search(r"module\s+(\S+)", content)
                 if match:
                     return match.group(1).split("/")[-1]
-            except Exception:
+            except (OSError, re.error, IndexError):
                 pass
 
         # Fallback to directory name
@@ -303,7 +303,7 @@ class ProjectDiscoveryEngine:
                         frameworks.add("fastify")
                     if "nestjs" in str(deps).lower():
                         frameworks.add("nestjs")
-                except Exception:
+                except (json.JSONDecodeError, OSError):
                     pass
 
             # Check Python frameworks
@@ -320,7 +320,7 @@ class ProjectDiscoveryEngine:
                         frameworks.add("starlette")
                     if "pydantic" in content.lower():
                         frameworks.add("pydantic")
-                except Exception:
+                except OSError:
                     pass
 
         return sorted(languages), sorted(frameworks)
@@ -353,7 +353,7 @@ class ProjectDiscoveryEngine:
                 try:
                     if file_path.stat().st_size > max_size:
                         continue
-                except Exception:
+                except OSError:
                     continue
 
                 yield file_path
@@ -522,7 +522,7 @@ class ProjectDiscoveryEngine:
                         remotes.append({"name": parts[0], "url": parts[1]})
                 metadata["remotes"] = remotes
 
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as e:
             logger.debug(f"Failed to get git metadata: {e}")
 
         return metadata

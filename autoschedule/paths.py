@@ -24,7 +24,7 @@ def active_home_key() -> Optional[Path]:
         from hermes_constants import get_hermes_home
 
         return Path(get_hermes_home()).expanduser().resolve()
-    except Exception:
+    except (ImportError, OSError, AttributeError):
         return None
 
 

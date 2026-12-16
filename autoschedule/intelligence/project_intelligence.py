@@ -235,7 +235,7 @@ class ProjectIntelligenceEngine:
                     modules.extend(workspaces)
                 elif isinstance(workspaces, dict) and "packages" in workspaces:
                     modules.extend(workspaces["packages"])
-            except Exception:
+            except (json.JSONDecodeError, OSError):
                 pass
 
         return modules
@@ -267,7 +267,7 @@ class ProjectIntelligenceEngine:
                 data = tomllib.loads((root_path / "pyproject.toml").read_text())
                 if "project" in data and "scripts" in data["project"]:
                     entry_points.extend(list(data["project"]["scripts"].keys()))
-            except Exception:
+            except (tomllib.TOMLDecodeError, OSError):
                 pass
 
         # Node.js entry points
@@ -282,7 +282,7 @@ class ProjectIntelligenceEngine:
                         if isinstance(pkg["bin"], dict)
                         else [pkg["bin"]]
                     )
-            except Exception:
+            except (json.JSONDecodeError, OSError):
                 pass
 
         # Go entry points
@@ -344,7 +344,7 @@ class ProjectIntelligenceEngine:
                 pkg = json.loads((root_path / "package.json").read_text())
                 deps.direct.extend(list(pkg.get("dependencies", {}).keys()))
                 deps.direct.extend(list(pkg.get("devDependencies", {}).keys()))
-            except Exception:
+            except (json.JSONDecodeError, OSError):
                 pass
 
         # Python dependencies (pip requirements files)
@@ -375,7 +375,7 @@ class ProjectIntelligenceEngine:
                         name = re.split(r"[<>=!~;\[\s]", line, maxsplit=1)[0].strip()
                         if name:
                             deps.direct.append(name)
-                except Exception:
+                except OSError:
                     pass
 
         # Rust dependencies
@@ -388,7 +388,7 @@ class ProjectIntelligenceEngine:
                 data = tomllib.loads((root_path / "Cargo.toml").read_text())
                 if "dependencies" in data:
                     deps.direct.extend(list(data["dependencies"].keys()))
-            except Exception:
+            except (tomllib.TOMLDecodeError, OSError):
                 pass
 
         # Python pyproject.toml — the modern standard dependency file (PEP 621).
@@ -401,7 +401,7 @@ class ProjectIntelligenceEngine:
                 import tomllib
 
                 data = tomllib.loads(pyproject.read_text())
-            except Exception:
+            except (tomllib.TOMLDecodeError, OSError):
                 data = None
             if data is not None:
                 project_table = data.get("project") or {}
@@ -490,7 +490,7 @@ class ProjectIntelligenceEngine:
                     content = path.read_text()
                     if "version" in content.lower():
                         constraints.technical.append(f"Version constraints in {f}")
-                except Exception:
+                except OSError:
                     pass
 
         # Business constraints - check for license, contributing, etc.

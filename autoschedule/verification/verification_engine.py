@@ -211,7 +211,7 @@ class VerificationEngine:
                     output=f"Verification type {verification_key(vr_type)} not implemented",
                 )
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError) as e:
             result = VerificationResult(
                 verification_type=vr_type,
                 success=False,
@@ -313,7 +313,7 @@ class VerificationEngine:
                         output=result.stdout,
                         error=result.stderr,
                     )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         # Python (mypy)
@@ -336,7 +336,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.TYPE_CHECK,
                     success=False,
@@ -360,7 +360,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.TYPE_CHECK,
                     success=False,
@@ -401,7 +401,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
                     success=False,
@@ -425,7 +425,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
                     success=False,
@@ -449,7 +449,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
                     success=False,
@@ -487,7 +487,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.BUILD,
                     success=False,
@@ -511,7 +511,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception as e:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
                 return VerificationResult(
                     verification_type=VerificationType.BUILD,
                     success=False,
@@ -535,7 +535,7 @@ class VerificationEngine:
                     output=result.stdout,
                     error=result.stderr,
                 )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         return VerificationResult(
@@ -575,7 +575,7 @@ class VerificationEngine:
                         output=result.stdout,
                         error=result.stderr,
                     )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         # Python safety
@@ -596,7 +596,7 @@ class VerificationEngine:
                         output=result.stdout,
                         error=result.stderr,
                     )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         # Rust cargo audit
@@ -617,7 +617,7 @@ class VerificationEngine:
                         output=result.stdout,
                         error=result.stderr,
                     )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         return VerificationResult(
@@ -648,7 +648,7 @@ class VerificationEngine:
                         output=result.stdout,
                         error="Outdated dependencies found",
                     )
-            except Exception:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
                 pass
 
         return VerificationResult(
@@ -711,7 +711,7 @@ class VerificationEngine:
                 output=result.stdout,
                 details={"files_changed": result.stdout.strip()},
             )
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
             return VerificationResult(
                 verification_type=VerificationType.GIT_DIFF_REVIEW,
                 success=False,
@@ -762,7 +762,7 @@ class VerificationEngine:
                 output=result.stdout,
                 error=result.stderr,
             )
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
             return VerificationResult(
                 verification_type=result_type,
                 success=False,
@@ -800,7 +800,7 @@ class VerificationEngine:
                 output=result.stdout,
                 error=result.stderr,
             )
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
                 success=False,
@@ -824,7 +824,7 @@ class VerificationEngine:
                 output=result.stdout,
                 error=result.stderr,
             )
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
                 success=False,
@@ -848,7 +848,7 @@ class VerificationEngine:
                 output=result.stdout,
                 error=result.stderr,
             )
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as e:
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
                 success=False,

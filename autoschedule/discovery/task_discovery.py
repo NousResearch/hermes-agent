@@ -149,7 +149,7 @@ class TaskDiscoveryEngine:
                     )
                     tasks.append(task)
 
-            except Exception as e:
+            except OSError as e:
                 logger.debug(f"Failed to scan {file_path}: {e}")
 
         return tasks
@@ -167,7 +167,7 @@ class TaskDiscoveryEngine:
             try:
                 content = file_path.read_text(encoding="utf-8")
                 tasks.extend(self._parse_planning_file(project, file_path, content))
-            except Exception as e:
+            except OSError as e:
                 logger.debug(f"Failed to parse planning file {file_path}: {e}")
 
         return tasks
@@ -329,7 +329,7 @@ class TaskDiscoveryEngine:
                         )
                         tasks.append(task)
 
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as e:
             logger.debug(f"Git analysis failed for {project.name}: {e}")
 
         return tasks
@@ -478,7 +478,7 @@ class TaskDiscoveryEngine:
 
         except subprocess.TimeoutExpired:
             logger.debug(f"npm diagnostics timed out for {project.name}")
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as e:
             logger.debug(f"npm diagnostics failed for {project.name}: {e}")
 
         return tasks
@@ -581,7 +581,7 @@ class TaskDiscoveryEngine:
 
         except subprocess.TimeoutExpired:
             logger.debug(f"Python diagnostics timed out for {project.name}")
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             logger.debug(f"Python diagnostics failed for {project.name}: {e}")
 
         return tasks
@@ -677,7 +677,7 @@ class TaskDiscoveryEngine:
 
         except subprocess.TimeoutExpired:
             logger.debug(f"Rust diagnostics timed out for {project.name}")
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             logger.debug(f"Rust diagnostics failed for {project.name}: {e}")
 
         return tasks
@@ -762,9 +762,7 @@ class TaskDiscoveryEngine:
                     )
                 )
 
-        except subprocess.TimeoutExpired:
-            logger.debug(f"Go diagnostics timed out for {project.name}")
-        except Exception as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             logger.debug(f"Go diagnostics failed for {project.name}: {e}")
 
         return tasks
@@ -820,7 +818,7 @@ class TaskDiscoveryEngine:
                     try:
                         if file_path.stat().st_size <= max_size:
                             yield file_path
-                    except Exception:
+                    except OSError:
                         pass
 
     def _keyword_to_task_type(self, keyword: str) -> TaskType:

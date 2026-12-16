@@ -82,7 +82,7 @@ def run_tick(
     outcome = TickOutcome(ran=True, job_id=job.job_id)
     try:
         execution = run_job(job, project, config, queue)
-    except Exception as exc:  # a broken plan/engine: record, do not crash the tick
+    except (OSError, ValueError, RuntimeError) as exc:  # a broken plan/engine: record, do not crash the tick
         job.status = JobStatus.FAILED
         job.error = f"execution engine error: {exc}"
         queue.update_job(job)
@@ -105,7 +105,7 @@ def run_tick(
             job.verification_state = job.verification_state or {}
             job.verification_state["overall_success"] = report.overall_success
             queue.update_job(job)
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             outcome.details["verification_error"] = str(exc)
         return outcome
 
@@ -118,7 +118,7 @@ def run_tick(
             queue.update_job(job)
             outcome.recovery = action.strategy.value
             outcome.details["recovery_description"] = action.description
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             outcome.details["recovery_error"] = str(exc)
         return outcome
 

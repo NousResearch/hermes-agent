@@ -8,6 +8,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
 from autoschedule.models import Task, SkillTrustLevel, TaskType, verification_key
 from autoschedule.paths import hermes_subpath
 
@@ -305,8 +310,13 @@ class SkillResolver:
                 if match:
                     self._skill_index[match.skill_name] = match
                     logger.debug(f"Indexed skill: {match.skill_name}")
-            except Exception as e:
+            except OSError as e:
                 logger.debug(f"Failed to parse skill {skill_dir}: {e}")
+            except Exception as e:
+                if yaml and isinstance(e, yaml.YAMLError):
+                    logger.debug(f"Failed to parse skill {skill_dir}: {e}")
+                else:
+                    raise
 
         logger.info(f"Built skill index with {len(self._skill_index)} skills")
 
@@ -345,9 +355,14 @@ class SkillResolver:
                 category=category,
                 tags=tags,
             )
-        except Exception as e:
+        except OSError as e:
             logger.debug(f"Failed to parse skill {skill_file}: {e}")
             return None
+        except Exception as e:
+            if yaml and isinstance(e, yaml.YAMLError):
+                logger.debug(f"Failed to parse skill {skill_file}: {e}")
+                return None
+            raise
 
     def _parse_frontmatter(self, raw: str) -> dict:
         """SKILL.md frontmatter as a dict.
@@ -359,14 +374,10 @@ class SkillResolver:
         resolver consumes (name, description, category, tags); anything richer
         still needs PyYAML and yields {} rather than a wrong parse.
         """
-        try:
-            import yaml
-        except ImportError:
-            yaml = None
         if yaml is not None:
             try:
                 data = yaml.safe_load(raw)
-            except Exception:
+            except yaml.YAMLError:
                 return {}
             return data if isinstance(data, dict) else {}
 

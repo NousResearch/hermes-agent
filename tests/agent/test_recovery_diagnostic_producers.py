@@ -17,9 +17,11 @@ class Agent(StatusOutputMixin):
     model = "fixture"
     tools = []
     max_iterations = 1
+    _persist_user_message_override = None
 
     def __init__(self):
         self.printed, self.observed, self.persisted = [], [], []
+        self._fitted_image_renditions, self._rendition_digest_memo = {}, {}
         self._print_fn = lambda *a, **k: self.printed.append(" ".join(map(str, a)))
         self.status_callback = lambda k, t: self.observed.append((k, t))
 

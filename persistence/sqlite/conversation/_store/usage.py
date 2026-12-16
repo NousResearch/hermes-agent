@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import time
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.sessions import _insert_session_row, _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
 
@@ -345,7 +345,19 @@ def record_auxiliary_usage(
     holder._execute_write(_write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
-def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, dict[str, float]]:
+class _AuxiliaryTotals(TypedDict):
+    api_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    reasoning_tokens: int
+    estimated_cost_usd: float
+    actual_cost_usd: float | None
+    cost_statuses: str | None
+
+
+def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, _AuxiliaryTotals]:
     """Per-task auxiliary usage (``task != ''``: vision, compression, title_generation, ...) summed
     over the session's compression lineage. Aux calls bill to the id the turn STARTED with while
     compression mints child ids mid-turn, so a single-id read misses rows (#112848)."""
@@ -375,7 +387,12 @@ def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, d
                  GROUP BY task""",
         chain,
     )
-    return {row["task"]: {k: row[k] for k in row.keys() if k != "task"} for row in rows}
+    return {row["task"]: _AuxiliaryTotals(
+        api_calls=row["api_calls"], input_tokens=row["input_tokens"], output_tokens=row["output_tokens"],
+        cache_read_tokens=row["cache_read_tokens"], cache_write_tokens=row["cache_write_tokens"],
+        reasoning_tokens=row["reasoning_tokens"], estimated_cost_usd=row["estimated_cost_usd"],
+        actual_cost_usd=row["actual_cost_usd"], cost_statuses=row["cost_statuses"],
+    ) for row in rows}
 
 
 def usage_totals(holder: StoreHolder, *, min_message_count: int = 1, include_archived: bool = False) -> dict[str, float]:

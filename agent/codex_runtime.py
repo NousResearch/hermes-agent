@@ -634,11 +634,22 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
+def _codex_checks_current_provider() -> bool:
+    """Codex 0.166.0-0.167.x refuses a turn whose provider is not the config's ``model_provider``;
+    0.165 and 0.168+ run it. An unreadable version counts as unknown, so nothing is claimed."""
+    from agent.transports.codex_app_server import check_codex_binary, parse_codex_version
+    from hermes_cli.codex_runtime_switch import get_configured_codex_binary
+    from hermes_cli.config import load_config
+    ok, version = check_codex_binary(get_configured_codex_binary(load_config()))
+    parsed = parse_codex_version(version) if ok else None
+    return parsed is not None and (0, 166, 0) <= parsed < (0, 168, 0)
+
+
 def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
     """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
 
-    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml and
-    then validates every turn against its *current* provider. Both prerequisites fail on the first
+    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml, and
+    some versions also validate every turn against its *current* provider. Either gap fails the first
     turn with an opaque ``-32600`` and no hint, so name the missing piece before it runs. The turn
     still proceeds — this is a heads-up, not a gate (fix the config, or ``/codex-runtime auto``).
     Unknown config (missing file, invalid TOML) is not treated as missing, so a profile or ``-c``
@@ -672,7 +683,7 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
         table_ids, current = snapshot
         if model_provider not in table_ids:
             reason = "table"
-        elif current != model_provider:
+        elif current != model_provider and _codex_checks_current_provider():
             reason = "current"
         else:
             checked[model_provider] = "ok"
@@ -725,8 +736,8 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
-    # Codex resolves [model_providers.<id>] itself and validates the turn against its config's
-    # top-level model_provider; either one missing fails the first turn as JSON-RPC -32600 with no
+    # Codex resolves [model_providers.<id>] itself, and 0.166/0.167 also validate the turn against its
+    # config's top-level model_provider; either one missing fails the first turn as JSON-RPC -32600 with no
     # hint. Warn now so the config can be fixed (or the runtime switched) before decoding a
     # traceback. Continue either way — this is not a gate.
     _warn_codex_provider_preflight(agent, model_provider)

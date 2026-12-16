@@ -5,8 +5,21 @@ from __future__ import annotations
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 from agent import codex_runtime
+from agent.transports import codex_app_server as app_server_mod
 from agent.transports import codex_app_server_session as sess_mod
+
+
+@pytest.fixture(autouse=True)
+def codex_version(monkeypatch):
+    """Pin the codex CLI version (default: one that validates the current provider)."""
+    def use(version):
+        monkeypatch.setattr(app_server_mod, "check_codex_binary", lambda *_a, **_k: (True, version))
+
+    use("0.167.2")
+    return use
 
 
 def _agent(**overrides):
@@ -93,6 +106,17 @@ def test_mismatched_current_provider_names_it(tmp_path, monkeypatch, caplog):
     assert len(agent.warnings) == 1
     assert "openai" in agent.warnings[0]
     assert 'model_provider = "opencode-go"' in agent.warnings[0]
+
+
+@pytest.mark.parametrize("version,warns", [("0.165.0", 0), ("0.166.0", 1), ("0.168.0", 0), ("0.178.0", 0)])
+def test_current_provider_warning_follows_codex_version(tmp_path, monkeypatch, codex_version, version, warns):
+    """A table alone runs fine outside 0.166-0.167, so claiming the turn will be rejected would be false."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("[model_providers.opencode-go]\n", encoding="utf-8")
+    codex_version(version)
+    agent = _agent()
+    codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
+    assert len(agent.warnings) == warns
 
 
 def test_none_provider_does_not_read_config(monkeypatch):

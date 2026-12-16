@@ -134,7 +134,7 @@ The kanban tools are gated by `HERMES_KANBAN_TASK` env var the dispatcher sets �
 | Kanban worker dispatch | yes | yes (via callback) |
 | Kanban orchestrator tools | yes | yes (via callback) |
 | All gateway platforms | yes | yes |
-| Named custom providers (`providers.<name>`) | yes | yes — a matching `[model_providers.<name>]` table **and** a top-level `model_provider = "<name>"` in `~/.codex/config.toml` are required |
+| Named custom providers (`providers.<name>`) | yes | yes — a matching `[model_providers.<name>]` table in `~/.codex/config.toml` is required (codex 0.166–0.167 also needs a top-level `model_provider = "<name>"`) |
 | Other non-OpenAI providers | yes | n/a — not routed through codex |
 
 ### Live display
@@ -180,8 +180,8 @@ uses:
      openai_runtime: codex_app_server
    ```
 
-   and two things in `~/.codex/config.toml` — the provider table, and a top-level `model_provider`
-   naming it:
+   and in `~/.codex/config.toml` the provider table, plus (needed by codex 0.166–0.167 only) a
+   top-level `model_provider` naming it:
 
    ```toml
    # top level, not inside the table below
@@ -198,7 +198,7 @@ uses:
 
    Caveats: the name after `custom:` is the `providers:` config key and must match the `[model_providers.<name>]` table name exactly — if it does not exist on the codex side, codex reports an unknown provider rather than silently using the Hermes endpoint. Anonymous `provider: custom` (a bare `base_url`) is not eligible: it has no stable name to hand to codex, so it stays on Hermes' standard runtime.
 
-   The top-level `model_provider` is the second prerequisite (Codex 0.167+): codex validates every turn against that "current provider" and `turn/start` carries no provider field, so with the table present but `model_provider` unset (or pointing elsewhere) the thread is refused with `-32600 This chat uses <name>, but your current provider is <other>`. `wire_api = "chat"` is rejected outright since 0.167 — only `responses` loads. Hermes warns about either gap once per provider (per agent instance) before the turn runs; the turn itself still proceeds.
+   The top-level `model_provider` is a second prerequisite on Codex 0.166.0 through 0.167.x, which validates every turn against that "current provider" and `turn/start` carries no provider field, so with the table present but `model_provider` unset (or pointing elsewhere) the thread is refused with `-32600 This chat uses <name>, but your current provider is <other>`. `wire_api = "chat"` is rejected outright since 0.167 — only `responses` loads. Hermes warns about either gap once per provider (per agent instance) before the turn runs; the turn itself still proceeds.
 
 3. **(Optional) Install the Codex plugins you want.** When you enable the runtime, Hermes auto-migrates whichever curated plugins you've already installed via Codex CLI:
    ```bash

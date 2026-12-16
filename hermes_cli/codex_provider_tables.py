@@ -6,7 +6,7 @@ Two prerequisites live in that file and neither is checked by Hermes today:
 
 * the ``[model_providers.<id>]`` table — without it ``thread/start`` dies as
   ``-32600 failed to load configuration: Model provider `<id>` not found``;
-* a top-level ``model_provider = "<id>"`` — codex validates every turn against its *current*
+* a top-level ``model_provider = "<id>"`` — codex 0.166.0-0.167.x validates every turn against its *current*
   provider and ``turn/start`` carries no provider field, so a thread started with ``modelProvider``
   is refused with ``-32600 This chat uses <id>, but your current provider is <other>``.
 

@@ -810,7 +810,7 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         clear_skills_system_prompt_cache(clear_snapshot=True)
     # Baseline the local files a skill records as its sources now, while they are what it was
     # written from; otherwise the first `hermes skills check` takes it and misses an earlier edit.
-    if action in {"create", "edit", "patch"} and file_path in (None, "", "SKILL.md"):
+    if action in {"create", "edit"} or (action in {"patch", "write_file"} and Path(file_path or "SKILL.md") == Path("SKILL.md")):
         if (deferred := _deferred_source_baselines.get()) is not None:
             deferred[name] = None
         else:

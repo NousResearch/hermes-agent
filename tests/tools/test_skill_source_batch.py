@@ -8,6 +8,8 @@ must roll back with it, or the stale-source warning the old date carried is lost
 import json
 from pathlib import Path
 
+import pytest
+
 from tools import skill_sources
 from tools import skill_manager_tool  # registers skill_manage
 from tools.registry import registry
@@ -69,11 +71,17 @@ def test_failed_batch_keeps_the_stale_source_warning(tmp_path):
     assert "changed since this skill was written" in (skill_sources.source_note("refund-policy", skill_dir) or "")
 
 
-def test_committed_batch_rebaselines_the_refreshed_source(tmp_path):
+@pytest.mark.parametrize("method", ["default", "relative", "write_file"])
+def test_committed_batch_rebaselines_the_refreshed_source(tmp_path, method):
     skill_dir, doc = _stale_skill(tmp_path)
-
+    refresh = _date_patch()
+    if method == "relative":
+        refresh["file_path"] = "./SKILL.md"
+    elif method == "write_file":
+        refresh = {"action": "write_file", "name": "refund-policy", "file_path": "SKILL.md",
+                   "file_content": SKILL.format(doc=doc, retrieved="2026-12-15")}
     result = skill_manage([
-        _date_patch(),
+        refresh,
         {"action": "write_file", "name": "refund-policy",
          "file_path": "references/notes.md", "file_content": "14 days\n"}])
 

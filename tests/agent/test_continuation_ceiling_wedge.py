@@ -216,7 +216,7 @@ class TestTruncatedPartJoining:
     def test_glued_parts_get_a_newline(self):
         from agent.conversation_loop import _join_truncated_parts
         assert _join_truncated_parts(
-            [("Edited index.html", False), ("Review the 5 changes", False)]
+            [("Edited index.html", True), ("Review the 5 changes", False)]
         ) == "Edited index.html\nReview the 5 changes"
 
     def test_existing_whitespace_is_not_doubled(self):
@@ -228,4 +228,4 @@ class TestTruncatedPartJoining:
         from agent.conversation_loop import _join_truncated_parts
         assert _join_truncated_parts([]) == ""
         assert _join_truncated_parts([("only", False)]) == "only"
-        assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "a\nb"
+        assert _join_truncated_parts([("a", True), ("", True), ("b", False)]) == "a\nb"

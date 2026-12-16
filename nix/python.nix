@@ -1,16 +1,26 @@
 # nix/python.nix — uv2nix virtual environment builder
 {
-  python312,
   lib,
   callPackage,
   uv2nix,
   pyproject-nix,
   pyproject-build-systems,
   stdenv,
+  # Filtered Python source (see lib.nix pythonSrc) — keeps JS/docs/skills
+  # edits from invalidating the venv derivation.
+  pythonSrc,
   dependency-groups ? [ "all" ],
+  # nixpkgs Python packages the user adds (extraPythonPackages), built for this interpreter.
+  extraPythonPackages ? [ ],
 }:
 let
-  workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./..; };
+  # The interpreter family comes from pm/lock.json (pythonLock.nix owns the
+  # selection); every override below must be built for THAT interpreter.
+  pythonLock = callPackage ./pythonLock.nix { };
+  python = pythonLock.interpreter;
+  pythonPackages = python.pkgs;
+
+  workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = pythonSrc; };
   hacks = callPackage pyproject-nix.build.hacks { };
 
   overlay = workspace.mkPyprojectOverlay {
@@ -27,7 +37,8 @@ let
     dependency-groups = { };
   };
 
-  mkPrebuiltOverride = final: from: dependencies:
+  mkPrebuiltOverride =
+    final: from: dependencies:
     hacks.nixpkgsPrebuilt {
       inherit from;
       prev = {
@@ -36,66 +47,131 @@ let
       };
     };
 
-  # Legacy alibabacloud packages ship only sdists with setup.py/setup.cfg
-  # and no pyproject.toml, so setuptools isn't declared as a build dep.
-  buildSystemOverrides = final: prev: builtins.mapAttrs
-    (name: _: prev.${name}.overrideAttrs (old: {
-      nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.setuptools ];
-    }))
-    (lib.genAttrs [
-      "alibabacloud-credentials-api"
-      "alibabacloud-endpoint-util"
-      "alibabacloud-gateway-dingtalk"
-      "alibabacloud-gateway-spi"
-      "alibabacloud-tea"
-    ] (_: null));
+  # extraPythonPackages join the venv as prebuilt members, the way the voice stack does, so the
+  # application imports them from its own site-packages whatever PYTHONPATH it was started with.
+  # They take names of their own: a locked package of the same name stays the lock's.
+  extraModules = lib.filter (package: package ? pythonModule)
+    (pythonPackages.requiredPythonModules extraPythonPackages);
+  extraName = package: "nixpkgs-extra-${package.pname}";
+  extraOverlay =
+    final: _prev:
+    lib.listToAttrs (
+      map (package: lib.nameValuePair (extraName package) (mkPrebuiltOverride final package { })) extraModules
+    );
+  venvMembers =
+    { hermes-agent = dependency-groups; }
+    // lib.listToAttrs (map (package: lib.nameValuePair (extraName package) [ ]) extraModules);
 
-  pythonPackageOverrides = final: _prev:
-    if isAarch64Darwin then {
-      numpy = mkPrebuiltOverride final python312.pkgs.numpy { };
+  buildSystemOverrides =
+    final: prev:
+    {
+      # The locked sdist has no build-system metadata; setup.py imports
+      # setuptools and uses CFFI to compile the bundled libolm.
+      python-olm = prev.python-olm.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ final.resolveBuildSystem {
+          setuptools = [ ];
+          cffi = [ ];
+        };
+      });
+      # [kittentts] locks misaki as a git source. uv.lock records no build
+      # backend for it, so supply the hatchling its pyproject declares.
+      misaki = prev.misaki.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ final.resolveBuildSystem {
+          hatchling = [ ];
+        };
+      });
+    };
 
-      pyarrow = mkPrebuiltOverride final python312.pkgs.pyarrow { };
+  pythonPackageOverrides =
+    final: _prev:
+    if isAarch64Darwin then
+      {
+        numpy = mkPrebuiltOverride final pythonPackages.numpy { };
 
-      av = mkPrebuiltOverride final python312.pkgs.av { };
+        pyarrow = mkPrebuiltOverride final pythonPackages.pyarrow { };
 
-      humanfriendly = mkPrebuiltOverride final python312.pkgs.humanfriendly { };
+        av = mkPrebuiltOverride final pythonPackages.av { };
 
-      coloredlogs = mkPrebuiltOverride final python312.pkgs.coloredlogs {
-        humanfriendly = [ ];
-      };
+        humanfriendly = mkPrebuiltOverride final pythonPackages.humanfriendly { };
 
-      onnxruntime = mkPrebuiltOverride final python312.pkgs.onnxruntime {
-        coloredlogs = [ ];
-        numpy = [ ];
-        packaging = [ ];
-      };
+        coloredlogs = mkPrebuiltOverride final pythonPackages.coloredlogs {
+          humanfriendly = [ ];
+        };
 
-      ctranslate2 = mkPrebuiltOverride final python312.pkgs.ctranslate2 {
-        numpy = [ ];
-        pyyaml = [ ];
-      };
+        onnxruntime = mkPrebuiltOverride final pythonPackages.onnxruntime {
+          coloredlogs = [ ];
+          numpy = [ ];
+          packaging = [ ];
+        };
 
-      faster-whisper = mkPrebuiltOverride final python312.pkgs.faster-whisper {
-        av = [ ];
-        ctranslate2 = [ ];
-        huggingface-hub = [ ];
-        onnxruntime = [ ];
-        tokenizers = [ ];
-        tqdm = [ ];
-      };
-    } else {};
+        ctranslate2 = mkPrebuiltOverride final pythonPackages.ctranslate2 {
+          numpy = [ ];
+          pyyaml = [ ];
+        };
+
+        faster-whisper = mkPrebuiltOverride final pythonPackages.faster-whisper {
+          av = [ ];
+          ctranslate2 = [ ];
+          huggingface-hub = [ ];
+          onnxruntime = [ ];
+          tokenizers = [ ];
+          tqdm = [ ];
+        };
+      }
+    else
+      { };
 
   pythonSet =
     (callPackage pyproject-nix.build.packages {
-      python = python312;
+      inherit python;
     }).overrideScope
-      (lib.composeManyExtensions [
-        pyproject-build-systems.overlays.default
-        overlay
-        buildSystemOverrides
-        pythonPackageOverrides
-      ]);
+      (
+        lib.composeManyExtensions [
+          pyproject-build-systems.overlays.default
+          overlay
+          buildSystemOverrides
+          pythonPackageOverrides
+          extraOverlay
+          # ``setup.py`` permits wheel/sdist creation only from the sealed
+          # Hermes derivation. This is deliberately a derivation environment
+          # variable, not a devShell variable: ``nix develop -c uv build``
+          # must remain blocked.
+          (final: prev: {
+            hermes-agent = prev.hermes-agent.overrideAttrs (_old: {
+              HERMES_NIX_BUILD = "1";
+            });
+          })
+        ]
+      );
+
+  # The editable venv points at the live checkout, so it uses an
+  # UNFILTERED workspace rooted at a real path — mkEditablePyprojectOverlay
+  # computes relative paths via lib.path.splitRoot, which rejects the
+  # filtered pythonSrc (a cleanSourceWith set, not a path).  Filtering
+  # buys nothing here anyway: the editable install reads from
+  # $HERMES_PYTHON_SRC_ROOT at runtime.
+  workspaceRoot = ./..;
+  editableWorkspace = uv2nix.lib.workspace.loadWorkspace { inherit workspaceRoot; };
+  editableOverlay = editableWorkspace.mkEditablePyprojectOverlay {
+    root = "$HERMES_PYTHON_SRC_ROOT"; # resolved at shellHook time
+  };
+
+  editableSet = pythonSet.overrideScope (
+    lib.composeManyExtensions [
+      editableOverlay
+      (final: prev: {
+        hermes-agent = prev.hermes-agent.overrideAttrs (old: {
+          # point straight at the real source instead of the filtered nix store copy
+          src = workspaceRoot;
+          nativeBuildInputs = old.nativeBuildInputs ++ final.resolveBuildSystem { editables = [ ]; };
+        });
+      })
+    ]
+  );
 in
-pythonSet.mkVirtualEnv "hermes-agent-env" {
-  hermes-agent = dependency-groups;
+{
+  inherit python;
+
+  venv = pythonSet.mkVirtualEnv "hermes-agent-env" venvMembers;
+  editableVenv = editableSet.mkVirtualEnv "hermes-agent-editable-env" venvMembers;
 }

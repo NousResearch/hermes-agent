@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
 
+from agent.skill_utils import parse_frontmatter
+
 
 @dataclass(frozen=True)
 class SkillValidationIssue:
@@ -43,18 +45,12 @@ SkillValidationCheck = Callable[
 _LOCAL_REF_RE = re.compile(
     r"(?<![\w./-])((?:scripts|references|templates)/[A-Za-z0-9][A-Za-z0-9._/-]*)"
 )
-_SKILL_VIEW_RE = re.compile(r"\bskill_view\(\s*[\"']([^\"']+)[\"']")
+_SKILL_VIEW_RE = re.compile(r"\bskill_view\(\s*(?:name\s*=\s*)?[\"']([^\"']+)[\"']")
 _SKILL_MANAGE_RE = re.compile(
-    r"\bskill_manage\(\s*(?:[\"'][^\"']+[\"']\s*,\s*)?[\"']([^\"']+)[\"']"
+    r"\bskill_manage\(\s*(?:(?:action\s*=\s*)?[\"'][^\"']+[\"']\s*,\s*)?(?:name\s*=\s*)?[\"']([^\"']+)[\"']"
 )
 _BASH_FENCE_RE = re.compile(r"```(?:bash|sh|shell)\s*\n(.*?)```", re.DOTALL)
-_HERMES_TOOL_NAMES = {
-    "read_file",
-    "search_files",
-    "write_file",
-    "edit_file",
-    "list_files",
-}
+
 
 
 def validate_bundled_skills(
@@ -118,7 +114,7 @@ def _discover_skills(root: Path) -> list[_SkillRecord]:
         if ".git" in parts or ".github" in parts or ".hub" in parts:
             continue
         text = skill_md.read_text(encoding="utf-8", errors="replace")
-        frontmatter = _read_frontmatter(text)
+        frontmatter = parse_frontmatter(text)[0]
         name = str(frontmatter.get("name") or skill_md.parent.name).strip()
         records.append(
             _SkillRecord(
@@ -130,24 +126,6 @@ def _discover_skills(root: Path) -> list[_SkillRecord]:
             )
         )
     return records
-
-
-def _read_frontmatter(text: str) -> dict[str, Any]:
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    body = text[3:end].strip()
-    if not body:
-        return {}
-    try:
-        import yaml
-
-        parsed = yaml.safe_load(body)
-    except Exception:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _validate_local_file_refs(
@@ -265,9 +243,11 @@ def _validate_bash_fences(
     record: _SkillRecord, context: SkillValidationContext
 ) -> list[SkillValidationIssue]:
     issues: list[SkillValidationIssue] = []
+    from tools.toolsets import _HERMES_CORE_TOOLS
+
     for fence in _BASH_FENCE_RE.finditer(record.text):
         body = fence.group(1)
-        for tool_name in sorted(_HERMES_TOOL_NAMES):
+        for tool_name in sorted(_HERMES_CORE_TOOLS):
             tool_match = re.search(rf"^\s*{re.escape(tool_name)}\b", body, re.MULTILINE)
             if not tool_match:
                 continue

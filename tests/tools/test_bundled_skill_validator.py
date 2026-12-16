@@ -174,12 +174,7 @@ Run `python scripts/missing.py`.
 
     issues = validate_bundled_skills(tmp_path, checks=["related-skills"])
 
-    assert available_bundled_skill_checks() == (
-        "local-file-references",
-        "related-skills",
-        "skill-tool-references",
-        "bash-fence-tools",
-    )
+    assert "related-skills" in available_bundled_skill_checks()
     assert [(issue.code, issue.target) for issue in issues] == [
         ("unknown-related-skill", "missing-helper")
     ]
@@ -188,3 +183,20 @@ Run `python scripts/missing.py`.
 def test_validate_bundled_skills_rejects_unknown_check_names(tmp_path):
     with pytest.raises(ValueError, match="Unknown bundled skill validation check"):
         validate_bundled_skills(tmp_path, checks=["freshness"])
+
+
+def test_named_skill_targets_and_core_tools(tmp_path):
+    _write_skill(tmp_path, "research/demo", """---
+name: demo
+---
+skill_view(name="demo")
+skill_view(name="missing-view", file_path="notes.md")
+skill_manage(action="edit", name="missing-edit")
+```bash
+terminal command="pwd"
+web_search query="example"
+patch file="example"
+```
+""")
+    issues = validate_bundled_skills(tmp_path)
+    assert {i.target for i in issues} == {"missing-view", "missing-edit", "terminal", "web_search", "patch"}

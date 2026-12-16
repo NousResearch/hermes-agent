@@ -158,7 +158,7 @@ class TestSessionStatePersistence(unittest.TestCase):
                 shutdown_all_kernels()
                 clear_session_cwd("kernel-test")
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX venv layout and symlinks")
+    @pytest.mark.platforms("posix")
     def test_cwd_and_relative_interpreter_resolve_where_the_kernel_launches(self):
         """``link/..`` after a symlink is the link target's parent (as the OS resolves it), and a
         relative VIRTUAL_ENV names each directory's own venv, so switching directories never
@@ -182,12 +182,17 @@ class TestSessionStatePersistence(unittest.TestCase):
                     through_link = _run("print(open('marker').read())")
                     self.assertEqual(through_link["output"].strip(), "second", through_link)
                     shutdown_all_kernels()
-                    with patch.dict(os.environ, {"VIRTUAL_ENV": "venv"}):
+                    with patch.dict(os.environ, {"VIRTUAL_ENV": "venv", "CONDA_PREFIX": ""}):
                         for directory in (first_dir, second_dir, first_dir):
                             record_session_cwd("kernel-test", str(directory))
                             ran = _run("import sys\nprint(sys.prefix)")
                             self.assertEqual(ran["status"], "success", ran)
                             self.assertEqual(ran["output"].strip(), str(directory / "venv"))
+                        # A folder with no relative environment uses the normal fallback.
+                        record_session_cwd("kernel-test", str(second_dir / "nested"))
+                        fallback = _run("import sys; print(sys.prefix)")
+                        self.assertEqual(fallback["status"], "success", fallback)
+                        self.assertEqual(Path(fallback["output"].strip()).resolve(), Path(sys.prefix).resolve())
             finally:
                 os.chdir(previous)
                 shutdown_all_kernels()

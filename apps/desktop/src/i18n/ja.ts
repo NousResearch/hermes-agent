@@ -3664,7 +3664,7 @@ export const jaOverrides = {
     documentMacrosBlocked: 'マクロは実行されていません',
     documentExternalBlocked: count => `${count} 件の外部リンクを取得していません`,
     documentEmbedsBlocked: count => `${count} 件の埋め込みオブジェクトを開いていません`,
-    documentTruncated: '大きなファイルです：最初のシート、行、スライドのみを表示しています',
+    documentTruncated: 'プレビューの上限に達したため、一部の内容や画像は表示されません。',
     documentSelectionAdd: '選択範囲について質問',
     documentSelectionFull: limit => `1 つのメッセージで参照できる選択範囲は最大 ${limit} 件です。先に 1 つ削除してください。`,
     documentSelectionNarrower: '1 つの段落、セル範囲、スライドの図形内のテキストを選択するか、グラフをクリックしてください。',

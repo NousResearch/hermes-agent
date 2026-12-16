@@ -4602,7 +4602,7 @@ export const zhOverrides = {
     documentMacrosBlocked: '未运行宏',
     documentExternalBlocked: count => `未获取 ${count} 个外部链接`,
     documentEmbedsBlocked: count => `未打开 ${count} 个嵌入对象`,
-    documentTruncated: '文件较大：仅显示前面的工作表、行和幻灯片',
+    documentTruncated: '已达预览上限，部分内容或图片未显示。',
     documentSelectionAdd: '就所选内容提问',
     documentSelectionFull: limit => `一条消息最多可引用 ${limit} 处选区。请先移除一处。`,
     documentSelectionNarrower: '请在单个段落、单元格区域或幻灯片形状内选择文本，或点击图表。',

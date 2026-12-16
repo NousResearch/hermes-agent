@@ -5201,7 +5201,7 @@ export const deOverrides = {
     documentExternalBlocked: count => `${count} ${count === 1 ? 'externer Link' : 'externe Links'} nicht abgerufen`,
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'eingebettetes Objekt' : 'eingebettete Objekte'} nicht geöffnet`,
-    documentTruncated: 'Große Datei: nur die ersten Tabellenblätter, Zeilen und Folien werden angezeigt',
+    documentTruncated: 'Die Vorschau ist begrenzt. Einige Inhalte oder Bilder fehlen.',
     documentSelectionAdd: 'Zur Auswahl fragen',
     documentSelectionFull: limit => `Eine Nachricht kann auf bis zu ${limit} Auswahlen verweisen. Entferne zuerst eine.`,
     documentSelectionNarrower: 'Markiere Text innerhalb eines Absatzes, Zellbereichs oder einer Folienform, oder klicke auf ein Diagramm.',

@@ -91,7 +91,7 @@ export const zhHantArtifacts = {
     documentMacrosBlocked: '未執行巨集',
     documentExternalBlocked: count => `未擷取 ${count} 個外部連結`,
     documentEmbedsBlocked: count => `未開啟 ${count} 個內嵌物件`,
-    documentTruncated: '檔案較大：僅顯示前面的工作表、列和投影片',
+    documentTruncated: '已達預覽上限，部分內容或圖片未顯示。',
     documentSelectionAdd: '針對所選內容提問',
     documentSelectionFull: limit => `一則訊息最多可引用 ${limit} 處選取範圍。請先移除一處。`,
     documentSelectionNarrower: '請在單一段落、儲存格範圍或投影片圖形內選取文字，或點選圖表。',

@@ -89,7 +89,7 @@ export const arArtifacts = {
     documentMacrosBlocked: 'لم يتم تشغيل وحدات الماكرو',
     documentExternalBlocked: count => `لم يتم جلب ${count} ${count === 1 ? 'رابط خارجي' : 'روابط خارجية'}`,
     documentEmbedsBlocked: count => `لم يتم فتح ${count} ${count === 1 ? 'كائن مضمّن' : 'كائنات مضمّنة'}`,
-    documentTruncated: 'ملف كبير: تُعرض الأوراق والصفوف والشرائح الأولى فقط',
+    documentTruncated: 'تجاوز الملف حدود المعاينة، لذا لم يُعرض بعض المحتوى أو الصور.',
     documentSelectionAdd: 'اسأل عن التحديد',
     documentSelectionFull: limit => `يمكن أن تشير الرسالة إلى ${limit} تحديدات كحد أقصى. أزل واحدًا أولًا.`,
     documentSelectionNarrower: 'حدّد نصًا داخل فقرة واحدة أو نطاق خلايا أو شكل في شريحة، أو انقر على مخطط.',

@@ -5211,7 +5211,7 @@ export const frOverrides = {
       `${count} ${count === 1 ? 'lien externe non récupéré' : 'liens externes non récupérés'}`,
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'objet incorporé non ouvert' : 'objets incorporés non ouverts'}`,
-    documentTruncated: 'Fichier volumineux : seules les premières feuilles, lignes et diapositives sont affichées',
+    documentTruncated: 'Limite de prévisualisation atteinte. Certains contenus ou images ne sont pas affichés.',
     documentSelectionAdd: 'Poser une question sur la sélection',
     documentSelectionFull: limit => `Un message peut pointer vers ${limit} sélections au maximum. Retirez-en une d’abord.`,
     documentSelectionNarrower: 'Sélectionnez du texte dans un seul paragraphe, une plage de cellules ou une forme de diapositive, ou cliquez sur un graphique.',

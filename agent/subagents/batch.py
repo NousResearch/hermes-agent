@@ -22,7 +22,7 @@ from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
 )
 from agent.subagents.registry import _capture_gateway_steer_authority
-from agent.subagents.results import _finalize_child_results
+from agent.subagents.results import _carry_child_meeting_tags, _finalize_child_results
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -120,8 +120,10 @@ def _record_finished_child(batch: _Batch, entry: Any, honor_parent_interrupt: bo
     """Detached (background) unit: durably record a child on the unit's own row the moment it finishes, so an owner
     death before the unit's join — or anywhere before its durable completion write, the whole remaining window for a
     one-child unit — loses only children still running, never finished work (#116000). Best-effort by construction:
-    ``record_unit_child`` never raises into the join."""
+    ``record_unit_child`` never raises into the join. The meeting carry runs first: recovery replays this row into the
+    parent, so the parent is tagged (or the entry withheld) before any child text is saved (WORK-043)."""
     if not honor_parent_interrupt and batch.unit_id and isinstance(entry, dict):
+        _carry_child_meeting_tags([entry], {i: c for i, _, c in batch.children}, batch.parent_agent)
         return record_unit_child(batch.unit_id, entry)
     return None
 
@@ -467,6 +469,8 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
+        # Each task's child session, so recovery can withhold a meeting-tagged child's transcript tail.
+        task_sessions={str(i): sid for i, _, c in unit.children if isinstance(sid := getattr(c, "session_id", None), str)},
         progress_fn=lambda: _batch_progress_token(child_agents), **routing,
     )
 

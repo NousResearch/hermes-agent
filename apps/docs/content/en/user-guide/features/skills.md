@@ -187,6 +187,23 @@ Level 2: skill_view(name, path)  → Specific reference file       (varies)
 
 The agent only loads the full skill content when it actually needs it.
 
+### Project skill filters and dense indexes
+
+A project can narrow the skills index or compress its format by adding a `skills` block to
+`.hermes.md`, `AGENTS.md`, or `CLAUDE.md`, or to the `skills.project` section of `config.yaml`:
+
+```yaml
+skills.include: [software-development, github]
+skills.exclude: [gaming]
+skills.categories.include: [software-development]
+skills.categories.exclude: [smart-home]
+skills.index_format: keywords
+```
+
+`skills.index_format` accepts `full` (default), `compact`, `lazy`, `tree`, or `keywords`.
+`keywords` and `tree` drop descriptions and emit a pipe-delimited table under
+`[Skills]|root:`; refer to the skills documentation for the exact format.
+
 ### Skills added during a conversation
 
 The list of skills the agent picks from is part of the conversation's system prompt, which stays

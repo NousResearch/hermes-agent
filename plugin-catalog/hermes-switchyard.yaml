@@ -1,18 +1,40 @@
 name: hermes-switchyard
 title: Hermes Switchyard
 repo: https://github.com/bgrablin/hermes-switchyard
-sha: 948b6b276b63c9132f14e50d7f36b3f07a84df43
+sha: 92934946e025240bf07d85e98fc162654c8dd193
 subdir: ""
-description: "Jev-powered Hermes plugin for off-critical-path predictive field projection, staged large-catalog skill routing, explicit Jev decision tools, and a selectable cache-locked compaction engine, plus opt-in adaptive reasoning effort, speculative verification, cohort subagent routing, local activity notices, and bounded computer use — with local receipts. Disclosure — Default-on features register zero llm_request or tool_execution middleware. Predictive field projection (predictive_field_projection, default true) asks TypeSafe/OpenRouter Jev in the background which optional field groups to drop from large GitHub, web-search, web-extract, or MCP results; it sends up to 4,000 characters of the current user message after Hermes redact_for_egress plus fixed field-group labels (never tool arguments or tool results), skips hosted calls when the Hermes redactor is unavailable, and archives full originals locally with 0600 permissions. Automatic skill routing and predictive skill staging (automatic_skill_recommendation and predictive_skill_staging, default true on auto-discovered catalogs of 40+ skills or explicit candidate lists, with automatic_skill_hosted_detail descriptions) send up to 4,000 characters of the current user message after Hermes redact_for_egress, skill names, bounded scanned descriptions, and post-turn redacted summaries (up to 500 characters) plus up to 8 generic tool/file-extension signals; light turns and catalogs under 40 skills stay local, and without the Hermes redactor hosted skill routing stays local. Cache-locked compaction (cache_locked_compaction, default true) only registers the switchyard-cache-locked ContextEngine with zero runtime calls until explicitly selected via context.engine: switchyard-cache-locked, after which post-turn background batches send structural message metadata (role, tool name, size, age, error marker) for up to 16 completed middle messages (bounded 800-character redacted excerpts only when cache_locked_compaction_send_excerpts is enabled). Opt out of hosted default features with public_or_sanitized_data_ack false (blocks explicit tools, projection, staging, compaction, and opt-in helpers) and automatic_skill_public_or_sanitized_data_ack false or automatic_skill_routing_mode local_only (no hosted skill calls). Model routing is advisory and never changes the running model. Explicit jev_session_search_rerank and opt-in jev_computer_use DOM tools send query/card and public-page text using the plugin's own masking. Off unless enabled: adaptive_reasoning_effort sends up to 1,200 characters of the current user message after Hermes redact_for_egress (or request metadata only without the redactor; greetings stay local; each reasoning-effort change it makes loses the provider prompt cache for that request; registers llm_request middleware); activity_notice_enabled requests the conversation.cards capability to post local turn-end cards (rendered by desktop/plugin.js, which appends one scoped stylesheet removed on unload, or falling back to ctx.post_message toasts); speculative_verification sends relative paths and screened recipe IDs/descriptions and runs operator-approved commands in private snapshots; cohort_delegation_routing registers tool_execution middleware and sends bounded redacted task goals/contexts (400/240 chars) when dispatching 2-16 subagents; evidence_finder_enabled sends user-named source files under evidence_finder_root (up to 80 KB); cross_tool_stuck_detection sends redacted error excerpts; smart_approval_provider, once selected for auxiliary.approval, sends flagged shell commands and your approval policy to Jev, whose confident verdict can auto-approve them (any failure falls back to a human prompt); and computer_use_enabled exposes jev_computer_use. /switchyard effort receipt and hermes switchyard compaction enable|disable update the plugin's own config.yaml settings."
+description: |
+  Hermes Switchyard preloads relevant skills and trims large tool results. Run /switchyard wow to see how many turns had a verified skill preload, how much context was trimmed and what providers reported in costs.
+
+  On by default
+  - Local activity notices show verified preloads above the Desktop/Web composer and clear on your next message. Hermes notifications provide a fallback. Set activity_notice_enabled to false to opt out. Notices add no provider calls or transcript rows.
+  - Six on-demand tools and no default request or tool-execution middleware. Model routing gives advice. With approved_model_desktop_apply enabled, a separate click on a current, approved recommendation can change the model for this session only on supported Hermes Desktop/Web versions. Optional cache_cost_protection estimates the cost of losing a warm cache when usage and rates are available.
+  - When Hermes delivers a committed session deletion, Switchyard clears in-memory state and cancels queued work in that process and profile.
+
+  What goes to Jev
+  Use only public or sanitized data. Hosted decisions require a TypeSafe or OpenRouter key. Secret scrubbing cannot identify every sensitive input.
+  - Predictive field projection (predictive_field_projection) sends up to 4,000 scrubbed characters of the current message and fixed field labels for eligible GitHub, web and MCP results. It sends no tool arguments or outputs, skips hosted projection without the Hermes redactor and keeps full originals in private local files.
+  - Automatic skill routing (automatic_skill_recommendation) uses auto-discovered catalogs of 40+ skills or explicit candidates. It sends up to 4,000 scrubbed characters of the current message or the host-approved payload, skill names and bounded scanned descriptions (up to 400 characters for default finalists). Opt-in excerpt mode can send up to 1,200 characters of skill text. Greetings and small auto-discovered catalogs skip hosted routing. Routing stays local without the redactor.
+  - Predictive staging (predictive_skill_staging) uses redacted summaries of up to 500 characters, up to eight generic tool or extension signals and up to 24 shortlisted skills with descriptions of up to 240 characters. Background indexing can send up to four scanned skills per request. Staging skips hosted work without the redactor. The optional hybrid shortlist can recheck one nominee.
+  - Cache-locked compaction (cache_locked_compaction) registers by default and runs only when selected. Setup selects it unless you pass --no-cache-locked-compaction. It sends structural metadata for up to 16 completed middle messages. Redacted excerpts of up to 800 characters require cache_locked_compaction_send_excerpts.
+  - Explicit tools send their supplied inputs. Session search reranking scrubs queries and cards and preserves local order if scrubbing is unavailable.
+
+  Controls
+  - Set public_or_sanitized_data_ack and automatic_skill_public_or_sanitized_data_ack to false to decline hosted decisions. Set automatic_skill_routing_mode to local_only to keep skill routing local. Receipts stay local.
+  - Optional adaptive reasoning effort uses llm_request middleware and up to 1,200 scrubbed message characters, or metadata only without the redactor. Effort changes can break a warm cache.
+  - Optional speculative verification sends relative paths and screened recipe details and runs approved commands in private snapshots. Cohort routing uses tool_execution middleware for 2–16 subagents and sends screened goals and context (400 and 240 characters each). Source prefetch can send up to 80,000 bytes from named files. Stuck detection can send three scrubbed error excerpts of up to 500 characters each.
+  - Computer use is off by default. It can send a goal and masked public page content or unmasked desktop window titles and control text. Both approval features remain experimental and off. The smart approval provider can send screened commands and policy (up to 4,000 characters each) for automatic decisions. Failures defer to a person. The consequential tool gate runs locally.
+  - SWITCHYARD_JEV_HTTPS_PROXY is optional. A trusted TLS-inspecting proxy can see the API key and payload. Setup, toolset changes, compaction enable or disable and effort receipt settings can write Hermes configuration. Review saved settings and activation guidance with hermes switchyard status.
 maintainer: bgrablin
 tier: community
 category: tools
 requires_hermes: ">=0.21.3"
-docs_url: https://github.com/bgrablin/hermes-switchyard/blob/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/SETUP.md
-version: "0.7.0"
-image: https://raw.githubusercontent.com/bgrablin/hermes-switchyard/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/assets/hermes-switchyard-overview.png
+docs_url: https://github.com/bgrablin/hermes-switchyard/blob/92934946e025240bf07d85e98fc162654c8dd193/docs/SETUP.md
+version: "0.7.1"
+image: https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/hermes-switchyard-overview.png
 screenshots:
-- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/assets/hermes-switchyard-performance.png
+- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/switchyard-inline-notice.png
+- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/hermes-switchyard-performance.png
 readme: true
 platforms:
 - linux
@@ -36,6 +58,7 @@ capabilities:
   - post_api_request
   - on_tool_start
   - on_skill_lifecycle
+  - on_session_delete
   - subagent_start
   - subagent_stop
   provides_middleware:

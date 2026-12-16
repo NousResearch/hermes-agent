@@ -2,6 +2,7 @@
 anything is sent leaves a resumed history as it was."""
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -28,6 +29,59 @@ def test_budgeted_turn_never_starts_the_model_title_call(ceiling, monkeypatch):
     bind(agent, ceiling, True)
     turn_context._maybe_title_session_at_turn_start(agent, [{"role": "user", "content": "Fix the login page"}])
     assert bool(spawned) is (ceiling is None)
+
+
+class _RecordingMemory:
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def __getattr__(self, name):
+        def _record(*_a, **_k):
+            self.calls.append(name)
+            return ""
+        return _record
+
+
+@pytest.mark.parametrize("runtime", ["strict_unpriced", "codex_app_server"])
+def test_turn_refused_before_send_leaves_no_trace(runtime, monkeypatch, tmp_path):
+    """Nothing was sent, so nothing is kept: no memory provider sees the prompt, SQLite never stores it,
+    and neither the returned history nor its stored replay suffix carries it or re-plays an older answer."""
+    from agent.spend_ceiling import bind
+    from hermes_cli.gateway_agent import GatewayAgent, _Turn
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    from session_rules.results import compact_result
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", lambda *a, **k: False)
+    db = open_persistence(profile_scope(home=tmp_path / "home"))
+    agent = AIAgent(api_key="k", base_url="http://127.0.0.1:9/v1", provider="openai-compat", model="test-model",
+                    max_iterations=3, enabled_toolsets=["todo"], quiet_mode=True, skip_context_files=True,
+                    skip_memory=True, platform="cli", session_db=db, persistence=db)
+    agent._memory_manager = memory = _RecordingMemory()
+    if runtime == "codex_app_server":
+        agent.api_mode = "codex_app_server"
+    bind(agent, 1.0, runtime == "strict_unpriced")
+    history = [{"role": "user", "content": "earlier ask"}, {"role": "assistant", "content": "earlier answer"}]
+
+    result = agent.run_conversation("SECRET prompt", conversation_history=list(history), task_id="t")
+
+    assert result["spend_ceiling"]["stop"] in ("unpriced", "unenforceable") and result["api_calls"] == 0
+    assert not {"sync_all", "queue_prefetch_all", "prefetch_all", "on_turn_start"} & set(memory.calls)
+    stored_text = []
+    for path in (tmp_path / "home").rglob("*.db"):
+        with sqlite3.connect(path) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone():
+                stored_text += [str(c) for (c,) in conn.execute("SELECT content FROM messages")]
+    assert stored_text is not None and not any("SECRET" in c for c in stored_text), "the unsent prompt was stored"
+    assert [(m["role"], m["content"]) for m in result["messages"]] == [(m["role"], m["content"]) for m in history]
+    stored = compact_result({"result": result}, user_message="SECRET prompt")["result"]
+    assert stored["messages"] == [], "the previous turn's answer replays as the refused turn's output"
+    client = object.__new__(GatewayAgent)
+    client.__dict__.update(_session_id="s-1", _turn=None, _pending_cli_user_message=None)
+    out = client._result(list(history), "SECRET prompt", {"_receipt": {"outcome": "complete", "result": stored}},
+                         _Turn("s-1"))
+    assert out["messages"] == history, "the CLI rebuilt the unsent prompt into its history"
 
 
 def test_unenforceable_refusal_returns_the_resumed_history(monkeypatch):

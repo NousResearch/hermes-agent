@@ -1,8 +1,9 @@
 name: Deploy Docs (Vercel)
 
-# Builds apps/docs on the runner and uploads it as the production deployment of the
-# hermes-docs Vercel project, which hermesagent.com serves at /docs. The project has no
-# Git link: Vercel's clone keeps 10 commits, and page "last updated" dates need full history.
+# Uploads apps/docs as the production deployment of the hermes-docs Vercel project, which
+# hermesagent.com serves at /docs, and lets Vercel build it. Vercel hands its own builds the
+# microfrontends routing from hermes-portal; a CI token cannot read that routing through the API.
+# The upload has no Git history, so pages show no "last updated" date.
 
 on:
   push:
@@ -30,13 +31,12 @@ jobs:
       group: docs-vercel-production
       # A pending run replaced by a newer one is fine: every run deploys the tip of main.
       cancel-in-progress: false
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: main  # Rerunning an old push must not put an old build back in production.
-          fetch-depth: 0  # source.config.ts reads each page's last-updated date from git log
 
       - uses: ./.github/actions/setup-pm
         with:
@@ -50,45 +50,20 @@ jobs:
         with:
           team: ${{ env.VERCEL_ORG_ID }}
 
-      - name: Pull production settings and routing
+      # The project's root directory is apps/docs, and the build reads nothing outside it, so
+      # upload only that tree (about 950 files) instead of the whole repository.
+      - name: Stage the upload
         run: |
-          npx --yes "$VERCEL_CLI" pull --yes --environment=production
-          # The /docs routing lives in hermes-portal; withMicrofrontends fails the build without it.
-          # The OIDC token cannot read the project-level config (404 project_not_found: it resolves
-          # through hermes-marketing, outside the token's scope). Ask through hermes-docs' own production
-          # deployment instead. For a deployment built before the portal's routing landed, Vercel still
-          # answered with the current routing, so this is a live lookup rather than a build-time copy.
-          production=$(curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" \
-            | jq -er '.targets.production.id | strings | select(length > 0)')
-          status=$(curl -sS -o "$RUNNER_TEMP/mfe.json" -w '%{http_code}' -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v1/microfrontends/$production/config?teamId=$VERCEL_ORG_ID")
-          if [ "$status" != 200 ]; then
-            echo "::error::Vercel answered HTTP $status for the microfrontends config of $production: $(head -c 300 "$RUNNER_TEMP/mfe.json")"
-            exit 1
-          fi
-          jq -e --arg project "$VERCEL_PROJECT_ID" '.config.applications["hermes-docs"].projectId == $project' \
-            "$RUNNER_TEMP/mfe.json" > /dev/null \
-            || { echo "::error::The microfrontends config does not list hermes-docs as $VERCEL_PROJECT_ID."; exit 1; }
-          # Written as `vercel microfrontends pull` writes it: without the project IDs.
-          jq -e '.config | .applications |= map_values(del(.projectId))' "$RUNNER_TEMP/mfe.json" > .vercel/microfrontends.json
-
-      # Next.js stops a build once to print an upgrade notice for known advisories; a retry continues.
-      - name: Build
-        uses: ./.github/actions/retry
-        env:
-          # The pull writes the routing to the repo root; the build runs in apps/docs and needs the path.
-          VC_MICROFRONTENDS_CONFIG: ${{ github.workspace }}/.vercel/microfrontends.json
-        with:
-          command: npx --yes "$VERCEL_CLI" build --prod
-          attempts: "2"
+          mkdir "$RUNNER_TEMP/upload"
+          git archive HEAD apps/docs | tar -x -C "$RUNNER_TEMP/upload"
 
       - name: Deploy to production
         id: deploy
+        working-directory: ${{ runner.temp }}/upload
         run: |
-          npx --yes "$VERCEL_CLI" deploy --prebuilt --prod --yes --json > deployment.json
+          npx --yes "$VERCEL_CLI" deploy --prod --yes --json > "$RUNNER_TEMP/deployment.json"
           # The CLI nests the fields under .deployment in non-interactive mode and not otherwise.
-          id=$(jq -er '(.deployment // .) | select(.readyState == "READY") | .id | strings | select(length > 0)' deployment.json)
+          id=$(jq -er '(.deployment // .) | select(.readyState == "READY") | .id | strings | select(length > 0)' "$RUNNER_TEMP/deployment.json")
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
       - name: Check production serves the deployment

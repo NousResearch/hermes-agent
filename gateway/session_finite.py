@@ -147,6 +147,7 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_cli_turn import attached_spend_row, cli_turn_scope, settle_attached_spend, turn_message_id
     row = await execution_surface_row(authority, ref, row)
     committed, ledger = attached_spend_row(authority, ref, row)  # an attached `--max-budget-usd` viewer's balance
+    captured = None
     try:
         with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
                                row['payload'].get('hermes_launched') is True), \
@@ -154,6 +155,9 @@ async def execute_finite_admission(authority, ref, row):
                 display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
                 submission_turn_scope(row['admission_id'], row.get('request_id')), \
                 cli_turn_scope(turn_message_id(row), committed):
-            return await execute_admission(authority, ref, row)
+            response = await execute_admission(authority, ref, row)
+        # The execution's own result, taken as it returns: settlement later moves it out of pending_results.
+        captured = authority.pending_results.get(row['admission_id'])
+        return response
     finally:
-        settle_attached_spend(authority, row, ledger)
+        settle_attached_spend(ledger, captured)

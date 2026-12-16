@@ -1190,10 +1190,9 @@ def get_next_probe_tier(current_length: int) -> Optional[int]:
 
 
 def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    """Context limit quoted in a provider error ("maximum context length is 32768 tokens"), if any.
+    """Return the context window quoted in a provider error, if any.
 
-    A message about only an OUTPUT cap ("... model output limit of 16384") never says "context";
-    bail out so the generic "limit ... of N" pattern can't cache the output cap as the window."""
+    Skip output-only caps before the generic "limit ... of N" pattern can treat one as a window."""
     error_lower = error_msg.lower()
     if ("output limit" in error_lower or "output tokens" in error_lower or "output token" in error_lower) and "context" not in error_lower:
         return None
@@ -1204,6 +1203,7 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
         r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
         r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
         r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
+        r'\bthe prompt does not fit: it is \d+ tokens and the context is (\d{4,8})\b(?![.,]\d)',
         r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
         # Gemini: "input token count is 32825 but model only supports up to
         # 32768" — anchor on the phrase so the input count isn't captured.

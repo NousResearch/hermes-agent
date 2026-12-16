@@ -172,6 +172,13 @@ def test_removing_leading_newline_consumes_both_crlf_bytes(tmp_path, mode, repla
     assert target.read_bytes() == (b"a" + replacement.encode() + b"\r\nc\r\n") * copies
 
 
+def test_adjacent_replacements_share_a_crlf_without_eating_inserted_text(tmp_path):
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"a\r\nb\r\nb\r\nc\r\n")
+    _edit("replace_all", target, "\nb\r", "XYZ")
+    assert target.read_bytes() == b"aXYZXYZ\r\nc\r\n"
+
+
 _DISTANT_V4A = """*** Begin Patch
 *** Update File: {path}
 @@

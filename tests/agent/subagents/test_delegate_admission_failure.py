@@ -333,6 +333,20 @@ def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest
     assert [r["task_index"] for r in harness["telemetry"][0]] == [2, 3]
 
 
+@pytest.mark.parametrize("promised", [False, True])
+def test_refused_manual_continue_returns_only_the_original_promise(harness, promised):
+    harness["script"]("fail")
+    batch, parent, (child,), _ = _batch(1)
+    child._delegate_run_origin = "continue"
+    resumable.hold_claim(child, parent, "sa-0", {"state": "resumable", "auto_promised": promised})
+
+    result = json.loads(_dispatch_background(batch))
+
+    assert result["reason"] == ADMISSION_FAILED
+    (hand_back,) = harness["hand_backs"]
+    assert hand_back[-1] is promised
+
+
 def test_missing_start_write_alone_does_not_rearm_a_manual_continue(harness):
     child = _Child(0)
     child._delegate_run_origin = "continue"

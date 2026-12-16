@@ -54,7 +54,7 @@ import {
   modelOptionsQueryKey,
   requestModelOptions
 } from '@/lib/model-options'
-import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
+import { displayModelName, familyDisplayLabel, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
@@ -1049,7 +1049,14 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  // The catalog's per-model display label wins when present (the image-gen
+  // `display` convention); the id-derived name and tag stay the fallback, so
+  // a catalog without the field renders exactly as before. The dispatched id
+  // is always `family.id` — the label is display-only.
+  const displayLabel = familyDisplayLabel(provider, family)
+  const { name: idName, tag: idTag } = modelDisplayParts(family.id)
+  const name = displayLabel || idName
+  const tag = displayLabel ? '' : idTag
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)
@@ -1417,7 +1424,10 @@ function groupModels(
 
     const matches = (family: ModelFamily) =>
       foldIncludes(
-        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
+        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)} ${familyDisplayLabel(
+          provider,
+          family
+        )}`,
         q
       )
 

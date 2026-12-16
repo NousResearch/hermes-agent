@@ -260,6 +260,34 @@ See [Session Search Tool](../sessions.mdx#session-search-tool) for the three cal
 
 **Memory** is for critical facts that should always be in context. **Session search** is for "did we discuss X last week?" queries where the agent needs to recall specifics from past conversations.
 
+### Meeting recall (`meetings.recall`)
+
+Permission to record a meeting is not consent to bring it up in an unrelated chat later. When a session receives meeting content (a meeting plugin's transcript, notes or recall tool, including its MCP form, or the `meeting-action-items` skill), Hermes tags that session as meeting-derived **before** the content is returned. If the tag cannot be written, the tool call is refused and the content is withheld.
+
+For a tagged session:
+
+- **Automatic session search** (keyword, title match, browse, lineage expansion) from another chat returns no snippet, title or id of it.
+- **Automatic memory** skips it: no external memory provider receives its turns, prefetch, end-of-session extraction, compression checkpoint or delegation notes, and no automatic background memory/skill review runs on it.
+- **Direct access stays open:** `session_search(session_id="…")` (read, scroll, search inside it) and `hermes --resume` still open it.
+- Compression continuations, branches and delegated children inherit the tag; a `/new` reset starts untagged.
+- The meeting conversation itself keeps searching its own earlier segments (a compression continuation still finds what was said before compaction), since that is the same chat.
+
+```yaml
+meetings:
+  recall: "off"            # default: tagged sessions never surface in other chats automatically
+  # recall: same_meeting   # surface only in a session carrying the same meeting tag in this profile
+```
+
+Tags are stored per profile as hashes (no meeting names or text) in that profile's `state.db`. A `state.db` copied to another profile stays tagged but denies recall there.
+
+**Limits.** The gate governs what Hermes recalls on its own; it cannot pull back copies that already left this profile:
+
+- The meeting service and any plugin that recorded or transcribed the meeting keep their own copies under their own retention.
+- Files, exports or messages the agent wrote during the meeting session (minutes, tickets, sent summaries) are ordinary content once written.
+- An explicit `memory` tool write the model makes inside the meeting session (`MEMORY.md` / `USER.md`) and a user-run `/refine` are not blocked, since both are deliberate saves.
+- Context-engine plugins and meeting content pasted into an untagged chat are not covered.
+- Ingestion tags each session with its own id, so `same_meeting` currently widens recall only within one meeting session's own lineage.
+
 ## Learning Journey (`/journey`)
 
 The learning journey is a timeline view of everything Hermes has learned — saved skills and memory entries plotted over time (oldest at top, newest at bottom), with a playable "constellation" scrubber that replays the build-up. The same graph data drives three surfaces:

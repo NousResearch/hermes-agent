@@ -7,7 +7,6 @@ registered at a time (tool-schema bloat, conflicting backends).
 from __future__ import annotations
 
 import contextvars
-import importlib
 import inspect
 import json
 import logging
@@ -18,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional
 
+from agent import meeting_recall
 from agent.redact import redact_for_egress
 
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
@@ -64,25 +64,15 @@ def meeting_memory_blocked(store: Any, session_id: Optional[str]) -> bool:
     """Whether automatic memory must leave ``session_id`` alone because its content is meeting-derived
     (WORK-043: permission to record a meeting is not consent to recall it in unrelated chats).
 
-    ``agent.meeting_recall.is_meeting(store, session_id)`` owns the tag. Without a store, a session id or
-    that module, nothing is tagged and ordinary sessions keep every hook. A failing lookup blocks: a
-    skipped sync costs one turn's recall, a leaked meeting turn cannot be taken back."""
+    ``agent.meeting_recall.is_meeting(store, session_id)`` owns the tag. Without a store or a session id
+    nothing is tagged and ordinary sessions keep every hook. A failing lookup blocks: a skipped sync
+    costs one turn's recall, a leaked meeting turn cannot be taken back."""
     if store is None or not session_id:
         return False
     try:
-        meeting_recall = importlib.import_module("agent.meeting_recall")
-    except ModuleNotFoundError as exc:
-        if exc.name in ("agent.meeting_recall", "agent"):
-            return False
-        logger.warning("Meeting recall marker unavailable (%s); automatic memory paused for session", exc)
-        return True
-    except Exception as exc:
-        logger.warning("Meeting recall marker unavailable (%s); automatic memory paused for session", exc)
-        return True
-    try:
         return bool(meeting_recall.is_meeting(store, session_id))
-    except Exception as exc:
-        logger.warning("Meeting recall lookup failed (%s); automatic memory paused for session", exc)
+    except Exception:  # health: allow BLE001 -- a memory gate fails closed on any store or shape error
+        logger.warning("Meeting recall lookup failed; automatic memory paused for session", exc_info=True)
         return True
 
 

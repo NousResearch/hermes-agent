@@ -60,6 +60,15 @@ def memory_provider_tools_exposed(agent: Any) -> bool:
     return memory_provider_tools_enabled(enabled, disabled, memory_tool_present=present)
 
 
+def attach_memory_manager(agent: Any) -> int:
+    """Finish wiring ``agent._memory_manager`` (fresh or caller-supplied): bind the session store its meeting tags
+    live in (WORK-043) before the first turn, then append its provider tools; return the tool count added."""
+    bind = getattr(getattr(agent, "_memory_manager", None), "bind_session_store", None)
+    if callable(bind):  # a caller-supplied manager may predate the hook
+        bind(getattr(agent, "persistence", None) or getattr(agent, "_session_db", None))
+    return inject_memory_provider_tools(agent)
+
+
 def inject_memory_provider_tools(agent: Any) -> int:
     """Append external memory-provider tool schemas to an agent tool surface; return count added."""
     memory_manager = getattr(agent, "_memory_manager", None)

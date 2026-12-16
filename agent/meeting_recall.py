@@ -2,7 +2,9 @@
 
 Recording a meeting is not consent to retrieve it from an unrelated chat. This module tags a session as
 meeting-derived and answers whether its content may be recalled into another session. It owns policy and storage
-only: no search, prompt or tool call site reads it yet.
+only; its callers are ``tools.meeting_ingest`` (marks a session before a meeting tool serves it content),
+``tools.session_search_tool`` (automatic discovery asks ``can_recall``) and ``agent.memory_manager`` /
+``agent.background_review`` (automatic memory skips ``is_meeting`` sessions).
 
 Storage. A tag is one ``state_meta`` row in the session's own profile store, keyed
 ``meeting_recall:v1:<sha256(session id)>:<sha256(tag)>`` with a JSON value of three SHA-256 digests (meeting id,
@@ -150,22 +152,28 @@ def _own_tags(store: Any, session_id: str) -> set[_Tag]:
     return tags
 
 
-def _lineage_tags(store: Any, session_id: str) -> set[_Tag]:
-    """Every tag on *session_id* and its ancestors up to a reset boundary. Raises ``LookupError`` for an
+def _ancestry(store: Any, session_id: str) -> list[str]:
+    """*session_id* and its ancestors up to a reset boundary, nearest first. Raises ``LookupError`` for an
     unbounded lineage."""
-    tags: set[_Tag] = set()
-    seen: set[str] = set()
+    chain: list[str] = []
     current: Optional[str] = session_id
-    while current and current not in seen:
-        if len(seen) >= _MAX_LINEAGE:
+    while current and current not in chain:
+        if len(chain) >= _MAX_LINEAGE:
             raise LookupError(f"session lineage longer than {_MAX_LINEAGE} rows")
-        seen.add(current)
-        tags |= _own_tags(store, current)
+        chain.append(current)
         link = _session_link(store, current)
         if link is None:
             break
         parent, reset = link
         current = None if reset else parent
+    return chain
+
+
+def _lineage_tags(store: Any, session_id: str) -> set[_Tag]:
+    """Every tag on *session_id* and its ancestors up to a reset boundary."""
+    tags: set[_Tag] = set()
+    for sid in _ancestry(store, session_id):
+        tags |= _own_tags(store, sid)
     return tags
 
 
@@ -219,9 +227,12 @@ def recall_policy(store: Any) -> str:
 def can_recall(store: Any, session_id: str, *, current_session_id: Optional[str] = None) -> bool:
     """May content of source *session_id* surface in *current_session_id* (search snippets, automatic recall)?
 
-    Untagged source: True. Tagged source: True only when the current session carries exactly the same single tag
-    (meeting, workspace and this store's profile) AND the profile sets ``meetings.recall: same_meeting``. Any
-    store failure, conflicting tags or missing current session: False. Read-only.
+    Untagged source: True. The current session itself or one of its own ancestors (a compression predecessor or
+    the session it branched from, whose transcript it already carries): True under any policy, since that is the
+    same conversation, not an unrelated chat. Other tagged sources: True only when the current session carries
+    exactly the same single tag (meeting, workspace and this store's profile) AND the profile sets
+    ``meetings.recall: same_meeting``. Any store failure, conflicting tags or missing current session: False.
+    Read-only.
     """
     try:
         source = _lineage_tags(store, session_id) if session_id else set()
@@ -232,6 +243,8 @@ def can_recall(store: Any, session_id: str, *, current_session_id: Optional[str]
         (tag,) = source
         if tag.profile != _sha("profile", _profile_scope(store).hermes_home_key):
             return False
+        if session_id in _ancestry(store, current_session_id):
+            return True
         if _lineage_tags(store, current_session_id) != source:
             return False
     except Exception:  # health: allow BLE001 -- a recall gate fails closed on any store or shape error

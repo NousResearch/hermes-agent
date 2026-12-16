@@ -49,16 +49,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
-    # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
-    # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
-    # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
-    # "workspace" opts into <session workspace>/.hermes/attachments: staging lands
-    # inside the allowed ref root, so the same profile's agent can always read its
-    # own attachments back (#110662). Read per profile from that profile's config;
-    # a remote (ssh) workspace keeps the profile home dir either way.
+    # Where the TUI/desktop gateway stages session file attachments (uploads, pasted text). "hermes-home" (default)
+    # keeps <profile home>/attachments — the dir container backends bind-mount, so @file: refs resolve in the sandbox
+    # (#76577). "workspace" opts into <session workspace>/.hermes/attachments: staging lands inside the allowed ref
+    # root, so the same profile's agent can always read its own attachments back (#110662). Read per profile from
+    # that profile's config; a remote (ssh) workspace keeps the profile home dir either way.
     "attachments": AttachmentsSection.defaults(),
-    # recall: "off" (default) | "same_meeting" — recall of meeting-tagged sessions only (agent/meeting_recall.py).
-    "meetings": MeetingsSection.defaults(),
+    "meetings": MeetingsSection.defaults(),  # recall: "off" (default) | "same_meeting" (agent/meeting_recall.py)
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).

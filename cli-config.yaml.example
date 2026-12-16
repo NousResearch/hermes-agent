@@ -69,6 +69,21 @@ attachments:
   storage: "hermes-home"
 
 # =============================================================================
+# Meeting recall
+# =============================================================================
+# Recording a meeting is not consent to bring it up in unrelated chats. A session
+# that receives meeting content (a meeting transcript/notes/recall tool, or the
+# meeting-action-items skill) is tagged meeting-derived before the content arrives.
+# Tagged sessions are skipped by automatic session_search discovery (keyword, title,
+# browse) and by every automatic memory-provider hook and background review.
+# Opening a session by its id (session_search session_id=...) still works.
+#   off           (default) no other chat recalls a tagged session automatically.
+#   same_meeting  a tagged session may surface only in a session carrying the
+#                 same meeting tag in this profile.
+meetings:
+  recall: "off"
+
+# =============================================================================
 # Plugin Installation
 # =============================================================================
 plugins:

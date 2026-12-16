@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.meeting_recall import can_recall
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
@@ -236,15 +237,6 @@ def _same_lineage(persistence, a: str, b: str) -> bool:
     return bool(a_root and a_root == _resolve_lineage(persistence, b))
 
 
-def _meeting_recall_policy():
-    """``agent.meeting_recall.can_recall``, or None while that module is absent (nothing is meeting-tagged then)."""
-    try:
-        from agent.meeting_recall import can_recall
-    except ImportError:
-        return None
-    return can_recall
-
-
 class _RecallGate:
     """Per-call meeting-recall decision for sessions that discovery would surface on its own (WORK-043).
 
@@ -255,18 +247,16 @@ class _RecallGate:
 
     def __init__(self, persistence, current_session_id: str | None):
         self._persistence, self._current = persistence, current_session_id
-        self._policy, self._verdicts = _meeting_recall_policy(), {}
+        self._verdicts: dict[str, bool] = {}
 
     def _allows_one(self, sid: str) -> bool:
         if sid not in self._verdicts:
             self._verdicts[sid] = _quiet(
-                lambda: bool(self._policy(self._persistence, sid, current_session_id=self._current)), False,
+                lambda: bool(can_recall(self._persistence, sid, current_session_id=self._current)), False,
                 "meeting recall policy failed for %s", sid)
         return self._verdicts[sid]
 
     def allows(self, session_id: str | None) -> bool:
-        if self._policy is None:
-            return True
         visited: set[str] = set()
         cur = session_id
         while cur and cur not in visited:

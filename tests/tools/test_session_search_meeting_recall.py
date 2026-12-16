@@ -37,7 +37,7 @@ def policy(monkeypatch):
     def can_recall(store, session_id, *, current_session_id=None):
         calls.append((session_id, current_session_id))
         return session_id != "s_meet"
-    monkeypatch.setattr(sst, "_meeting_recall_policy", lambda: can_recall)
+    monkeypatch.setattr(sst, "can_recall", can_recall)
     return calls
 
 
@@ -71,7 +71,7 @@ def test_explicit_access_stays_open_and_lineage_expansion_is_gated(db, policy):
 def test_policy_failure_withholds(db, monkeypatch):
     def broken(store, session_id, *, current_session_id=None):
         raise RuntimeError("policy store unavailable")
-    monkeypatch.setattr(sst, "_meeting_recall_policy", lambda: broken)
+    monkeypatch.setattr(sst, "can_recall", broken)
     assert _run(db, query="pricing decision")["results"] == []
     assert _run(db)["results"] == []
     assert MEETING_TEXT in json.dumps(_run(db, session_id="s_meet"))

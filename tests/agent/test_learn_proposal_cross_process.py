@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 CHILD = textwrap.dedent(
     """
-    import json, sys, time
+    import json, os, sys, time
     from pathlib import Path
     from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore
 
@@ -44,6 +44,8 @@ CHILD = textwrap.dedent(
     def result(**kw):
         print(json.dumps(kw))
 
+    if op in ("approve", "stage"):
+        (work / ("ready-" + str(os.getpid()))).touch()
     if op == "approve":
         view = json.loads((work / "view.json").read_text())
         wait_for("go")
@@ -107,7 +109,8 @@ def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
         lambda k, d: "old\n")
     (work / "view.json").write_text(json.dumps({"version": view.version, "digest": view.digest}))
     approvers = [_spawn("approve", state, work, name) for name in ("cli", "gateway")]
-    time.sleep(0.5)  # both children are importing / waiting on "go"
+    for child in approvers:
+        _wait_file(work / f"ready-{child.pid}")
     (work / "go").write_text("")
     outcomes = [_result(p) for p in approvers]
     assert len((work / "applied.log").read_text().splitlines()) == 1, outcomes
@@ -116,6 +119,8 @@ def test_separate_processes_get_one_approval_and_unique_versions(tmp_path):
     # Two processes revising at once must never mint the same (or an already used) version.
     (work / "go").unlink()
     stagers = [_spawn("stage", state, work, f"rule {n}\n") for n in (1, 2)]
+    for child in stagers:
+        _wait_file(work / f"ready-{child.pid}")
     (work / "go").write_text("")
     assert sorted(_result(p)["version"] for p in stagers) == [view.version + 1, view.version + 2]
 

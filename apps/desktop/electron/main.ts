@@ -7076,10 +7076,8 @@ function _nativeTokenStoreIo(): NativeTokenStoreIo {
   return gatewayConnectionsStore.nativeTokenIo(rememberLog)
 }
 
-// In-memory cache of decrypted native tokens, keyed by normalized base URL,
-// backed by the encrypted on-disk store so it survives restarts. A store
-// updates memory before persisting, so a rotated refresh token survives a
-// failed disk write for the rest of the session (native-token-store.ts).
+// Cache by normalized URL. A refresh checks the shared sign-in before
+// publishing a rotation, even when it can keep it only in memory.
 const _nativeTokenCache = createNativeTokenCache(_nativeTokenStoreIo(), normalizeRemoteBaseUrl)
 
 function _loadNativeTokens(baseUrl: string): NativeTokenSet | null {
@@ -7126,6 +7124,7 @@ function postJsonNoAuth(url: string, body: unknown, opts: any = {}) {
 const nativeAccessTokenCoordinator: ReturnType<typeof createNativeAccessTokenCoordinator> =
   createNativeAccessTokenCoordinator(
     createNativeTokenCoordinatorDeps({
+      commitRefresh: _nativeTokenCache.commitRefresh,
       clearTokens: _clearNativeTokens,
       loadTokens: _loadNativeTokens,
       normalizeBaseUrl: normalizeRemoteBaseUrl,

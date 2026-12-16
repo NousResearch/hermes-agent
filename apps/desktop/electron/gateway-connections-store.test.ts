@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 
 import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
 import {
@@ -15,6 +15,7 @@ import {
   readLegacyUserDataRegistry,
   registryChanges
 } from './gateway-connections-store'
+import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
 import { parseAgentTokenResponse } from './portal-oauth'
 
@@ -91,6 +92,77 @@ const hand = {
 }
 const machinePass = () =>
   parseAgentTokenResponse({ access_token: 'fixture', expires_in: 900 }, 'm1', Math.floor(Date.now() / 1000))
+
+function refreshFixture() {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const desktop = createNativeTokenCache(store.nativeTokenIo(), url => url)
+  const web = createNativeTokenCache(store.nativeTokenIo(), url => url)
+  desktop.store(hand.url, tokenSet('old'))
+  const refresh = (mint: () => Promise<ReturnType<typeof tokenSet>>) => createNativeAccessTokenCoordinator({
+    normalizeBaseUrl: url => url,
+    tokenNeedsRefresh: () => true,
+    isRefreshAuthRejection: () => true,
+    loadTokens: desktop.load,
+    storeTokens: desktop.store,
+    clearTokens: desktop.clear,
+    commitRefresh: desktop.commitRefresh,
+    refreshTokens: mint
+  }).ensure(hand.url)
+
+  return { desktop, web, store, refresh }
+}
+
+test('a pending refresh cannot undo sign-out or clear a newer login on rejection', async () => {
+  const { desktop, web, refresh, store } = refreshFixture()
+  const pending = refresh(async () => tokenSet('stale'))
+  web.clear(hand.url)
+  await assert.rejects(pending, NativeAuthChangedError)
+  assert.equal(desktop.load(hand.url), null)
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo()), null)
+
+  desktop.store(hand.url, tokenSet('old'))
+  const replaced = refresh(async () => tokenSet('stale'))
+  web.store(hand.url, tokenSet('replacement'))
+  await assert.rejects(replaced, NativeAuthChangedError)
+  assert.equal(desktop.load(hand.url)?.accessToken, 'replacement')
+
+  const rejected = refresh(async () => { throw new Error('expired') })
+  web.store(hand.url, tokenSet('new'))
+  desktop.forgetMemory()
+  await assert.rejects(rejected, NativeAuthChangedError)
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'new')
+})
+
+test('a verified write failure keeps the rotation but an unreadable baseline withholds it', async () => {
+  const { desktop, store, refresh } = refreshFixture()
+  const rename = fs.renameSync
+  const failure = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === store.tokensFile) {
+      throw new Error('write failed')
+    }
+
+    rename(from, to)
+  })
+
+  try {
+    desktop.store(hand.url, tokenSet('login'))
+    assert.equal(desktop.load(hand.url)?.accessToken, 'login')
+    assert.equal(await refresh(async () => tokenSet('first')), 'first')
+    assert.equal(desktop.load(hand.url)?.accessToken, 'first')
+  } finally {
+    failure.mockRestore()
+  }
+
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'old')
+  assert.equal(await refresh(async () => tokenSet('second')), 'second')
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'second')
+  const pending = refresh(async () => tokenSet('unchecked'))
+  fs.writeFileSync(store.tokensFile, '{')
+  await assert.rejects(pending)
+  assert.equal(fs.readFileSync(store.tokensFile, 'utf8'), '{')
+})
 
 test('an adopted row loses the gateway machine pass on account detach', async () => {
   const { dir, root, userData } = scratch()

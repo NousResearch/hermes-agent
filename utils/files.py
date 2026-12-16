@@ -12,7 +12,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from io import StringIO
 from pathlib import Path
@@ -418,7 +418,8 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
-                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False) -> None:
+                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
+                  before_replace: Callable[[], None] | None = None) -> None:
     """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
 
     *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
@@ -429,7 +430,8 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
     gets what ``open(path, "w")`` would have given it (process umask) — the callers this replaced
     wrote at umask, and silently tightening every fresh cache/state file to 0600 breaks shared
     volume mounts; an existing target with no *mode* keeps mkstemp's bits, as before. *fsync_dir*
-    also fsyncs the resolved target's parent so the rename itself is durable. The temp file is
+    also fsyncs the resolved target's parent so the rename itself is durable. *before_replace* runs once
+    the payload is staged, right before the rename (a compare-and-swap check; raising aborts). The temp file is
     removed on any failure — ``BaseException`` on purpose, so KeyboardInterrupt / SystemExit still
     clean up.
     """
@@ -450,6 +452,8 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
             write(f)
             f.flush()
             os.fsync(f.fileno())
+        if before_replace is not None:
+            before_replace()
         replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
         _restore_file_metadata(replaced, original_owner, mode)
         if fsync_dir:
@@ -483,12 +487,14 @@ def atomic_write_text(path: str | Path, content: str, *, encoding: str = "utf-8"
 
 
 def atomic_write_bytes(path: str | Path, content: bytes, *, tmp_prefix: str = ".tmp_",
-                       mode: int | None = None, fsync_dir: bool = False, preserve_owner: bool = False) -> None:
+                       mode: int | None = None, fsync_dir: bool = False, preserve_owner: bool = False,
+                       before_replace: Callable[[], None] | None = None) -> None:
     """Bytes variant of :func:`atomic_write_text` (encrypted blobs, key material). An existing
     target's mode is kept unless *mode* is given; *preserve_owner* also carries its owner across."""
     path = Path(path)
     _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, binary=True, preserve_owner=preserve_owner,
-                  mode=mode if mode is not None else preserve_file_mode(path), fsync_dir=fsync_dir)
+                  mode=mode if mode is not None else preserve_file_mode(path), fsync_dir=fsync_dir,
+                  before_replace=before_replace)
 
 
 def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwargs: dict) -> None:

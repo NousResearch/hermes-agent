@@ -1,7 +1,9 @@
-"""Under a managed (hosted) scope this host's project files never reach a prompt, so the project
-instructions preview reads none of them and a save writes nothing. Driven with the real scope binding."""
+"""Project instructions preview and save: matches what a new chat's prompt carries, and never overwrites
+what it did not show. Under a managed (hosted) scope nothing is read or written (real scope binding)."""
 
 from __future__ import annotations
+
+import os
 
 import pytest
 
@@ -9,6 +11,8 @@ from agent.prompt_builder import build_context_files_prompt
 from agent.runtime_scope import bind_state
 from hermes_cli import project_instructions as pi
 from hermes_scope import Principal, Scope
+from tui_gateway.contracts.projects_pets import ProjectInstructionsResult
+from utils import files
 
 
 def test_managed_scope_neither_reads_nor_overwrites_project_rules(tmp_path):
@@ -27,3 +31,54 @@ def test_managed_scope_neither_reads_nor_overwrites_project_rules(tmp_path):
             pi.save_instructions(str(tmp_path), "Overwritten.", revision)
 
     assert rules.read_text(encoding="utf-8") == "Managed rule.\n"
+
+
+def test_conflict_and_cutoff_follow_the_rendered_prompt(tmp_path):
+    """Frontmatter the prompt strips is no conflict; a file the new chat's window fits is not truncated; a
+    missing folder still answers a contract-valid result."""
+    body = "Use tabs.\n" + "x" * 25_000 + "\n"
+    for name, meta in (("a", "owner: ann"), ("b", "owner: bob")):
+        (tmp_path / name / ".git").mkdir(parents=True)
+        (tmp_path / name / ".hermes.md").write_text(f"---\n{meta}\n---\n{body}", encoding="utf-8")
+    folders = [(str(tmp_path / "a"), True), (str(tmp_path / "b"), False), (str(tmp_path / "gone"), False)]
+
+    seen = pi.project_instructions(folders, context_length=128_000)
+    ProjectInstructionsResult.model_validate(seen)
+    assert seen["conflict"] is False
+    assert [s["status"] for s in seen["folders"][0]["sources"]] == ["loaded"]
+    assert [s["status"] for s in pi.project_instructions(folders[:1])["folders"][0]["sources"]] == ["truncated"]
+
+    (tmp_path / "b" / ".hermes.md").write_text("---\nowner: bob\n---\nUse spaces.\n", encoding="utf-8")
+    assert pi.project_instructions(folders, context_length=128_000)["conflict"] is True
+
+
+@pytest.mark.skipif(not hasattr(os, "fchmod") or os.geteuid() == 0, reason="POSIX modes, non-root reads")
+def test_save_keeps_shared_access_and_never_overwrites_unseen_content(tmp_path, monkeypatch):
+    rules = tmp_path / ".hermes.md"
+    rules.write_text("Shared.\n", encoding="utf-8")
+    rules.chmod(0o644)
+    seen = pi.revision_of(rules.read_bytes())
+    saved = pi.save_instructions(str(tmp_path), "Mine.", seen)
+    assert rules.read_text(encoding="utf-8") == "Mine.\n" and rules.stat().st_mode & 0o777 == 0o644
+
+    real_fsync = files.os.fsync
+
+    def editor_saves_during_staging(fd):  # another editor writes while our bytes are being staged
+        rules.write_text("Theirs.\n", encoding="utf-8")
+        real_fsync(fd)
+
+    monkeypatch.setattr(files.os, "fsync", editor_saves_during_staging)
+    with pytest.raises(pi.StaleRevision):
+        pi.save_instructions(str(tmp_path), "Mine again.", saved["revision"])
+    monkeypatch.undo()
+    assert rules.read_text(encoding="utf-8") == "Theirs.\n"
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".hermes.md.")]
+
+    rules.chmod(0o000)
+    row = pi.project_instructions([(str(tmp_path), True)])["folders"][0]
+    assert [s["status"] for s in row["sources"]] == ["unreadable"]
+    assert row["editable"]["exists"] is True and row["editable"]["content"] == ""
+    with pytest.raises(PermissionError):
+        pi.save_instructions(str(tmp_path), "Blind.", row["editable"]["revision"])
+    rules.chmod(0o644)
+    assert rules.read_text(encoding="utf-8") == "Theirs.\n"

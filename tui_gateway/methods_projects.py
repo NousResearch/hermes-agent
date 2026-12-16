@@ -92,11 +92,23 @@ def _project_folder_rows(proj) -> list[tuple[str, bool]]:
     return [(f.path, bool(f.is_primary)) for f in proj.folders]
 
 
+def _new_chat_context_length() -> int | None:
+    """The window of the model a new chat starts on, through the status bar's offline resolver (no provider
+    call, no credential refresh), so the preview truncates where that chat will; None (the flat floor) when
+    the resolver could only guess."""
+    from gateway.session_tui_reads import _idle_lookup
+    from tui_gateway.agent_factory import _resolve_model
+    try:
+        return _idle_lookup(_load_cfg(), _resolve_model()) or None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except Exception:  # health: allow BLE001 -- an unresolvable route previews at the floor, never fails the read
+        return None
+
+
 @_projects_method("projects.instructions")
 def _(rid, params, pdb, conn) -> dict:
     from hermes_cli.project_instructions import project_instructions
     folders = _project_folder_rows(_require_project(pdb, conn, params))
-    return _ok(rid, project_instructions(folders))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _ok(rid, project_instructions(folders, context_length=_new_chat_context_length()))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_projects_method("projects.save_instructions")

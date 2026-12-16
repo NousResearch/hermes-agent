@@ -22,7 +22,10 @@ logger = logging.getLogger(__name__)
 _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
                             'suggestions', 'bundles', 'skills'})
-_CONTROL_COMMANDS = frozenset({'title'})
+# /restart: the messaging handler runs for a local session — it drains, acks through the returned
+# reply (a LOCAL adapter send is a no-op) and restarts THIS gateway in-band (request_restart);
+# the LOCAL source gets no notify/dedup marker writes (gateway/slash_commands.py).
+_CONTROL_COMMANDS = frozenset({'title', 'restart'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
 # cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have

@@ -69,7 +69,7 @@
   "/refine": true,
   "/reload": false,
   "/reset": false,
-  "/restart": false,
+  "/restart": true,
   "/resume": false,
   "/retry": false,
   "/review": true,

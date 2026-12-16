@@ -211,6 +211,7 @@ class SessionAuthority:
         # Closed local conversations ``session_retirement`` let go (a restored one may linger here until
         # it is deleted or retired again): their source and frozen policy stay on the local adapter.
         self.retired_local = set()
+        self._pending_branch_policies = {}  # branch commits not yet visible to launch-secret cleanup
         # Every conversation ``session_retirement`` let go and not yet deleted -> its route: a delete or
         # prune of one not in memory still evicts that route's cached agent.
         self.retired_routes = {}

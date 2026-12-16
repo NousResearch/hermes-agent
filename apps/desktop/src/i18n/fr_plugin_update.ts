@@ -15,7 +15,7 @@ export const frPluginUpdate: PluginUpdateTranslations = {
     revokeFailed: (name: string) => `Impossible de révoquer l’accès aux dossiers de ${name}`,
     excludedLabel: 'Exclu :',
     excludedReasonSensitive: 'clés ou identifiants',
-    excludedReasonProtected: 'données Hermes',
+    excludedReasonProtected: 'accès restreint',
     excludedMore: (count: number) => `et ${count} de plus`,
     excludedNone: 'Aucun chemin exclu trouvé lors de cette analyse.',
     excludedTruncated:

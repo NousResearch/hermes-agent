@@ -113,7 +113,7 @@ export const ruPluginsTab = {
     revokeFailed: (name: string) => `Не удалось отозвать доступ ${name} к папкам`,
     excludedLabel: 'Исключено:',
     excludedReasonSensitive: 'ключи или учётные данные',
-    excludedReasonProtected: 'данные Hermes',
+    excludedReasonProtected: 'доступ ограничен',
     excludedMore: (count: number) => `и ещё ${count}`,
     excludedNone: 'При проверке исключённые пути не найдены.',
     excludedTruncated: 'Проверена только часть этой папки; те же правила действуют для всего её содержимого.',

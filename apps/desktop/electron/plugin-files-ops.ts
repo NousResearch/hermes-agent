@@ -36,7 +36,11 @@ const IMAGE_MIME: Record<string, string> = {
   '.webp': 'image/webp'
 }
 
-export const fail = (error: PluginFilesErrorCode, message: string): PluginFilesFailure => ({ ok: false, error, message })
+export const fail = (error: PluginFilesErrorCode, message: string): PluginFilesFailure => ({
+  ok: false,
+  error,
+  message
+})
 
 export class Refusal extends Error {
   constructor(readonly failure: PluginFilesFailure) {
@@ -128,7 +132,7 @@ export const refuseSensitive = (...targets: string[]) => {
   }
 }
 
-const sameFile = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
+export const sameFile = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
 
 // Only a plain, singly-linked file: a FIFO or device has no size to cap, and a
 // hard link may be a second name for a file anywhere on the volume.

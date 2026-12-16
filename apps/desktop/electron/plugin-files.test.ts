@@ -147,9 +147,10 @@ describe('path containment', () => {
       ok: false,
       error: 'invalid-path'
     })
-    expect(
-      await files.run('plexus', { op: 'writeText', folder: id, path: target, text: 'pwned' })
-    ).toMatchObject({ ok: false, error: 'invalid-path' })
+    expect(await files.run('plexus', { op: 'writeText', folder: id, path: target, text: 'pwned' })).toMatchObject({
+      ok: false,
+      error: 'invalid-path'
+    })
     expect(fs.readFileSync(path.join(hermesHome, 'config.yaml'), 'utf8')).toBe('model: x\n')
   })
 
@@ -188,9 +189,9 @@ describe('path containment', () => {
     const outside = path.join(scratch, 'created-outside.md')
     fs.symlinkSync(outside, path.join(vault, 'dangling.md'))
 
-    expect(
-      await files.run('plexus', { op: 'writeText', folder: id, path: 'dangling.md', text: 'x' })
-    ).toMatchObject({ ok: false })
+    expect(await files.run('plexus', { op: 'writeText', folder: id, path: 'dangling.md', text: 'x' })).toMatchObject({
+      ok: false
+    })
     expect(fs.existsSync(outside)).toBe(false)
   })
 
@@ -221,7 +222,10 @@ describe('path containment', () => {
     const listed = await files.run('plexus', { op: 'list', folder: id, path: '' })
 
     expect(listed).toMatchObject({ ok: true })
-    expect((listed as unknown as { entries: { name: string }[] }).entries.map(e => e.name).sort()).toEqual(['alias', 'notes'])
+    expect((listed as unknown as { entries: { name: string }[] }).entries.map(e => e.name).sort()).toEqual([
+      'alias',
+      'notes'
+    ])
   })
 
   it('rename keeps the item in its folder and refuses a name with a separator or traversal', async () => {
@@ -265,9 +269,7 @@ describe('plugin data folder', () => {
       ok: true,
       text: '{"a":1}'
     })
-    expect(fs.readFileSync(path.join(userData, 'plugin-files', 'data', 'plexus', 'state.json'), 'utf8')).toBe(
-      '{"a":1}'
-    )
+    expect(fs.readFileSync(path.join(userData, 'plugin-files', 'data', 'plexus', 'state.json'), 'utf8')).toBe('{"a":1}')
   })
 
   it("cannot reach another plugin's data folder or the grants record", async () => {
@@ -400,6 +402,44 @@ describe('caps and shapes', () => {
 })
 
 describe('excluded items preview', () => {
+  it('distinguishes protected subtrees from restricted names and reports hard links', async () => {
+    const id = await grantVault()
+    for (const dir of ['.aws', '.env']) {
+      fs.mkdirSync(path.join(vault, dir))
+      fs.writeFileSync(path.join(vault, dir, 'config'), 'ordinary')
+      expect(await files.run('plexus', { op: 'readText', folder: id, path: `${dir}/config` })).toMatchObject({
+        ok: true
+      })
+    }
+    fs.writeFileSync(path.join(vault, '.aws', 'credentials'), 'fixture')
+    fs.linkSync(path.join(vault, 'notes/a.md'), path.join(vault, 'other.md'))
+    const preview = await files.exclusions('plexus', id)
+    if (!preview.ok) {
+      throw new Error(preview.error)
+    }
+    expect(preview.excluded.map(row => row.path).sort()).toEqual(['.aws/credentials', 'notes/a.md', 'other.md'])
+  })
+
+  it('discards the entire preview if the folder changes during enumeration', async () => {
+    const id = await grantVault()
+    const other = path.join(scratch, 'other')
+    fs.mkdirSync(other)
+    fs.writeFileSync(path.join(other, '.env.private'), 'fixture')
+    const open = fs.promises.opendir
+    const swap = vi.spyOn(fs.promises, 'opendir').mockImplementationOnce(async (dir: fs.PathLike) => {
+      fs.renameSync(vault, `${vault}-old`)
+      fs.symlinkSync(other, vault, 'junction')
+      return open(dir)
+    })
+    try {
+      const preview = await files.exclusions('plexus', id)
+      expect(preview).toMatchObject({ ok: false, error: 'folder-changed' })
+      expect(JSON.stringify(preview)).not.toContain('.env.private')
+    } finally {
+      swap.mockRestore()
+    }
+  })
+
   it('lists exactly the items inside a granted folder that the door refuses', async () => {
     const id = await grantVault()
     fs.writeFileSync(path.join(vault, '.env'), 'TOKEN=x\n')

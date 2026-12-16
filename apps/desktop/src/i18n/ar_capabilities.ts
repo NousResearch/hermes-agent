@@ -50,7 +50,7 @@ export const arCapabilities = {
         revokeFailed: (name: string) => `تعذر إلغاء وصول ${name} إلى المجلدات`,
         excludedLabel: 'مستبعد:',
         excludedReasonSensitive: 'مفاتيح أو بيانات اعتماد',
-        excludedReasonProtected: 'بيانات Hermes',
+        excludedReasonProtected: 'الوصول إلى الملف مقيّد',
         excludedMore: (count: number) => `و${count} أخرى`,
         excludedNone: 'لم يُعثر على مسارات مستبعدة في هذا الفحص.',
         excludedTruncated: 'تم فحص جزء من هذا المجلد فقط؛ تنطبق القواعد نفسها على كل محتواه.',

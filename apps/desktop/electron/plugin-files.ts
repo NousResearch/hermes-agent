@@ -53,6 +53,7 @@ import {
   Refusal,
   refuse,
   type Resolved,
+  sameFile,
   sensitiveReason
 } from './plugin-files-ops'
 
@@ -102,7 +103,7 @@ export interface PluginFolderExclusion {
   /** Relative to the granted folder, `/`-separated. */
   path: string
   isDirectory: boolean
-  /** `sensitive`: keys and credentials (.env, .ssh…); `protected`: Hermes data or a kernel filesystem. */
+  /** `sensitive`: keys and credentials (.env, .ssh…); `protected`: restricted locations or non-plain files. */
   reason: 'protected' | 'sensitive'
 }
 
@@ -135,7 +136,6 @@ export interface PluginFiles {
   ) => Promise<PluginFilesResult<{ excluded: PluginFolderExclusion[]; truncated: boolean }>>
   run: (pluginId: unknown, request: PluginFilesRequest) => Promise<PluginFilesResult>
 }
-
 
 export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
   const platform = deps.platform ?? process.platform
@@ -344,13 +344,15 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
     let seen = 0
     let truncated = false
 
-    const reasonFor = async (full: string, isDirectory: boolean): Promise<null | PluginFolderExclusion['reason']> => {
-      if (sensitiveReason(full)) {
+    const reasonFor = async (full: string, stat: fs.Stats): Promise<null | PluginFolderExclusion['reason']> => {
+      // A blocked basename need not block descendants (e.g. .aws/config).
+      // Collapse a whole subtree only if its ordinary children are blocked too.
+      if (sensitiveReason(stat.isDirectory() ? path.join(full, 'entry') : full)) {
         return 'sensitive'
       }
 
-      if (!isDirectory) {
-        return null
+      if (!stat.isDirectory()) {
+        return stat.isFile() && stat.nlink === 1 ? null : 'protected'
       }
 
       const held =
@@ -362,43 +364,53 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
       return held ? 'protected' : null
     }
 
-    const walk = async (dir: string, rel: string[]): Promise<void> => {
-      const dirents = await fs.promises.opendir(dir)
-
-      for await (const dirent of dirents) {
-        if (++seen > EXCLUSION_SCAN_MAX_ENTRIES) {
-          truncated = true
-
-          return
-        }
-
-        if (dirent.isSymbolicLink()) {
-          truncated = true
-          continue
-        }
-
-        const full = path.join(dir, dirent.name)
-        const parts = [...rel, dirent.name]
-        const isDirectory = dirent.isDirectory()
-        const reason = await reasonFor(full, isDirectory)
-
-        if (reason) {
-          excluded.push({ path: parts.join('/'), isDirectory, reason })
-        } else if (isDirectory) {
-          if (parts.length >= EXCLUSION_SCAN_MAX_DEPTH) {
-            truncated = true
-          } else {
-            await walk(full, parts)
-          }
-        }
-
-        if (truncated && seen > EXCLUSION_SCAN_MAX_ENTRIES) {
-          return
-        }
+    const checkDirectory = async (dir: string, expected: fs.Stats) => {
+      const real = await realpathOrNull(dir)
+      const now = real && same(real, dir) && inside(real, root) ? await lstatOrNull(dir) : null
+      if (!now?.isDirectory() || !sameFile(now, expected)) {
+        refuse('folder-changed', 'The folder changed during the scan. Check it again.')
       }
     }
 
-    await walk(root, [])
+    const walk = async (dir: string, rel: string[], expected: fs.Stats): Promise<void> => {
+      await checkDirectory(dir, expected)
+      const handle = await fs.promises.opendir(dir)
+      try {
+        await checkDirectory(dir, expected)
+        while (seen <= EXCLUSION_SCAN_MAX_ENTRIES) {
+          const entry = await handle.read()
+          if (!entry) {
+            break
+          }
+          if (++seen > EXCLUSION_SCAN_MAX_ENTRIES) {
+            truncated = true
+            break
+          }
+          const full = path.join(dir, entry.name)
+          const stat = await lstatOrNull(full)
+          if (!stat || stat.isSymbolicLink() || entry.isSymbolicLink()) {
+            truncated = true
+            continue
+          }
+          const parts = [...rel, entry.name]
+          const reason = await reasonFor(full, stat)
+          if (reason) {
+            excluded.push({ path: parts.join('/'), isDirectory: stat.isDirectory(), reason })
+          } else if (stat.isDirectory()) {
+            if (parts.length >= EXCLUSION_SCAN_MAX_DEPTH) {
+              truncated = true
+            } else {
+              await walk(full, parts, stat)
+            }
+          }
+        }
+        await checkDirectory(dir, expected)
+      } finally {
+        await handle.close()
+      }
+    }
+
+    await walk(root, [], await fs.promises.lstat(root))
 
     return { excluded, truncated }
   }

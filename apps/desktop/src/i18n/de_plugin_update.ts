@@ -15,7 +15,7 @@ export const dePluginUpdate: PluginUpdateTranslations = {
     revokeFailed: (name: string) => `Ordnerzugriff für ${name} konnte nicht widerrufen werden`,
     excludedLabel: 'Ausgeschlossen:',
     excludedReasonSensitive: 'Schlüssel oder Zugangsdaten',
-    excludedReasonProtected: 'Hermes-Daten',
+    excludedReasonProtected: 'Dateizugriff eingeschränkt',
     excludedMore: (count: number) => `und ${count} weitere`,
     excludedNone: 'Bei dieser Prüfung wurden keine ausgeschlossenen Pfade gefunden.',
     excludedTruncated: 'Nur ein Teil dieses Ordners wurde geprüft; dieselben Regeln gelten für seinen gesamten Inhalt.',

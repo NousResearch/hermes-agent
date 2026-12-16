@@ -15,7 +15,7 @@ export const enPluginUpdate: PluginUpdateTranslations = {
     revokeFailed: (name: string) => `Could not revoke folder access for ${name}`,
     excludedLabel: 'Kept out:',
     excludedReasonSensitive: 'keys or credentials',
-    excludedReasonProtected: 'Hermes data',
+    excludedReasonProtected: 'file access restricted',
     excludedMore: (count: number) => `and ${count} more`,
     excludedNone: 'No excluded paths found in this scan.',
     excludedTruncated: 'Only part of this folder was checked; the same rules still apply to everything in it.',

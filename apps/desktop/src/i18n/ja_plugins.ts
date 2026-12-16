@@ -78,7 +78,7 @@ export const jaPluginsTab = {
     revokeFailed: (name: string) => `${name} のフォルダーアクセスを取り消せませんでした`,
     excludedLabel: '除外：',
     excludedReasonSensitive: 'キーまたは認証情報',
-    excludedReasonProtected: 'Hermes のデータ',
+    excludedReasonProtected: 'ファイルへのアクセス制限',
     excludedMore: (count: number) => `ほか ${count} 件`,
     excludedNone: '今回の確認では除外対象のパスは見つかりませんでした。',
     excludedTruncated: 'このフォルダーの一部のみを確認しました。同じルールが中身すべてに適用されます。',

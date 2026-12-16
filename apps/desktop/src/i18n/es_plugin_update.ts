@@ -15,7 +15,7 @@ export const esPluginUpdate: PluginUpdateTranslations = {
     revokeFailed: (name: string) => `No se pudo revocar el acceso a carpetas de ${name}`,
     excludedLabel: 'Excluido:',
     excludedReasonSensitive: 'claves o credenciales',
-    excludedReasonProtected: 'datos de Hermes',
+    excludedReasonProtected: 'acceso restringido',
     excludedMore: (count: number) => `y ${count} más`,
     excludedNone: 'No se encontraron rutas excluidas en esta revisión.',
     excludedTruncated: 'Solo se revisó parte de esta carpeta; las mismas reglas se aplican a todo su contenido.',

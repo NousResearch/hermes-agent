@@ -18,7 +18,7 @@ export const zhPluginUpdate = {
     revokeFailed: (name: string) => `无法撤销 ${name} 的文件夹访问`,
     excludedLabel: '已排除：',
     excludedReasonSensitive: '密钥或凭据',
-    excludedReasonProtected: 'Hermes 数据',
+    excludedReasonProtected: '文件访问受限',
     excludedMore: (count: number) => `另有 ${count} 项`,
     excludedNone: '本次检查未发现被排除的路径。',
     excludedTruncated: '只检查了此文件夹的一部分；相同的规则仍适用于其中的所有内容。',

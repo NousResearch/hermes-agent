@@ -39,7 +39,7 @@ export const zhHantCapabilities = {
         revokeFailed: (name: string) => `無法撤銷 ${name} 的資料夾存取`,
         excludedLabel: '已排除：',
         excludedReasonSensitive: '金鑰或憑證',
-        excludedReasonProtected: 'Hermes 資料',
+        excludedReasonProtected: '檔案存取受限',
         excludedMore: (count: number) => `另有 ${count} 項`,
         excludedNone: '本次檢查未發現被排除的路徑。',
         excludedTruncated: '只檢查了此資料夾的一部分；相同的規則仍適用於其中的所有內容。',

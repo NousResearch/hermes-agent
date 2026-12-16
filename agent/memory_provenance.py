@@ -311,7 +311,8 @@ def _open_file(path: str, backend: str = "") -> dict[str, Any]:
 
 
 def _open_record(record: dict[str, Any]) -> dict[str, Any]:
-    backend = record.get("files_on") if isinstance(record.get("files_on"), str) else ""
+    location = record.get("files_on")
+    backend = location if isinstance(location, str) else ""
     sources = ([_open_chat(record["session_id"])] if record.get("session_id") else []) + [
         _open_file(p, backend) for p in record.get("files") or [] if isinstance(p, str)]
     return {"origin": record.get("origin") or "unrecorded", "saved_at": record.get("saved_at"), "sources": sources}

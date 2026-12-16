@@ -19,6 +19,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult};
+use hermes_security::Redactor;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -36,6 +37,9 @@ const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Bounded capacity of the terminal input channel.
 const INPUT_CHANNEL_CAPACITY: usize = 16;
+
+/// Maximum number of queued agent events drained before drawing and reading input.
+pub(crate) const MAX_EVENTS_PER_FRAME: usize = 128;
 
 /// Transport boundary between the terminal UI and an agent implementation.
 ///
@@ -60,6 +64,18 @@ pub trait TuiDriver: Send + Sync {
 
     /// Answer an outstanding human-in-the-loop approval request.
     fn respond_approval(&self, choice: ApprovalChoice) -> DriverFuture<'_, ()>;
+
+    /// Answer a specific outstanding approval request identified by `call_id`.
+    ///
+    /// Defaults to forwarding to [`Self::respond_approval`] so existing drivers
+    /// tracking a single pending prompt remain source-compatible.
+    fn respond_approval_for_call(
+        &self,
+        _call_id: &str,
+        choice: ApprovalChoice,
+    ) -> DriverFuture<'_, ()> {
+        self.respond_approval(choice)
+    }
 
     /// Subscribe to live turn, tool, reasoning, and subagent events.
     fn subscribe_events(&self) -> DriverFuture<'_, TuiEventReceiver>;
@@ -160,9 +176,8 @@ pub async fn run_interactive_tui(
     let mut events_closed = false;
 
     loop {
-        while let Ok(event) = events.try_recv() {
-            state.apply_agent_event(event);
-        }
+        let _ = drain_events_bounded(&mut state, &mut events, MAX_EVENTS_PER_FRAME);
+        flush_pending_denials(&mut state, &driver).await;
         state.tick_spinner();
         terminal.draw(|frame| crate::render::render(frame, &state))?;
 
@@ -171,10 +186,7 @@ pub async fn run_interactive_tui(
         }
 
         tokio::select! {
-            maybe_event = events.recv(), if !events_closed => match maybe_event {
-                Some(event) => state.apply_agent_event(event),
-                None => events_closed = true,
-            },
+            biased;
             maybe_input = input.recv() => match maybe_input {
                 Some(Ok(pressed)) => {
                     if handle_input(&mut state, &driver, pressed).await {
@@ -187,6 +199,13 @@ pub async fn run_interactive_tui(
                         "the terminal input reader exited unexpectedly".to_owned(),
                     ));
                 }
+            },
+            maybe_event = events.recv(), if !events_closed => match maybe_event {
+                Some(event) => {
+                    state.apply_agent_event(event);
+                    flush_pending_denials(&mut state, &driver).await;
+                }
+                None => events_closed = true,
             },
             () = tokio::time::sleep(INPUT_POLL_INTERVAL) => {}
         }
@@ -216,7 +235,7 @@ async fn handle_input(state: &mut AppState, driver: &Arc<dyn TuiDriver>, pressed
 /// Driver errors never exit the interface: they are surfaced as an error
 /// status banner, and submit/cancel failures additionally clear the busy
 /// flag so a rejected turn cannot wedge the composer.
-async fn dispatch_action(
+pub(crate) async fn dispatch_action(
     state: &mut AppState,
     driver: &Arc<dyn TuiDriver>,
     action: UiAction,
@@ -249,8 +268,8 @@ async fn dispatch_action(
                 report_driver_error(state, &error);
             }
         }
-        UiAction::ApprovalDecision { choice, .. } => {
-            if let Err(error) = driver.respond_approval(choice).await {
+        UiAction::ApprovalDecision { call_id, choice } => {
+            if let Err(error) = driver.respond_approval_for_call(&call_id, choice).await {
                 report_driver_error(state, &error);
             }
         }
@@ -263,6 +282,7 @@ async fn dispatch_action(
             // Theme mutation is already reflected in `state.theme` / `state.palette`.
         }
         UiAction::Quit => {
+            flush_pending_denials(state, driver).await;
             let _ = driver.cancel().await;
             return true;
         }
@@ -270,11 +290,41 @@ async fn dispatch_action(
     false
 }
 
+/// Drain at most `max_events` already-queued agent events into `state`.
+pub(crate) fn drain_events_bounded(
+    state: &mut AppState,
+    events: &mut TuiEventReceiver,
+    max_events: usize,
+) -> usize {
+    let mut drained = 0;
+    while drained < max_events {
+        let Ok(event) = events.try_recv() else {
+            break;
+        };
+        state.apply_agent_event(event);
+        drained += 1;
+    }
+    drained
+}
+
+/// Explicitly deny any approval prompts superseded by newer events.
+pub(crate) async fn flush_pending_denials(state: &mut AppState, driver: &Arc<dyn TuiDriver>) {
+    for call_id in state.take_pending_denials() {
+        if let Err(error) = driver
+            .respond_approval_for_call(&call_id, ApprovalChoice::Deny)
+            .await
+        {
+            report_driver_error(state, &error);
+        }
+    }
+}
+
 /// Display a recoverable driver failure as an in-application error banner.
-fn report_driver_error(state: &mut AppState, error: &HermesError) {
+pub(crate) fn report_driver_error(state: &mut AppState, error: &HermesError) {
+    let message = Redactor::redact_text(&error.to_string(), None);
     state.apply_agent_event(AgentEvent::Status {
         level: "error".to_owned(),
-        message: error.to_string(),
+        message,
     });
 }
 

@@ -497,15 +497,17 @@ mod tests {
                 && command == "rm -rf target"
                 && *risk == RiskLevel::High
                 && reason == "destructive command"
-                && *selected == 0
+                && *selected == 2
         ));
         let view = UiView::from_state(&state);
         assert!(matches!(view.modal, Some(ModalView::Approval)));
         assert_contains(&view, 90, 28, "Approval required");
+        assert_contains(&view, 90, 28, "terminal");
+        assert_contains(&view, 90, 28, "[HIGH]");
         assert_contains(&view, 90, 28, "rm -rf target");
         assert_contains(&view, 90, 28, "[1] Approve once");
         assert_contains(&view, 90, 28, "[2] Approve session");
-        assert_contains(&view, 90, 28, "[3] Deny");
+        assert_contains(&view, 90, 28, "▸ [3] Deny");
     }
 
     #[test]
@@ -534,7 +536,7 @@ mod tests {
                     command: "echo hi".to_owned(),
                     risk: expected,
                     reason: "gated".to_owned(),
-                    selected: 0,
+                    selected: 2,
                 },
                 "risk label {label}"
             );
@@ -689,5 +691,317 @@ mod tests {
             })
         );
         assert_eq!(state.modal, ModalKind::None);
+    }
+
+    #[test]
+    fn approval_modal_defaults_to_deny_and_enter_denies() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-crit".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "rm -rf /".to_owned(),
+            risk: "critical".to_owned(),
+            reason: "destructive".to_owned(),
+        });
+        assert!(matches!(
+            state.modal,
+            ModalKind::Approval { selected: 2, .. }
+        ));
+        let action = state.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            action,
+            Some(UiAction::ApprovalDecision {
+                call_id: "call-crit".to_owned(),
+                choice: hermes_core::ApprovalChoice::Deny,
+            })
+        );
+        assert_eq!(state.modal, ModalKind::None);
+    }
+
+    #[test]
+    fn ctrl_k_and_f1_are_blocked_while_approval_modal_is_open() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-keep".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "chmod 777 /".to_owned(),
+            risk: "high".to_owned(),
+            reason: "unsafe".to_owned(),
+        });
+        let expected = state.modal.clone();
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(state.modal, expected);
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(state.modal, expected);
+    }
+
+    #[test]
+    fn approval_modal_renders_tool_risk_tiers_and_highlights_selected_option() {
+        let mut state = app_state();
+        for (raw_risk, badge) in [
+            ("low", "[LOW]"),
+            ("medium", "[MEDIUM]"),
+            ("high", "[HIGH]"),
+            ("critical", "[CRITICAL]"),
+        ] {
+            state.apply_agent_event(AgentEvent::ApprovalRequested {
+                call_id: format!("call-{raw_risk}"),
+                tool: "execute_code".to_owned(),
+                command_preview: "python script.py".to_owned(),
+                risk: raw_risk.to_owned(),
+                reason: "review needed".to_owned(),
+            });
+            let view = UiView::from_state(&state);
+            let rendered = snapshot(&view, 90, 28);
+            assert!(rendered.contains("execute_code"), "{rendered}");
+            assert!(rendered.contains("python script.py"), "{rendered}");
+            assert!(rendered.contains(badge), "missing {badge}:\n{rendered}");
+            assert!(rendered.contains("▸ [3] Deny"), "{rendered}");
+        }
+
+        // Moving right wraps from Deny (2) to Approve once (0).
+        state.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        let rendered = snapshot(&UiView::from_state(&state), 90, 28);
+        assert!(rendered.contains("▸ [1] Approve once"), "{rendered}");
+        assert!(!rendered.contains("▸ [3] Deny"), "{rendered}");
+
+        // Moving right again highlights Approve session (1).
+        state.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        let rendered = snapshot(&UiView::from_state(&state), 90, 28);
+        assert!(rendered.contains("▸ [2] Approve session"), "{rendered}");
+    }
+
+    struct RecordingDriver {
+        decisions: std::sync::Mutex<Vec<(String, hermes_core::ApprovalChoice)>>,
+    }
+
+    impl crate::runner::TuiDriver for RecordingDriver {
+        fn submit_prompt(&self, _prompt: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn steer(&self, _prompt: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cancel(&self) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn new_session(&self) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn switch_session(&self, _session_id: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn respond_approval(
+            &self,
+            choice: hermes_core::ApprovalChoice,
+        ) -> crate::runner::DriverFuture<'_, ()> {
+            self.decisions
+                .lock()
+                .unwrap()
+                .push(("<fallback>".to_owned(), choice));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn respond_approval_for_call(
+            &self,
+            call_id: &str,
+            choice: hermes_core::ApprovalChoice,
+        ) -> crate::runner::DriverFuture<'_, ()> {
+            self.decisions
+                .lock()
+                .unwrap()
+                .push((call_id.to_owned(), choice));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn subscribe_events(
+            &self,
+        ) -> crate::runner::DriverFuture<'_, crate::runner::TuiEventReceiver> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Box::pin(async move { Ok(rx) })
+        }
+    }
+
+    #[tokio::test]
+    async fn superseded_approvals_and_session_switch_are_explicitly_denied_with_call_id() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-1".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "ls".to_owned(),
+            risk: "low".to_owned(),
+            reason: "first".to_owned(),
+        });
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-2".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "pwd".to_owned(),
+            risk: "low".to_owned(),
+            reason: "second".to_owned(),
+        });
+        assert_eq!(state.take_pending_denials(), vec!["call-1".to_owned()]);
+
+        // Re-queue via session switch while call-2 is pending.
+        state.apply_agent_event(AgentEvent::SessionSwitched {
+            session_id: SessionId("session-2".to_owned()),
+            title: "Other".to_owned(),
+            usage: TokenUsage::default(),
+        });
+        assert_eq!(state.modal, ModalKind::None);
+
+        let recording = std::sync::Arc::new(RecordingDriver {
+            decisions: std::sync::Mutex::new(Vec::new()),
+        });
+        let driver: std::sync::Arc<dyn crate::runner::TuiDriver> = recording.clone();
+        crate::runner::flush_pending_denials(&mut state, &driver).await;
+        crate::runner::dispatch_action(
+            &mut state,
+            &driver,
+            UiAction::ApprovalDecision {
+                call_id: "call-3".to_owned(),
+                choice: hermes_core::ApprovalChoice::ApproveOnce,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *recording.decisions.lock().unwrap(),
+            vec![
+                ("call-2".to_owned(), hermes_core::ApprovalChoice::Deny),
+                (
+                    "call-3".to_owned(),
+                    hermes_core::ApprovalChoice::ApproveOnce
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn per_frame_event_drain_is_capped() {
+        let mut state = app_state();
+        let total = crate::runner::MAX_EVENTS_PER_FRAME + 25;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(total);
+        for index in 0..total {
+            tx.try_send(AgentEvent::Status {
+                level: "info".to_owned(),
+                message: format!("msg-{index}"),
+            })
+            .unwrap();
+        }
+        let first = crate::runner::drain_events_bounded(
+            &mut state,
+            &mut rx,
+            crate::runner::MAX_EVENTS_PER_FRAME,
+        );
+        assert_eq!(first, crate::runner::MAX_EVENTS_PER_FRAME);
+        let second = crate::runner::drain_events_bounded(
+            &mut state,
+            &mut rx,
+            crate::runner::MAX_EVENTS_PER_FRAME,
+        );
+        assert_eq!(second, 25);
+        assert_eq!(
+            state.status_banner.as_ref().map(|(_, m)| m.as_str()),
+            Some(format!("msg-{}", total - 1).as_str())
+        );
+    }
+
+    #[test]
+    fn report_driver_error_redacts_secrets() {
+        let mut state = app_state();
+        let error = hermes_core::HermesError::Protocol(
+            "upstream failed: Authorization: Bearer super-secret-token-value-123456".to_owned(),
+        );
+        crate::runner::report_driver_error(&mut state, &error);
+        let (level, message) = state.status_banner.unwrap();
+        assert_eq!(level, "error");
+        assert!(
+            !message.contains("super-secret-token-value-123456"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn state_buffers_are_bounded() {
+        let mut state = app_state();
+        for index in 0..(crate::state::MAX_TRANSCRIPT_ENTRIES + 50) {
+            state.apply_agent_event(AgentEvent::ContextCompressed {
+                before_messages: index + 1,
+                after_messages: index,
+            });
+        }
+        assert_eq!(state.transcript.len(), crate::state::MAX_TRANSCRIPT_ENTRIES);
+
+        let chunk = "é".repeat(4_096); // 8,192 bytes per chunk (multi-byte UTF-8)
+        for _ in 0..200 {
+            state.apply_agent_event(AgentEvent::TextDelta {
+                delta: chunk.clone(),
+            });
+            state.apply_agent_event(AgentEvent::ReasoningDelta {
+                delta: chunk.clone(),
+            });
+        }
+        assert!(state.streaming_text.len() <= crate::state::MAX_STREAMING_BYTES);
+        assert!(state.streaming_reasoning.len() <= crate::state::MAX_STREAMING_BYTES);
+        assert!(state.streaming_text.len() > crate::state::MAX_STREAMING_BYTES - 8);
+        assert!(state.streaming_reasoning.len() > crate::state::MAX_STREAMING_BYTES - 8);
+
+        for index in 0..(crate::state::MAX_INPUT_HISTORY + 40) {
+            state.composer = format!("/model m-{index}");
+            let _ = state.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        }
+        assert_eq!(state.input_history.len(), crate::state::MAX_INPUT_HISTORY);
+
+        for index in 0..(crate::state::MAX_SUBAGENTS + 20) {
+            state.apply_agent_event(AgentEvent::SubagentUpdated {
+                child_id: SessionId(format!("child-{index}")),
+                label: "worker".to_owned(),
+                state: "running".to_owned(),
+            });
+        }
+        assert_eq!(state.subagents.len(), crate::state::MAX_SUBAGENTS);
+    }
+
+    #[test]
+    fn widgets_strip_bidi_overrides_and_project_state_fields_directly() {
+        let mut state = app_state();
+        state.is_busy = true;
+        state.streaming_reasoning = "step \u{202E}live\u{202C}".to_owned();
+        state.composer = "hello \u{2066}world\u{2069}".to_owned();
+        state.status_banner = Some(("info".to_owned(), "status \u{202D}ok".to_owned()));
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-bidi".to_owned(),
+            tool: "term\u{202E}inal".to_owned(),
+            command_preview: "cat \u{202A}safe.txt\u{202E}hs.live".to_owned(),
+            risk: "high".to_owned(),
+            reason: "check \u{2067}cmd\u{2069}".to_owned(),
+        });
+        let view = UiView::from_state(&state);
+        assert!(view.is_streaming);
+        assert_eq!(view.reasoning_text, "step live");
+        assert_eq!(view.input, "hello world");
+        assert_eq!(view.cursor, "hello world".chars().count());
+        assert_eq!(view.status.as_deref(), Some("status ok"));
+        assert_eq!(view.approval_tool, "terminal");
+        assert_eq!(view.approval_action, "cat safe.txths.live");
+        assert_eq!(view.approval_reason, "check cmd");
+        let rendered = snapshot(&view, 90, 28);
+        assert!(
+            !rendered
+                .chars()
+                .any(|ch| matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')),
+            "bidi override leaked into rendered frame:\n{rendered}"
+        );
     }
 }

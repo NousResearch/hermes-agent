@@ -11,6 +11,24 @@ use hermes_security::approval::RiskLevel;
 
 use crate::theme::Palette;
 
+/// Default selection in [`ModalKind::Approval`]: index `2` (`Deny`, fail closed).
+pub const DEFAULT_APPROVAL_SELECTION: usize = 2;
+
+/// Maximum committed entries retained in [`AppState::transcript`].
+pub const MAX_TRANSCRIPT_ENTRIES: usize = 2_000;
+
+/// Maximum UTF-8 byte length retained in each streaming buffer (`1 MiB`).
+pub const MAX_STREAMING_BYTES: usize = 1024 * 1024;
+
+/// Maximum prompts retained in [`AppState::input_history`].
+pub const MAX_INPUT_HISTORY: usize = 500;
+
+/// Maximum child-agent rows retained in [`AppState::subagents`].
+pub const MAX_SUBAGENTS: usize = 128;
+
+/// Maximum superseded approval `call_id`s queued for explicit denial.
+const MAX_PENDING_DENIALS: usize = 256;
+
 /// Errors produced by terminal setup, rendering, and interactive state.
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
@@ -114,7 +132,7 @@ pub enum ModalKind {
         risk: RiskLevel,
         /// Human-readable policy reason.
         reason: String,
-        /// Selected choice: once, session, or deny (zero through two).
+        /// Selected choice: once, session, or deny (zero through two; defaults to deny).
         selected: usize,
     },
     /// Searchable slash-command picker.
@@ -287,6 +305,8 @@ pub struct AppState {
     pub status_banner: Option<(String, String)>,
     /// Whether the application should terminate.
     pub should_quit: bool,
+    /// Superseded approval call identifiers awaiting an explicit deny reply.
+    pending_denials: Vec<String>,
 }
 
 impl AppState {
@@ -328,7 +348,13 @@ impl AppState {
             is_busy: false,
             status_banner: None,
             should_quit: false,
+            pending_denials: Vec::new(),
         }
+    }
+
+    /// Drains approval call identifiers superseded by a newer prompt or session switch.
+    pub fn take_pending_denials(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_denials)
     }
 
     /// Applies one structured agent event to the visible state.
@@ -345,10 +371,10 @@ impl AppState {
                 self.status_banner = None;
             }
             AgentEvent::TextDelta { delta } => {
-                self.streaming_text.push_str(&delta);
+                append_bounded_str(&mut self.streaming_text, &delta, MAX_STREAMING_BYTES);
             }
             AgentEvent::ReasoningDelta { delta } => {
-                self.streaming_reasoning.push_str(&delta);
+                append_bounded_str(&mut self.streaming_reasoning, &delta, MAX_STREAMING_BYTES);
             }
             AgentEvent::ToolStarted {
                 call_id,
@@ -362,7 +388,7 @@ impl AppState {
                     card.running = true;
                     card.ok = None;
                 } else {
-                    self.transcript.push(TranscriptEntry::Tool(ToolCard {
+                    self.push_transcript(TranscriptEntry::Tool(ToolCard {
                         call_id,
                         name,
                         summary,
@@ -388,7 +414,7 @@ impl AppState {
                     card.duration_ms = Some(duration_ms);
                     card.preview = preview;
                 } else {
-                    self.transcript.push(TranscriptEntry::Tool(ToolCard {
+                    self.push_transcript(TranscriptEntry::Tool(ToolCard {
                         call_id,
                         name,
                         summary: String::new(),
@@ -404,7 +430,7 @@ impl AppState {
                 before_messages,
                 after_messages,
             } => {
-                self.transcript.push(TranscriptEntry::SystemNotice {
+                self.push_transcript(TranscriptEntry::SystemNotice {
                     level: "info".to_owned(),
                     message: format!(
                         "Context compressed from {before_messages} to {after_messages} messages."
@@ -424,11 +450,15 @@ impl AppState {
                     item.label = label;
                     item.state = state;
                 } else {
-                    self.subagents.push(SubagentItem {
-                        child_id,
-                        label,
-                        state,
-                    });
+                    push_bounded(
+                        &mut self.subagents,
+                        SubagentItem {
+                            child_id,
+                            label,
+                            state,
+                        },
+                        MAX_SUBAGENTS,
+                    );
                 }
             }
             AgentEvent::TurnCompleted {
@@ -454,13 +484,21 @@ impl AppState {
                 risk,
                 reason,
             } => {
+                if let ModalKind::Approval {
+                    call_id: previous, ..
+                } = &self.modal
+                    && *previous != call_id
+                {
+                    let previous = previous.clone();
+                    self.queue_approval_denial(previous);
+                }
                 self.modal = ModalKind::Approval {
                     call_id,
                     tool,
                     command: command_preview,
                     reason,
                     risk: parse_risk_level(&risk),
-                    selected: 0,
+                    selected: DEFAULT_APPROVAL_SELECTION,
                 };
             }
             AgentEvent::SessionSwitched {
@@ -468,6 +506,11 @@ impl AppState {
                 title,
                 usage,
             } => {
+                if matches!(self.modal, ModalKind::Approval { .. })
+                    && let ModalKind::Approval { call_id, .. } = std::mem::take(&mut self.modal)
+                {
+                    self.queue_approval_denial(call_id);
+                }
                 self.session_id = session_id;
                 self.session_title = title;
                 self.usage = usage;
@@ -487,7 +530,7 @@ impl AppState {
                 self.streaming_text.clear();
                 self.streaming_reasoning.clear();
                 self.set_status("error", error.clone());
-                self.transcript.push(TranscriptEntry::SystemNotice {
+                self.push_transcript(TranscriptEntry::SystemNotice {
                     level: "error".to_owned(),
                     message: error,
                 });
@@ -503,21 +546,26 @@ impl AppState {
             return None;
         }
 
+        let approval_active = matches!(self.modal, ModalKind::Approval { .. });
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('q' | 'c') => return Some(self.quit()),
                 KeyCode::Char('k') => {
-                    self.modal = ModalKind::CommandPalette {
-                        query: String::new(),
-                        selected: 0,
-                    };
+                    if !approval_active {
+                        self.modal = ModalKind::CommandPalette {
+                            query: String::new(),
+                            selected: 0,
+                        };
+                    }
                     return None;
                 }
                 _ => {}
             }
         }
         if key.code == KeyCode::F(1) {
-            self.modal = ModalKind::Help;
+            if !approval_active {
+                self.modal = ModalKind::Help;
+            }
             return None;
         }
         if !matches!(self.modal, ModalKind::None) {
@@ -691,10 +739,11 @@ impl AppState {
 
     fn commit_streaming(&mut self, final_response: Option<String>) {
         let streamed = std::mem::take(&mut self.streaming_text);
-        let content = match final_response {
+        let mut content = match final_response {
             Some(response) if !response.is_empty() => response,
             _ => streamed,
         };
+        truncate_to_bytes(&mut content, MAX_STREAMING_BYTES);
         let reasoning = std::mem::take(&mut self.streaming_reasoning);
         let reasoning = if reasoning.is_empty() {
             None
@@ -704,12 +753,20 @@ impl AppState {
         if content.is_empty() && reasoning.is_none() {
             return;
         }
-        self.transcript.push(TranscriptEntry::Assistant {
+        self.push_transcript(TranscriptEntry::Assistant {
             content,
             reasoning,
             show_reasoning: self.show_thinking,
             timestamp: Utc::now(),
         });
+    }
+
+    fn push_transcript(&mut self, entry: TranscriptEntry) {
+        push_bounded(&mut self.transcript, entry, MAX_TRANSCRIPT_ENTRIES);
+    }
+
+    fn queue_approval_denial(&mut self, call_id: String) {
+        push_bounded(&mut self.pending_denials, call_id, MAX_PENDING_DENIALS);
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) -> Option<UiAction> {
@@ -965,12 +1022,12 @@ impl AppState {
             .last()
             .is_none_or(|previous| previous != &input);
         if differs_from_last {
-            self.input_history.push(input.clone());
+            push_bounded(&mut self.input_history, input.clone(), MAX_INPUT_HISTORY);
         }
         if input.starts_with('/') {
             self.execute_slash_command(&input)
         } else {
-            self.transcript.push(TranscriptEntry::User {
+            self.push_transcript(TranscriptEntry::User {
                 content: input.clone(),
                 timestamp: Utc::now(),
             });
@@ -1056,7 +1113,7 @@ impl AppState {
                     self.set_status("warn", "Usage: /steer <instructions>");
                     None
                 } else {
-                    self.transcript.push(TranscriptEntry::User {
+                    self.push_transcript(TranscriptEntry::User {
                         content: arguments.to_owned(),
                         timestamp: Utc::now(),
                     });
@@ -1136,4 +1193,42 @@ fn next_selection(selected: usize, length: usize) -> usize {
     } else {
         selected + 1
     }
+}
+
+fn push_bounded<T>(items: &mut Vec<T>, item: T, max: usize) {
+    if max == 0 {
+        return;
+    }
+    if items.len() >= max {
+        let excess = items.len() - max + 1;
+        items.drain(..excess);
+    }
+    items.push(item);
+}
+
+fn append_bounded_str(buffer: &mut String, delta: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(buffer.len());
+    if remaining == 0 {
+        return;
+    }
+    if delta.len() <= remaining {
+        buffer.push_str(delta);
+    } else {
+        let mut end = remaining;
+        while end > 0 && !delta.is_char_boundary(end) {
+            end -= 1;
+        }
+        buffer.push_str(&delta[..end]);
+    }
+}
+
+fn truncate_to_bytes(buffer: &mut String, max_bytes: usize) {
+    if buffer.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !buffer.is_char_boundary(end) {
+        end -= 1;
+    }
+    buffer.truncate(end);
 }

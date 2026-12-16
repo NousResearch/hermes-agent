@@ -9,12 +9,16 @@
 use std::env;
 
 use hermes_core::ThemeName;
+use hermes_security::RiskLevel;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+#[cfg(test)]
 use self::debug::DebugParser;
 use crate::markdown::render_markdown;
-use crate::state::{AppState, SLASH_COMMANDS};
+use crate::state::{
+    AppState, DEFAULT_APPROVAL_SELECTION, ModalKind, SLASH_COMMANDS, TranscriptEntry,
+};
 use crate::theme::Palette;
 
 /// Width at which the optional context sidebar is allowed to appear.
@@ -60,10 +64,14 @@ pub(crate) struct UiView {
     pub(crate) command_query: String,
     pub(crate) command_selected: usize,
     pub(crate) sessions: Vec<SessionView>,
+    pub(crate) session_query: String,
     pub(crate) session_selected: usize,
     pub(crate) subagents: Vec<SubagentView>,
+    pub(crate) approval_tool: String,
     pub(crate) approval_action: String,
+    pub(crate) approval_risk: Option<RiskLevel>,
     pub(crate) approval_reason: String,
+    pub(crate) approval_selected: usize,
     pub(crate) status: Option<String>,
 }
 
@@ -147,30 +155,235 @@ pub(crate) enum ModalView {
     Help,
 }
 
+const DEFAULT_APPROVAL_ACTION: &str = "A sensitive tool call is waiting for your decision.";
+const DEFAULT_APPROVAL_REASON: &str = "Review the action before allowing it to continue.";
+
 impl UiView {
-    /// Project the live application state into renderer-owned values.
+    /// Project the live application state directly into renderer-owned values.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn from_state(state: &AppState) -> Self {
-        let mut view = Self::from_debug(&format!("{state:#?}"));
-        view.show_sidebar = state.show_sidebar;
-        view.slash_suggestions = state
-            .slash_suggestions
-            .iter()
-            .filter_map(|suggestion| {
-                project_slash(&DebugParser::new(&format!("{suggestion:?}")).parse())
-            })
-            .take(MAX_SLASH_SUGGESTIONS)
-            .collect();
-        if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-            view.no_color = true;
+        let mut transcript = Vec::new();
+        for entry in &state.transcript {
+            match entry {
+                TranscriptEntry::User { content, .. } => {
+                    let clean = strip_bidi(content);
+                    if !clean.is_empty() {
+                        transcript.push(TranscriptView::User(clean));
+                    }
+                }
+                TranscriptEntry::Assistant {
+                    content,
+                    reasoning,
+                    show_reasoning,
+                    ..
+                } => {
+                    let clean = strip_bidi(content);
+                    if !clean.trim().is_empty() {
+                        transcript.push(TranscriptView::Assistant {
+                            text: clean,
+                            streaming: false,
+                        });
+                    }
+                    if let Some(reasoning) = reasoning {
+                        let clean_reasoning = strip_bidi(reasoning);
+                        if !clean_reasoning.trim().is_empty() {
+                            transcript.push(TranscriptView::Reasoning {
+                                text: clean_reasoning,
+                                collapsed: !*show_reasoning,
+                                streaming: false,
+                            });
+                        }
+                    }
+                }
+                TranscriptEntry::Tool(card) => {
+                    let name = strip_bidi(&card.name);
+                    if !name.trim().is_empty() {
+                        let tool_state = if card.running {
+                            ToolState::Running
+                        } else {
+                            match card.ok {
+                                Some(true) => ToolState::Ok,
+                                Some(false) => ToolState::Failed,
+                                None => ToolState::Unknown,
+                            }
+                        };
+                        let raw_preview = if card.preview.is_empty() {
+                            &card.summary
+                        } else {
+                            &card.preview
+                        };
+                        transcript.push(TranscriptView::Tool(ToolView {
+                            name,
+                            state: tool_state,
+                            duration_ms: card.duration_ms,
+                            preview: truncate_chars(&strip_bidi(raw_preview), 240),
+                            collapsed: card.collapsed,
+                        }));
+                    }
+                }
+                TranscriptEntry::SystemNotice { level, message } => {
+                    let clean = strip_bidi(message);
+                    if !clean.is_empty() {
+                        let lower = level.to_ascii_lowercase();
+                        if lower.contains("error") || lower.contains("fail") {
+                            transcript.push(TranscriptView::Error(clean));
+                        } else {
+                            transcript.push(TranscriptView::System(clean));
+                        }
+                    }
+                }
+            }
         }
-        view
+
+        let streaming_text = strip_bidi(&state.streaming_text);
+        let reasoning_text = strip_bidi(&state.streaming_reasoning);
+        if !reasoning_text.trim().is_empty() {
+            transcript.push(TranscriptView::Reasoning {
+                text: reasoning_text.clone(),
+                collapsed: false,
+                streaming: true,
+            });
+        }
+        if !streaming_text.trim().is_empty() {
+            transcript.push(TranscriptView::Assistant {
+                text: streaming_text.clone(),
+                streaming: true,
+            });
+        }
+
+        let mut modal = None;
+        let mut command_query = String::new();
+        let mut command_selected = 0;
+        let mut session_query = String::new();
+        let mut session_selected = 0;
+        let mut approval_tool = String::new();
+        let mut approval_action = DEFAULT_APPROVAL_ACTION.to_owned();
+        let mut approval_risk = None;
+        let mut approval_reason = DEFAULT_APPROVAL_REASON.to_owned();
+        let mut approval_selected = DEFAULT_APPROVAL_SELECTION;
+
+        match &state.modal {
+            ModalKind::None => {}
+            ModalKind::Approval {
+                tool,
+                command,
+                risk,
+                reason,
+                selected,
+                ..
+            } => {
+                modal = Some(ModalView::Approval);
+                approval_tool = strip_bidi(tool);
+                let clean_command = strip_bidi(command);
+                if !clean_command.is_empty() {
+                    approval_action = clean_command;
+                }
+                approval_risk = Some(*risk);
+                let clean_reason = strip_bidi(reason);
+                if !clean_reason.is_empty() {
+                    approval_reason = clean_reason;
+                }
+                approval_selected = (*selected).min(DEFAULT_APPROVAL_SELECTION);
+            }
+            ModalKind::CommandPalette { query, selected } => {
+                modal = Some(ModalView::CommandPalette);
+                command_query = strip_bidi(query);
+                command_selected = *selected;
+            }
+            ModalKind::SessionPicker { query, selected } => {
+                modal = Some(ModalView::SessionPicker);
+                session_query = strip_bidi(query);
+                session_selected = *selected;
+            }
+            ModalKind::Help => {
+                modal = Some(ModalView::Help);
+            }
+        }
+
+        let input = strip_bidi(&state.composer);
+        let cursor = input.chars().count();
+        let no_color =
+            state.no_color || env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+
+        Self {
+            theme: state.theme,
+            no_color,
+            profile: strip_bidi(&state.profile),
+            provider: strip_bidi(&state.provider),
+            model: strip_bidi(&state.model),
+            input_tokens: state.usage.input_tokens,
+            output_tokens: state.usage.output_tokens,
+            cache_read_tokens: state.usage.cache_read_tokens,
+            cache_write_tokens: state.usage.cache_write_tokens,
+            transcript,
+            streaming_text,
+            reasoning_text,
+            is_streaming: state.is_busy,
+            input,
+            cursor,
+            show_sidebar: state.show_sidebar,
+            slash_suggestions: state
+                .slash_suggestions
+                .iter()
+                .take(MAX_SLASH_SUGGESTIONS)
+                .map(|suggestion| SlashSuggestion {
+                    name: strip_bidi(suggestion.name),
+                    description: strip_bidi(suggestion.description),
+                })
+                .collect(),
+            slash_selected: state.slash_selected,
+            modal,
+            command_query,
+            command_selected,
+            sessions: state
+                .sessions
+                .iter()
+                .map(|session| {
+                    let session_provider = strip_bidi(&session.provider);
+                    let session_model = strip_bidi(&session.model);
+                    let detail = match (session_provider.is_empty(), session_model.is_empty()) {
+                        (false, false) => format!("{session_provider} / {session_model}"),
+                        (false, true) => session_provider,
+                        (true, false) => session_model,
+                        (true, true) => String::new(),
+                    };
+                    SessionView {
+                        id: strip_bidi(session.id.as_str()),
+                        title: strip_bidi(&session.title),
+                        detail,
+                    }
+                })
+                .collect(),
+            session_query,
+            session_selected,
+            subagents: state
+                .subagents
+                .iter()
+                .map(|agent| {
+                    let status = strip_bidi(&agent.state);
+                    let running = subagent_is_running(&status);
+                    SubagentView {
+                        label: strip_bidi(&agent.label),
+                        status,
+                        running,
+                    }
+                })
+                .collect(),
+            approval_tool,
+            approval_action,
+            approval_risk,
+            approval_reason,
+            approval_selected,
+            status: state
+                .status_banner
+                .as_ref()
+                .map(|(_, message)| strip_bidi(message))
+                .filter(|message| !message.is_empty()),
+        }
     }
 
-    /// Project a pretty-Debug state representation.
-    ///
-    /// This is intentionally tolerant: both the state projection and the
-    /// renderer are developed independently, and the renderer must never make
-    /// a partial state update crash or blank the screen.
+    /// Project a pretty-Debug state representation for snapshot tests.
+    #[cfg(test)]
     #[allow(clippy::too_many_lines)]
     pub(crate) fn from_debug(raw: &str) -> Self {
         let root = DebugParser::new(raw).parse();
@@ -199,6 +412,7 @@ impl UiView {
         let reasoning_text = field_string(
             &root,
             &[
+                "streaming_reasoning",
                 "reasoning_text",
                 "live_reasoning",
                 "current_reasoning",
@@ -209,7 +423,13 @@ impl UiView {
         .unwrap_or_default();
         let is_streaming = field_bool(
             &root,
-            &["is_streaming", "streaming", "generating", "turn_active"],
+            &[
+                "is_streaming",
+                "is_busy",
+                "streaming",
+                "generating",
+                "turn_active",
+            ],
         )
         .unwrap_or(false);
 
@@ -254,13 +474,28 @@ impl UiView {
         let no_color = field_bool(&root, &["no_color", "monochrome"]).unwrap_or(false);
 
         let usage = field(&root, &["usage", "token_usage", "tokens"]);
+        let modal = project_modal(&root);
         let modal_value = field(&root, &["modal", "active_modal", "modal_kind"]);
-        let approval =
-            field(&root, &["approval", "pending_approval", "approval_request"]).or_else(|| {
-                modal_value.filter(|value| normalize(&debug::variant(value)).contains("approval"))
-            });
+        let approval = field(&root, &["approval", "pending_approval", "approval_request"])
+            .or_else(|| modal_value.filter(|_| modal == Some(ModalView::Approval)));
+        let palette_modal = modal_value.filter(|_| modal == Some(ModalView::CommandPalette));
+        let session_modal = modal_value.filter(|_| modal == Some(ModalView::SessionPicker));
 
-        Self {
+        let input = field_string(&root, &["input", "composer", "prompt", "input_buffer"])
+            .unwrap_or_default();
+        let cursor = field_number(&root, &["cursor", "cursor_pos", "cursor_index"])
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_else(|| input.chars().count());
+        let status = field_string(&root, &["status", "toast", "banner"]).or_else(|| {
+            field(&root, &["status_banner"]).and_then(|value| match debug::unwrap_some(value) {
+                debug::DebugValue::Tuple { items, .. } if items.len() == 2 => {
+                    debug::as_text(&items[1])
+                }
+                other => debug::as_text(other),
+            })
+        });
+
+        let mut view = Self {
             theme,
             no_color,
             profile: field_string(&root, &["profile", "profile_name", "profile_id"])
@@ -294,11 +529,8 @@ impl UiView {
             streaming_text,
             reasoning_text,
             is_streaming,
-            input: field_string(&root, &["input", "composer", "prompt", "input_buffer"])
-                .unwrap_or_default(),
-            cursor: field_number(&root, &["cursor", "cursor_pos", "cursor_index"])
-                .and_then(|value| usize::try_from(value).ok())
-                .unwrap_or(0),
+            input,
+            cursor,
             show_sidebar: field_bool(&root, &["show_sidebar", "sidebar_visible"]).unwrap_or(false),
             slash_suggestions,
             slash_selected: field_number(
@@ -312,7 +544,7 @@ impl UiView {
             )
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(0),
-            modal: project_modal(&root),
+            modal,
             command_query: field_string(
                 &root,
                 &[
@@ -322,6 +554,7 @@ impl UiView {
                     "filter",
                 ],
             )
+            .or_else(|| palette_modal.and_then(|value| field_string(value, &["query"])))
             .unwrap_or_default(),
             command_selected: field_number(
                 &root,
@@ -332,23 +565,31 @@ impl UiView {
                     "command_index",
                 ],
             )
+            .or_else(|| palette_modal.and_then(|value| field_number(value, &["selected"])))
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(0),
             sessions,
+            session_query: field_string(&root, &["session_query"])
+                .or_else(|| session_modal.and_then(|value| field_string(value, &["query"])))
+                .unwrap_or_default(),
             session_selected: field_number(
                 &root,
                 &["session_selected", "session_index", "selected_session"],
             )
+            .or_else(|| session_modal.and_then(|value| field_number(value, &["selected"])))
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(0),
             subagents,
+            approval_tool: approval
+                .and_then(|value| field_string(value, &["tool", "tool_name"]))
+                .unwrap_or_default(),
             approval_action: approval
                 .and_then(|value| {
                     field_string(
                         value,
                         &[
-                            "action", "label", "command", "tool", "name", "summary", "prompt",
-                            "request",
+                            "action", "command", "label", "summary", "prompt", "request", "tool",
+                            "name",
                         ],
                     )
                 })
@@ -358,12 +599,69 @@ impl UiView {
                         &["approval_action", "approval_label", "pending_action"],
                     )
                 })
-                .unwrap_or_else(|| "A sensitive tool call is waiting for your decision.".into()),
+                .unwrap_or_else(|| DEFAULT_APPROVAL_ACTION.to_owned()),
+            approval_risk: approval
+                .and_then(|value| field_string(value, &["risk", "risk_level"]))
+                .or_else(|| field_string(&root, &["approval_risk", "risk"]))
+                .map(|raw_risk| parse_debug_risk(&raw_risk)),
             approval_reason: approval
-                .and_then(|value| field_string(value, &["reason", "risk", "description", "detail"]))
-                .or_else(|| field_string(&root, &["approval_reason", "risk"]))
-                .unwrap_or_else(|| "Review the action before allowing it to continue.".into()),
-            status: field_string(&root, &["status", "toast", "banner"]),
+                .and_then(|value| field_string(value, &["reason", "description", "detail"]))
+                .or_else(|| field_string(&root, &["approval_reason"]))
+                .unwrap_or_else(|| DEFAULT_APPROVAL_REASON.to_owned()),
+            approval_selected: approval
+                .and_then(|value| field_number(value, &["selected"]))
+                .and_then(|value| usize::try_from(value).ok())
+                .map_or(DEFAULT_APPROVAL_SELECTION, |value| {
+                    value.min(DEFAULT_APPROVAL_SELECTION)
+                }),
+            status,
+        };
+        view.strip_bidi_all();
+        view.cursor = view.cursor.min(view.input.chars().count());
+        view
+    }
+
+    #[cfg(test)]
+    fn strip_bidi_all(&mut self) {
+        strip_bidi_in_place(&mut self.profile);
+        strip_bidi_in_place(&mut self.provider);
+        strip_bidi_in_place(&mut self.model);
+        strip_bidi_in_place(&mut self.streaming_text);
+        strip_bidi_in_place(&mut self.reasoning_text);
+        strip_bidi_in_place(&mut self.input);
+        strip_bidi_in_place(&mut self.command_query);
+        strip_bidi_in_place(&mut self.session_query);
+        strip_bidi_in_place(&mut self.approval_tool);
+        strip_bidi_in_place(&mut self.approval_action);
+        strip_bidi_in_place(&mut self.approval_reason);
+        if let Some(status) = &mut self.status {
+            strip_bidi_in_place(status);
+        }
+        for entry in &mut self.transcript {
+            match entry {
+                TranscriptView::User(text)
+                | TranscriptView::System(text)
+                | TranscriptView::Error(text)
+                | TranscriptView::Assistant { text, .. }
+                | TranscriptView::Reasoning { text, .. } => strip_bidi_in_place(text),
+                TranscriptView::Tool(tool) => {
+                    strip_bidi_in_place(&mut tool.name);
+                    strip_bidi_in_place(&mut tool.preview);
+                }
+            }
+        }
+        for suggestion in &mut self.slash_suggestions {
+            strip_bidi_in_place(&mut suggestion.name);
+            strip_bidi_in_place(&mut suggestion.description);
+        }
+        for session in &mut self.sessions {
+            strip_bidi_in_place(&mut session.id);
+            strip_bidi_in_place(&mut session.title);
+            strip_bidi_in_place(&mut session.detail);
+        }
+        for agent in &mut self.subagents {
+            strip_bidi_in_place(&mut agent.label);
+            strip_bidi_in_place(&mut agent.status);
         }
     }
 
@@ -826,54 +1124,113 @@ pub(crate) fn slash_popup_lines(
 
 /// Build approval modal content.
 pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line<'static>> {
-    vec![
-        Line::styled(
-            "⚠  Approval required",
-            Style::default()
-                .fg(palette.warning)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("  Action  ", Style::default().fg(palette.text_muted)),
+    let mut header = vec![Span::styled(
+        "⚠  Approval required",
+        Style::default()
+            .fg(palette.warning)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(risk) = view.approval_risk {
+        let (label, style) = risk_badge(risk, palette);
+        header.push(Span::raw("   "));
+        header.push(Span::styled(format!("[{label}]"), style));
+    }
+
+    let mut lines = vec![Line::from(header), Line::from("")];
+    if !view.approval_tool.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("  Tool    ", Style::default().fg(palette.text_muted)),
             Span::styled(
-                view.approval_action.clone(),
+                truncate_chars(&single_line(&view.approval_tool), 56),
                 Style::default()
                     .fg(palette.text_primary)
                     .add_modifier(Modifier::BOLD),
             ),
-        ]),
-        Line::styled(
-            format!("  {}", view.approval_reason),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        Span::styled("  Action  ", Style::default().fg(palette.text_muted)),
+        Span::styled(
+            truncate_chars(&single_line(&view.approval_action), 56),
+            Style::default()
+                .fg(palette.text_primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("  Reason  ", Style::default().fg(palette.text_muted)),
+        Span::styled(
+            truncate_chars(&single_line(&view.approval_reason), 56),
             Style::default().fg(palette.text_muted),
         ),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "[1] Approve once",
-                Style::default().fg(palette.ok).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("   ", Style::default()),
-            Span::styled(
-                "[2] Approve session",
-                Style::default()
-                    .fg(palette.info)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("   ", Style::default()),
-            Span::styled(
-                "[3] Deny",
-                Style::default()
-                    .fg(palette.danger)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(""),
-        Line::styled(
-            "Esc cancel · 1 / 2 / 3 choose",
-            Style::default().fg(palette.text_muted),
+    ]));
+    lines.push(Line::from(""));
+
+    let selected = view.approval_selected.min(DEFAULT_APPROVAL_SELECTION);
+    let choices = [
+        ("[1] Approve once", palette.ok),
+        ("[2] Approve session", palette.info),
+        ("[3] Deny", palette.danger),
+    ];
+    let mut choice_spans = Vec::with_capacity(5);
+    for (index, (label, color)) in choices.into_iter().enumerate() {
+        if index > 0 {
+            choice_spans.push(Span::raw("  "));
+        }
+        let active = index == selected;
+        let marker = if active { "▸ " } else { "  " };
+        let style = if active {
+            let mut active_style = Style::default()
+                .fg(palette.accent_fg)
+                .bg(color)
+                .add_modifier(Modifier::BOLD);
+            if palette.no_color {
+                active_style = active_style.add_modifier(Modifier::REVERSED);
+            }
+            active_style
+        } else {
+            Style::default().fg(color)
+        };
+        choice_spans.push(Span::styled(format!("{marker}{label}"), style));
+    }
+    lines.push(Line::from(choice_spans));
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "←→ select · Enter confirm · 1 / 2 / 3 choose · Esc deny",
+        Style::default().fg(palette.text_muted),
+    ));
+    lines
+}
+
+fn risk_badge(risk: RiskLevel, palette: &Palette) -> (&'static str, Style) {
+    match risk {
+        RiskLevel::Low => (
+            "LOW",
+            Style::default().fg(palette.ok).add_modifier(Modifier::BOLD),
         ),
-    ]
+        RiskLevel::Medium => (
+            "MEDIUM",
+            Style::default()
+                .fg(palette.warning)
+                .add_modifier(Modifier::BOLD),
+        ),
+        RiskLevel::High => (
+            "HIGH",
+            Style::default()
+                .fg(palette.danger)
+                .add_modifier(Modifier::BOLD),
+        ),
+        RiskLevel::Critical => {
+            let mut style = Style::default()
+                .fg(palette.accent_fg)
+                .bg(palette.danger)
+                .add_modifier(Modifier::BOLD);
+            if palette.no_color {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            ("CRITICAL", style)
+        }
+    }
 }
 
 /// Build command-palette modal content.
@@ -971,8 +1328,26 @@ pub(crate) fn session_picker_lines(view: &UiView, palette: &Palette) -> Vec<Line
         return lines;
     }
 
-    let selected = clamp_selection(view.session_selected, view.sessions.len());
-    for (index, session) in view.sessions.iter().take(MAX_SESSION_ROWS).enumerate() {
+    let query = view.session_query.trim().to_lowercase();
+    let matching: Vec<&SessionView> = view
+        .sessions
+        .iter()
+        .filter(|session| {
+            query.is_empty()
+                || session.title.to_lowercase().contains(&query)
+                || session.id.to_lowercase().contains(&query)
+        })
+        .collect();
+    if matching.is_empty() {
+        lines.push(Line::styled(
+            "No matching sessions.",
+            Style::default().fg(palette.text_muted),
+        ));
+        return lines;
+    }
+
+    let selected = clamp_selection(view.session_selected, matching.len());
+    for (index, session) in matching.iter().take(MAX_SESSION_ROWS).enumerate() {
         let active = index == selected;
         let style = if active {
             Style::default()
@@ -1055,7 +1430,10 @@ pub(crate) fn help_modal_lines(palette: &Palette) -> Vec<Line<'static>> {
 pub(crate) fn command_catalog() -> Vec<SlashSuggestion> {
     let mut catalog: Vec<SlashSuggestion> = SLASH_COMMANDS
         .iter()
-        .filter_map(|command| project_slash(&DebugParser::new(&format!("{command:?}")).parse()))
+        .map(|command| SlashSuggestion {
+            name: command.name.to_owned(),
+            description: command.description.to_owned(),
+        })
         .collect();
     if catalog.is_empty() {
         catalog = default_commands();
@@ -1075,6 +1453,17 @@ pub(crate) fn navigation_target(current: usize, len: usize, forward: bool) -> us
     }
 }
 
+#[cfg(test)]
+fn parse_debug_risk(raw: &str) -> RiskLevel {
+    match normalize(raw).as_str() {
+        "low" => RiskLevel::Low,
+        "high" => RiskLevel::High,
+        "critical" => RiskLevel::Critical,
+        _ => RiskLevel::Medium,
+    }
+}
+
+#[cfg(test)]
 fn project_entry(entry: &debug::DebugValue) -> Vec<TranscriptView> {
     let tag = debug::variant(entry);
     let normalized_tag = normalize(&tag);
@@ -1187,6 +1576,7 @@ fn project_entry(entry: &debug::DebugValue) -> Vec<TranscriptView> {
     }
 }
 
+#[cfg(test)]
 fn project_tool(entry: &debug::DebugValue) -> Option<ToolView> {
     let card = tool_body(entry);
     let name = field_string(
@@ -1234,6 +1624,7 @@ fn project_tool(entry: &debug::DebugValue) -> Option<ToolView> {
     })
 }
 
+#[cfg(test)]
 fn project_tool_state(card: &debug::DebugValue) -> ToolState {
     if let Some(status) = field_string(card, &["status", "state", "phase", "outcome", "result"]) {
         let status = normalize(&status);
@@ -1278,6 +1669,7 @@ fn project_tool_state(card: &debug::DebugValue) -> ToolState {
     ToolState::Unknown
 }
 
+#[cfg(test)]
 fn project_slash(value: &debug::DebugValue) -> Option<SlashSuggestion> {
     if let Some(index) = debug::as_u64(value) {
         let command = SLASH_COMMANDS.get(usize::try_from(index).ok()?)?;
@@ -1298,6 +1690,7 @@ fn project_slash(value: &debug::DebugValue) -> Option<SlashSuggestion> {
     Some(SlashSuggestion { name, description })
 }
 
+#[cfg(test)]
 fn project_session(value: &debug::DebugValue) -> SessionView {
     let title = field_string(value, &["title", "name", "summary", "label"])
         .or_else(|| debug::as_text(value))
@@ -1318,6 +1711,7 @@ fn project_session(value: &debug::DebugValue) -> SessionView {
     SessionView { id, title, detail }
 }
 
+#[cfg(test)]
 fn project_subagent(value: &debug::DebugValue) -> SubagentView {
     let label = field_string(value, &["label", "name", "title", "task", "role"])
         .or_else(|| debug::as_text(value))
@@ -1341,6 +1735,7 @@ fn project_subagent(value: &debug::DebugValue) -> SubagentView {
     }
 }
 
+#[cfg(test)]
 fn project_modal(root: &debug::DebugValue) -> Option<ModalView> {
     let mut raw =
         field(root, &["modal", "active_modal", "modal_kind"]).map_or_default(debug::variant);
@@ -1396,6 +1791,7 @@ fn project_modal(root: &debug::DebugValue) -> Option<ModalView> {
     }
 }
 
+#[cfg(test)]
 fn content_text(entry: &debug::DebugValue) -> String {
     if let Some(text) = field_string(
         entry,
@@ -1409,6 +1805,7 @@ fn content_text(entry: &debug::DebugValue) -> String {
     String::new()
 }
 
+#[cfg(test)]
 fn tool_body(entry: &debug::DebugValue) -> &debug::DebugValue {
     if let Some(card) = field(entry, &["card", "tool"]) {
         return debug::unwrap_some(card);
@@ -1422,6 +1819,7 @@ fn tool_body(entry: &debug::DebugValue) -> &debug::DebugValue {
     unwrapped
 }
 
+#[cfg(test)]
 fn parse_theme(raw: &str) -> ThemeName {
     match normalize(raw).as_str() {
         "light" => ThemeName::Light,
@@ -1431,6 +1829,7 @@ fn parse_theme(raw: &str) -> ThemeName {
     }
 }
 
+#[cfg(test)]
 fn field<'a>(value: &'a debug::DebugValue, names: &[&str]) -> Option<&'a debug::DebugValue> {
     let value = debug::unwrap_some(value);
     let debug::DebugValue::Struct { fields, .. } = value else {
@@ -1443,22 +1842,27 @@ fn field<'a>(value: &'a debug::DebugValue, names: &[&str]) -> Option<&'a debug::
         .map(|(_, value)| value)
 }
 
+#[cfg(test)]
 fn field_string(value: &debug::DebugValue, names: &[&str]) -> Option<String> {
     field(value, names).and_then(debug::as_text)
 }
 
+#[cfg(test)]
 fn field_bool(value: &debug::DebugValue, names: &[&str]) -> Option<bool> {
     field(value, names).and_then(debug::as_bool)
 }
 
+#[cfg(test)]
 fn field_number(value: &debug::DebugValue, names: &[&str]) -> Option<u64> {
     field(value, names).and_then(debug::as_u64)
 }
 
+#[cfg(test)]
 fn number_field(value: &debug::DebugValue, names: &[&str]) -> Option<u64> {
     field_number(value, names)
 }
 
+#[cfg(test)]
 fn list_items(value: &debug::DebugValue) -> Option<&[debug::DebugValue]> {
     match value {
         debug::DebugValue::List(items) => Some(items),
@@ -1466,6 +1870,7 @@ fn list_items(value: &debug::DebugValue) -> Option<&[debug::DebugValue]> {
     }
 }
 
+#[cfg(test)]
 fn option_present(value: &debug::DebugValue) -> bool {
     let value = debug::unwrap_some(value);
     match value {
@@ -1482,6 +1887,7 @@ fn option_present(value: &debug::DebugValue) -> bool {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn value_duration_ms(value: &debug::DebugValue) -> Option<u64> {
     let value = debug::unwrap_some(value);
@@ -1672,10 +2078,51 @@ fn clamp_selection(selected: usize, len: usize) -> usize {
     if len == 0 { 0 } else { selected.min(len - 1) }
 }
 
+fn is_bidi_override(ch: char) -> bool {
+    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+fn strip_bidi(value: &str) -> String {
+    if !value.chars().any(is_bidi_override) {
+        return value.to_owned();
+    }
+    value.chars().filter(|ch| !is_bidi_override(*ch)).collect()
+}
+
+#[cfg(test)]
+fn strip_bidi_in_place(value: &mut String) {
+    if value.chars().any(is_bidi_override) {
+        value.retain(|ch| !is_bidi_override(ch));
+    }
+}
+
+fn single_line(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn subagent_is_running(status: &str) -> bool {
+    let normalized = status.to_ascii_lowercase();
+    normalized.contains("run")
+        || normalized.contains("active")
+        || normalized.contains("pending")
+        || normalized.contains("working")
+}
+
+#[cfg(test)]
 fn same_name(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
+#[cfg(test)]
 fn normalize(value: &str) -> String {
     value
         .chars()
@@ -1704,6 +2151,7 @@ fn default_commands() -> Vec<SlashSuggestion> {
 }
 
 /// Small, dependency-free parser for Rust's pretty `Debug` representation.
+#[cfg(test)]
 mod debug {
     /// Structural value produced by the debug parser.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2058,13 +2506,8 @@ mod debug {
     /// Extract a scalar string, unwrapping common newtypes.
     pub(super) fn as_text(value: &DebugValue) -> Option<String> {
         match unwrap_some(value) {
-            DebugValue::Text(text) | DebugValue::Atom(text) => {
-                if text.is_empty() || text == "None" {
-                    None
-                } else {
-                    Some(text.clone())
-                }
-            }
+            DebugValue::Text(text) => (!text.is_empty()).then(|| text.clone()),
+            DebugValue::Atom(text) => (!text.is_empty() && text != "None").then(|| text.clone()),
             DebugValue::Tuple { items, .. } if items.len() == 1 => as_text(&items[0]),
             _ => None,
         }

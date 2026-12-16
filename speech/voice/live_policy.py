@@ -1,12 +1,11 @@
 """What every live voice engine is told: the persona, the delegation policy and the tools.
 
-GPT-Live, Grok Voice and Gemini Live are all the same "mouth" for the same "brain": a fast
-speech-to-speech model holds the conversation and hands real work to Hermes. They must agree on
-WHEN to hand off, so the policy lives here once and each engine module only adapts its wire shape.
+A speech-to-speech model holds the conversation and hands questions and requests to Hermes.
+The engines must agree on when to hand off, so each engine module only adapts the wire shape.
 
 * ``LIVE_PERSONA`` — the voice-layer instructions every engine sends at session start.
 * ``LIVE_TOOLS`` + ``tool_guidance`` — the hand-off tools for engines that delegate by function
-  call (Grok, Gemini); GPT-Live delegates natively and gets the persona alone.
+  call. GPT-Live delegates natively and gets the persona alone.
 * ``VOICE_LIVE_TURN_NOTE`` — the per-turn note on the Hermes side of a delegation.
 * ``greeting_text`` — the ``voice.greeting`` line said when a call connects.
 """
@@ -147,7 +146,7 @@ def tool_guidance(result_delivery: str) -> str:
 
 
 def realtime_instructions(engine_section: dict[str, Any], result_delivery: str, history: Any = None) -> str:
-    """The session instructions for an OpenAI-Realtime-shaped engine (Grok Voice, ElevenLabs):
+    """The session instructions for an OpenAI-Realtime-shaped engine (Grok Voice, ElevenLabs, Fish):
     persona, hand-off guidance, ``voice.instructions`` (every voice conversation), the engine's own
     ``instructions`` and the prior chat as data."""
     parts = [LIVE_PERSONA, tool_guidance(result_delivery)]

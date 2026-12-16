@@ -2,6 +2,8 @@
 const RELAYED_KEPT = 16
 // A response we asked for that the server never acknowledges (dropped) must not hold the slot.
 const RESPONSE_ACK_MS = 2_500
+// Fish starts its own response after a tool output. A missing continuation must not block Hermes.
+const TOOL_CONTINUATION_MS = 9_000
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
 
@@ -36,7 +38,7 @@ export class ResponseTurns {
    * message or `response.create` until the server acknowledges it (`response.created`), then `active`
    * until that response's own `response.done`.
    */
-  private slot: 'active' | 'free' | 'requested' = 'free'
+  private slot: 'active' | 'continuing' | 'free' | 'requested' = 'free'
   private activeResponseId = ''
   private ackTimer: number | undefined = undefined
   private readonly speechQueue: Array<{ relayed: boolean; text: string }> = []
@@ -104,7 +106,7 @@ export class ResponseTurns {
     }
   }
 
-  responseDone(responseId: string): void {
+  responseDone(responseId: string, autoContinues = false): void {
     if (this.userTurn === 'answering' && (!this.answerResponseId || responseId === this.answerResponseId)) {
       this.userTurn = 'idle'
     }
@@ -118,11 +120,18 @@ export class ResponseTurns {
       return
     }
 
-    this.releaseSlot()
+    if (autoContinues && !this.userSpeaking) {
+      this.waitForResponse('continuing', TOOL_CONTINUATION_MS)
+    } else {
+      this.releaseSlot()
+    }
   }
 
   userSpeechStarted(): void {
     this.userSpeaking = true
+    if (this.slot === 'continuing') {
+      this.releaseSlot()
+    }
     this.userTurn = 'idle'
     window.clearTimeout(this.settleTimer)
     // The server cut its response; the lines queued behind it go too.
@@ -225,16 +234,20 @@ export class ResponseTurns {
 
   private reserveSlot(relayed = false): void {
     this.requestingRelayed = relayed
-    this.slot = 'requested'
-    this.activeResponseId = ''
     // The never-acknowledged check reads this response's words, not the last reply's.
     this.responseTranscript = ''
+    this.waitForResponse('requested', RESPONSE_ACK_MS)
+  }
+
+  private waitForResponse(slot: 'continuing' | 'requested', timeoutMs: number): void {
+    this.slot = slot
+    this.activeResponseId = ''
     window.clearTimeout(this.ackTimer)
     this.ackTimer = window.setTimeout(() => {
-      if (this.slot === 'requested') {
+      if (this.slot === slot) {
         this.releaseSlot()
       }
-    }, RESPONSE_ACK_MS)
+    }, timeoutMs)
   }
 
   private releaseSlot(): void {

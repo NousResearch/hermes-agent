@@ -1,6 +1,7 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { ProfileScope } from '@/api/client'
+import { $apiRequestScope, type ProfileScope } from '@/api/client'
 import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -14,6 +15,7 @@ import {
   type LiveAuthMode,
   type LiveCredentialKind,
   type LiveEngineMode,
+  type LiveEngineStatus,
   type VoiceLiveStatus
 } from '@/lib/voice-live'
 import { engineShortName } from '@/lib/voice-live-copy'
@@ -22,16 +24,13 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import { signInForLiveEngine } from '@/store/voice-live'
 
-import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { FishLiveAccess } from './fish-live-access'
+import { useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
 
 /** What the profile holds for one engine (never the credentials); `nous` only for an engine with a
  *  Nous route. */
-interface HeldCredentials {
-  apiKey: boolean
-  nous?: boolean
-  subscription: boolean
-}
+type HeldCredentials = NonNullable<LiveEngineStatus['credentials']>
 
 /** Which credential the next call on an engine uses, from what the profile holds and the
  *  preference being edited (the saved status lags the draft by the autosave). Mirrors
@@ -62,6 +61,7 @@ function liveCredentialChain(auth: LiveAuthMode, held: HeldCredentials): LiveCre
 /** Whose API key each engine reads, as the Keys page names it. */
 const KEY_NAME: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ElevenLabs',
+  'fish-live': 'Fish Audio Realtime',
   'gemini-live': 'Gemini',
   'gpt-live': 'OpenAI',
   'grok-live': 'xAI'
@@ -92,11 +92,19 @@ export function callButtonSummary(
  * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
  * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
  */
-export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+export function LiveVoiceAccess(props: LiveVoiceAccessProps) {
+  const scope = useSettingsRequestScope(props.profile)
+  const ambient = useStore($apiRequestScope)
+  // A profile change must drop the previous agent's status and any unsaved secret together.
+  const owner = typeof scope === 'object' ? scope : { ...ambient, profile: scope ?? ambient.profile }
+
+  return <AccessRows {...props} key={JSON.stringify([owner.connectionId, owner.profile])} scope={scope} />
+}
+
+function AccessRows({ authFor, onAuthChange, scope }: LiveVoiceAccessProps & { scope?: ProfileScope }) {
   const { t } = useI18n()
   const c = t.composer
   const kinds = useVoiceKindsCopy()
-  const scope = useSettingsRequestScope(profile)
   const [status, setStatus] = useState<null | VoiceLiveStatus>(null)
   // Only the newest read may land: one begun before a sign-in must not undo its "connected".
   const generation = useRef(0)
@@ -129,10 +137,9 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
     return null
   }
 
-  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
-  // key to the wrong agent, so that row offers no shortcut there.
-  const scopedProfile = settingsScopeProfile(scope)
-  const keysEditable = !scopedProfile || scopedProfile === activeGatewayProfileKey()
+  // An agent editor carries its owner through the key link. An unpinned shortcut
+  // opens the active agent's Keys page, so hide it when editing a different profile.
+  const keysEditable = !scope || typeof scope === 'object' || scope === activeGatewayProfileKey()
 
   return (
     <div className="grid gap-2 pt-2" data-testid="live-voice-access">
@@ -143,24 +150,33 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
         <p className="text-muted-foreground text-xs">{kinds.howToLive}</p>
       )}
       <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
-      {engines.map(mode => (
-        <EngineAccessRow
-          authFor={authFor}
-          held={
-            status.engines[mode]?.credentials ?? {
-              apiKey: false,
-              subscription: false
+      {engines.map(mode =>
+        mode === 'fish-live' ? (
+          <FishLiveAccess
+            held={status.engines[mode]!.credentials!}
+            key={mode}
+            onSaved={reload}
+            scope={scope}
+          />
+        ) : (
+          <EngineAccessRow
+            authFor={authFor}
+            held={
+              status.engines[mode]?.credentials ?? {
+                apiKey: false,
+                subscription: false
+              }
             }
-          }
-          key={mode}
-          keysEditable={keysEditable}
-          mode={mode}
-          nousRefresh={status.engines[mode]?.nousLogin === 'refresh'}
-          onAuthChange={onAuthChange}
-          ready={status.engines[mode]?.available === true}
-          scope={scope}
-        />
-      ))}
+            key={mode}
+            keysEditable={keysEditable}
+            mode={mode}
+            nousRefresh={status.engines[mode]?.nousLogin === 'refresh'}
+            onAuthChange={onAuthChange}
+            ready={status.engines[mode]?.available === true}
+            scope={scope}
+          />
+        )
+      )}
     </div>
   )
 }
@@ -319,7 +335,7 @@ function EngineAccessRow({
           {held.apiKey ? c.voiceAccessKeyAdded(vendor) : c.voiceAccessKeyMissing(vendor)}
         </span>
         {held.apiKey || !keysEditable ? null : (
-          <Button onClick={() => requestRoute(engineKeyRoute(mode))} size="sm" variant="outline">
+          <Button onClick={() => requestRoute(engineKeyRoute(mode, scope))} size="sm" variant="outline">
             {c.voiceAccessAddKey}
           </Button>
         )}

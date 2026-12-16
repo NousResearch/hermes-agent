@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
 import { clearPendingProviderOAuth, closeManualOnboarding, peekPendingProviderOAuth } from '@/store/onboarding'
+import { $routeRequest } from '@/store/recovery-requests'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { LiveVoiceAccess } from './live-voice-access'
+import { SettingsOwnerContext } from './profile-scope'
 
 const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
   available: credentials.apiKey || credentials.subscription,
@@ -111,6 +113,31 @@ describe('LiveVoiceAccess', () => {
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
   })
 
+  it('offers inline access checks for the selected agent using standard Realtime credentials', async () => {
+    const owner = { connectionId: 'remote', profile: 'studio' }
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({
+      ...status,
+      engines: { 'fish-live': engine({ apiKey: true, subscription: false }) },
+      mode: 'fish-live',
+      selected: 'fish-live'
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SettingsOwnerContext.Provider value={owner}>
+          <LiveVoiceAccess authFor={() => undefined} onAuthChange={vi.fn()} />
+        </SettingsOwnerContext.Provider>
+      </I18nProvider>
+    )
+
+    const fish = await row('fish-live')
+    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith(owner)
+    expect(fish.getByText('Not checked')).toBeTruthy()
+    expect(fish.getByRole('button', { name: 'Check access' })).toBeTruthy()
+    expect(fish.getByRole('button', { name: 'Change key' })).toBeTruthy()
+    expect(fish.getByText(/including silence/)).toBeTruthy()
+    expect(fish.queryByRole('combobox')).toBeNull()
+  })
+
   it('offers each key-only engine no subscription choice, naming that engine and its own key', async () => {
     renderPanel({})
     // Each row names its own engine and key: the ElevenLabs row once read the Gemini sentence.
@@ -118,6 +145,8 @@ describe('LiveVoiceAccess', () => {
     expect(elevenlabs.queryByText(/Gemini/)).toBeNull()
     expect(elevenlabs.getByText('ElevenLabs has no sign-in option: it runs on your ElevenLabs API key.')).toBeTruthy()
     expect(elevenlabs.getByText('ElevenLabs API key: not added')).toBeTruthy()
+    fireEvent.click(elevenlabs.getByRole('button', { name: 'Add API key' }))
+    expect($routeRequest.get()?.path).toBe('/settings?tab=keys&key=ELEVENLABS_API_KEY')
 
     const gemini = await row('gemini-live')
     expect(gemini.getByText('Gemini Live has no sign-in option: it runs on your Gemini API key.')).toBeTruthy()

@@ -1,5 +1,21 @@
 """Voice defaults shared by configuration loaders and the gateway."""
 
+from hermes_cli.config_defaults_env import _tool
+
+VOICE_ENV_VARS = {
+    "VOICE_TOOLS_OPENAI_KEY": _tool(
+        "OpenAI API key for voice transcription (Whisper) and OpenAI TTS",
+        "OpenAI API Key (for Whisper STT + TTS)", "https://platform.openai.com/api-keys",
+        tools=["voice_transcription", "openai_tts"]),
+    "ELEVENLABS_API_KEY": _tool(
+        "ElevenLabs API key for premium text-to-speech voices and Scribe transcription",
+        "ElevenLabs API key", "https://elevenlabs.io/",
+        tools=["elevenlabs_tts", "voice_transcription"]),
+    "FISH_REALTIME_API_KEY": _tool(
+        "Fish Audio API key for Realtime calls.",
+        "Fish Audio Realtime API key", "https://fish.audio/app/api-keys"),
+}
+
 VOICE_DEFAULTS = {
     # How the Desktop voice conversation is wired (speech/voice/live_engines.py):
     #   auto        — the first live engine below whose key resolves for this profile
@@ -15,9 +31,10 @@ VOICE_DEFAULTS = {
     #                 (no Google plan covers Live)
     #   elevenlabs-live — ElevenLabs Realtime speech-to-speech over WebSocket; needs an ElevenLabs
     #                 API key ($0.08/min + model tokens, from the plan's credits); never picked by auto
-    # A live engine answers small talk, general knowledge and arithmetic itself and hands real
-    # work (tools, files, accounts, current information) to Hermes, which answers with the model
-    # and tools you have selected. Existing configs keep "chained" (config migration v58).
+    #   fish-live   — Fish Audio Realtime speech-to-speech over WebSocket with a Fish Audio API key;
+    #                 billed for connected time, including silence; never picked by auto
+    # A live engine handles the conversation and hands questions and requests to Hermes, which
+    # answers with the selected model and tools. Existing configs keep "chained" (migration v58).
     "voice_chat_mode": "auto",
     # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
     "greeting": True,
@@ -82,6 +99,11 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the ElevenLabs voice persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
+    },
+    "fish_live": {
+        "voice": "",  # Fish voice ID, blank uses Reese
+        "language": "auto",  # auto or a BCP-47 language tag
+        "instructions": "",
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

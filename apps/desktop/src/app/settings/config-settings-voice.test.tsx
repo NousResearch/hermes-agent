@@ -91,6 +91,47 @@ describe('ConfigSettings voice providers', () => {
     }
   })
 
+  it('omits Fish Audio Realtime when the gateway predates it', async () => {
+    const picker = 'voice.voice_chat_mode'
+    const modes = ['auto', 'chained', 'gpt-live']
+    getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'chained' } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { [picker]: { type: 'select', options: modes } } })
+    renderVoiceSettings()
+    fireEvent.click(await fieldCombobox(picker))
+    expect(await screen.findByRole('option', { name: 'GPT-Live' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'Fish Audio Realtime' })).toBeNull()
+    expect(screen.queryByText(/\$1\.20\/hr/)).toBeNull()
+  })
+
+  it('clears the Fish Audio Realtime voice to Reese independently of the speech provider', async () => {
+    const picker = 'voice.voice_chat_mode'
+    const override = 'a'.repeat(32)
+    getHermesConfigRecord.mockResolvedValue({
+      voice: { voice_chat_mode: 'chained', fish_live: { voice: override } },
+      tts: { 'fish-audio': { voice: 'b'.repeat(32) } }
+    })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: {
+        [picker]: { type: 'select', options: ['auto', 'chained', 'gpt-live', 'fish-live'] },
+        'voice.fish_live.voice': { type: 'string' }
+      }
+    })
+    renderVoiceSettings()
+    fireEvent.click(await fieldCombobox(picker))
+    expect(screen.getByText(/\$1\.20\/hr.*30 minutes.*\$0\.60/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('option', { name: 'Fish Audio Realtime' }))
+    const field = await screen.findByDisplayValue(override)
+    expect(screen.getByText(/Leave blank to use Reese/)).toBeTruthy()
+    expect(screen.queryByText(/Fish Audio plugin/)).toBeNull()
+    fireEvent.change(field, { target: { value: '' } })
+    await waitFor(() =>
+      expect(saveHermesConfig).toHaveBeenCalledWith(
+        { voice: { voice_chat_mode: 'fish-live', fish_live: { voice: '' } } },
+        'default'
+      )
+    )
+  })
+
   it('offers a plugin-registered TTS provider from the backend schema (#136485)', async () => {
     getHermesConfigRecord.mockResolvedValue({ tts: { provider: 'edge' } })
     getHermesConfigSchema.mockResolvedValue({

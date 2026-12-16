@@ -178,6 +178,8 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
         .sort(([a], [b]) => a.localeCompare(b)),
       description: meta?.description ?? primary[1].description,
       docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
+      // A link can name an unset alias (e.g. GEMINI_API_KEY) hidden behind the primary key.
+      envKeys: entries.map(([key]) => key),
       hasAnySet: entries.some(([, i]) => i.is_set),
       name,
       primary,
@@ -888,17 +890,18 @@ export function ProvidersSettings({
   // Free-text filter for the API-keys view (provider name / env-var key / desc).
   const [keyQuery, setKeyQuery] = useState('')
 
+  const keyGroups = useMemo(() => (vars ? buildProviderKeyGroups(vars) : []), [vars])
   const keyGroupByEnv = useMemo(() => {
     const byEnv = new Map<string, string>()
 
-    for (const group of vars ? buildProviderKeyGroups(vars) : []) {
-      for (const [key] of [group.primary, ...group.advanced]) {
+    for (const group of keyGroups) {
+      for (const key of group.envKeys) {
         byEnv.set(key, group.name)
       }
     }
 
     return byEnv
-  }, [vars])
+  }, [keyGroups])
 
   const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && !OWN_PANE_VIEW[view])
 
@@ -1056,7 +1059,6 @@ export function ProvidersSettings({
   // providers there's nothing for the "Accounts" view to show, so fall to keys.
   const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
-  const keyGroups = buildProviderKeyGroups(vars)
   const viewTabs =
     redesign && showViewSwitcher ? (
       <SettingsSubviewTabs
@@ -1090,13 +1092,7 @@ export function ProvidersSettings({
   if (showApiKeys) {
     const q = normalize(keyQuery)
 
-    const visibleGroups = q
-      ? keyGroups.filter(group => {
-          const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
-
-          return haystack.some(s => s.toLowerCase().includes(q))
-        })
-      : keyGroups
+    const visibleGroups = q ? keyGroups.filter(group => matchesKeyQuery(group, q)) : keyGroups
 
     return (
       <SettingsContent>
@@ -1177,7 +1173,7 @@ export function ProvidersSettings({
 }
 
 function matchesKeyQuery(group: ProviderKeyGroup, q: string): boolean {
-  const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
+  const haystack = [group.name, group.description ?? '', ...group.envKeys]
 
   return haystack.some(s => s.toLowerCase().includes(q))
 }
@@ -1264,6 +1260,7 @@ interface ProviderKeyGroup {
   advanced: [string, EnvVarInfo][]
   description?: string
   docsUrl?: string
+  envKeys: string[]
   hasAnySet: boolean
   name: string
   primary: [string, EnvVarInfo]

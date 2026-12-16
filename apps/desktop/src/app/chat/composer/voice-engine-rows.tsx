@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 
+import { resolveOwnerNow } from '@/api/client'
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -20,6 +21,8 @@ import {
   setVoiceChatMode,
   signInForLiveEngine
 } from '@/store/voice-live'
+
+import { useComposerScope } from './scope'
 
 function isVoiceChatMode(value: string): value is VoiceChatMode {
   return value === 'auto' || value === 'chained' || isLiveEngineMode(value)
@@ -42,6 +45,7 @@ function isVoiceChatMode(value: string): value is VoiceChatMode {
 export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   const { t } = useI18n()
   const c = t.composer
+  const owner = useComposerScope()
   const status = useStore($voiceLiveStatus)
 
   if (status === null) {
@@ -95,7 +99,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           key={mode}
           onSelect={() => {
             triggerHaptic('open')
-            requestRoute(engineKeyRoute(mode))
+            requestRoute(engineKeyRoute(mode, resolveOwnerNow(owner)))
           }}
         >
           {ENGINE_COPY[mode](c).needsKey}

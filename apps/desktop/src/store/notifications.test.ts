@@ -50,7 +50,7 @@ test('provider invalid_api_key error maps to the OpenAI summary and deep-links t
 
   expect(lastMessage()).not.toMatch(/401|invalid_api_key/)
   $notifications.get()[0]?.action?.onClick()
-  expect($routeRequest.get()?.path).toBe('/settings?tab=keys&key=OPENAI_API_KEY')
+  expect($routeRequest.get()?.path).toBe('/settings?key=OPENAI_API_KEY&pview=keys&tab=providers')
 })
 
 test('no ready speech-to-text provider toasts that reason, not a bare failure', () => {
@@ -238,27 +238,55 @@ function liveKeyRejection(message: string, key: string): Error {
 }
 
 test.each([
+  ['Fish Audio rejected the speech key.', 'FISH_API_KEY', 'keys'],
   [
-    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace your ElevenLabs API key (ELEVENLABS_API_KEY) in Settings → Providers → API keys.',
-    'ELEVENLABS_API_KEY'
+    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace your ElevenLabs API key (ELEVENLABS_API_KEY) in Settings → Tools & Keys.',
+    'ELEVENLABS_API_KEY',
+    'keys'
   ],
   // OpenAI echoes the key; the backend redacted it before it left the host.
   [
-    'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
-    'VOICE_TOOLS_OPENAI_KEY'
+    'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Tools & Keys.',
+    'VOICE_TOOLS_OPENAI_KEY',
+    'keys'
   ],
   [
     'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
-    'XAI_API_KEY'
+    'XAI_API_KEY',
+    'providers'
   ]
-])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
+])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key, tab) => {
   notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
 
   const toast = $notifications.get()[0]
   expect(toast?.message).toBe(message)
   expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
   toast?.action?.onClick()
-  expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
+  const url = new URL($routeRequest.get()!.path, 'app://hermes')
+  expect(url.searchParams.get('key')).toBe(key)
+  expect(url.searchParams.get('tab')).toBe(tab)
+  expect(url.searchParams.get('pview')).toBe(tab === 'providers' ? 'keys' : null)
+})
+
+test('a rejected Realtime key opens Fish Audio setup for the agent and connection that started the call', () => {
+  const message = 'Fish Audio could not start a call with this key.'
+  notifyError(liveKeyRejection(message, 'FISH_REALTIME_API_KEY'), 'Failed to start', {
+    keyOwner: { connectionId: 'remote', profile: 'studio' }
+  })
+  const toast = $notifications.get()[0]
+  expect(toast?.message).toBe(message)
+  expect(toast?.action?.label).toBe(en.composer.voiceEngineFishLiveNeedsKey)
+  toast?.action?.onClick()
+  const url = new URL($routeRequest.get()!.path, 'app://hermes')
+  expect(url.pathname).toBe('/settings')
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    agentProfile: 'studio',
+    connection: 'remote',
+    page: 'conversation',
+    panel: 'settings',
+    tab: 'config:voice',
+    voiceAccess: 'fish-live'
+  })
 })
 
 test('a rejected key set in config.yaml keeps its sentence and offers no Keys action', () => {

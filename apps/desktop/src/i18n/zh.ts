@@ -29,6 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -896,6 +897,8 @@ export const zhOverrides = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '对话后方那张淡淡的雕像图片。',
+      edgeHoverRevealTitle: '悬停窗口边缘时展开隐藏侧边栏',
+      edgeHoverRevealDesc: '将指针移到窗口边缘时会滑出隐藏的侧边栏或文件面板。关闭后，只有使用切换按钮或快捷键才会打开。',
       userBubbleTitle: '消息气泡',
       userBubbleDesc: '你自己的消息有多透明。0 为不透明，100 时只保留边框。',
       textDirectionTitle: '文本方向',
@@ -1475,7 +1478,29 @@ export const zhOverrides = {
       shortcutDesc: '至少需要一个修饰键，例如 CommandOrControl+Shift+Space。',
       active: '快捷键已生效。',
       takenBy: '此快捷键已被其他应用占用，请换一个。',
-      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。'
+      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。',
+      ask: '询问 Hermes…',
+      disconnected: '未连接，请打开 Hermes 重新连接',
+      sendTo: '发送至',
+      targetSession: '目标会话',
+      currentChat: '当前聊天',
+      newSession: '新建会话',
+      captureExpired: '窗口截图已过期。',
+      unconfirmed: '发送状态未确认。请先检查聊天再重发。按 Esc 关闭。',
+      sendFailed: '无法发送提示。',
+      wrongChat: '提示可能已发送到其他聊天。重发前请先确认。',
+      attachWindow: '窗口…',
+      windowSearch: '按名称查找窗口',
+      windowNone: '没有匹配的已打开窗口。',
+      windowRemove: '移除窗口',
+      windowCaptureFailed: '该窗口已关闭或无法截取。未附加任何内容。',
+      windowExpired: '窗口列表已过期。请重新搜索。',
+      windowPermission: '请允许 Hermes 录制屏幕，以截取其他应用的窗口。',
+      windowOwnerUnavailable: '无法确认这些窗口属于哪个应用。请尝试其他应用的窗口。',
+      windowX11FrameUnavailable: '无法验证 X11 窗口边框。请使用为每个窗口提供独立边框的窗口管理器，或仅发送文本。',
+      windowX11Unavailable: '无法列出窗口。请确认 X11 或 XWayland 正在运行，且已安装 xprop 和 xwininfo。',
+      windowListFailed: '无法列出已打开的窗口。',
+      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'
     },
     credentials: {
       pasteKey: '粘贴密钥',
@@ -2079,6 +2104,8 @@ export const zhOverrides = {
       clearDirFailed: '无法清除默认目录'
     },
     backup: {
+      restoreUnknown: '无法确认恢复是否完成。此智能体仍被占用。“重新检查”只会查询状态，不会重新启动恢复。',
+      sourceChanged: '源地址已更改或无法验证。请重新开始，在迁移前确认来源。',
       unavailableHere:
         '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
     },
@@ -4440,6 +4467,16 @@ export const zhOverrides = {
         toggle: '系统资源'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `无法刷新用量（下次尝试${when}）`,
+          freshChat: '此套餐下的所有对话共享该额度。新对话只会腾出上下文，不会恢复额度。',
+          lastRead: ago => `上次读取于${ago}，非实时。`,
+          resetsIn: when => `${when}后重置`,
+          throttled: when => `用量读取受到限流（下次尝试${when}）`,
+          title: '套餐额度',
+          unavailable: '暂时无法获取用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '对话',
           mcp: 'MCP',
@@ -4560,9 +4597,9 @@ export const zhOverrides = {
     binaryTitle: '这看起来像二进制文件',
     binaryBody: label => `预览 ${label} 可能会显示不可读文本。`,
     largeTitle: '此文件较大',
-    largeBody: (label, size) => `${label} 大小为 ${size}。Hermes 只会显示前 512 KB。`,
+    largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
-    truncated: '显示前 512 KB。',
+    truncated: '预览已按大小上限截断。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',
@@ -4594,7 +4631,8 @@ export const zhOverrides = {
       sentTitle: '已发送到对话',
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
-    web: zhPreviewWeb
+    web: zhPreviewWeb,
+    reportExport: zhReportExport
   },
 
   interfaceMode: {

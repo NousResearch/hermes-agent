@@ -39,6 +39,7 @@ from tools.image_generation_catalog import (
     UPSCALER_FACTOR, UPSCALER_GUIDANCE_SCALE, UPSCALER_MODEL, UPSCALER_NEGATIVE_PROMPT,
     UPSCALER_NUM_INFERENCE_STEPS, UPSCALER_RESEMBLANCE, UPSCALER_SAFETY_CHECKER, VALID_ASPECT_RATIOS,
 )
+from tools.fal_media_inputs import prepare_media_inputs
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, fal_key_is_configured, managed_nous_tools_enabled,
@@ -212,7 +213,8 @@ _SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "gpt_literal": "image_s
 
 def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=None) -> dict[str, Any]:
     """Text-to-image / edit payload (``image_urls`` selects edit mode): defaults + native size
-    spec + overrides, filtered to the model whitelist.
+    spec + overrides + ``pinned`` keys (last, so overrides cannot change them), filtered to the
+    model whitelist.
 
     Edit endpoints mostly auto-infer size, so the size key is sent only when ``edit_supports``
     lists it. ``prompt`` (and the source-image key on edits) survive a whitelist gap: every FAL
@@ -240,6 +242,7 @@ def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=N
     if isinstance(seed, int):
         payload["seed"] = seed
     payload.update({k: v for k, v in (overrides or {}).items() if v is not None})
+    payload.update(meta.get("pinned") or {})
     return {k: v for k, v in payload.items() if k in supports or k in required}
 
 
@@ -372,60 +375,11 @@ def _format_images(images: list, should_upscale: bool, prompt: str) -> list:
     return formatted
 
 
-# The managed FAL gateway answers HTTP 413 above ~4.5 MB of request body (probed: 4.0 MB of base64
-# passes, 4.5 MB fails), so inlined sources share this budget and are downscaled to fit it.
-_FAL_INLINE_BUDGET = 3_500_000
-
-
-def _inline_local_sources(sources: list) -> list:
-    """Local paths become ``data:`` URLs through the guarded resolver (credential-read guard,
-    image sniff) on every terminal backend; URLs and ``data:`` URLs pass through untouched."""
-    from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
-    try:
-        return [run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
-    except ImageResolutionError as exc:
-        raise ValueError(f"Could not read source image: {exc}") from exc
-
-
-def _fit_inline_budget(urls: list, budget: int) -> list:
-    """Downscale the ``data:`` URLs in ``urls`` until together they fit ``budget`` characters."""
-    inline = [u for u in urls if u.startswith("data:")]
-    if sum(map(len, inline)) <= budget:
-        return urls
-    share = budget // len(inline)
-    return [_shrink_data_url(u, share) if u.startswith("data:") and len(u) > share else u for u in urls]
-
-
 def _inline_fal_sources(sources: list) -> list:
-    """FAL only fetches URLs: inline local paths, then fit the managed gateway's body budget."""
-    return _fit_inline_budget(_inline_local_sources(sources), _FAL_INLINE_BUDGET)
-
-
-def _shrink_data_url(url: str, budget: int) -> str:
-    """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits."""
-    import base64
-    import io
-    from PIL import Image, ImageOps
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
-        img.load()
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return url  # not a raster Pillow reads (e.g. SVG): send as-is and let FAL report it
-    img = ImageOps.exif_transpose(img)  # re-encoding drops EXIF, so bake the orientation into the pixels
-    has_alpha = "A" in img.getbands() or "transparency" in img.info  # palette PNGs carry alpha in info
-    fmt, mime = ("PNG", "image/png") if has_alpha else ("JPEG", "image/jpeg")
-    img = img.convert("RGBA") if has_alpha else img.convert("RGB")
-    side = max(img.size)
-    while True:
-        frame = img.copy()
-        frame.thumbnail((side, side))
-        buf = io.BytesIO()
-        frame.save(buf, fmt, quality=90)
-        out = f"data:{mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-        if len(out) <= budget or side <= 256:
-            logger.info("Downscaled FAL source image to %s (%d bytes inline)", frame.size, len(out))
-            return out
-        side = int(side * 0.75)
+    """FAL only fetches URLs: make edit sources fetchable for the active route. On the Nous gateway
+    local files go to fal's CDN at full size (no 4.5 MB body cap); direct FAL inlines them, fitted
+    to the body budget (:func:`tools.fal_media_inputs.prepare_media_inputs`)."""
+    return prepare_media_inputs(sources, kind="image", managed=_resolve_managed_fal_gateway() is not None)
 
 
 def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, source_images):
@@ -448,13 +402,18 @@ def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, 
         logger.warning("Invalid aspect_ratio '%s', defaulting to '%s'", aspect_ratio, DEFAULT_ASPECT_RATIO)
         aspect_lc = DEFAULT_ASPECT_RATIO
     if source_images:
-        # Clamp reference count to the model's declared cap.
+        # The cap counts image_url and the references together; refuse before any inlining/upload
+        # rather than silently dropping the overflow.
         max_refs = int(meta.get("max_reference_images") or 1)
-        clamped_sources = _inline_fal_sources(source_images[:max_refs] if max_refs > 0 else source_images)
+        if max_refs > 0 and len(source_images) > max_refs:
+            raise ValueError(
+                f"Model '{display}' accepts at most {max_refs} images per edit (image_url plus "
+                f"reference_image_urls), but {len(source_images)} were given. Send at most {max_refs} in total.")
+        inlined_sources = _inline_fal_sources(source_images)
         arguments = _build_fal_edit_payload(
-            model_id, prompt, clamped_sources, aspect_lc, seed=seed, overrides=overrides)
+            model_id, prompt, inlined_sources, aspect_lc, seed=seed, overrides=overrides)
         logger.info("Editing image with %s (%s) — %d source image(s), prompt: %s",
-                    display, edit_endpoint, len(clamped_sources), prompt[:80])
+                    display, edit_endpoint, len(inlined_sources), prompt[:80])
         return edit_endpoint, arguments
     arguments = _build_fal_payload(model_id, prompt, aspect_lc, seed=seed, overrides=overrides)
     logger.info("Generating image with %s (%s) — prompt: %s", display, model_id, prompt[:80])
@@ -910,6 +869,8 @@ def _active_image_capabilities() -> dict[str, Any]:
                     info["modalities"] = list(caps["modalities"])
                 if caps.get("max_reference_images"):
                     info["max_reference_images"] = int(caps["max_reference_images"])
+                if caps.get("max_source_images"):
+                    info["max_source_images"] = int(caps["max_source_images"])
                 # Plugins opt in explicitly; absent = no upscale param.
                 info["supports_upscale"] = bool(caps.get("supports_upscale"))
                 if caps.get("creative_controls"):
@@ -926,6 +887,8 @@ def _active_image_capabilities() -> dict[str, Any]:
     info["model"] = meta.get("display", model_id)
     info["modalities"] = ["text", "image"] if can_edit else ["text"]
     info["max_reference_images"] = int(meta.get("max_reference_images") or 1) if can_edit else 0
+    # The FAL catalog cap counts image_url too (same meaning as a plugin's ``max_source_images``).
+    info["max_source_images"] = info["max_reference_images"]
     # Clarity is available on request for ANY catalog model (``upscale`` is only the default).
     info["supports_upscale"] = True
     return info
@@ -1009,6 +972,9 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
     )
     info = _active_image_capabilities()
     max_refs = int(info.get("max_reference_images") or 0)
+    # ``max_source_images`` is a combined cap (image_url + references). The array keeps the full
+    # reference cap because references alone may fill it; the handler enforces the combined total.
+    max_total = int(info.get("max_source_images") or 0)
     can_edit = "image" in set(info.get("modalities") or ["text"])
     static_props = IMAGE_GENERATE_SCHEMA["parameters"]["properties"]
     properties: dict[str, Any] = {
@@ -1032,6 +998,9 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
                 "absolute local paths."
             )
         if max_refs > 1:
+            if max_total:
+                refs_desc += (f" At most {max_total} images in total, counting image_url "
+                              f"(without image_url, up to {min(max_refs, max_total)} references).")
             properties["reference_image_urls"] = {
                 "type": "array",
                 "items": {"type": "string"},

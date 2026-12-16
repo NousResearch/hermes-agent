@@ -305,7 +305,9 @@ def _background_producers(automation):
             parts = json.loads(raw) if isinstance(raw, str) else None
         except ValueError:
             continue
-        kind = _BACKGROUND_KINDS.get(parts[0]) if isinstance(parts, list) and len(parts) == 3 else None
+        if not isinstance(parts, list) or len(parts) != 3 or not isinstance(parts[0], str):
+            continue
+        kind = _BACKGROUND_KINDS.get(parts[0])
         if kind is None or (parts[0] == 'heartbeat' and 'tick' not in automation):
             continue  # a session heartbeat is not a process's
         found.append(producer_of(kind, str(parts[1])) or _UNKNOWN)
@@ -373,7 +375,7 @@ def settle_attached_spend(authority, ref, subscription, captured):
     spent = report.get('estimated_usd') if isinstance(report, dict) else None
     if captured is None or not (_dollars(spent) or not result.get('api_calls')):
         held['unmetered'] = True
-    elif _dollars(spent):
+    elif isinstance(report, dict) and _dollars(spent):
         held['spent_usd'] = max(held['spent_usd'], float(spent))
         if report.get('cost_status') == 'unknown' and (report.get('model_calls') or 0) > 0:
             held['unmetered'] = True

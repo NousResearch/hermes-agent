@@ -367,7 +367,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             _report_turn(result)
 
     # Emitted from the settled result, after every follow-up / steer / goal turn that could replace it.
-    if isinstance(result, dict) and result.get("spend_ceiling"):
+    if isinstance(result, dict) and (result.get("spend_ceiling") or {}).get("stop"):  # a running tally is not a stop
         # The machine-readable stop (ceiling, estimate, overshoot, calls) for CI logs; the exit code says which.
         print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
 

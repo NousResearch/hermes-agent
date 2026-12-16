@@ -815,9 +815,12 @@ class GatewayAgent:
         ceiling = getattr(self, "spend_ceiling_usd", None)
         if ceiling is not None:
             # This invocation's `--max-budget-usd` (agent/spend_ceiling.bind): bound to the admission it
-            # submits, never to the session, so a later resume runs under its own flags only.
+            # submits, never to the session, so a later resume runs under its own flags only. Its earlier
+            # turns' spend rides along (``_tally_spend``): a follow-up continues the balance.
             params["spend_ceiling"] = {"usd": ceiling,
-                                       "require_pricing": bool(getattr(self, "spend_ceiling_strict", False))}
+                                       "require_pricing": bool(getattr(self, "spend_ceiling_strict", False)),
+                                       "spent_usd": float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0),
+                                       "unmetered": bool(getattr(self, "spend_ceiling_prior_unmetered", False))}
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -1499,8 +1502,25 @@ class GatewayAgent:
         # cumulative count, which moves per response, so an unanswered ask stays main's ``~`` estimate.
         counted = isinstance(calls, int) and not isinstance(calls, bool) and not out.get("interrupted")
         self._turn_api_calls = calls if counted else None
+        self._tally_spend(out)
         self._apply_usage(stored, usage, turn)
         return out
+
+    def _tally_spend(self, out):
+        """Carry this invocation's spend into its next turn. A ceilinged turn's result reports the
+        invocation's running total (``agent/spend_ceiling.tally``); a turn that answered without one
+        (an adopted turn the gateway admitted, a worker that died) spent an unknown amount, which a
+        ``--require-pricing`` run refuses to continue past."""
+        if getattr(self, "spend_ceiling_usd", None) is None:
+            return
+        report = out.get("spend_ceiling")
+        spent = report.get("estimated_usd") if isinstance(report, dict) else None
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+            if report.get("cost_status") == "unknown" and (report.get("model_calls") or 0) > 0:
+                self.spend_ceiling_prior_unmetered = True
+        elif (out.get("api_calls") or 0) > 0:
+            self.spend_ceiling_prior_unmetered = True
 
     def _paint_owed(self, turn, out, complete, stream_callback):
         """After a replay gap, the reply once (``owed_reply``): a reuse this terminal showed whole stays

@@ -12307,6 +12307,16 @@
             "default": false,
             "title": "Require Pricing",
             "type": "boolean"
+          },
+          "spent_usd": {
+            "default": 0.0,
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "unmetered": {
+            "default": false,
+            "title": "Unmetered",
+            "type": "boolean"
           }
         },
         "required": [

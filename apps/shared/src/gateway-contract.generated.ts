@@ -5837,6 +5837,8 @@ export interface CanonicalModelOverride {
 export interface CanonicalSpendCeiling {
   usd: number
   require_pricing?: boolean
+  spent_usd?: number
+  unmetered?: boolean
 }
 /** ``prompt.submit``: the admission receipt, or ``{voice_stopped: true}``. */
 export type CanonicalSubmitResult = AdmissionStatus | CanonicalVoiceStopped

@@ -1,0 +1,91 @@
+"""One `hermes chat -q --max-budget-usd` invocation shares ONE balance across all its turns.
+
+Follow-ups inside the invocation (a handed-back /steer, a quiet notify completion, a Kanban goal
+turn) each submit their own admission. Each used to resend the full ceiling, and the owner re-based
+spend at that admission's start, so a $0.05 run could spend $0.04 on every turn forever. The client
+(``GatewayAgent``) now carries the invocation's running total from each turn's result into the next
+submit; a separate invocation (a resume) still starts from zero.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from agent import spend_ceiling
+from gateway.session_cli_turn import admit_cli_turn, bind_turn_spend_ceiling, cli_turn_scope
+from hermes_cli.gateway_agent import GatewayAgent
+
+
+def _client(ceiling, strict=False):
+    """A one-shot thin client as ``_run_quiet_single_query`` binds it (one per invocation)."""
+    client = object.__new__(GatewayAgent)
+    client.__dict__.update(_session_id="s-1", _voice_turn_pending=False, _client_surface_pending=None,
+                           _pending_cli_user_message=None, _finite=True, clarify_callback=None,
+                           _turn_route=None, _turn_reasoning=None, _moa_preset=None)
+    client._state = lambda: SimpleNamespace(info={})
+    spend_ceiling.bind(client, ceiling, strict)
+    return client
+
+
+def _turn(client, owner, n, cost, status="estimated"):
+    """One admission on the owner's cached agent: submit, admit, bind, gate, one priced call, settle."""
+    committed = admit_cli_turn(client._submit_params(f"turn {n}", None, None)).get("cli_turn_v1")
+    turn = SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id=f"a{n}"))
+    with cli_turn_scope(f"a{n}", committed):
+        bind_turn_spend_ceiling(turn, owner)
+    stop = spend_ceiling.stop_before_call(owner, 0)
+    if stop is not None:
+        result = {"completed": False, "api_calls": 0, "spend_ceiling": stop[2]}
+    else:
+        owner.session_estimated_cost_usd += cost
+        owner.session_api_calls += 1
+        owner.session_cost_status = status
+        result = {"completed": True, "api_calls": 1, "spend_ceiling": spend_ceiling.tally(owner, 1)}
+    getattr(client, "_tally_spend", lambda _r: None)(result)  # absent on base: the behavioural red
+    return result
+
+
+@pytest.fixture
+def owner(monkeypatch):
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", lambda *a, **k: True)
+    # The gateway's cached agent for the session: $5 already spent by earlier, unrelated runs.
+    return SimpleNamespace(model="m", provider="custom", base_url=None, api_key=None, api_mode="chat_completions",
+                           session_estimated_cost_usd=5.0, session_api_calls=7, session_cost_status="estimated")
+
+
+def test_follow_up_turns_share_the_invocation_balance_and_a_resume_starts_fresh(owner):
+    client = _client(0.05)
+    first = _turn(client, owner, 1, 0.04)
+    second = _turn(client, owner, 2, 0.04)  # $0.04 < $0.05 left on entry: its one call is made
+    third = _turn(client, owner, 3, 0.04)
+    assert not first["spend_ceiling"].get("stop") and not second["spend_ceiling"].get("stop")
+    assert second["spend_ceiling"]["estimated_usd"] == pytest.approx(0.08)  # the invocation's total
+    assert third["spend_ceiling"]["stop"] == "ceiling", "a follow-up got a fresh budget"
+    assert third["api_calls"] == 0 and spend_ceiling.exit_code_for(third) == spend_ceiling.SPEND_CEILING_EXIT_CODE
+    # A separate invocation resuming the same session (same cached agent) gets its own budget.
+    assert not _turn(_client(0.05), owner, 4, 0.01)["spend_ceiling"].get("stop")
+
+
+def test_strict_run_refuses_a_follow_up_after_an_unmetered_turn_including_in_managed_workers(owner, tmp_path, monkeypatch):
+    client = _client(0.05, strict=True)
+    _turn(client, owner, 1, 0.0, status="unknown")  # answered, but its response could not be priced
+    refused = _turn(client, owner, 2, 0.01)
+    assert refused["spend_ceiling"]["stop"] == "unpriced" and refused["spend_ceiling"]["cause"] == "response_unmetered"
+    # A turn that answered with no tally at all (adopted, or its worker died) is unmetered too.
+    lost = _client(0.05, strict=True)
+    lost._tally_spend({"completed": True, "api_calls": 2})
+    assert lost._submit_params("x", None, None)["spend_ceiling"]["unmetered"] is True
+    # A managed worker builds a fresh agent per turn: the carried balance binds it the same way.
+    from agent import managed_worker as worker
+    carried = admit_cli_turn({"text": "x", "spend_ceiling": {"usd": 0.05, "spent_usd": 0.06}})["cli_turn_v1"]
+    frame = {"policy": {"request_json": json.dumps({"spend_ceiling_v1": carried["spend_ceiling"]})}}
+    monkeypatch.setattr("gateway.session_worker_construct.worker_route", lambda *_: {})
+    fresh = worker._construct_agent(frame, SimpleNamespace, None, model="m", provider="custom", base_url=None,
+                                    api_key=None, session_estimated_cost_usd=0.0, session_cost_status="unknown")
+    assert spend_ceiling.stop_before_call(fresh, 0)[2]["estimated_usd"] == pytest.approx(0.06)
+    for bad in ({"usd": 1, "spent_usd": -1}, {"usd": 1, "spent_usd": True}, {"usd": 1, "unmetered": 1}):
+        with pytest.raises(Exception):
+            admit_cli_turn({"spend_ceiling": bad})

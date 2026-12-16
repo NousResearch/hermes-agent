@@ -22,7 +22,7 @@ from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
-from agent.spend_ceiling import stop_before_call
+from agent.spend_ceiling import stop_before_call, tally as spend_tally
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
@@ -907,8 +907,10 @@ def finalize_turn(
             (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
         ).get("service_tier"),
         "session_id": agent.session_id,
-        # The invocation's spend-ceiling stop (agent/spend_ceiling.py), read for the one-shot exit code.
-        **({"spend_ceiling": spend_ceiling_report} if spend_ceiling_report is not None else {}),
+        # The invocation's spend-ceiling stop (agent/spend_ceiling.py), read for the one-shot exit code;
+        # without a stop, its running total, which the client carries into the invocation's next turn.
+        **({"spend_ceiling": report} if (report := spend_ceiling_report or spend_tally(agent, api_call_count))
+           is not None else {}),
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()

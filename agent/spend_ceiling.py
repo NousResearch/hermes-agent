@@ -34,13 +34,18 @@ def parse_ceiling(value: str) -> float:
     return amount
 
 
-def bind(agent: Any, ceiling_usd: Optional[float], strict: bool) -> None:
+def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: float = 0.0,
+         unmetered: bool = False) -> None:
     """Attach this invocation's ceiling to its agent (None = no ceiling). Spend is measured from here:
-    a resumed or cached agent's earlier runs never count against a new invocation's ceiling."""
+    a resumed or cached agent's earlier runs never count against a new invocation's ceiling.
+    ``spent_usd`` / ``unmetered`` carry what this invocation's EARLIER turns (follow-ups, steers,
+    notification and goal turns) already spent, so one invocation shares one balance across turns."""
     agent.spend_ceiling_usd = ceiling_usd
     agent.spend_ceiling_strict = bool(strict and ceiling_usd is not None)
-    agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0)
+    agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(spent_usd or 0.0)
     agent.spend_ceiling_base_calls = int(getattr(agent, "session_api_calls", 0) or 0)
+    agent.spend_ceiling_prior_usd = float(spent_usd or 0.0)
+    agent.spend_ceiling_prior_unmetered = bool(unmetered and ceiling_usd is not None)
 
 
 def _route_has_pricing(agent: Any) -> bool:
@@ -55,20 +60,34 @@ def _unmetered_cause(agent: Any, status: Any) -> Optional[str]:
     this invocation already got must have been priced: an earlier priced one never stands in for it."""
     if not _route_has_pricing(agent):
         return "route_unpriced"
+    if getattr(agent, "spend_ceiling_prior_unmetered", False):  # an earlier turn of this invocation
+        return "response_unmetered"
     responded = int(getattr(agent, "session_api_calls", 0) or 0) > int(getattr(agent, "spend_ceiling_base_calls", 0) or 0)
     return "response_unmetered" if responded and status == "unknown" else None
 
 
-def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str, dict[str, Any]]]:
-    """``(exit_reason, message, report)`` when the next model call must not be made, else None."""
+def tally(agent: Any, api_call_count: int) -> Optional[dict[str, Any]]:
+    """The invocation's running spend report (no ``stop``) when a ceiling is bound, else None. Every
+    ceilinged turn result carries it: ``estimated_usd`` is the INVOCATION's total so far (earlier turns
+    included), which the submitting client sends back as the next turn's ``spent_usd``."""
     ceiling = getattr(agent, "spend_ceiling_usd", None)
     if ceiling is None:
         return None
     spent = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(
         getattr(agent, "spend_ceiling_base_usd", 0.0) or 0.0)
     status = getattr(agent, "session_cost_status", "unknown")
-    report = {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
-              "cost_status": status, "model": getattr(agent, "model", None)}
+    if getattr(agent, "spend_ceiling_prior_unmetered", False):
+        status = "unknown"  # an earlier turn's response went unmetered: the total is a lower bound
+    return {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
+            "cost_status": status, "model": getattr(agent, "model", None)}
+
+
+def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """``(exit_reason, message, report)`` when the next model call must not be made, else None."""
+    report = tally(agent, api_call_count)
+    if report is None:
+        return None
+    ceiling, spent, status = report["ceiling_usd"], report["estimated_usd"], report["cost_status"]
     if getattr(agent, "spend_ceiling_strict", False) and (cause := _unmetered_cause(agent, status)):
         report["stop"], report["cause"] = "unpriced", cause
         why = (f"no price is known for {report['model']}" if cause == "route_unpriced"

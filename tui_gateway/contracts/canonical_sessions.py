@@ -258,6 +258,9 @@ class CanonicalSpendCeiling(Params):
     # The classic one-shot CLI's `--max-budget-usd` / `--require-pricing`, for this admission only.
     usd: float
     require_pricing: bool = False
+    # What the same invocation's earlier turns spent (and whether one went unmetered): one balance.
+    spent_usd: float = 0.0
+    unmetered: bool = False
 
 
 class CanonicalSubmitParams(CanonicalSessionParams):

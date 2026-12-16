@@ -22,6 +22,10 @@ def submit_cli_turn_fields(params):
     return {key: params[key] for key in _SUBMIT_FIELDS if key in params}
 
 
+def _dollars(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def admit_cli_turn(params):
     """Wire fields -> committed ``cli_turn_v1`` (``{}`` when absent); malformed values are refused."""
     committed = {}
@@ -62,13 +66,17 @@ def admit_cli_turn(params):
     ceiling = params.get('spend_ceiling')
     if ceiling is not None:
         usd = ceiling.get('usd') if isinstance(ceiling, dict) else None
-        if (not isinstance(ceiling, dict) or set(ceiling) - {'usd', 'require_pricing'}
-                or isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd < float('inf')
-                or type(ceiling.get('require_pricing', False)) is not bool):
+        spent = ceiling.get('spent_usd', 0.0) if isinstance(ceiling, dict) else None
+        if (not isinstance(ceiling, dict) or set(ceiling) - {'usd', 'require_pricing', 'spent_usd', 'unmetered'}
+                or not _dollars(usd) or not 0 < usd < float('inf') or not _dollars(spent) or not 0 <= spent < float('inf')
+                or type(ceiling.get('require_pricing', False)) is not bool
+                or type(ceiling.get('unmetered', False)) is not bool):
             raise AuthorityRefusal('invalid_params')
         # `hermes chat -q --max-budget-usd`: this admission's ceiling, never the session's (a resume
-        # carries its own flags, or none).
-        committed['spend_ceiling'] = {'usd': float(usd), 'require_pricing': ceiling.get('require_pricing', False)}
+        # carries its own flags, or none). ``spent_usd`` / ``unmetered``: what the same invocation's
+        # earlier turns spent, so its follow-ups share one balance instead of each getting a fresh one.
+        committed['spend_ceiling'] = {'usd': float(usd), 'require_pricing': ceiling.get('require_pricing', False),
+                                      'spent_usd': float(spent), 'unmetered': ceiling.get('unmetered', False)}
     return {'cli_turn_v1': committed} if committed else {}
 
 
@@ -244,7 +252,8 @@ def bind_turn_spend_ceiling(turn, agent):
     agent's runtime cannot enforce it, else None."""
     from agent.spend_ceiling import bind, unenforceable_refusal
     ceiling = cli_turn(turn._ctx.inbound_message_id).get('spend_ceiling') or {}
-    bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')))
+    bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')), ceiling.get('spent_usd', 0.0),
+         bool(ceiling.get('unmetered')))
     return unenforceable_refusal(agent)
 
 

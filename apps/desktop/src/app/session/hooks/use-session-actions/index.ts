@@ -2,7 +2,6 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
-import { $dismissedMainDraftKey } from '@/app/chat/sidebar/provisional-chats'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -35,7 +34,7 @@ import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { announceGoneSessionDraft, migrateSessionDraft, nextFreshDraftKey } from '@/store/composer'
+import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -152,6 +151,7 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { retireDismissedFreshDrafts, serveFreshDraftKey } from './fresh-draft-handoff'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -272,6 +272,8 @@ export function useSessionActions({
   const transcriptHydrationByRuntimeRef = useRef(new Map<string, symbol>())
   const coldDisplayReadsRef = useRef(new Map<string, symbol>())
   const branchCreateFlightsRef = useRef(new Map<string, Promise<SessionCreateResponse>>())
+
+  useEffect(() => retireDismissedFreshDrafts(), [])
 
   // Stored id we just created/forked and navigated to. creatingSessionRef stays
   // true until routedSessionId + selection both agree on this id — clearing via
@@ -475,7 +477,7 @@ export function useSessionActions({
         : undefined
 
       if (draftOptions.rotateFreshDraftKey !== false) {
-        nextFreshDraftKey(draftOptions.resumeOwnerDraft, key => key === $dismissedMainDraftKey.get())
+        serveFreshDraftKey(draftOptions.resumeOwnerDraft)
       }
 
       resetViewSync()

@@ -41,6 +41,7 @@ import {
   resumeDesktopBootForRetry,
   setDesktopBootStep
 } from '@/store/boot'
+import { forgetFreshDraftsForConnection } from '@/store/composer'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
 import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
@@ -91,6 +92,7 @@ import {
   currentProfileSelectionRevision,
   ensureGatewayProfile,
   foregroundShows,
+  newChatOwnerKey,
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
@@ -1530,6 +1532,8 @@ export function useGatewayBoot({
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
+      // A new-chat draft parked for (or opened on) the old endpoint must not come back on it.
+      forgetFreshDraftsForConnection(payload.connectionId, newChatOwnerKey())
 
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact

@@ -4,6 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import type * as Hermes from '@/hermes'
 
+// Lets a test hold a gateway dial open, so a pick stays in flight after its draft rendered.
+const dialGate = vi.hoisted(() => ({
+  dropped: null as null | ((url: string) => boolean),
+  hold: null as null | ((url: string) => Promise<void> | undefined)
+}))
+
 vi.mock('@/app/contrib/hooks/use-background-sync', () => ({ resetLiveRuntimeTracking: vi.fn() }))
 vi.mock('@/hermes', async importOriginal => {
   const actual = await importOriginal<typeof Hermes>()
@@ -13,14 +19,19 @@ vi.mock('@/hermes', async importOriginal => {
     getProfiles: vi.fn(async () => ({ profiles: [{ name: 'default' }] })),
     hermesApi: vi.fn(async () => ({ current: 'default', profiles: [{ name: 'default' }] })),
     HermesGateway: class {
-      connectionState = 'closed'
+      state = 'closed'
       wsUrl = ''
+      get connectionState() {
+        return dialGate.dropped?.(this.wsUrl) ? 'closed' : this.state
+      }
       connect = async (url: string) => {
         this.wsUrl = url
-        this.connectionState = 'open'
+        await dialGate.hold?.(url)
+        this.wsUrl = url
+        this.state = 'open'
       }
       close = () => {
-        this.connectionState = 'closed'
+        this.state = 'closed'
       }
       onEvent = () => () => undefined
       onState = () => () => undefined
@@ -29,14 +40,22 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
+import { $dismissedMainDraftKey } from '@/app/chat/sidebar/provisional-chats'
 import {
+  retireDismissedFreshDrafts,
+  serveFreshDraftKey
+} from '@/app/session/hooks/use-session-actions/fresh-draft-handoff'
+
+import {
+  type ComposerAttachment,
+  forgetFreshDraftsForConnection,
   freshDraftScope,
   nextFreshDraftKey,
   resetParkedFreshDrafts,
   stashSessionDraft,
   takeSessionDraft
 } from './composer'
-import { _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
+import { $activeConnectionId, _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
 import {
   closeSecondaryGateways,
   configureGatewayRegistry,
@@ -50,7 +69,10 @@ import {
   $newChatRoute,
   $showAllProfiles,
   ensureGatewayAgent,
-  newSessionInAgent
+  newChatOwnerKey,
+  newSessionInAgent,
+  requestFreshSession,
+  selectProfile
 } from './profile'
 import { setConnection } from './session'
 
@@ -60,7 +82,8 @@ const registry: DesktopConnectionsRegistry = {
   secureTokenStorage: true,
   connections: [
     { id: 'homelab', kind: 'remote', label: 'Home', tokenSet: true, tokenPreview: null },
-    { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null }
+    { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null },
+    { id: 'work', kind: 'remote', label: 'Work', tokenSet: true, tokenPreview: null }
   ]
 }
 
@@ -108,26 +131,40 @@ beforeEach(async () => {
   await ensureGatewayAgent('homelab', 'default')
 })
 
-// The chat controller's answer to a fresh-session request (startFreshSessionDraft's key step).
+// The chat controller's key step for a fresh-session request (startFreshSessionDraft), and its
+// dismissed-draft watcher: the same production functions useSessionActions runs.
 let stopFresh: () => void = () => undefined
-const dismissed = new Set<string>()
+let stopRetire: () => void = () => undefined
 
 beforeEach(() => {
   resetParkedFreshDrafts()
-  dismissed.clear()
-  stopFresh = $freshSessionRequest.listen(() =>
-    nextFreshDraftKey($freshSessionRequestOptions.get().resumeOwnerDraft, key => dismissed.has(key))
-  )
+  $dismissedMainDraftKey.set(null)
+  stopRetire = retireDismissedFreshDrafts()
+  stopFresh = $freshSessionRequest.listen(() => serveFreshDraftKey($freshSessionRequestOptions.get().resumeOwnerDraft))
 })
 
 afterEach(() => {
+  dialGate.hold = null
+  dialGate.dropped = null
   stopFresh()
+  stopRetire()
   closeSecondaryGateways()
   $newChatRoute.set(null)
 })
 
-const typeDraft = (text: string) => stashSessionDraft(null, text, [])
+const file = (label: string): ComposerAttachment => ({ id: `file:${label}`, kind: 'file', label })
+const typeDraft = (text: string, attachments: ComposerAttachment[] = []) => stashSessionDraft(null, text, attachments)
 const shownDraft = () => takeSessionDraft(null).text
+const shownFiles = () => takeSessionDraft(null).attachments.map(attachment => attachment.label)
+// The sidebar's Delete on the main draft row: production keeps only the last dismissed key.
+const dismissShownDraft = () => $dismissedMainDraftKey.set(freshDraftScope())
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => (resolve = done))
+
+  return { promise, resolve }
+}
 
 it('brings the new-chat draft back when the user switches machines and returns', async () => {
   await selectConnection('homelab')
@@ -170,7 +207,7 @@ it('does not revive a draft that was sent or emptied before the switch', async (
 it('does not revive a draft whose row the user deleted', async () => {
   await selectConnection('homelab')
   typeDraft('deleted row')
-  dismissed.add(freshDraftScope())
+  dismissShownDraft()
 
   await selectConnection('local')
   await selectConnection('homelab')
@@ -184,5 +221,120 @@ it('leaves the draft behind when the user started another new chat on purpose', 
 
   await selectConnection('local')
   await selectConnection('homelab')
+  expect(shownDraft()).toBe('')
+})
+
+it('keeps text and files with their own machine across sequential switches', async () => {
+  await selectConnection('homelab')
+  typeDraft('home text', [file('home.png')])
+
+  await selectConnection('local')
+  expect(shownFiles()).toEqual([])
+  typeDraft('device text', [file('device.pdf')])
+
+  await selectConnection('work')
+  expect(shownDraft()).toBe('')
+  expect(shownFiles()).toEqual([])
+
+  await selectConnection('homelab')
+  expect(shownDraft()).toBe('home text')
+  expect(shownFiles()).toEqual(['home.png'])
+
+  await selectConnection('local')
+  expect(shownDraft()).toBe('device text')
+  expect(shownFiles()).toEqual(['device.pdf'])
+})
+
+it('never parks the draft shown for a pick in flight under the machine left before it', async () => {
+  await selectConnection('homelab')
+  typeDraft('home text', [file('home.png')])
+
+  // A → B: B's draft renders while B's gateway is still resolving; C is clicked meanwhile and queues.
+  const localDial = deferred<void>()
+  let held = 0
+  // B's socket drops once its draft is up, so its activation re-dials and stays in flight.
+  dialGate.dropped = url => url.includes('local') && newChatOwnerKey() === 'local::default' && held === 0
+  dialGate.hold = url => {
+    if (url.includes('local') && newChatOwnerKey() === 'local::default') {
+      held++
+
+      return localDial.promise
+    }
+  }
+  const toLocal = selectConnection('local')
+  await vi.waitFor(() => expect(held).toBeGreaterThan(0))
+  expect($activeConnectionId.get()).toBe('homelab')
+  typeDraft('device text', [file('device.pdf')])
+  const toWork = selectConnection('work')
+  localDial.resolve()
+  await Promise.allSettled([toLocal, toWork])
+  dialGate.hold = null
+  dialGate.dropped = null
+  expect(shownDraft()).toBe('')
+
+  await selectConnection('homelab')
+  expect(shownDraft()).toBe('home text')
+  expect(shownFiles()).toEqual(['home.png'])
+
+  await selectConnection('local')
+  expect(shownDraft()).toBe('device text')
+  expect(shownFiles()).toEqual(['device.pdf'])
+})
+
+it('brings a profile draft back on profile A → B → A, and an explicit New chat still starts blank', async () => {
+  await selectConnection('homelab')
+  typeDraft('default profile text', [file('default.txt')])
+
+  selectProfile('research')
+  expect(shownDraft()).toBe('')
+  typeDraft('research text')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
+
+  selectProfile('default')
+  expect(shownDraft()).toBe('default profile text')
+  expect(shownFiles()).toEqual(['default.txt'])
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('default'))
+
+  selectProfile('research')
+  expect(shownDraft()).toBe('research text')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
+
+  // New chat on purpose abandons the research draft: a round trip does not bring it back.
+  requestFreshSession()
+  expect(shownDraft()).toBe('')
+  selectProfile('default')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('default'))
+  selectProfile('research')
+  expect(shownDraft()).toBe('')
+})
+
+it('never brings back an earlier dismissed draft after a later one is dismissed', async () => {
+  await selectConnection('homelab')
+  typeDraft('dismissed on Home')
+  dismissShownDraft()
+
+  await selectConnection('local')
+  typeDraft('dismissed on This device')
+  dismissShownDraft()
+
+  await selectConnection('homelab')
+  expect(shownDraft()).toBe('')
+  await selectConnection('local')
+  expect(shownDraft()).toBe('')
+})
+
+it('drops drafts kept for a machine whose connection was edited or removed', async () => {
+  await selectConnection('homelab')
+  typeDraft('home before edit')
+  await selectConnection('local')
+  typeDraft('device before removal')
+
+  // Home re-pointed while parked; This device removed while its draft is on screen.
+  forgetFreshDraftsForConnection('homelab', newChatOwnerKey())
+  forgetFreshDraftsForConnection('local', newChatOwnerKey())
+
+  await selectConnection('homelab')
+  expect(shownDraft()).toBe('')
+  await selectConnection('local')
   expect(shownDraft()).toBe('')
 })

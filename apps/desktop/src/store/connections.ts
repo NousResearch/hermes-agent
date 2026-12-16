@@ -12,7 +12,6 @@ import {
   SOURCE_SWITCH_DIAL_TIMEOUT_MS,
   withTimeout
 } from '@/lib/with-timeout'
-import { parkFreshDraft } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
 import {
@@ -33,8 +32,10 @@ import {
   currentNewChatIntent,
   ensureGatewayAgent,
   isLegacyNewChatProfile,
+  newChatOwnerKey,
   normalizeProfileKey,
   openGatewayAgent,
+  parkLeavingNewChat,
   pinLegacyNewChatProfile,
   refreshActiveProfile,
   requestFreshSession
@@ -280,8 +281,15 @@ function undoDraftRehome(rehome: DraftRehome): void {
     return
   }
 
+  // The failed pick's draft stays parked for its own owner; the restored owner gets theirs back.
+  parkLeavingNewChat()
   rehome.restore()
-  requestFreshSession({ preserveRoute: rehome.preserveRoute })
+  const resumeOwnerDraft = newChatOwnerKey()
+  requestFreshSession(
+    resumeOwnerDraft
+      ? { preserveRoute: rehome.preserveRoute, resumeOwnerDraft }
+      : { preserveRoute: rehome.preserveRoute }
+  )
   rehome.undoneAs = currentNewChatIntent()
 }
 
@@ -825,10 +833,9 @@ export async function selectConnection(connectionId: string, options: SelectConn
     if (noNewerDraftIntent(draftIntent, ahead)) {
       // The open runtime belongs to the gateway being left; unbind it now, not
       // when the fresh draft renders, so nothing pairs it with the target.
-      // Leaving a new chat: keep its draft for this owner, so switching back resumes it.
-      if (currentConnectionId && !$activeSessionId.get() && !$selectedStoredSessionId.get()) {
-        parkFreshDraft(`${currentConnectionId}::${currentProfile}`)
-      }
+      // Leaving a new chat: park its draft under the owner it was opened for (a pick ahead may
+      // already show its own draft), so switching back resumes it.
+      parkLeavingNewChat()
 
       setActiveSessionId(null)
       setSelectedStoredSessionId(null)

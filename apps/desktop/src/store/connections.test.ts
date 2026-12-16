@@ -70,8 +70,10 @@ vi.mock('@/store/profile', () => ({
   currentNewChatIntent: () => newChatIntent,
   ensureGatewayAgent,
   isLegacyNewChatProfile,
+  newChatOwnerKey: () => null,
   normalizeProfileKey: (name: null | string | undefined) => (name ?? '').trim() || 'default',
   openGatewayAgent,
+  parkLeavingNewChat: () => undefined,
   pinLegacyNewChatProfile,
   refreshActiveProfile,
   requestFreshSession

@@ -19,6 +19,7 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
+import { freshDraftOwnerKey, parkFreshDraft } from '@/store/composer'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
 import {
@@ -491,6 +492,20 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   return {
     connectionId,
     profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+  }
+}
+
+/** `<connection>::<profile>` of the new chat on screen: whom its draft belongs to right now. */
+export function newChatOwnerKey(): null | string {
+  const route = resolveNewChatOwnerRoute()
+
+  return route ? freshDraftOwnerKey(route.connectionId, normalizeProfileKey(route.profile)) : null
+}
+
+/** A switch is leaving the new chat on screen: park its draft for the owner it was typed for. */
+export function parkLeavingNewChat(): void {
+  if (!$activeSessionId.get() && !$selectedStoredSessionId.get()) {
+    parkFreshDraft(newChatOwnerKey())
   }
 }
 
@@ -1144,6 +1159,12 @@ export function selectProfile(name: string): void {
   // Until this switch lands the window has not moved, so New session keeps the
   // default meanwhile (and after a failure) instead of the profile it may never reach.
   const commitPick = beginProfilePick()
+
+  // Leaving a new chat for another profile keeps its draft for the owner it was typed for.
+  if (switching) {
+    parkLeavingNewChat()
+  }
+
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1154,7 +1175,9 @@ export function selectProfile(name: string): void {
 
   if (switching) {
     leaveForeignProjectScope(target)
-    requestFreshSession()
+    // Coming back to a profile resumes the new-chat draft parked for it there.
+    const resumeOwnerDraft = newChatOwnerKey()
+    requestFreshSession(resumeOwnerDraft ? { resumeOwnerDraft } : {})
   }
 
   // A profile with a remote override can fail to activate because the remote

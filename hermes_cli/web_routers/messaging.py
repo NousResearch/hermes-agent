@@ -1381,15 +1381,25 @@ async def test_messaging_platform(platform_id: str, profile: Optional[str] = Non
     return result(False, "Setup looks complete, but the gateway has not reported a connection yet. Restart the gateway.")
 
 
+def _discord_check_bot_token():
+    from gateway.platform_env import bundled_sibling
+    onboarding = bundled_sibling("discord", "onboarding")
+    checker = getattr(onboarding, "check_bot_token", None)
+    if checker is None:
+        raise HTTPException(status_code=503, detail="Discord onboarding plugin is unavailable.")
+    return checker
+
+
 @router.post("/api/messaging/discord/check")
 async def check_discord_bot(profile: Optional[str] = None):
-    from plugins.platforms.discord.onboarding import check_bot_token
+    from agent.secret_scope import get_secret
     from tools.discord_tool import DiscordAPIError
 
+    check_bot_token = _discord_check_bot_token()
+
     def _run():
-        with _profile_scope(profile) as scoped_dir:
-            token = load_env().get("DISCORD_BOT_TOKEN") or (
-                "" if scoped_dir is not None else os.getenv("DISCORD_BOT_TOKEN", ""))
+        with _profile_scope(profile):
+            token = get_secret("DISCORD_BOT_TOKEN", "") or ""
         if not token.strip():
             raise HTTPException(status_code=400, detail="Save a Discord bot token first.")
         return check_bot_token(token).as_payload()

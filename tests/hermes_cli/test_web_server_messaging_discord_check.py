@@ -109,7 +109,7 @@ def test_unreachable_discord_is_safe_gateway_error(discord_check, monkeypatch):
 
 @pytest.mark.parametrize("error_kind", ["header", "discord"])
 def test_exception_text_never_reaches_response(discord_check, monkeypatch, error_kind):
-    from plugins.platforms.discord import onboarding
+    from gateway.platform_env import bundled_sibling
     from tools.discord_tool import DiscordAPIError
 
     client, home, _standin = discord_check
@@ -118,9 +118,30 @@ def test_exception_text_never_reaches_response(discord_check, monkeypatch, error
     def fail(_token):
         raise ValueError(TOKEN) if error_kind == "header" else DiscordAPIError(503, TOKEN)
 
+    onboarding = bundled_sibling("discord", "onboarding")
+    assert onboarding is not None
     monkeypatch.setattr(onboarding, "check_bot_token", fail)
     response = _check(client)
     assert response.status_code == (400 if error_kind == "header" else 502)
+    assert TOKEN not in response.text
+
+
+def test_secret_source_token_is_resolved_for_named_profile(discord_check, monkeypatch):
+    """A token supplied by a profile secret source (not plaintext .env) is honored by Check bot."""
+    from agent import secret_scope
+
+    client, _home, _standin = discord_check
+    real_build = secret_scope.build_profile_secret_scope
+
+    def build_with_source(profile_dir):
+        scope = dict(real_build(profile_dir))
+        scope["DISCORD_BOT_TOKEN"] = TOKEN
+        return scope
+
+    monkeypatch.setattr(secret_scope, "build_profile_secret_scope", build_with_source)
+    response = _check(client)
+    assert response.status_code == 200
+    assert response.json()["app_id"] == APP_ID
     assert TOKEN not in response.text
 
 

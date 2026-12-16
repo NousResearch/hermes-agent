@@ -548,15 +548,18 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def meeting_lineage_tagged(self, session_id):
         """``agent.meeting_recall.is_meeting`` for this worker's session: the owner walks the lineage and its
-        tag rows (a worker reads no ``state_meta``). Raises like every owner read, so callers fail closed."""
+        tag rows (a worker reads no ``state_meta``). Raises like every owner read, so callers fail closed.
+        Hops off a running loop: delegation and memory gates read it inside Relay-driven tool callbacks."""
         self._session(session_id)
-        return bool(self._apply('session.meeting_tagged', {})['value'])
+        return bool(call_off_event_loop(self._apply, 'session.meeting_tagged', {})['value'])
 
     def inherit_meeting_tags(self, session_id, source_session_id):
         """``agent.meeting_recall.inherit_meeting`` onto this worker's session from a subagent it delegated: the
-        owner copies the tag rows. Raises like every owner write, so the delegation result is withheld."""
+        owner copies the tag rows. Raises like every owner write, so the delegation result is withheld. Hops off
+        a running loop: ``delegate_task`` finalizes its children inside a Relay-driven tool callback."""
         self._session(session_id)
-        return bool(self._apply('session.inherit_meeting', {'source': str(source_session_id)})['value'])
+        return bool(call_off_event_loop(
+            self._apply, 'session.inherit_meeting', {'source': str(source_session_id)})['value'])
 
     def get_compression_failure_cooldown_row(self, session_id):
         row = self.get_session(session_id)

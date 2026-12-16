@@ -50,6 +50,20 @@ def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
     if sys.pycache_prefix:  # a sealed payload must never get __pycache__ writes
         argv += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
     argv += ["-c", _CHILD, os.fspath(scratch), _encode_lineage(rules.lineage_with_start_times()), *sys.path]
+    # prune_low_io_priority: a prune pass is pure background hygiene. Under a large fleet the
+    # passes used to run at normal priority and their interpreter imports contended with the
+    # gateway's store reads - session.resume answered past the client's 30s budget and old
+    # chats opened only after a retry. Where the tools exist, run every pass nicest-first so
+    # interactive work always wins the CPU and the disk.
+    if sys.platform == "posix":
+        import shutil as _shutil
+
+        priority: list[str] = []
+        if _shutil.which("nice"):
+            priority += ["nice", "-n", "19"]
+        if _shutil.which("ionice"):
+            priority += ["ionice", "-c", "3"]
+        argv = priority + argv
     from hermes_cli._subprocess_compat import popen_detached
     # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
     reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)

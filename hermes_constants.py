@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import sys
+import threading
 from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
@@ -1050,6 +1051,11 @@ SCRATCH_DIR_MARKER_ENV = "HERMES_SCRATCH_DIR"
 SCRATCH_MAX_IDLE_HOURS = 24
 _SCRATCH_PRUNE_STAMP = ".last_prune"
 _SCRATCH_PRUNE_INTERVAL_SECONDS = 3600
+# prune_spawn_rate_limit: process-wide cap on freshly spawned prune passes (see
+# ``prune_scratch_dir_if_due``). Deferred roots keep a lapsed stamp and are served later.
+_PRUNE_SPAWN_LOCK = threading.Lock()
+_PRUNE_SPAWN_TIMES: list[float] = []
+_PRUNE_SPAWN_MAX_PER_MINUTE = 6
 _scratch_pruned_roots: set[Path] = set()
 
 # AF_UNIX socket paths cap at 104 bytes (macOS) / 108 (Linux). Chrome appends
@@ -1325,12 +1331,27 @@ def prune_scratch_dir_if_due(scratch: Path, *, running_service: bool = False) ->
             return False
     except OSError:
         pass
+    # prune_spawn_rate_limit: every caller (gateway housekeeping, the boot hook, any
+    # ``get_scratch_dir`` resolution) funnels through here, and each pass is a fresh interpreter
+    # importing the hermes stack. On a ~90-profile fleet every root's hourly stamp lapses in the
+    # same minute, and all the passes used to spawn together; the CPU/import storm stalled the
+    # gateway's store reads and session.resume blew the client's 30s budget, so old chats only
+    # opened after a retry or two. Rate-limit spawns process-wide and leave deferred roots
+    # unstamped: they stay due and are served by a later caller/tick, spreading the hour.
+    with _PRUNE_SPAWN_LOCK:
+        now = time.monotonic()
+        while _PRUNE_SPAWN_TIMES and now - _PRUNE_SPAWN_TIMES[0] > 60.0:
+            _PRUNE_SPAWN_TIMES.pop(0)
+        if len(_PRUNE_SPAWN_TIMES) >= _PRUNE_SPAWN_MAX_PER_MINUTE:
+            return False
     started = False
     with contextlib.suppress(Exception):
         stamp.touch()
         from hermes_constants_scratch_detach import spawn_prune
 
         spawn_prune(scratch, running_service=running_service)
+        with _PRUNE_SPAWN_LOCK:
+            _PRUNE_SPAWN_TIMES.append(time.monotonic())
         started = True
     return started
 

@@ -61,6 +61,9 @@ def housekeeping_settled_results() -> None:
             _housekeeping_chore("Settled result compaction", store.maintenance.compact_settled_results)
 
 
+_SCRATCH_PRUNE_MAX_SPAWNS_PER_TICK = 6
+
+
 def housekeeping_scratch_prune(runner) -> None:
     """Hourly idle-scratch prune for every home this gateway serves.
 
@@ -83,9 +86,21 @@ def housekeeping_scratch_prune(runner) -> None:
     config = getattr(runner, "config", None)
     if getattr(config, "multiplex_profiles", False):
         homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
+    # scratch_prune_stagger: on a large fleet every root's hourly stamp lapses within the same
+    # minute, and one tick used to hand off ~90 detached prune passes at once - each a full
+    # interpreter importing the hermes stack before touching its (usually tiny) scratch tree.
+    # That simultaneous CPU/import spike stalled the gateway's store-bound request paths:
+    # session.resume answered past the client's 30s budget, so old chats only opened on the
+    # second or third try. Start at most a few passes per tick and leave the rest unstamped:
+    # a deferred root stays due, so the next tick (60s later) serves the following few, and
+    # the whole hour spreads across ~15 gentle minutes.
+    remaining = _SCRATCH_PRUNE_MAX_SPAWNS_PER_TICK
     for home in dict.fromkeys(homes):
+        if remaining <= 0:
+            break
         scratch = home / "cache" / "scratch"
         if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
+            remaining -= 1
             logger.info("Scratch prune: started the idle pass for %s", home)
 
 

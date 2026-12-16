@@ -342,23 +342,45 @@ class ForgetRemoved(Result):
     file: str
 
 
-class ForgetChats(Result):
-    """Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable."""
+class ForgetSearchStatus(WireEnum):
+    """One receipt lookup: ``unknown`` means it could not run, never that nothing matched."""
 
-    status: str
+    found = "found"
+    none = "none"
+    unknown = "unknown"
+
+
+class ForgetChats(Result):
+    """Possible chat matches for the opening words."""
+
+    status: ForgetSearchStatus
     count: int
     sessions: list[str]
 
 
+class ForgetProviderStatus(WireEnum):
+    """``not_contacted``: the journey delete never reaches an external provider; ``unknown``: config unreadable."""
+
+    not_contacted = "not_contacted"
+    unknown = "unknown"
+
+
 class ForgetProvider(Result):
     name: str
-    status: str  # ``not_contacted``: the journey delete never reaches an external provider
+    status: ForgetProviderStatus
+
+
+class ForgetReviewKind(WireEnum):
+    """``refresh_prompt``: rebuild one chat's saved prompt; ``review_chats``: open the session picker."""
+
+    refresh_prompt = "refresh_prompt"
+    review_chats = "review_chats"
 
 
 class ForgetReview(Result):
     """A cleanup the user may run after reviewing; never run by the delete itself."""
 
-    kind: str  # ``refresh_prompt`` (one chat's saved prompt) | ``review_chats`` (open the session picker)
+    kind: ForgetReviewKind
     command: str
     effect: str
     session: str | None = None

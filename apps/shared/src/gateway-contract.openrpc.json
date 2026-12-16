@@ -20326,11 +20326,10 @@
       },
       "ForgetChats": {
         "additionalProperties": false,
-        "description": "Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable.",
+        "description": "Possible chat matches for the opening words.",
         "properties": {
           "status": {
-            "title": "Status",
-            "type": "string"
+            "$ref": "#/components/schemas/ForgetSearchStatus"
           },
           "count": {
             "title": "Count",
@@ -20360,8 +20359,7 @@
             "type": "string"
           },
           "status": {
-            "title": "Status",
-            "type": "string"
+            "$ref": "#/components/schemas/ForgetProviderStatus"
           }
         },
         "required": [
@@ -20370,6 +20368,15 @@
         ],
         "title": "ForgetProvider",
         "type": "object"
+      },
+      "ForgetProviderStatus": {
+        "description": "``not_contacted``: the journey delete never reaches an external provider; ``unknown``: config unreadable.",
+        "enum": [
+          "not_contacted",
+          "unknown"
+        ],
+        "title": "ForgetProviderStatus",
+        "type": "string"
       },
       "ForgetReceipt": {
         "additionalProperties": false,
@@ -20473,8 +20480,7 @@
         "description": "A cleanup the user may run after reviewing; never run by the delete itself.",
         "properties": {
           "kind": {
-            "title": "Kind",
-            "type": "string"
+            "$ref": "#/components/schemas/ForgetReviewKind"
           },
           "command": {
             "title": "Command",
@@ -20519,6 +20525,25 @@
         ],
         "title": "ForgetReview",
         "type": "object"
+      },
+      "ForgetReviewKind": {
+        "description": "``refresh_prompt``: rebuild one chat's saved prompt; ``review_chats``: open the session picker.",
+        "enum": [
+          "refresh_prompt",
+          "review_chats"
+        ],
+        "title": "ForgetReviewKind",
+        "type": "string"
+      },
+      "ForgetSearchStatus": {
+        "description": "One receipt lookup: ``unknown`` means it could not run, never that nothing matched.",
+        "enum": [
+          "found",
+          "none",
+          "unknown"
+        ],
+        "title": "ForgetSearchStatus",
+        "type": "string"
       },
       "FreeTierAckNoticeResult": {
         "additionalProperties": false,

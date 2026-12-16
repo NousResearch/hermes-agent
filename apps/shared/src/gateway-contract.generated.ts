@@ -4647,24 +4647,30 @@ export interface ForgetReceipt {
 export interface ForgetRemoved {
   file: string
 }
-/** Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable. */
+/** Possible chat matches for the opening words. */
 export interface ForgetChats {
-  status: string
+  status: ForgetSearchStatus
   count: number
   sessions: string[]
 }
+/** One receipt lookup: ``unknown`` means it could not run, never that nothing matched. */
+export type ForgetSearchStatus = 'found' | 'none' | 'unknown'
 export interface ForgetProvider {
   name: string
-  status: string
+  status: ForgetProviderStatus
 }
+/** ``not_contacted``: the journey delete never reaches an external provider; ``unknown``: config unreadable. */
+export type ForgetProviderStatus = 'not_contacted' | 'unknown'
 /** A cleanup the user may run after reviewing; never run by the delete itself. */
 export interface ForgetReview {
-  kind: string
+  kind: ForgetReviewKind
   command: string
   effect: string
   session?: string | null
   sessions?: string[] | null
 }
+/** ``refresh_prompt``: rebuild one chat's saved prompt; ``review_chats``: open the session picker. */
+export type ForgetReviewKind = 'refresh_prompt' | 'review_chats'
 /** ``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``. */
 export interface LearningMutationResult {
   ok: boolean

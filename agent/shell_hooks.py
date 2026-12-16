@@ -519,7 +519,9 @@ def _parse_mcp_entry(event: str, index: int, raw: dict[str, Any], mcp_servers: A
 
 def _mcp_relative_path(kwargs: dict[str, Any]) -> Optional[str]:
     """The edited path from the tool's args, relative to cwd; ``None`` when absent or outside cwd."""
-    args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
+    args = kwargs.get("args")
+    if not isinstance(args, dict):
+        return None
     raw = args.get("path") or args.get("file_path")
     if not isinstance(raw, str) or not raw.strip():
         return None
@@ -555,7 +557,8 @@ def _run_mcp_check(spec: ShellHookSpec, kwargs: dict[str, Any]) -> Optional[Any]
     if refusal := _mcp_check_refusal(spec, kwargs):
         logger.warning("MCP check %s refused (event=%s): %s", label, spec.event, refusal)
         return None
-    sources = {"relative_path": _mcp_relative_path(kwargs), "tool_name": kwargs.get("tool_name"),
+    relative_path = _mcp_relative_path(kwargs)
+    sources = {"relative_path": relative_path, "tool_name": kwargs.get("tool_name"),
                "session_id": kwargs.get("session_id") or ""}
     arguments = {param: sources[src] for param, src in mcp.get("args", {}).items()}
     if any(value is None for value in arguments.values()):
@@ -580,7 +583,7 @@ def _run_mcp_check(spec: ShellHookSpec, kwargs: dict[str, Any]) -> Optional[Any]
     logger.info("MCP check %s ran for %s (%d chars)", label, sources["relative_path"], len(text))
     if spec.event != "transform_tool_result":
         return None
-    return _with_check_output(kwargs.get("result"), label, sources["relative_path"], text)
+    return _with_check_output(kwargs.get("result"), label, relative_path or "", text)
 
 
 def _with_check_output(result: Any, label: str, path: str, text: str) -> str:

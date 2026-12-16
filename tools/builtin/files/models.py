@@ -367,13 +367,15 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
 def _keep_paired_line_endings(old: list[tuple[str, str]], new: list[tuple[str, str]],
                               kept_lines: Sequence[Optional[int]], fallback: Optional[str]) -> str:
     """``_keep_untouched_line_endings`` with the pairing given: a kept line keeps its
-    ending; the n-th other line after it lands on the n-th line removed there (the
-    last one when it runs out) and takes that line's ending."""
+    original bytes (a tolerant match may differ in surrounding whitespace, which a
+    context line never asks to change); the n-th other line after it lands on the
+    n-th line removed there (the last one when it runs out) and takes that line's
+    ending."""
     out: list[str] = []
     after, landed = 0, 0  # original line after the last kept one; other lines since
     for j, ((body, ending), i) in enumerate(zip(new, kept_lines)):
         if i is not None:
-            after, landed = i + 1, 0
+            after, landed, body = i + 1, 0, old[i][0]
         if i is not None and bool(old[i][1]) == bool(ending):
             ending = old[i][1]
         elif ending:

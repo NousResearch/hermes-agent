@@ -200,6 +200,10 @@ def test_text_added_after_context_keeps_the_contexts_own_ending(tmp_path, mode, 
     (b"A\nX\r\nX\nB\n", " A\n-X\n X\n B", b"A\nX\nB\n"),
     (b"A\nX\r\nX\nB\n", " A\n X\n-X\n B", b"A\nX\r\nB\n"),
     (b"A\n\r\n\nB\n", " A\n-\n \n B", b"A\n\nB\n"),
+    # Tolerant match: context keeps its own whitespace, the +/- lines stay as written.
+    (b"A  \nX\r\nX\nB\n", " A\n-X\n X\n B", b"A  \nX\nB\n"),
+    (b"if x:\t\n    y = 1\n    z = 2\n", " if x:\n-    y = 1\n-    z = 2\n+    y = 1\n+z = 2",
+     b"if x:\t\n    y = 1\nz = 2\n"),
 ])
 def test_v4a_context_line_keeps_its_bytes_beside_an_identical_removed_line(
         tmp_path, original, hunk, expected):

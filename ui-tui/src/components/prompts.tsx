@@ -215,18 +215,14 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   )
 }
 
-/** Rows the clarify panel spends around the active question's text: header, footer, page line,
- * the prompt cell's padding and the composer/status rows below it. */
-const CLARIFY_CHROME_ROWS = 10
+/** Rows outside the clarify panel's own lines: the prompt cell's padding and the status/composer rows. */
+const CLARIFY_OUTER_ROWS = 7
 
-/**
- * How many wrapped lines of the active question fit on screen: whatever the terminal leaves once
- * the choices, the other questions' one-line rows and the surrounding chrome are drawn (at least 3),
- * so a long question pages instead of pushing its choices below the bottom edge.
- */
-export function clarifyQuestionPageSize(termRows: number, choiceRows: number, otherQuestions: number) {
-  return Math.max(3, termRows - choiceRows - otherQuestions - CLARIFY_CHROME_ROWS)
-}
+/** Terminal rows `text` takes once wrapped to `width` columns, the way Ink lays it out. */
+const wrappedRows = (text: string, width: number) =>
+  text
+    .split('\n')
+    .reduce((n, line) => n + wrapAnsi(line, Math.max(1, width), { hard: true, trim: false }).split('\n').length, 0)
 
 export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
   const T = useT()
@@ -294,15 +290,50 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   const answeredCount = questions.filter(q => answers[q.qid] !== undefined).length
   const remainingCount = questions.length - answeredCount
 
-  // The active question is wrapped to the panel and paged (PgUp/PgDn) when it is taller than the
-  // room left above its choices; the others collapse to their first line until Tab selects them.
+  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
+
+  const hint = typing
+    ? T.prompt.clarify.typingHint(enterAction)
+    : multi
+      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
+      : T.prompt.clarify.hint(enterAction)
+
+  const footer = `${answeredCount}/${questions.length} answered · ${hint}`
+
+  // The active question is wrapped to the panel and paged when it is taller than the room the
+  // terminal leaves once everything else in the panel is drawn at its wrapped height: header, the
+  // other questions (one line each until Tab selects them), saved answers, choices, page line, footer.
+  const rowWidth = Math.max(20, cols - 4)
+
   const questionLines = (activeQuestion?.question ?? '')
     .split('\n')
     .flatMap(line => wrapAnsi(line, Math.max(20, cols - 6), { hard: true, trim: false }).split('\n'))
 
-  const choiceRows = typing || activeChoices.length === 0 ? 1 : activeChoices.length + 1
-  const pageSize = clarifyQuestionPageSize(termRows, choiceRows, questions.length - 1)
-  const { end: qEnd, pages: qPages, start: qStart } = commandPage(questionLines.length, qPage, pageSize)
+  const choiceLabels =
+    typing || activeChoices.length === 0
+      ? [`> ${custom}`]
+      : [...activeChoices, T.prompt.clarify.other].map((c, ci) => `▸ ${multi ? '[ ] ' : ''}${ci + 1}. ${c}`)
+
+  const savedAnswerRows = questions.reduce((n, q) => {
+    const answer = answers[q.qid]
+
+    return answer === undefined
+      ? n
+      : n + wrappedRows(answer ? clarifyAnswerText(answer, q.multiSelect) : T.prompt.clarify.skipped, rowWidth)
+  }, 0)
+
+  const otherRows =
+    2 +
+    (questions.length - 1) +
+    savedAnswerRows +
+    choiceLabels.reduce((n, label) => n + wrappedRows(label, rowWidth), 0) +
+    wrappedRows(footer, Math.max(20, cols - 2))
+
+  const pageSize = Math.max(3, termRows - otherRows - CLARIFY_OUTER_ROWS)
+  const qPages = Math.max(1, Math.ceil(questionLines.length / pageSize))
+  // A resize or entering Other changes the page size: keep the page index inside the new range.
+  const qPageNow = Math.min(qPage, qPages - 1)
+  const { end: qEnd, start: qStart } = commandPage(questionLines.length, qPageNow, pageSize)
 
   const lockActive = (value: string) => {
     if (activeQuestion) {
@@ -323,12 +354,16 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   const togglePick = (choice: string) =>
     setPicked(current => (current.includes(choice) ? current.filter(v => v !== choice) : [...current, choice]))
 
-  // PgUp/PgDn page the active question in every mode, typing included; no other key uses them here.
-  useInput((_ch, key) => {
-    const delta = Number(key.pageDown) - Number(key.pageUp)
+  // Alt+PgUp/PgDn page the active question in every mode (plain PgUp/PgDn keep scrolling the
+  // transcript behind the prompt); `v` steps through the pages like the approval prompt while
+  // choosing, wrapping back to the top.
+  useInput((ch, key) => {
+    const step = key.meta ? Number(key.pageDown) - Number(key.pageUp) : 0
 
-    if (delta) {
-      setQPage(p => Math.max(0, Math.min(qPages - 1, p + delta)))
+    if (step) {
+      setQPage(p => Math.max(0, Math.min(qPages - 1, Math.min(p, qPages - 1) + step)))
+    } else if (ch === 'v' && !typing && activeChoices.length) {
+      setQPage(p => (Math.min(p, qPages - 1) + 1) % qPages)
     }
   })
 
@@ -404,14 +439,6 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
       }
     }
   })
-
-  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
-
-  const hint = typing
-    ? T.prompt.clarify.typingHint(enterAction)
-    : multi
-      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
-      : T.prompt.clarify.hint(enterAction)
 
   return (
     <Box flexDirection="column">
@@ -491,9 +518,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
         )
       })}
 
-      <Text color={t.color.muted}>
-        {answeredCount}/{questions.length} answered · {hint}
-      </Text>
+      <Text color={t.color.muted}>{footer}</Text>
     </Box>
   )
 }

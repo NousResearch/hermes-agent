@@ -27,7 +27,7 @@ export const overlaysEn = {
       skipped: '(skipped)',
       toggle: 'Space toggle',
       page: (from: number, to: number, total: number) =>
-        `question lines ${from}–${to} of ${total} · PgUp/PgDn to read the rest`,
+        `question lines ${from}–${to} of ${total} · v or Alt+PgDn for the rest`,
       confirmAndContinue: 'confirm and continue',
       lockAnswer: 'lock answer',
       typingHint: (enterAction: string) => `Enter ${enterAction} · Esc back`,

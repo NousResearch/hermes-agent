@@ -24,7 +24,7 @@ export const deErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Lokaler Modellserver nicht erreichbar',
     body: 'Der lokale Modellserver läuft noch nicht: Er startet möglicherweise noch. Versuchen Sie es gleich noch einmal oder wechseln Sie zu einem anderen Modell.',
     bodyNoRetry:
-      'Der lokale Modellserver ist ausgeschaltet. Starten Sie ihn in der Hermes-Desktop-App oder mit `hermes model` im Terminal, oder wechseln Sie zu einem anderen Modell.'
+      'Wählen Sie in der Hermes-Desktop-App „Laufzeit installieren“ oder, falls sie bereits installiert ist, „Einschalten“. Sie können auch `hermes model` im Terminal ausführen oder das Modell wechseln.'
   },
   data_policy_denied: {
     title: 'Dieser Chat braucht ein Modell, das nicht mit Ihren Daten trainiert',

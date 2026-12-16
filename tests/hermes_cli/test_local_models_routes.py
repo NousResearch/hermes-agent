@@ -439,6 +439,26 @@ def test_runtime_install_rejects_impossible_combo(client, monkeypatch):
     assert "not pinned" in r.json()["detail"]
 
 
+def test_missing_engine_guides_activation_and_start_without_installing(client, monkeypatch):
+    import pm
+    from hermes_cli.local_runtime import binaries, bootstrap
+
+    _write_fake_gguf(bootstrap.models_dir() / "mine.gguf")
+    installs = []
+    monkeypatch.setattr(binaries, "installed_engine", lambda *a, **kw: None)
+    monkeypatch.setattr(pm, "ensure", lambda name, **kw: installs.append(name))
+    job = client.post("/api/local-models/activate", json={"model_id": "mine"}).json()
+    result = _poll_job(client, job["job_id"])
+    assert result["status"] == "error"
+    assert "Install runtime" in result["error"]
+    response = client.post("/api/local-models/server", json={"action": "start"})
+    assert response.status_code == 409
+    assert "Install runtime" in response.json()["detail"]
+    status = client.get("/api/local-models/status").json()
+    assert not status["enabled"] and not status["active_model_id"]
+    assert not installs
+
+
 def test_job_poll_unknown_404s(client):
     assert client.get("/api/local-models/jobs/deadbeef").status_code == 404
 

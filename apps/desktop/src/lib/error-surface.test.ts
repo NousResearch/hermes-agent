@@ -250,6 +250,7 @@ describe('managed local model server down', () => {
 
     expect(card(true).body).toMatch(/retry/i)
     expect(card(false).body).not.toMatch(/retry/i)
+    expect(card(false).body).toMatch(/install runtime/i)
     expect(card(false).body).toContain('hermes model')
 
     for (const copy of Object.values(TRANSLATIONS)) {

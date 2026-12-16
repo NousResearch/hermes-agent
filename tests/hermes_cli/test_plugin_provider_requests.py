@@ -32,9 +32,10 @@ TOKEN = _jwt()
 
 
 class _Stub:
-    def __init__(self, status=200, location="", echo=False):
+    def __init__(self, status=200, location="", echo=False, routes=None):
         self.seen: list[dict] = []
         stub = self
+        routes = routes or {}
 
         class Handler(BaseHTTPRequestHandler):
             def _answer(self):
@@ -49,7 +50,12 @@ class _Stub:
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"you_sent": self.headers.get("Authorization")}).encode() if echo
-                                 else b'{"value": "ek_ephemeral", "expires_at": 1}')
+                                 else routes.get(self.path.split("?")[0], b'{"value": "ek_ephemeral", "expires_at": 1}'))
+
+            def do_CONNECT(self):  # as an environment proxy: record the tunnel request, refuse it
+                stub.seen.append({"path": self.path, "headers": dict(self.headers), "body": b""})
+                self.send_response(403)
+                self.end_headers()
 
             do_GET = do_POST = _answer
 
@@ -328,6 +334,66 @@ def test_nous_plaintext_loopback_request_ignores_environment_proxies(portal, mon
     assert result.status == 200
     assert proxy.seen == []
     assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+
+
+def _proxy_env(monkeypatch, proxy_url: str):
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, proxy_url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "")
+
+
+def _expired_nous_sign_in(portal_url: str = ""):
+    _nous_sign_in(portal_url)
+    store = json.loads((_home() / "auth.json").read_text())
+    store["providers"]["nous"]["expires_at"] = "2000-01-01T00:00:00+00:00"
+    (_home() / "auth.json").write_text(json.dumps(store))
+
+
+REFRESHED = _jwt() + "-refreshed"
+
+
+def test_nous_refresh_inside_the_call_also_bypasses_environment_proxies(monkeypatch):
+    """An expired sign-in is refreshed by the resolver: that POST carries the refresh token, so on a
+    plaintext loopback Portal it must reach the Portal directly too, not the proxy."""
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    token_reply = json.dumps({"access_token": REFRESHED, "refresh_token": "rotated-rt", "expires_in": 3600})
+    issuer, proxy = _Stub(routes={"/api/oauth/token": token_reply.encode()}), _Stub()
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", issuer.url)
+    _proxy_env(monkeypatch, proxy.url)
+    try:
+        _expired_nous_sign_in()
+        result = _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    finally:
+        issuer.close()
+        proxy.close()
+
+    assert proxy.seen == []
+    assert [seen["path"] for seen in issuer.seen] == ["/api/oauth/token", "/api/home-servers"]
+    assert issuer.seen[0]["headers"]["x-nous-refresh-token"] == "fake-rt"
+    assert issuer.seen[1]["headers"]["Authorization"] == f"Bearer {REFRESHED}"
+    assert result.status == 200
+
+
+def test_nous_refresh_over_https_still_honours_environment_proxies(monkeypatch):
+    """Positive control: an HTTPS Portal's refresh still goes through the configured proxy (as a tunnel)."""
+    import httpx
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    proxy = _Stub()
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", "https://portal.staging-nousresearch.com")
+    _proxy_env(monkeypatch, proxy.url)
+    try:
+        _expired_nous_sign_in("https://portal.staging-nousresearch.com")
+        with pytest.raises(httpx.ProxyError, match="nous"):
+            _plugin(declares=True, provider="nous").mint("https://portal.staging-nousresearch.com/api/home-servers")
+    finally:
+        proxy.close()
+    assert [seen["path"] for seen in proxy.seen] == ["portal.staging-nousresearch.com:443"]
+    assert "fake-rt" not in json.dumps(proxy.seen[0]["headers"])
 
 
 class _MalformedPortal:

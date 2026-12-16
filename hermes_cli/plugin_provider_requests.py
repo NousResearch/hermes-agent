@@ -8,7 +8,8 @@ second refresher races Hermes's locked refresh and can sign the user out. Instea
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
 status, headers and body. A plaintext ``http`` request (loopback only) ignores environment proxies, so
-the bearer cannot reach a proxy in clear text. Hermes never hands the plugin its auth objects, and the
+the bearer cannot reach a proxy in clear text; the Nous resolver's own token refresh dials a plaintext
+Portal directly too (``auth_nous._nous_http_client``). Hermes never hands the plugin its auth objects, and the
 exact credential it attached is replaced with ``[REDACTED]`` wherever the response or a request error
 echoes it; encoded or derived forms of the credential are not detected.
 

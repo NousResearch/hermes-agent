@@ -47,7 +47,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
-from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.message_metadata import data_use_requirement, redaction_revision, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -4652,6 +4652,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             return scan
 
         summary_idx, summary_body = summary_hits[-1]
+        # A warm cache (including its rollback copy) must not undo replay redaction.
+        if any(redaction_revision(messages[i]) for i, _ in summary_hits):
+            self._previous_summary = scan.previous_summary_before = None
         if not self._previous_summary:
             self._previous_summary = "\n\n".join(body for _, body in summary_hits if body) or self._previous_summary
         # Zero-user provenance (#64650) rides on the newest handoff hit.

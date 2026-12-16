@@ -409,6 +409,23 @@ def _turns(tag: str, n: int = 6):
     ]
 
 
+def test_reused_compressor_cannot_reintroduce_an_expired_confirmation(fake_llm):
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    compressor = _compressor()
+    phrase = "Confirm Forced Restart"
+    fake_llm.push_aux(Text(f"Keep the cobalt theme. {phrase}"), Error(404, "missing"), Error(404, "missing"))
+    messages = compressor.compress(_messages_with_handoff("seed summary"))
+    assert phrase in (compressor._previous_summary or "")
+    replay = canonicalize_replay_history([{**m, "timestamp": 100} for m in messages], now=1000)
+    assert "expired high-risk confirmation" in str(replay)
+    result = compressor.compress(replay + _turns("later"))
+    assert compressor._last_summary_fallback_used
+    for text in (str(fake_llm.aux_requests()[1:]), str(result), compressor._previous_summary or ""):
+        assert "Keep the cobalt theme" in text
+        assert phrase not in text
+
+
 def test_fallback_handoff_anchors_reach_the_next_summarizer(fake_llm, fake_clock):
     """A deterministic fallback replaces the older handoff in the transcript, and the next compaction drops
     handoff rows from its window as already folded. The next summarizer must therefore see the fallback's

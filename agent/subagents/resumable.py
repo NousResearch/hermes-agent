@@ -138,7 +138,7 @@ def _limits():
 def _subagent_write(record: dict[str, Any], *, state: str, pinned: bool, expires_at: Optional[float],
                     stop_cause: Optional[str] = None):
     from persistence.authority.subagents import SubagentState, SubagentWrite
-    # ``auto_claim`` / ``auto_cancel`` mark only a claim no run has started yet: a written run record never carries them.
+    # Claim and cancellation markers belong to the ledger, never to a caller's replacement document.
     record = {k: v for k, v in record.items() if k not in ("state", "stop_cause", "auto_claim", "auto_cancel")}
     document = json.loads(json.dumps(record, ensure_ascii=False, default=str))
     return SubagentWrite(state=SubagentState(state), pinned=pinned, stop_cause=stop_cause,

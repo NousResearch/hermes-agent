@@ -388,11 +388,13 @@ def _noticed(message: str, home: Path, feature: LeftCoreFeature, process_env: bo
 
 
 def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[str], dict]:
-    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*.
+    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*;
+    its rows read ``origin`` ``migration`` unless the caller named itself first (``default_plugins``).
     A plugin *home*'s ``plugins.disabled`` names when the enable runs (also an entry the operator wrote while
     the download ran) is placed but left off (``kept_disabled``): only the user's own enable lifts it."""
     def _install(name: str, discard: Optional[Path] = None,
                  on_step: Optional[Callable[[object], None]] = None) -> dict:
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)
@@ -400,9 +402,10 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
             if discard is not None:  # the caller's own leftover tree, removed under this same binding
                 from hermes_cli.plugins_cmd_remove import _remove_plugin_core
                 _remove_plugin_core(discard)
-            return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
-                                            assume_deps_consent=_unattended_consent() if consent is None
-                                            else consent, on_step=on_step)
+            with install_origin("migration"):
+                return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
+                                                assume_deps_consent=_unattended_consent() if consent is None
+                                                else consent, on_step=on_step)
         finally:
             reset_hermes_home_override(token)
     return _install

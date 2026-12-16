@@ -1,17 +1,17 @@
 name: hermes-g2-bridge
 title: G2 Bridge
 repo: https://github.com/dandacompany/hermes-g2-bridge
-sha: 0796a2cbce05c3207f9423fe7559bf35115d8899
-version: "0.1.1"
+sha: e159f532192bb096f068970b835645c38d3823a6
+version: "0.2.0"
 description: "Control an Even G2 Custom Agent listener in Desktop. Routes to selected local Bot Chats. Disclosure — runs a private HTTP listener when started (restored on backend restart until stopped), uses one shared secret, reads local profile metadata and submits turns with the selected bots’ existing tool permissions."
 maintainer: dandacompany
 tier: community
 category: desktop
 requires_hermes: ">=1.0.3"
-platforms: [macos]
-docs_url: https://github.com/dandacompany/hermes-g2-bridge#readme
+platforms: [macos, windows]
+docs_url: https://github.com/dandacompany/hermes-g2-bridge/blob/e159f532192bb096f068970b835645c38d3823a6/docs/setup.md
 screenshots:
-  - https://raw.githubusercontent.com/dandacompany/hermes-g2-bridge/0796a2cbce05c3207f9423fe7559bf35115d8899/docs/desktop.png
+  - https://raw.githubusercontent.com/dandacompany/hermes-g2-bridge/e159f532192bb096f068970b835645c38d3823a6/docs/desktop/06-running.png
 known_issues:
   - "Local default owner only. Gateway client and profile scope imports may change between Hermes releases."
 capabilities:

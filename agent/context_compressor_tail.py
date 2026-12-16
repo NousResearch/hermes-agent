@@ -220,6 +220,41 @@ def with_skill_safety_rule(
 
 _SKILL_SAFETY_SUFFIX = f"\n\n{SKILL_SAFETY_RULE}"
 
+REQUIRED_SKILLS_UNAVAILABLE_HEADING = "## Required Skills Unavailable"
+
+
+def skill_restorable(name: str) -> bool:
+    """Whether ``skill_view(name)`` would load *name* now: the same resolver the reload marker sends the model to."""
+    import json
+    from tools.skills_tool import skill_view
+    try:
+        return bool(json.loads(skill_view(name, preprocess=False)).get("success"))
+    except Exception:
+        return False
+
+
+def with_required_skill_check(
+    summary: str, head: list[dict[str, Any]], tail: list[dict[str, Any]], restorable=skill_restorable,
+) -> tuple[str, list[str]]:
+    """``(summary, unrestorable)`` for a delegated child's handoff. Its pruned skills governed the pinned brief's
+    task, and a marker only says "reload": each one that no longer loads gets named once, with an explicit stop,
+    so the child reports the gap instead of continuing without those instructions. Restorable skills stay plain
+    markers (no body re-injection, no prefix growth)."""
+    from agent.context_compressor import _extract_pruned_skill_names
+    from session_rules.turns import _content_text_for_contains
+    texts = (summary, *(_content_text_for_contains(m.get("content")) for m in (*head, *tail) if isinstance(m, dict)))
+    names = list(dict.fromkeys(n for text in texts for n in _extract_pruned_skill_names(text)))
+    missing = [name for name in names if not restorable(name)]
+    if not missing or any(REQUIRED_SKILLS_UNAVAILABLE_HEADING in text for text in texts):
+        return summary, missing
+    listed = ", ".join(f"'{name}'" for name in missing)
+    return (
+        f"{summary}\n\n{REQUIRED_SKILLS_UNAVAILABLE_HEADING}\n"
+        f"These skills governed this task, were pruned in compaction, and can no longer be loaded: {listed}. "
+        "STOP: do not continue any step that depends on them. End now with a final response stating which "
+        "required skill could not be restored and what remains undone."
+    ), missing
+
 
 def without_skill_safety_rule(content: str) -> str:
     """*content* minus an attached :data:`SKILL_SAFETY_RULE` (a ruled prune stub is still a stub)."""

@@ -1,7 +1,7 @@
 name: ics-calendar
 title: ICS Calendar & Free Slots
 repo: https://github.com/WissiW/hermes-ics-calendar
-sha: b4724e8971b9f9e283ade13edad88e6a411aad15
+sha: 9a50e8d5703dfe082eef74119698bcab02cc64d0
 version: "0.1.0"
 maintainer: WissiW
 tier: community

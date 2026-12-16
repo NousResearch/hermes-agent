@@ -781,6 +781,33 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
         allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))]
 
 
+_STYLE_CHOICES = {
+    "warmth": {"less": "Use a more neutral tone.", "more": "Use a warmer tone."},
+    "enthusiasm": {"less": "Be more understated.", "more": "Show more enthusiasm."},
+    "formatting": {"less": "Use fewer headings and lists.", "more": "Use more headings and lists."},
+    "emoji": {"less": "Use fewer emoji.", "more": "Use more emoji."},
+}
+_STYLE_LABEL = "Response style: "
+
+
+def response_style(value: Any) -> str:
+    """Only fixed choices enter the prompt. Defaults cost no tokens."""
+    if not isinstance(value, dict):
+        return ""
+    parts = [choices[value[key]] for key, choices in _STYLE_CHOICES.items() if value.get(key) in ("less", "more")]
+    return _STYLE_LABEL + " ".join(parts) if parts else ""
+
+
+def restore_response_style(prompt: str) -> str:
+    """Keep the original style across a subsequent rebuild, not today's profile settings."""
+    text = prompt.rsplit("\n\n" + _pb.RUNTIME_ENVIRONMENT_HEADING + "\n\n", 1)[0]
+    block = text.rsplit("\n\n", 1)[-1]
+    if not block.startswith(_STYLE_LABEL):
+        return ""
+    selected = {k: level for k, choices in _STYLE_CHOICES.items() for level, phrase in choices.items() if phrase in block}
+    return block if response_style(selected) == block else ""
+
+
 def _join_tier(parts: list[Optional[str]]) -> str:
     """Join non-empty parts; None/blank entries are dropped."""
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
@@ -843,6 +870,9 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
     volatile_parts.append(_timestamp_line(agent))
+    style = getattr(agent, "_response_style", "")
+    if isinstance(style, str) and style:
+        volatile_parts.append(style)
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.
     if environment_hints:

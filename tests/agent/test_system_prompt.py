@@ -40,6 +40,34 @@ def _make_agent(**overrides):
     return SimpleNamespace(**base)
 
 
+def test_response_style_is_independent_of_personality_and_frozen_on_resume():
+    from agent.agent_init import _apply_display_config
+    from agent.system_prompt import restore_response_style
+    from hermes_cli.personality import resolve_ephemeral_system_prompt
+
+    cfg: dict = {"display": {"personality": "editor"}, "personalities": {"editor": "Keep the  double space."}}
+    agent = _make_agent(skip_context_files=True)
+    _apply_display_config(agent, cfg, "cli")
+    before = build_system_prompt_parts(agent)
+    assert agent._response_style == ""
+    traits = {"emoji": "less", "warmth": "default", "formatting": ["more"], "enthusiasm": "custom text"}
+    cfg["display"]["response_style"] = traits
+    fresh = _make_agent(skip_context_files=True)
+    _apply_display_config(fresh, cfg, "cli")
+    styled = build_system_prompt_parts(fresh)
+    assert styled["stable"] == before["stable"]
+    assert "Response style: Use fewer emoji." in styled["volatile"]
+    assert "custom text" not in styled["volatile"]
+    assert resolve_ephemeral_system_prompt(cfg) == "Keep the  double space."
+    assert agent._response_style == ""
+    traits["emoji"] = "default"
+    _apply_display_config(agent, cfg, "cli")
+    assert agent._response_style == ""
+    assert restore_response_style(styled["volatile"]) == fresh._response_style
+    assert restore_response_style(before["volatile"]) == ""
+    assert restore_response_style("Response style: arbitrary text") == ""
+
+
 def _captured_context_cwd(agent):
     """The cwd build_system_prompt_parts hands to build_context_files_prompt."""
     captured = {}

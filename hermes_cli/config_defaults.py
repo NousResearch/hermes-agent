@@ -798,6 +798,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "display": {
         "compact": False,
         "personality": "",
+        "response_style": {
+            "warmth": "default", "enthusiasm": "default", "formatting": "default", "emoji": "default",
+        },
         "resume_display": "full",
         # Recap tuning for /resume and startup resume.
         "resume_exchanges": 10,            # max user+assistant pairs to show

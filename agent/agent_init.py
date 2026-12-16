@@ -1072,6 +1072,8 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
 
 
 def _apply_display_config(agent, _agent_cfg, platform):
+    from agent.system_prompt import response_style
+    agent._response_style = response_style(_cfg_dict(_agent_cfg, "display").get("response_style"))
     # show_commentary: Codex phase=commentary → interim path (true) or reasoning channel.
     agent.show_commentary = bool(_cfg_dict(_agent_cfg, "display").get("show_commentary", True))
 

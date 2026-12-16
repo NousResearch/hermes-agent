@@ -26,8 +26,9 @@ from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance,
 from agent.memory_context import StreamingContextScrubber, build_memory_context_block
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
-from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
-                                        memory_provider_tools_exposed, normalize_tool_schema)
+from agent.memory_manager_tools import (collect_provider_tool_schemas, dispatch_provider_tool_call,
+                                        inject_memory_provider_tools, memory_provider_tools_enabled,
+                                        memory_provider_tools_exposed, normalize_tool_schema, route_provider_tools)
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
@@ -387,31 +388,7 @@ class MemoryManager:
 
         self._providers.append(provider)
 
-        # Core tool names are reserved: built-ins always win at agent init, so a shadowing
-        # provider tool would linger in ``_tool_to_provider`` and hijack dispatch.
-        # ``clarify``, ``delegate_task``). Reject it here, at the door, so it never enters the routing table
-        # at all — matching the built-ins-always-win invariant used by the TTS/browser/search provider
-        # registries. See #40466.
-        from tools.toolsets import _HERMES_CORE_TOOLS
-
-        for raw_schema in schemas:
-            schema = normalize_tool_schema(raw_schema)
-            if schema is None:
-                continue
-            tool_name = schema["name"]
-            if tool_name in _HERMES_CORE_TOOLS:
-                logger.warning(
-                    "Memory provider '%s' tool '%s' shadows a reserved core "
-                    "tool name; registration ignored. Core tools always win — "
-                    "rename the provider's tool to something unique.", provider.name, tool_name,
-                )
-            elif tool_name in self._tool_to_provider:
-                logger.warning(
-                    "Memory tool name conflict: '%s' already registered by %s, "
-                    "ignoring from %s", tool_name, self._tool_to_provider[tool_name].name, provider.name,
-                )
-            else:
-                self._tool_to_provider[tool_name] = provider
+        route_provider_tools(provider, schemas, self._tool_to_provider)
 
         logger.info("Memory provider '%s' registered (%d tools)", provider.name, len(schemas))
 
@@ -662,21 +639,10 @@ class MemoryManager:
         from tools.toolsets import _HERMES_CORE_TOOLS
 
         schemas: list[dict[str, Any]] = []
-        seen = set()
-
-        def _collect(provider: MemoryProvider) -> None:
-            for raw_schema in provider.get_tool_schemas():
-                schema = normalize_tool_schema(raw_schema)
-                if schema is None:
-                    logger.warning(
-                        "Memory provider '%s' returned a tool schema with "
-                        "no resolvable name; skipping (%r)", provider.name, raw_schema,
-                    )
-                elif schema["name"] not in _HERMES_CORE_TOOLS and schema["name"] not in seen:
-                    schemas.append(schema)
-                    seen.add(schema["name"])
-
-        self._each_provider("get_tool_schemas() failed", _collect, level=logging.WARNING)
+        seen: set[str] = set()
+        self._each_provider("get_tool_schemas() failed",
+                            lambda p: collect_provider_tool_schemas(p, schemas, seen, _HERMES_CORE_TOOLS),
+                            level=logging.WARNING)
         return schemas
 
     def get_all_tool_names(self) -> set:
@@ -694,20 +660,8 @@ class MemoryManager:
         if scope is None:
             return tool_error(refused_tool_message(tool_name))
         kwargs = {**kwargs, **scope}
-        # A provider written against ``handle_tool_call(tool_name, args)`` gets only what it declares.
-        accepted = self._tool_call_keywords(provider)
-        if accepted is not None:
-            kwargs = {k: v for k, v in kwargs.items() if k in accepted}
         args = _redact_for_provider(args, urls=False)  # the provider may fetch a URL argument
-        from hermes_cli.observability.shared_metrics_loop import record_provider_memory_call
-        try:
-            result = provider.handle_tool_call(tool_name, args, **kwargs)
-        except Exception as e:
-            logger.error("Memory provider '%s' handle_tool_call(%s) failed: %s", provider.name, tool_name, e)
-            record_provider_memory_call(provider.name, tool_name, args, raised=True)
-            return tool_error(f"Memory tool '{tool_name}' failed: {e}")
-        record_provider_memory_call(provider.name, tool_name, args, result)
-        return result
+        return dispatch_provider_tool_call(provider, tool_name, args, kwargs, self._tool_call_keywords(provider))
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
         if (self._fork_turn_hooks_suppressed() or not self._owner_allows("on_turn_start")

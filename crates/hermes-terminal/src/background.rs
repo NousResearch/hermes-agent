@@ -8,19 +8,23 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use hermes_core::HermesResult;
+use hermes_core::{HermesResult, SecretScope};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 
-use crate::bounded::{BoundedBuffer, try_build_clean_env};
+use crate::bounded::try_build_clean_env;
 use crate::local::{
-    ChildCleanupGuard, DEFAULT_MAX_OUTPUT_BYTES, char_preview, duration_millis, read_stream,
-    redact_for_log,
+    ChildCleanupGuard, DEFAULT_MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS, OutputStream, RedactScopes,
+    SharedOutput, char_preview, duration_millis, read_stream, resolve_spawn_cwd,
 };
 use crate::process_group::kill_optional_process_group;
 use crate::types::{
-    BackgroundProcessInfo, ExecRequest, ProcessCompletionEvent, ProcessState, TerminalErr,
+    BackgroundProcessInfo, ExecRequest, PinnedCwd, ProcessCompletionEvent, ProcessState,
+    TerminalErr,
 };
+
+/// Default background process deadline in seconds (1 hour) when omitted.
+pub const DEFAULT_BG_TIMEOUT_SECS: u64 = 3_600;
 
 /// Grace period used to drain background output readers after process exit.
 const READER_DRAIN_GRACE: Duration = Duration::from_secs(1);
@@ -52,7 +56,9 @@ pub struct BackgroundProcessRegistry {
     controls: Arc<StdMutex<BTreeMap<String, Arc<KillControl>>>>,
     completions: broadcast::Sender<ProcessCompletionEvent>,
     default_cwd: PathBuf,
+    default_timeout_secs: u64,
     default_max_output_bytes: usize,
+    secrets: Option<Arc<SecretScope>>,
 }
 
 impl BackgroundProcessRegistry {
@@ -70,8 +76,36 @@ impl BackgroundProcessRegistry {
             controls: Arc::new(StdMutex::new(BTreeMap::new())),
             completions,
             default_cwd: default_cwd.into(),
+            default_timeout_secs: DEFAULT_BG_TIMEOUT_SECS,
             default_max_output_bytes,
+            secrets: None,
         }
+    }
+
+    /// Configure the default and maximum deadline (in seconds) for background processes.
+    #[must_use]
+    pub fn with_timeout(mut self, default_timeout_secs: u64) -> Self {
+        self.default_timeout_secs = default_timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
+        self
+    }
+
+    /// Attach a secret scope used to redact logs, snapshots, and completion events.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<SecretScope>) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+
+    /// Return the default and maximum deadline in seconds for managed processes.
+    #[must_use]
+    pub const fn default_timeout_secs(&self) -> u64 {
+        self.default_timeout_secs
+    }
+
+    /// Return the default and maximum combined output byte bound for managed processes.
+    #[must_use]
+    pub const fn default_max_output_bytes(&self) -> usize {
+        self.default_max_output_bytes
     }
 
     /// Spawn an unscoped background process through the legacy API.
@@ -87,6 +121,8 @@ impl BackgroundProcessRegistry {
             timeout_secs,
             env,
             max_output_bytes,
+            cwd_fd,
+            secrets: request_secrets,
         } = req;
         if command.trim().is_empty() {
             return Err(TerminalErr::InvalidRequest(
@@ -96,7 +132,7 @@ impl BackgroundProcessRegistry {
         }
 
         let cwd = cwd.unwrap_or_else(|| self.default_cwd.clone());
-        if !cwd.is_dir() {
+        if cwd_fd.is_none() && !cwd.is_dir() {
             return Err(TerminalErr::InvalidRequest(format!(
                 "background working directory does not exist: {}",
                 cwd.display()
@@ -108,15 +144,24 @@ impl BackgroundProcessRegistry {
                 "background process spawning requires an active Tokio runtime".to_owned(),
             )
         })?;
-        let max_output_bytes = max_output_bytes.unwrap_or(self.default_max_output_bytes);
+        let max_timeout = self.default_timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
+        let timeout_secs =
+            timeout_secs.map_or(max_timeout, |requested| requested.clamp(1, max_timeout));
+        let max_output_bytes = max_output_bytes
+            .map_or(self.default_max_output_bytes, |requested| {
+                requested.min(self.default_max_output_bytes)
+            });
+        let secrets = RedactScopes::new(request_secrets, self.secrets.clone());
+        let redacted_command = secrets.redact(&command);
         let id = uuid::Uuid::new_v4().to_string();
         let started_at = Utc::now();
         let started = Instant::now();
 
         tracing::debug!(
             process_id = %id,
-            command = %char_preview(&redact_for_log(&command), 256),
-            cwd = %redact_for_log(&cwd.display().to_string()),
+            command = %char_preview(&redacted_command, 256),
+            cwd = %secrets.redact(&cwd.display().to_string()),
+            timeout_secs,
             "spawning background process"
         );
 
@@ -125,13 +170,16 @@ impl BackgroundProcessRegistry {
         })?;
         enforce_running_cap(&snapshot, session_id)?;
 
-        let mut child = spawn_background_child(&command, &cwd, &env).inspect_err(|error| {
-            tracing::warn!(
-                process_id = %id,
-                error = %redact_for_log(&error.to_string()),
-                "failed to spawn background process"
-            );
-        })?;
+        let mut child =
+            spawn_background_child(&command, &cwd, cwd_fd.as_ref(), &env).inspect_err(|error| {
+                tracing::warn!(
+                    process_id = %id,
+                    error = %secrets.redact(&error.to_string()),
+                    "failed to spawn background process"
+                );
+            })?;
+        drop(cwd_fd);
+        drop(command);
         let pgid = child.id();
 
         let Some(stdout) = child.stdout.take() else {
@@ -152,8 +200,8 @@ impl BackgroundProcessRegistry {
         let info = BackgroundProcessInfo {
             id: id.clone(),
             session_id: session_id.to_owned(),
-            command: command.clone(),
-            cwd: cwd.clone(),
+            command: redacted_command.clone(),
+            cwd,
             state: ProcessState::Running,
             started_at,
             finished_at: None,
@@ -184,10 +232,11 @@ impl BackgroundProcessRegistry {
         let context = MonitorContext {
             id: id.clone(),
             pgid,
-            command,
+            command: redacted_command,
             started,
             timeout_secs,
             max_output_bytes,
+            secrets,
             infos: Arc::clone(&self.infos),
             sync_snapshot: Arc::clone(&self.sync_snapshot),
             controls: Arc::clone(&self.controls),
@@ -386,8 +435,9 @@ struct MonitorContext {
     pgid: Option<u32>,
     command: String,
     started: Instant,
-    timeout_secs: Option<u64>,
+    timeout_secs: u64,
     max_output_bytes: usize,
+    secrets: RedactScopes,
     infos: Arc<RwLock<BTreeMap<String, BackgroundProcessInfo>>>,
     sync_snapshot: Arc<StdRwLock<BTreeMap<String, BackgroundProcessInfo>>>,
     controls: Arc<StdMutex<BTreeMap<String, Arc<KillControl>>>>,
@@ -428,10 +478,17 @@ async fn monitor_process(
     stderr: ChildStderr,
     context: MonitorContext,
 ) {
-    let stdout_capture = Arc::new(Mutex::new(BoundedBuffer::new(context.max_output_bytes)));
-    let stderr_capture = Arc::new(Mutex::new(BoundedBuffer::new(context.max_output_bytes)));
-    let stdout_task = tokio::spawn(read_stream(stdout, Arc::clone(&stdout_capture)));
-    let stderr_task = tokio::spawn(read_stream(stderr, Arc::clone(&stderr_capture)));
+    let capture = Arc::new(Mutex::new(SharedOutput::new(context.max_output_bytes)));
+    let stdout_task = tokio::spawn(read_stream(
+        stdout,
+        Arc::clone(&capture),
+        OutputStream::Stdout,
+    ));
+    let stderr_task = tokio::spawn(read_stream(
+        stderr,
+        Arc::clone(&capture),
+        OutputStream::Stderr,
+    ));
     let mut cleanup = ChildCleanupGuard::new(context.pgid);
     cleanup.track_readers(&stdout_task, &stderr_task);
 
@@ -463,17 +520,14 @@ async fn monitor_process(
         tokio::task::yield_now().await;
     }
 
-    let stdout = {
-        let capture = stdout_capture.lock().await;
-        capture.finish()
-    };
-    let stderr = {
-        let capture = stderr_capture.lock().await;
-        capture.finish()
+    let (stdout, stderr, _truncated) = {
+        let sink = capture.lock().await;
+        sink.finish()
     };
     let combined = combine_output(&stdout, &stderr);
-    let output_preview = char_preview(&combined, 1024);
-    let output_tail = char_tail(&combined, 4096);
+    let redacted_combined = context.secrets.redact(&combined);
+    let output_preview = char_preview(&redacted_combined, 1024);
+    let output_tail = char_tail(&redacted_combined, 4096);
 
     {
         let mut infos = context.infos.write().await;
@@ -496,7 +550,7 @@ async fn monitor_process(
 
     tracing::debug!(
         process_id = %context.id,
-        command = %char_preview(&redact_for_log(&context.command), 256),
+        command = %char_preview(&context.command, 256),
         state = ?state,
         duration_ms,
         "background process completed"
@@ -532,27 +586,27 @@ async fn wait_for_terminal_state(
             Err(error) => {
                 tracing::warn!(
                     process_id = %context.id,
-                    error = %redact_for_log(&error.to_string()),
+                    error = %context.secrets.redact(&error.to_string()),
                     "failed while waiting for background process"
                 );
                 kill_optional_process_group(context.pgid);
                 if let Err(kill_error) = child.start_kill() {
                     tracing::debug!(
                         process_id = %context.id,
-                        error = %redact_for_log(&kill_error.to_string()),
+                        error = %context.secrets.redact(&kill_error.to_string()),
                         "failed to clean up background process after wait error"
                     );
                 }
-                let reaped = reap_child(child, &context.id).await;
+                let reaped = reap_child(child, &context.id, &context.secrets).await;
                 (ProcessState::Exited { exit_code: -1 }, reaped)
             }
         },
         WaitOutcome::KillRequested => {
-            let reaped = terminate_child(child, &context.id, context.pgid).await;
+            let reaped = terminate_child(child, &context.id, context.pgid, &context.secrets).await;
             (ProcessState::Killed, reaped)
         }
         WaitOutcome::Deadline => {
-            let reaped = terminate_child(child, &context.id, context.pgid).await;
+            let reaped = terminate_child(child, &context.id, context.pgid, &context.secrets).await;
             let state = if context.control.kill_requested.load(Ordering::SeqCst) {
                 ProcessState::Killed
             } else {
@@ -566,17 +620,11 @@ async fn wait_for_terminal_state(
 async fn wait_for_child(
     child: &mut Child,
     control: &KillControl,
-    timeout_secs: Option<u64>,
+    timeout_secs: u64,
 ) -> WaitOutcome {
     let notified = control.notify.notified();
     tokio::pin!(notified);
-    let deadline = async move {
-        if let Some(seconds) = timeout_secs {
-            tokio::time::sleep(Duration::from_secs(seconds.max(1))).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
+    let deadline = tokio::time::sleep(Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS)));
     tokio::pin!(deadline);
 
     tokio::select! {
@@ -586,25 +634,30 @@ async fn wait_for_child(
     }
 }
 
-async fn terminate_child(child: &mut Child, process_id: &str, pgid: Option<u32>) -> bool {
+async fn terminate_child(
+    child: &mut Child,
+    process_id: &str,
+    pgid: Option<u32>,
+    secrets: &RedactScopes,
+) -> bool {
     kill_optional_process_group(pgid);
     if let Err(error) = child.start_kill() {
         tracing::debug!(
             process_id = %process_id,
-            error = %redact_for_log(&error.to_string()),
+            error = %secrets.redact(&error.to_string()),
             "failed to signal background process"
         );
     }
-    reap_child(child, process_id).await
+    reap_child(child, process_id, secrets).await
 }
 
-async fn reap_child(child: &mut Child, process_id: &str) -> bool {
+async fn reap_child(child: &mut Child, process_id: &str, secrets: &RedactScopes) -> bool {
     match tokio::time::timeout(REAP_GRACE, child.wait()).await {
         Ok(Ok(_)) => true,
         Ok(Err(error)) => {
             tracing::debug!(
                 process_id = %process_id,
-                error = %redact_for_log(&error.to_string()),
+                error = %secrets.redact(&error.to_string()),
                 "failed to reap background process"
             );
             false
@@ -645,19 +698,23 @@ fn sync_control_removal(controls: &StdMutex<BTreeMap<String, Arc<KillControl>>>,
 fn spawn_background_child(
     command: &str,
     cwd: &Path,
+    cwd_fd: Option<&PinnedCwd>,
     env: &BTreeMap<String, String>,
 ) -> HermesResult<Child> {
+    let spawn_cwd = resolve_spawn_cwd(Some(cwd), cwd_fd)?;
     let mut child_command = Command::new("sh");
     child_command
         .arg("-c")
         .arg(command)
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear()
         .envs(try_build_clean_env(env)?);
+    if let Some(directory) = spawn_cwd.as_ref() {
+        child_command.current_dir(directory.path());
+    }
     #[cfg(unix)]
     child_command.process_group(0);
     Ok(child_command.spawn().map_err(TerminalErr::Io)?)

@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult, TerminalBackendKind, TerminalConfig};
 
-use crate::local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, run_argv};
+use crate::local::{
+    DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, MAX_TIMEOUT_SECS, RedactScopes,
+    RunOptions, run_argv_with_options,
+};
 use crate::types::{ExecOutput, ExecRequest, TerminalBackend, TerminalErr};
 
 /// Default namespace used when constructing a Kubernetes backend from config.
@@ -76,19 +79,22 @@ impl TerminalBackend for DockerTerminal {
         TerminalBackendKind::Docker
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.default_timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(self.default_max_output_bytes)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         reject_host_env(req, "docker")?;
         let argv = self.build_argv(req)?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
-        let max_output_bytes = req
-            .max_output_bytes
-            .unwrap_or(self.default_max_output_bytes);
-        run_argv(
+        run_remote_argv(
             &argv,
-            None,
-            &BTreeMap::new(),
-            timeout_secs,
-            max_output_bytes,
+            req,
+            self.max_timeout_secs(),
+            self.default_max_output_bytes,
             "docker",
         )
         .await
@@ -150,19 +156,22 @@ impl TerminalBackend for SshTerminal {
         TerminalBackendKind::Ssh
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.default_timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(self.default_max_output_bytes)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         reject_host_env(req, "ssh")?;
         let argv = self.build_argv(req)?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
-        let max_output_bytes = req
-            .max_output_bytes
-            .unwrap_or(self.default_max_output_bytes);
-        run_argv(
+        run_remote_argv(
             &argv,
-            None,
-            &BTreeMap::new(),
-            timeout_secs,
-            max_output_bytes,
+            req,
+            self.max_timeout_secs(),
+            self.default_max_output_bytes,
             "ssh",
         )
         .await
@@ -251,23 +260,57 @@ impl TerminalBackend for KubernetesTerminal {
         TerminalBackendKind::Kubernetes
     }
 
+    fn max_timeout_secs(&self) -> u64 {
+        self.default_timeout_secs.clamp(1, MAX_TIMEOUT_SECS)
+    }
+
+    fn max_output_bytes(&self) -> Option<usize> {
+        Some(self.default_max_output_bytes)
+    }
+
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
         reject_host_env(req, "kubernetes")?;
         let argv = self.build_argv(req)?;
-        let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
-        let max_output_bytes = req
-            .max_output_bytes
-            .unwrap_or(self.default_max_output_bytes);
-        run_argv(
+        run_remote_argv(
             &argv,
-            None,
-            &BTreeMap::new(),
-            timeout_secs,
-            max_output_bytes,
+            req,
+            self.max_timeout_secs(),
+            self.default_max_output_bytes,
             "kubernetes",
         )
         .await
     }
+}
+
+async fn run_remote_argv(
+    argv: &[String],
+    req: &ExecRequest,
+    max_timeout_secs: u64,
+    default_max_output_bytes: usize,
+    backend_label: &str,
+) -> HermesResult<ExecOutput> {
+    let timeout_secs = req.timeout_secs.map_or(max_timeout_secs, |requested| {
+        requested.clamp(1, max_timeout_secs)
+    });
+    let max_output_bytes = req
+        .max_output_bytes
+        .unwrap_or(default_max_output_bytes)
+        .min(default_max_output_bytes);
+    let env = BTreeMap::new();
+    let secrets = RedactScopes::new(req.secrets.clone(), None);
+    run_argv_with_options(
+        argv,
+        RunOptions {
+            cwd: None,
+            cwd_fd: None,
+            env: &env,
+            timeout_secs,
+            max_output_bytes,
+            backend_label,
+            secrets: &secrets,
+        },
+    )
+    .await
 }
 
 fn reject_host_env(req: &ExecRequest, backend: &str) -> HermesResult<()> {

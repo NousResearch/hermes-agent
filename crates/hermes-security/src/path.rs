@@ -302,6 +302,45 @@ impl PathPolicy {
         }
     }
 
+    /// Open an existing directory under the pinned workspace root using
+    /// descriptor-relative `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`
+    /// traversal, returning both the pinned [`OwnedFd`] and its resolved path.
+    ///
+    /// Every directory component (including the final target) is opened with
+    /// `O_NOFOLLOW`, preventing check-to-use symlink escapes. `fstat` verifies
+    /// that the opened descriptor is a directory before returning.
+    #[cfg(unix)]
+    pub fn open_dir(&self, path: &Path) -> HermesResult<(OwnedFd, PathBuf)> {
+        let steps = self.parse_steps(path, true, false, "directory target")?;
+        let (mut stack, final_name) = self.walk_read_parent(&steps, path, "directory target")?;
+        let resolved = self.path_from_stack(&stack, final_name.as_deref());
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir_fd = if let Some(name) = final_name {
+            let parent_fd = stack
+                .last()
+                .map_or_else(|| self.root_dir.as_fd(), |(_, fd)| fd.as_fd());
+            openat(parent_fd, &name, flags, Mode::empty()).map_err(|err| {
+                classify_open_error(parent_fd, &name, &resolved, "directory target", err)
+            })?
+        } else {
+            match stack.pop() {
+                Some((_, fd)) => fd,
+                None => openat(self.root_dir.as_fd(), ".", flags, Mode::empty())
+                    .map_err(std::io::Error::from)?,
+            }
+        };
+        drop(stack);
+        let stat = fstat(dir_fd.as_fd()).map_err(std::io::Error::from)?;
+        if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::Directory {
+            return Err(SecurityViolation::PathEscape(format!(
+                "directory target '{}' is not a directory",
+                resolved.display()
+            ))
+            .into());
+        }
+        Ok((dir_fd, resolved))
+    }
+
     /// Walk `path`'s parent directories under the pinned workspace root using
     /// `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and return the opened
     /// parent directory descriptor alongside the validated final file name.

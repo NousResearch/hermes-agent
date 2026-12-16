@@ -17,13 +17,13 @@ pub use adapters::{
     DEFAULT_KUBERNETES_NAMESPACE, DEFAULT_KUBERNETES_POD, DockerTerminal, KubernetesTerminal,
     SshTerminal, backend_from_config,
 };
-pub use background::BackgroundProcessRegistry;
+pub use background::{BackgroundProcessRegistry, DEFAULT_BG_TIMEOUT_SECS};
 pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded, try_build_clean_env};
-pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal};
+pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, MAX_TIMEOUT_SECS};
 pub use process_group::kill_optional_process_group;
 pub use types::{
-    BackgroundProcessInfo, ExecOutput, ExecRequest, ProcessCompletionEvent, ProcessState,
-    TerminalBackend,
+    BackgroundProcessInfo, ExecOutput, ExecRequest, PinnedCwd, ProcessCompletionEvent,
+    ProcessState, TerminalBackend,
 };
 
 /// Crate semantic version string.
@@ -874,6 +874,8 @@ mod tests {
             timeout_secs: Some(3),
             env,
             max_output_bytes: Some(1024),
+            cwd_fd: None,
+            secrets: None,
         };
         let encoded = serde_json::to_string(&req).unwrap();
         let decoded: ExecRequest = serde_json::from_str(&encoded).unwrap();
@@ -930,5 +932,275 @@ mod tests {
         let terminal = LocalTerminal::default();
         assert_eq!(terminal.kind(), TerminalBackendKind::Local);
         assert!(terminal.default_cwd().exists());
+    }
+
+    #[test]
+    fn shared_output_enforces_combined_budget_and_utf8_boundaries() {
+        use local::{OutputStream, SharedOutput};
+
+        let mut single = SharedOutput::new(20);
+        single.push(OutputStream::Stdout, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        single.push(OutputStream::Stdout, b"0123456789");
+        let (stdout, stderr, truncated) = single.finish();
+        assert!(truncated);
+        assert!(stdout.starts_with("ABCDEFGHIJ"));
+        assert!(stdout.ends_with("0123456789"));
+        assert!(stdout.contains(TRUNCATION_MARKER));
+        assert_eq!(stderr, "");
+
+        let mut exact = SharedOutput::new(10);
+        exact.push(OutputStream::Stdout, b"123456");
+        exact.push(OutputStream::Stderr, b"abcd");
+        let (stdout, stderr, truncated) = exact.finish();
+        assert!(!truncated);
+        assert_eq!(stdout, "123456");
+        assert_eq!(stderr, "abcd");
+
+        let mut interleaved = SharedOutput::new(10);
+        interleaved.push(OutputStream::Stdout, b"123456");
+        interleaved.push(OutputStream::Stderr, b"abcdef");
+        interleaved.push(OutputStream::Stdout, b"7890");
+        let (stdout, stderr, truncated) = interleaved.finish();
+        assert!(truncated);
+        let stdout_payload = stdout.replace(TRUNCATION_MARKER, "");
+        let stderr_payload = stderr.replace(TRUNCATION_MARKER, "");
+        assert_eq!(stdout_payload, "123456");
+        assert_eq!(stderr_payload, "abcd");
+        assert_eq!(stdout_payload.len() + stderr_payload.len(), 10);
+        assert!(stdout.ends_with(TRUNCATION_MARKER));
+        assert!(stderr.ends_with(TRUNCATION_MARKER));
+
+        let mut utf8 = SharedOutput::new(6);
+        utf8.push(OutputStream::Stdout, b"ab");
+        utf8.push(OutputStream::Stderr, "xéy".as_bytes());
+        utf8.push(OutputStream::Stderr, "zé".as_bytes());
+        let (_, stderr, truncated) = utf8.finish();
+        assert!(truncated);
+        assert!(!stderr.contains('\u{fffd}'));
+    }
+
+    #[tokio::test]
+    async fn local_shared_output_budget_caps_combined_stdout_and_stderr() {
+        let directory = tempdir().unwrap();
+        let terminal = local_terminal(&directory);
+        let mut req = request("printf '%200s' '' | tr ' ' A; printf '%200s' '' | tr ' ' B >&2");
+        req.max_output_bytes = Some(32);
+        let output = terminal.execute(&req).await.unwrap();
+        assert!(output.truncated);
+        let stdout_payload = output.stdout.replace(TRUNCATION_MARKER, "");
+        let stderr_payload = output.stderr.replace(TRUNCATION_MARKER, "");
+        assert!(
+            stdout_payload.len() + stderr_payload.len() <= 32,
+            "combined payload exceeded 32: stdout={} stderr={}",
+            stdout_payload.len(),
+            stderr_payload.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn local_clamps_request_timeout_and_output_to_configured_limits() {
+        let directory = tempdir().unwrap();
+        let terminal = LocalTerminal::with_limits(directory.path().to_path_buf(), 1, 24);
+        assert_eq!(terminal.max_timeout_secs(), 1);
+        assert_eq!(terminal.max_output_bytes(), Some(24));
+
+        let mut timeout_req = request("sleep 20");
+        timeout_req.timeout_secs = Some(u64::MAX);
+        let output = tokio::time::timeout(Duration::from_secs(6), terminal.execute(&timeout_req))
+            .await
+            .expect("clamped local timeout test hung")
+            .unwrap();
+        assert!(output.timed_out);
+
+        let mut out_req =
+            request("printf '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'");
+        out_req.max_output_bytes = Some(4096);
+        let output = terminal.execute(&out_req).await.unwrap();
+        assert!(output.truncated);
+        assert_eq!(output.stdout.replace(TRUNCATION_MARKER, "").len(), 24);
+    }
+
+    #[tokio::test]
+    async fn background_uses_default_finite_deadline_and_clamps_override() {
+        let directory = tempdir().unwrap();
+        let default_registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        assert_eq!(
+            default_registry.default_timeout_secs(),
+            DEFAULT_BG_TIMEOUT_SECS
+        );
+
+        let registry =
+            BackgroundProcessRegistry::new(directory.path().to_path_buf()).with_timeout(1);
+        let mut receiver = registry.subscribe();
+        let omitted_id = registry.spawn(request("sleep 20")).unwrap();
+        let mut huge_req = request("sleep 20");
+        huge_req.timeout_secs = Some(u64::MAX);
+        let huge_id = registry.spawn(huge_req).unwrap();
+
+        let mut states = BTreeMap::new();
+        for _ in 0..2 {
+            let event = next_completion(&mut receiver).await;
+            states.insert(event.id, event.state);
+        }
+        assert_eq!(states.get(&omitted_id), Some(&ProcessState::TimedOut));
+        assert_eq!(states.get(&huge_id), Some(&ProcessState::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn background_shared_output_budget_caps_combined_stdout_and_stderr() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::with_limits(directory.path().to_path_buf(), 32);
+        let mut receiver = registry.subscribe();
+        let mut req = request("printf '%200s' '' | tr ' ' A; printf '%200s' '' | tr ' ' B >&2");
+        req.max_output_bytes = Some(4096);
+        let id = registry.spawn(req).unwrap();
+        let event = next_completion(&mut receiver).await;
+        let payload_len = event
+            .output_tail
+            .replace(TRUNCATION_MARKER, "")
+            .replace('\n', "")
+            .len();
+        assert!(
+            payload_len <= 32,
+            "background payload len was {payload_len}"
+        );
+        let info = registry.get(&id).unwrap();
+        assert!(info.output_preview.contains(TRUNCATION_MARKER));
+    }
+
+    #[tokio::test]
+    async fn background_redacts_secret_scope_in_command_preview_and_event() {
+        use std::sync::Arc;
+
+        use hermes_core::SecretScope;
+
+        let directory = tempdir().unwrap();
+        let mut registry_secrets = SecretScope::in_memory();
+        registry_secrets
+            .set("REGISTRY_TOKEN", "reg-secret-token-alpha")
+            .unwrap();
+        let mut request_secrets = SecretScope::in_memory();
+        request_secrets
+            .set("REQUEST_TOKEN", "req-secret-token-omega")
+            .unwrap();
+
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf())
+            .with_secrets(Arc::new(registry_secrets));
+        let mut receiver = registry.subscribe();
+        let req =
+            request("printf 'out:reg-secret-token-alpha'; printf 'err:req-secret-token-omega' >&2")
+                .with_secrets(Arc::new(request_secrets));
+        let id = registry.spawn(req).unwrap();
+
+        let running = registry.get(&id).unwrap();
+        assert!(!running.command.contains("reg-secret-token-alpha"));
+        assert!(!running.command.contains("req-secret-token-omega"));
+        assert!(running.command.contains("[REDACTED]"));
+
+        let event = next_completion(&mut receiver).await;
+        assert!(!event.command.contains("reg-secret-token-alpha"));
+        assert!(!event.command.contains("req-secret-token-omega"));
+        assert!(!event.output_tail.contains("reg-secret-token-alpha"));
+        assert!(!event.output_tail.contains("req-secret-token-omega"));
+        assert!(event.output_tail.contains("[REDACTED]"));
+
+        let finished = registry.get(&id).unwrap();
+        assert!(!finished.output_preview.contains("reg-secret-token-alpha"));
+        assert!(!finished.output_preview.contains("req-secret-token-omega"));
+        assert!(finished.output_preview.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn redact_scopes_combines_distinct_scopes_and_deduplicates_shared_arc() {
+        use std::sync::Arc;
+
+        use hermes_core::SecretScope;
+
+        let mut first = SecretScope::in_memory();
+        first.set("FIRST_KEY", "first-secret-12345").unwrap();
+        let mut second = SecretScope::in_memory();
+        second.set("SECOND_KEY", "second-secret-67890").unwrap();
+        let first = Arc::new(first);
+        let second = Arc::new(second);
+
+        let combined = local::RedactScopes::new(Some(Arc::clone(&first)), Some(second));
+        let redacted = combined.redact("a=first-secret-12345 b=second-secret-67890");
+        assert!(!redacted.contains("first-secret-12345"));
+        assert!(!redacted.contains("second-secret-67890"));
+
+        let same = local::RedactScopes::new(Some(Arc::clone(&first)), Some(Arc::clone(&first)));
+        assert!(!same.redact("first-secret-12345").contains("first-secret"));
+
+        let directory = tempdir().unwrap();
+        let _terminal = LocalTerminal::new(directory.path().to_path_buf()).with_secrets(first);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn pinned_cwd_survives_symlink_swap_toctou() {
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+
+        use hermes_security::PathPolicy;
+
+        let workspace = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let sub = workspace.path().join("sub");
+        let moved = workspace.path().join("sub_original");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("inside-marker.txt"), "safe").unwrap();
+        std::fs::write(outside.path().join("outside-marker.txt"), "escape").unwrap();
+
+        let policy = PathPolicy::new(workspace.path()).unwrap();
+        let (dir_fd, resolved) = policy.open_dir(Path::new("sub")).unwrap();
+        let pinned = PinnedCwd::from_fd(dir_fd);
+
+        // Simulate a TOCTOU swap after `open_dir` and before `spawn`.
+        std::fs::rename(&sub, &moved).unwrap();
+        symlink(outside.path(), &sub).unwrap();
+
+        let terminal = local_terminal(&workspace);
+        let mut req = request("pwd && ls");
+        req.cwd = Some(resolved.clone());
+        req.cwd_fd = Some(pinned.clone());
+        let output = terminal.execute(&req).await.unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert!(output.stdout.contains("inside-marker.txt"));
+        assert!(!output.stdout.contains("outside-marker.txt"));
+        let moved_canonical = std::fs::canonicalize(&moved).unwrap();
+        let first_line = output.stdout.lines().next().unwrap_or_default();
+        assert_eq!(std::fs::canonicalize(first_line).unwrap(), moved_canonical);
+
+        let registry = BackgroundProcessRegistry::new(workspace.path().to_path_buf());
+        let mut receiver = registry.subscribe();
+        let mut bg_req = request("ls");
+        bg_req.cwd = Some(resolved);
+        bg_req.cwd_fd = Some(pinned);
+        let _id = registry.spawn(bg_req).unwrap();
+        let event = next_completion(&mut receiver).await;
+        assert!(event.output_tail.contains("inside-marker.txt"));
+        assert!(!event.output_tail.contains("outside-marker.txt"));
+    }
+
+    #[test]
+    fn remote_adapters_report_configured_limits() {
+        for (timeout, expected_timeout, output) in [
+            (30, 30, 512),
+            (300, 300, 4096),
+            (0, 1, 128),
+            (u64::MAX, MAX_TIMEOUT_SECS, 1024),
+        ] {
+            let docker = DockerTerminal::with_limits("alpine:3.20", timeout, output);
+            assert_eq!(docker.max_timeout_secs(), expected_timeout);
+            assert_eq!(docker.max_output_bytes(), Some(output));
+
+            let ssh = SshTerminal::with_limits("ops@example.com", timeout, output);
+            assert_eq!(ssh.max_timeout_secs(), expected_timeout);
+            assert_eq!(ssh.max_output_bytes(), Some(output));
+
+            let k8s = KubernetesTerminal::with_limits("sandbox", "runner-1", timeout, output);
+            assert_eq!(k8s.max_timeout_secs(), expected_timeout);
+            assert_eq!(k8s.max_output_bytes(), Some(output));
+        }
     }
 }

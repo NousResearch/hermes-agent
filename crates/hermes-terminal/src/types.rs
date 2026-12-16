@@ -1,28 +1,111 @@
 //! Shared request, response, process-state, and backend-trait definitions.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
+use hermes_core::{HermesError, HermesResult, SecretScope, TerminalBackendKind};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Pinned open directory descriptor preventing `cwd` TOCTOU symlink swaps.
+#[derive(Debug, Clone)]
+pub struct PinnedCwd {
+    #[cfg(unix)]
+    fd: Arc<OwnedFd>,
+    #[cfg(not(unix))]
+    _private: (),
+}
+
+#[cfg(unix)]
+impl PinnedCwd {
+    /// Wrap an already-validated, open directory descriptor.
+    #[must_use]
+    pub fn from_fd(fd: OwnedFd) -> Self {
+        Self { fd: Arc::new(fd) }
+    }
+
+    /// Borrow the underlying open directory descriptor.
+    pub(crate) fn fd(&self) -> &OwnedFd {
+        self.fd.as_ref()
+    }
+}
+
+impl PartialEq for PinnedCwd {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            Arc::ptr_eq(&self.fd, &other.fd)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
+impl Eq for PinnedCwd {}
+
 /// Requested execution of a shell command.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExecRequest {
     /// Shell command passed verbatim to the backend's `sh -c` invocation.
     pub command: String,
     /// Optional working directory. Backends fall back to their configured directory.
     pub cwd: Option<PathBuf>,
-    /// Optional per-request timeout in seconds, overriding the backend default.
+    /// Optional per-request timeout in seconds, clamped to the backend maximum.
     pub timeout_secs: Option<u64>,
     /// Additional environment variables for the child process.
     pub env: BTreeMap<String, String>,
-    /// Optional per-request output byte bound, overriding the backend default.
+    /// Optional per-request combined `stdout` + `stderr` output byte bound, clamped to the backend maximum.
     pub max_output_bytes: Option<usize>,
+    /// Optional pinned directory descriptor preventing check-to-use `cwd` swaps.
+    #[serde(skip)]
+    pub cwd_fd: Option<PinnedCwd>,
+    /// Optional secret scope used to redact terminal logs and background records.
+    #[serde(skip)]
+    pub secrets: Option<Arc<SecretScope>>,
 }
+
+impl ExecRequest {
+    /// Attach a pinned directory descriptor for TOCTOU-safe working-directory setup.
+    #[must_use]
+    pub fn with_pinned_cwd(mut self, cwd_fd: PinnedCwd) -> Self {
+        self.cwd_fd = Some(cwd_fd);
+        self
+    }
+
+    /// Attach a secret scope used to redact terminal logs and background records.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<SecretScope>) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+}
+
+impl PartialEq for ExecRequest {
+    fn eq(&self, other: &Self) -> bool {
+        let secrets_match = match (&self.secrets, &other.secrets) {
+            (None, None) => true,
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        self.command == other.command
+            && self.cwd == other.cwd
+            && self.timeout_secs == other.timeout_secs
+            && self.env == other.env
+            && self.max_output_bytes == other.max_output_bytes
+            && self.cwd_fd == other.cwd_fd
+            && secrets_match
+    }
+}
+
+impl Eq for ExecRequest {}
 
 /// Captured result of a foreground command execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +189,17 @@ pub struct ProcessCompletionEvent {
 pub trait TerminalBackend: Send + Sync {
     /// Return the configuration enum identifying this backend.
     fn kind(&self) -> TerminalBackendKind;
+
+    /// Maximum per-request timeout in seconds permitted by this backend.
+    fn max_timeout_secs(&self) -> u64 {
+        crate::local::DEFAULT_TIMEOUT_SECS
+    }
+
+    /// Optional maximum combined `stdout` + `stderr` output byte bound configured
+    /// on this backend. Returning `None` defers to the caller's hard ceiling.
+    fn max_output_bytes(&self) -> Option<usize> {
+        None
+    }
 
     /// Execute a command and capture its bounded output.
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput>;

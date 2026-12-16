@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
 use hermes_security::{is_dangerous_env_key, validate_env_entry};
-use hermes_terminal::{ExecOutput, ExecRequest};
+use hermes_terminal::{ExecOutput, ExecRequest, MAX_TIMEOUT_SECS, PinnedCwd};
 use serde_json::{Value, json};
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
@@ -76,7 +77,7 @@ impl Tool for TerminalTool {
                 "max_output_bytes": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional per-command capture bound, clamped to at most 1 MiB."
+                    "description": "Optional per-command combined stdout+stderr capture bound, clamped to the configured limit and at most 1 MiB."
                 },
                 "id": {
                     "type": "string",
@@ -128,9 +129,25 @@ fn reject_unused_execution_arguments(args: &Value, action: &str) -> HermesResult
     Ok(())
 }
 
+/// Effective per-request timeout and combined output bounds for one invocation.
+#[derive(Debug, Clone, Copy)]
+struct RequestLimits {
+    max_timeout_secs: u64,
+    max_output_bytes: usize,
+}
+
 /// Execute one command through the configured foreground terminal backend.
 async fn run_foreground(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-    let request = build_request(args, ctx)?;
+    let limits = RequestLimits {
+        max_timeout_secs: ctx.terminal.max_timeout_secs().clamp(1, MAX_TIMEOUT_SECS),
+        max_output_bytes: ctx
+            .terminal
+            .max_output_bytes()
+            .map_or(HARD_MAX_OUTPUT_BYTES, |limit| {
+                limit.min(HARD_MAX_OUTPUT_BYTES)
+            }),
+    };
+    let request = build_request(args, ctx, limits)?;
     if ctx.terminal.kind() != TerminalBackendKind::Local && !request.env.is_empty() {
         return Err(HermesError::Security(
             "custom environment variables are only supported on the local terminal backend; refusing to pass them to a host CLI wrapper".to_owned(),
@@ -153,7 +170,23 @@ async fn run_foreground(args: &Value, ctx: &ToolContext) -> HermesResult<ToolRes
 
 /// Spawn a managed background process and return its identifier.
 fn start_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-    let request = build_request(args, ctx)?;
+    let terminal_output_cap = ctx
+        .terminal
+        .max_output_bytes()
+        .map_or(HARD_MAX_OUTPUT_BYTES, |limit| {
+            limit.min(HARD_MAX_OUTPUT_BYTES)
+        });
+    let limits = RequestLimits {
+        max_timeout_secs: ctx
+            .bg_processes
+            .default_timeout_secs()
+            .clamp(1, MAX_TIMEOUT_SECS),
+        max_output_bytes: ctx
+            .bg_processes
+            .default_max_output_bytes()
+            .min(terminal_output_cap),
+    };
+    let request = build_request(args, ctx, limits)?;
     let id = ctx
         .bg_processes
         .spawn_for_session(request, ctx.session_id.as_str())?;
@@ -205,52 +238,104 @@ fn kill_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> 
 }
 
 /// Build a normalized terminal request from model arguments.
-fn build_request(args: &Value, ctx: &ToolContext) -> HermesResult<ExecRequest> {
+fn build_request(
+    args: &Value,
+    ctx: &ToolContext,
+    limits: RequestLimits,
+) -> HermesResult<ExecRequest> {
     let command = required_string(args, "command")?;
     if command.trim().is_empty() {
         return Err(ToolError::InvalidArguments("'command' must not be empty".to_owned()).into());
     }
-    let cwd = resolve_cwd(args, ctx)?;
-    let timeout_secs = optional_u64(args, "timeout_secs")?;
-    if timeout_secs == Some(0) {
+    let (cwd, cwd_fd) = resolve_cwd(args, ctx)?;
+    let raw_timeout_secs = optional_u64(args, "timeout_secs")?;
+    if raw_timeout_secs == Some(0) {
         return Err(ToolError::InvalidArguments(
             "'timeout_secs' must be greater than zero".to_owned(),
         )
         .into());
     }
-    let max_output_bytes =
-        optional_usize(args, "max_output_bytes")?.map(|value| value.min(HARD_MAX_OUTPUT_BYTES));
-    if max_output_bytes == Some(0) {
+    let timeout_secs = raw_timeout_secs
+        .map(|value| value.clamp(1, limits.max_timeout_secs.clamp(1, MAX_TIMEOUT_SECS)));
+    let raw_max_output_bytes = optional_usize(args, "max_output_bytes")?;
+    if raw_max_output_bytes == Some(0) {
         return Err(ToolError::InvalidArguments(
             "'max_output_bytes' must be greater than zero".to_owned(),
         )
         .into());
     }
+    let max_output_bytes = raw_max_output_bytes.map(|value| value.min(limits.max_output_bytes));
     Ok(ExecRequest {
         command,
-        cwd: Some(cwd),
+        cwd,
         timeout_secs,
         env: parse_env(args)?,
         max_output_bytes,
+        cwd_fd,
+        secrets: Some(Arc::clone(&ctx.secrets)),
     })
 }
 
 /// Resolve and validate the command working directory.
-fn resolve_cwd(args: &Value, ctx: &ToolContext) -> HermesResult<PathBuf> {
+///
+/// Remote isolation backends never receive a host working directory (explicit
+/// `cwd` arguments are rejected, and omitted `cwd` is dropped to `None`). On
+/// Unix local backends, the directory is opened descriptor-relative via
+/// [`hermes_security::PathPolicy::open_dir`] with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`
+/// so a concurrent symlink swap before `spawn()` cannot escape the workspace.
+fn resolve_cwd(
+    args: &Value,
+    ctx: &ToolContext,
+) -> HermesResult<(Option<PathBuf>, Option<PinnedCwd>)> {
     let requested = optional_string(args, "cwd", "")?;
-    let cwd = if requested.trim().is_empty() {
-        ctx.path_policy.root().to_path_buf()
-    } else {
-        ctx.path_policy.check_read(Path::new(&requested))?
-    };
-    if !cwd.is_dir() {
-        return Err(ToolError::InvalidArguments(format!(
-            "terminal working directory is not a directory: {}",
-            cwd.display()
-        ))
-        .into());
+    let trimmed = requested.trim();
+    if ctx.terminal.kind() != TerminalBackendKind::Local {
+        if !trimmed.is_empty() {
+            return Err(HermesError::Security(
+                "custom working directories are only supported on the local terminal backend; refusing to apply a host path to a remote isolation backend".to_owned(),
+            ));
+        }
+        return Ok((None, None));
     }
-    Ok(cwd)
+    #[cfg(unix)]
+    {
+        let target = if trimmed.is_empty() {
+            Path::new(".")
+        } else {
+            Path::new(&requested)
+        };
+        let (dir_fd, resolved) = ctx.path_policy.open_dir(target).map_err(|error| {
+            if matches!(
+                &error,
+                HermesError::Io(io_err) if io_err.kind() == std::io::ErrorKind::NotADirectory
+            ) {
+                ToolError::InvalidArguments(format!(
+                    "terminal working directory is not a directory: {}",
+                    target.display()
+                ))
+                .into()
+            } else {
+                error
+            }
+        })?;
+        Ok((Some(resolved), Some(PinnedCwd::from_fd(dir_fd))))
+    }
+    #[cfg(not(unix))]
+    {
+        let cwd = if trimmed.is_empty() {
+            ctx.path_policy.root().to_path_buf()
+        } else {
+            ctx.path_policy.check_read(Path::new(&requested))?
+        };
+        if !cwd.is_dir() {
+            return Err(ToolError::InvalidArguments(format!(
+                "terminal working directory is not a directory: {}",
+                cwd.display()
+            ))
+            .into());
+        }
+        Ok((Some(cwd), None))
+    }
 }
 
 /// Parse an optional string-to-string environment map.
@@ -356,4 +441,306 @@ fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>, ToolError> {
     usize::try_from(raw)
         .map(Some)
         .map_err(|_| ToolError::InvalidArguments(format!("'{key}' is too large for this platform")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use hermes_core::{
+        ApprovalConfig, ApprovalMode, HermesError, HermesHome, HermesResult, SecretScope,
+        SessionId, TerminalBackendKind,
+    };
+    use hermes_security::{ApprovalEngine, PathPolicy};
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{
+        BackgroundProcessRegistry, ExecOutput, ExecRequest, LocalTerminal, TerminalBackend,
+    };
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::TerminalTool;
+    use crate::trait_def::{Tool, ToolContext};
+
+    struct StubTerminal {
+        kind: TerminalBackendKind,
+        max_timeout: u64,
+        max_output: Option<usize>,
+        recorded: Mutex<Option<ExecRequest>>,
+    }
+
+    impl StubTerminal {
+        fn new(kind: TerminalBackendKind, max_timeout: u64, max_output: Option<usize>) -> Self {
+            Self {
+                kind,
+                max_timeout,
+                max_output,
+                recorded: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TerminalBackend for StubTerminal {
+        fn kind(&self) -> TerminalBackendKind {
+            self.kind
+        }
+
+        fn max_timeout_secs(&self) -> u64 {
+            self.max_timeout
+        }
+
+        fn max_output_bytes(&self) -> Option<usize> {
+            self.max_output
+        }
+
+        async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+            *self.recorded.lock().unwrap() = Some(req.clone());
+            Ok(ExecOutput {
+                exit_code: 0,
+                stdout: "ok".to_owned(),
+                stderr: String::new(),
+                truncated: false,
+                timed_out: false,
+                duration_ms: 0,
+            })
+        }
+    }
+
+    fn make_context(root: &Path, terminal: Arc<dyn TerminalBackend>) -> ToolContext {
+        let home = HermesHome::new(root, "default").unwrap();
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: PathPolicy::new(root).unwrap(),
+            approval: ApprovalEngine::new(ApprovalConfig {
+                mode: ApprovalMode::Yolo,
+                ..ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(BackgroundProcessRegistry::new(root.to_path_buf())),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(SecretScope::default()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn clamps_timeout_and_output_to_configured_backend_limits() {
+        let dir = TempDir::new().unwrap();
+        let stub = Arc::new(StubTerminal::new(TerminalBackendKind::Local, 15, Some(256)));
+        let ctx = make_context(dir.path(), stub.clone());
+
+        TerminalTool::new()
+            .execute(
+                json!({
+                    "command": "echo hi",
+                    "timeout_secs": u64::MAX,
+                    "max_output_bytes": 4_194_304
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let req = stub.recorded.lock().unwrap().clone().unwrap();
+        assert_eq!(req.timeout_secs, Some(15));
+        assert_eq!(req.max_output_bytes, Some(256));
+        assert!(req.secrets.is_some());
+        #[cfg(unix)]
+        assert!(req.cwd_fd.is_some());
+
+        TerminalTool::new()
+            .execute(
+                json!({
+                    "command": "echo hi",
+                    "timeout_secs": 5,
+                    "max_output_bytes": 64
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let req = stub.recorded.lock().unwrap().clone().unwrap();
+        assert_eq!(req.timeout_secs, Some(5));
+        assert_eq!(req.max_output_bytes, Some(64));
+
+        // Zero values remain invalid even when clamped.
+        assert!(
+            TerminalTool::new()
+                .execute(json!({"command": "echo hi", "timeout_secs": 0}), &ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            TerminalTool::new()
+                .execute(json!({"command": "echo hi", "max_output_bytes": 0}), &ctx)
+                .await
+                .is_err()
+        );
+        // Custom backend reporting an excessive ceiling is still capped at MAX_TIMEOUT_SECS.
+        let unbounded = Arc::new(StubTerminal::new(
+            TerminalBackendKind::Local,
+            u64::MAX,
+            None,
+        ));
+        let unbounded_ctx = make_context(dir.path(), unbounded.clone());
+        TerminalTool::new()
+            .execute(
+                json!({"command": "echo hi", "timeout_secs": u64::MAX}),
+                &unbounded_ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unbounded
+                .recorded
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .timeout_secs,
+            Some(hermes_terminal::MAX_TIMEOUT_SECS)
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_backend_drops_default_cwd_and_rejects_explicit_cwd() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let stub = Arc::new(StubTerminal::new(
+            TerminalBackendKind::Docker,
+            30,
+            Some(1024),
+        ));
+        let ctx = make_context(dir.path(), stub.clone());
+
+        TerminalTool::new()
+            .execute(json!({"command": "echo hi"}), &ctx)
+            .await
+            .unwrap();
+        let req = stub.recorded.lock().unwrap().clone().unwrap();
+        assert!(req.cwd.is_none());
+        assert!(req.cwd_fd.is_none());
+        *stub.recorded.lock().unwrap() = None;
+
+        for bad_cwd in ["sub", "/tmp", "."] {
+            let err = TerminalTool::new()
+                .execute(json!({"command": "echo hi", "cwd": bad_cwd}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "cwd={bad_cwd}");
+            assert!(stub.recorded.lock().unwrap().is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_symlink_escaping_or_file_cwd_and_runs_in_subdir() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let sub = workspace.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(workspace.path().join("file.txt"), "not a dir").unwrap();
+        symlink(outside.path(), workspace.path().join("link_out")).unwrap();
+        symlink(&sub, workspace.path().join("link_in")).unwrap();
+
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::new(workspace.path().to_path_buf()));
+        let ctx = make_context(workspace.path(), terminal);
+
+        let ok = TerminalTool::new()
+            .execute(json!({"command": "pwd", "cwd": "sub"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!ok.is_error);
+        assert_eq!(
+            std::fs::canonicalize(ok.output.trim()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+
+        for bad_cwd in [
+            "link_out",
+            "link_in",
+            "../",
+            &outside.path().display().to_string(),
+            "file.txt",
+            "missing",
+        ] {
+            assert!(
+                TerminalTool::new()
+                    .execute(json!({"command": "pwd", "cwd": bad_cwd}), &ctx)
+                    .await
+                    .is_err(),
+                "accepted bad cwd {bad_cwd}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bg_start_passes_secrets_for_redaction_and_enforces_deadline() {
+        let dir = TempDir::new().unwrap();
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::with_limits(dir.path().to_path_buf(), 5, 128));
+        let mut ctx = make_context(dir.path(), terminal);
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("TOOL_TEST_SECRET", "top-secret-value-54321")
+            .unwrap();
+        ctx.secrets = Arc::new(secrets);
+        ctx.bg_processes =
+            Arc::new(BackgroundProcessRegistry::with_limits(dir.path(), 128).with_timeout(1));
+        let mut receiver = ctx.bg_processes.subscribe();
+
+        let started = TerminalTool::new()
+            .execute(
+                json!({
+                    "action": "bg_start",
+                    "command": "printf 'leaked:top-secret-value-54321'",
+                    "timeout_secs": u64::MAX
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let id = started.metadata["id"].as_str().unwrap().to_owned();
+
+        let event = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("completion event timed out")
+            .expect("broadcast closed");
+        assert_eq!(event.id, id);
+        assert!(!event.command.contains("top-secret-value-54321"));
+        assert!(!event.output_tail.contains("top-secret-value-54321"));
+        assert!(event.output_tail.contains("[REDACTED]"));
+
+        let listed = TerminalTool::new()
+            .execute(json!({"action": "bg_list"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!listed.output.contains("top-secret-value-54321"));
+        assert!(listed.output.contains("[REDACTED]"));
+
+        // Omitted timeout still finishes via the configured finite bg deadline.
+        let sleeper = TerminalTool::new()
+            .execute(json!({"action": "bg_start", "command": "sleep 20"}), &ctx)
+            .await
+            .unwrap();
+        let sleeper_id = sleeper.metadata["id"].as_str().unwrap().to_owned();
+        let sleep_event = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("background default deadline did not fire")
+            .expect("broadcast closed");
+        assert_eq!(sleep_event.id, sleeper_id);
+        assert_eq!(sleep_event.state, hermes_terminal::ProcessState::TimedOut);
+    }
 }

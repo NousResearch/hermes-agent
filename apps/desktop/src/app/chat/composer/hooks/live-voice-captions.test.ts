@@ -110,7 +110,7 @@ describe('live voice captions', () => {
     ])
   })
 
-  it('the user\'s words transcribed after the reply began still show before that reply', () => {
+  it("the user's words transcribed after the reply began still show before that reply", () => {
     const { captions, filed } = call()
 
     // Grok: the reply starts as the user stops; their transcript (stamped when they began) lands later.
@@ -124,7 +124,7 @@ describe('live voice captions', () => {
     ])
   })
 
-  it("an interjection the voice made while the user talked on is no part of its reply", () => {
+  it('an interjection the voice made while the user talked on is no part of its reply', () => {
     const { captions, filed, setSpeaking } = call()
 
     setSpeaking(true)
@@ -151,7 +151,7 @@ describe('live voice captions', () => {
     ])
   })
 
-  it("a short reply to words the user had finished stays when they ask the next thing", () => {
+  it('a short reply to words the user had finished stays when they ask the next thing', () => {
     const { captions, filed } = call()
 
     captions.userSaid(user('Is Saturday sunny?', 0, { utterance: 1 }))

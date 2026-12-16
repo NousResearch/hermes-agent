@@ -8,6 +8,7 @@ protected path in this shape passed with no approval prompt.
 
 import pytest
 
+from approval.detection.patterns import detect_hardline_command
 from approval.gate import detect_dangerous_command
 
 
@@ -29,6 +30,7 @@ class TestQuotedHomeVariablePrefixIsTheSamePath:
         'sqlite3 "$HOME"/.hermes/state.db ".restore /tmp/empty.db"',
         'echo x >> "${HOME}"/.ssh/authorized_keys',
         'echo x >> "${HERMES_HOME}"/config.yaml',
+        'echo x >> "$HOME"/\\.ssh/authorized_keys',
     ])
     def test_flagged(self, command):
         assert detect_dangerous_command(command)[0] is True, command
@@ -61,3 +63,10 @@ class TestQuotedPrefixLookalikesStayClean:
     ])
     def test_not_flagged(self, command):
         assert detect_dangerous_command(command) == (False, None, None), command
+
+
+@pytest.mark.parametrize("var", ['"$HOME"', '"${HOME}"'])
+@pytest.mark.parametrize("tail", ["//", "///", "//*", "//.", "//..", "//./*", '/"."', "/'.'", '/"/"', "/\\."])
+def test_quoted_home_root_spellings_stay_on_the_hardline_floor(var, tail):
+    command = f"rm -rf {var}{tail}"
+    assert detect_hardline_command(command)[0] is True, command

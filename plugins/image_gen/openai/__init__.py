@@ -42,7 +42,10 @@ MODELS = {
 }
 
 
-def _resolve_model() -> tuple[str, dict[str, Any]]:
+def _resolve_model(pinned: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """``(tier_id, meta)``; a confirmed image brief's ``pinned`` model runs verbatim (custom ids too)."""
+    if pinned:
+        return pinned, MODELS.get(pinned) or {"display": pinned, "api_model": pinned, "quality": None}
     return resolve_static_model(
         MODELS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai", passthrough=True)
 
@@ -144,6 +147,10 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
     def is_available(self) -> bool:
         return bool(_resolve_endpoint()[1]) and openai_importable()
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
+
     def capabilities(self) -> dict[str, Any]:
         # images.edit() accepts up to 16 source images.
         return {"modalities": ["text", "image"], "max_reference_images": 16}
@@ -168,7 +175,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         openai, err = import_openai("openai", aspect)
         if err:
             return err
-        tier_id, meta = _resolve_model()
+        tier_id, meta = _resolve_model(kwargs.get("_brief_model"))
         size = size_for(aspect)
         sources = collect_source_images(image_url, reference_image_urls, limit=16)
         is_edit = bool(sources)

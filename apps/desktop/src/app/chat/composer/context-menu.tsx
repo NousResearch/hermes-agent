@@ -15,16 +15,28 @@ import {
 import { Kbd } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Clipboard, FileText, FolderOpen, type IconComponent, ImageIcon, Link, MessageSquareText } from '@/lib/icons'
+import {
+  Clipboard,
+  FileText,
+  FolderOpen,
+  type IconComponent,
+  ImageIcon,
+  Link,
+  MessageSquareText,
+  Palette
+} from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { useComposerAttachmentProviders } from './contrib'
 import { GHOST_ICON_BTN } from './controls'
+import type { ImageBriefScope } from './image-brief'
+import { ImageBriefDialog } from './image-brief-dialog'
 import type { ChatBarState } from './types'
 
 const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis']
 
 export function ContextMenu({
+  imageBrief,
   sessionKey,
   state,
   onInsertText,
@@ -41,10 +53,13 @@ export function ContextMenu({
   // window (composer "+" anchor), so we promoted it to a real Dialog —
   // easier to grow with search / descriptions, and no positioning math.
   const [snippetsOpen, setSnippetsOpen] = useState(false)
+  // Draft-only image brief: edits a saved draft, never sends or generates.
+  const [briefOpen, setBriefOpen] = useState(false)
 
   useEffect(() => {
     setSnippetsOpen(false)
-  }, [sessionKey])
+    setBriefOpen(false)
+  }, [sessionKey, imageBrief?.connectionId, imageBrief?.profile])
   // `composer.attachments` contributions — plugin/core-registered rows that
   // extend this menu through the same registry as every other surface.
   const attachmentProviders = useComposerAttachmentProviders()
@@ -89,6 +104,9 @@ export function ContextMenu({
           >
             {c.pasteImage}
           </ContextMenuItem>
+          <ContextMenuItem disabled={!imageBrief} icon={Palette} onSelect={() => setBriefOpen(true)}>
+            {c.imageBrief.menuItem}
+          </ContextMenuItem>
           <ContextMenuItem icon={Link} onSelect={onOpenUrlDialog}>
             {c.url}
           </ContextMenuItem>
@@ -122,6 +140,7 @@ export function ContextMenu({
       </DropdownMenu>
 
       <PromptSnippetsDialog onInsertText={onInsertText} onOpenChange={setSnippetsOpen} open={snippetsOpen} />
+      {briefOpen && imageBrief && <ImageBriefDialog onOpenChange={setBriefOpen} open scope={imageBrief} />}
     </>
   )
 }
@@ -190,6 +209,8 @@ interface ContextMenuItemProps {
 }
 
 interface ContextMenuProps {
+  /** Where the image brief lives; omitted hides nothing but disables the entry. */
+  imageBrief?: ImageBriefScope
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void

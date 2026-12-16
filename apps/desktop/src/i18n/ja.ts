@@ -14,6 +14,7 @@ import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
+import { jaImageBrief } from './ja_image_brief'
 import { jaInbox } from './ja_inbox'
 import { jaLocalModels } from './ja_local_models'
 import { jaMemoryLayers } from './ja_memory_layers'
@@ -2912,6 +2913,7 @@ export const jaOverrides = {
     folder: 'フォルダー…',
     images: '画像…',
     pasteImage: '画像を貼り付け',
+    imageBrief: jaImageBrief,
     url: 'URL…',
     promptSnippets: 'プロンプトスニペット…',
     tipPre: 'ヒント: ',

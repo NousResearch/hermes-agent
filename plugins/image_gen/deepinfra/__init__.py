@@ -81,6 +81,11 @@ class DeepInfraImageGenProvider(StaticImageGenProvider):
         rows = self.list_models()
         return rows[0].get("id") if rows else None
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate()`` runs (it ignores a caller model unless the brief pins it; read by the
+        image brief's pin)."""
+        return _resolve_model(_live_models() or [], load_image_gen_config("deepinfra")) or ""
+
     def capabilities(self) -> dict[str, Any]:
         """DeepInfra's OpenAI-compatible generation surface is text-only."""
         return {"modalities": ["text"], "max_reference_images": 0}
@@ -104,7 +109,7 @@ class DeepInfraImageGenProvider(StaticImageGenProvider):
                 "to add the key.",
                 "auth_required")
         di_cfg = load_image_gen_config("deepinfra")
-        model_id = _resolve_model(_live_models() or [], di_cfg)
+        model_id = kwargs.get("_brief_model") or _resolve_model(_live_models() or [], di_cfg)
         if not model_id:
             return fail(
                 "No DeepInfra image-gen model available. Pin one in "

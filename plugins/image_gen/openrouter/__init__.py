@@ -600,6 +600,12 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def get_setup_schema(self) -> Optional[dict[str, Any]]:
         return dict(self._setup_schema) if self._setup_schema else None
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs first (``*_IMAGE_MODEL`` env, nested
+        ``image_gen.<provider>.model`` and the default chain included); read by the image brief's pin,
+        which then passes it explicitly so the default chain cannot fall back to another model."""
+        return self._resolve_model_chain(explicit)[0]
+
     def _resolve_model(self, explicit: Optional[str] = None) -> str:
         return self._resolve_model_chain(explicit)[0]
 

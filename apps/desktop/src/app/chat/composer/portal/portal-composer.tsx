@@ -231,6 +231,8 @@ export function PortalComposer(props: PortalComposerProps) {
           <PortalAttachMenu
             advanced={advanced}
             disabled={disabled}
+            imageBrief={{ connectionId: effectiveConnectionId, profile: effectiveProfile }}
+            key={JSON.stringify([scopeKey, effectiveConnectionId, effectiveProfile])}
             onInsertText={onInsertText}
             onOpenUrlDialog={onOpenUrlDialog}
             onPickFiles={onPickFiles}

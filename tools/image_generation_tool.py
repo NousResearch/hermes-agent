@@ -7,12 +7,13 @@ keys. Clarity upscaling is strictly per-call opt-in: default-on degraded text/CJ
 """
 
 import json
+from functools import cache
 import logging
 import os
 import datetime
 import threading
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, NamedTuple, Optional
 
 # Imported lazily by _load_fal_client() (~64 ms on every CLI cold start); a test-monkeypatched
 # value short-circuits the loader.
@@ -28,6 +29,7 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from agent import image_brief
 from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
@@ -643,33 +645,29 @@ def _declared_controls(provider, controls: Optional[dict[str, Any]]) -> Optional
 def _dispatch_to_plugin_provider(
     prompt: str, aspect_ratio: str, image_url: Optional[str] = None,
     reference_image_urls: Optional[list] = None, upscale: Optional[bool] = None,
-    controls: Optional[dict[str, Any]] = None):
+    controls: Optional[dict[str, Any]] = None, route: Optional["_ImageRoute"] = None,
+    model: Optional[str] = None):
     """JSON result from the selected plugin provider, or ``None`` to fall through to in-tree FAL
-    (provider unset / ``"fal"`` / ``"nous"``). Providers without ``upscale`` ignore it via ``**kwargs``."""
-    configured = _plugin_provider_name()
-    if configured is None:
+    (provider unset / ``"fal"`` / ``"nous"``). Providers without ``upscale`` ignore it via ``**kwargs``.
+
+    ``route`` is the caller's routing snapshot (resolved here when omitted); ``model`` pins the exact
+    model, which also disables a plugin's own default fallback chain."""
+    route = route or _resolve_image_route()
+    if route.kind != "plugin":
         return None
-    try:
-        provider = _get_plugin_provider(configured)
-    except Exception as exc:
-        logger.debug("image_gen plugin dispatch skipped: %s", exc)
-        return None
-    if provider is None:
-        # Long-lived sessions may have discovered plugins before a bundled backend
-        # was patched in or config changed: retry once with a forced refresh.
-        try:
-            provider = _get_plugin_provider(configured, force=True)
-        except Exception as exc:
-            logger.debug("image_gen plugin force-refresh skipped: %s", exc)
-    if provider is None:
-        return _provider_error(
-            f"image_gen.provider='{configured}' is set but no plugin registered that name. "
-            f"Run `hermes plugins list` to see available image gen backends.", "provider_not_registered")
+    if route.error:
+        return _provider_error(route.error, "provider_not_registered")
+    provider = route.provider
     pname = getattr(provider, "name", "?")
     kwargs: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect_ratio}
     try:
         _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale,
-                             model=_read_configured_image_model(), controls=_declared_controls(provider, controls))
+                             model=model or _read_configured_image_model(),
+                             controls=_declared_controls(provider, controls))
+        # Only these bundled providers re-resolve model preferences or substitute an edit model.
+        # Carry the checked snapshot; a later brief edit must not unpin an in-flight request.
+        if model and pname in ("openai", "openai-codex", "deepinfra", "xai"):
+            kwargs["_brief_model"] = model
         result = provider.generate(**kwargs)
     except Exception as exc:
         # A TypeError from generate() predating image_url support (third-party plugin not yet
@@ -710,41 +708,107 @@ def _managed_model_plugin() -> Optional[tuple]:
 def _maybe_route_managed_model(
     prompt: str, aspect_ratio: str, image_url: Optional[str] = None,
     reference_image_urls: Optional[list] = None, upscale: Optional[bool] = None,
-    controls: Optional[dict[str, Any]] = None) -> Optional[str]:
+    controls: Optional[dict[str, Any]] = None, route: Optional["_ImageRoute"] = None) -> Optional[str]:
     """JSON result from the Krea or Portal gateway the stored model belongs to, or ``None`` to fall
     through to FAL.
 
     A Krea model with no reachable Krea gateway falls through (direct/BYO users keep their
     pipeline); a Portal model never does — falling through would silently bill a FAL default.
     """
-    target = _managed_model_plugin()
-    if target is None:
+    route = route or _resolve_image_route()
+    if route.kind != "managed":
         return None
-    plugin_name, model_id = target
-    try:
-        if plugin_name == "krea":
-            from plugins.image_gen.krea import _resolve_managed_krea_gateway
-            if _resolve_managed_krea_gateway() is None:
-                return None
-        provider = _get_plugin_provider(plugin_name)
-    except Exception as exc:
-        logger.debug("Managed %s routing unavailable: %s", plugin_name, exc)
-        provider = None
-    if provider is None:
-        if plugin_name == "krea":
-            return None
-        return _provider_error(
-            f"image_gen.model='{model_id}' is a Nous Portal model but the Portal image backend is not "
-            f"available. Pick another model via `hermes tools` → Image Generation.", "provider_not_registered")
-    kwargs: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect_ratio, "model": model_id}
+    if route.error:
+        return _provider_error(route.error, "provider_not_registered")
+    provider = route.provider
+    kwargs: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect_ratio, "model": route.model}
     try:
         _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale,
                              controls=_declared_controls(provider, controls))
         result = provider.generate(**kwargs)
     except Exception as exc:
-        logger.warning("Managed %s routing failed: %s", plugin_name, exc)
+        logger.warning("Managed %s routing failed: %s", route.plugin, exc)
         return _provider_error(f"Managed {provider.display_name} generation error: {exc}", "provider_exception")
     return _provider_result(result, f"{provider.display_name} provider returned a non-dict result")
+
+
+class _ImageRoute(NamedTuple):
+    """The backend the next ``image_generate`` call runs on. Dispatch, the dynamic schema and the
+    image brief all read this one decision, so what a brief confirms is what generation bills.
+
+    ``kind``: ``plugin`` (explicit ``image_gen.provider``), ``managed`` (Krea / Portal model under
+    the managed selection) or ``fal`` (in-tree FAL, direct key or the managed FAL gateway).
+    ``model`` is the exact id the call runs; ``error`` is set when the selected plugin is missing."""
+    kind: str
+    plugin: Optional[str]
+    provider: Any
+    model: str
+    error: Optional[str] = None
+
+    @property
+    def provider_id(self) -> str:
+        return FAL_PROVIDER_ID if self.kind == "fal" else str(getattr(self.provider, "name", "") or self.plugin)
+
+
+def _plugin_effective_model(provider, explicit: Optional[str]) -> str:
+    """Model ``provider.generate(model=explicit)`` would run: the plugin's own ``effective_model``
+    (env / nested-config / default-chain aware) when it has one, else ``explicit`` or its default."""
+    hook = getattr(provider, "effective_model", None)
+    if callable(hook):
+        try:
+            resolved = hook(explicit)
+            if isinstance(resolved, str) and resolved.strip():
+                return resolved.strip()
+        except Exception:  # third-party plugin code
+            logger.debug("image_gen plugin effective_model() failed", exc_info=True)
+    if explicit:
+        return explicit
+    try:
+        return provider.default_model() or ""
+    except Exception:  # third-party plugin code
+        logger.debug("image_gen plugin default_model() failed", exc_info=True)
+        return ""
+
+
+def _resolve_image_route() -> _ImageRoute:
+    """Decide the backend once, mirroring dispatch order: explicit plugin provider, then the managed
+    Krea / Portal gateway the stored model belongs to, then in-tree FAL. Never raises."""
+    configured = _plugin_provider_name()
+    if configured is not None:
+        provider = None
+        for force in (False, True):  # long-lived sessions: retry once with a forced discovery refresh
+            try:
+                provider = _get_plugin_provider(configured, force=force)
+            except Exception:  # discovery runs third-party plugin code
+                logger.debug("image_gen plugin lookup failed", exc_info=True)
+            if provider is not None:
+                break
+        if provider is None:
+            return _ImageRoute("plugin", configured, None, "", error=(
+                f"image_gen.provider='{configured}' is set but no plugin registered that name. "
+                f"Run `hermes plugins list` to see available image gen backends."))
+        return _ImageRoute("plugin", configured, provider,
+                           _plugin_effective_model(provider, _read_configured_image_model()))
+    managed = _managed_model_plugin()
+    if managed is not None:
+        plugin_name, model_id = managed
+        provider = None
+        try:
+            if plugin_name == "krea":
+                from plugins.image_gen.krea import _resolve_managed_krea_gateway  # health: allow PLC0415 -- the krea plugin imports this module
+                if _resolve_managed_krea_gateway() is None:
+                    raise LookupError("no managed Krea gateway")
+            provider = _get_plugin_provider(plugin_name)
+        except Exception:  # discovery and gateway resolution run plugin code
+            logger.debug("Managed %s routing unavailable", plugin_name, exc_info=True)
+        if provider is not None:
+            return _ImageRoute("managed", plugin_name, provider, _plugin_effective_model(provider, model_id))
+        if plugin_name != "krea":  # a Portal model never falls through to a FAL default
+            return _ImageRoute("managed", plugin_name, None, model_id or "", error=(
+                f"image_gen.model='{model_id}' is a Nous Portal model but the Portal image backend is not "
+                f"available. Pick another model via `hermes tools` → Image Generation."))
+    model_id, _meta = _resolve_fal_model()
+    return _ImageRoute("fal", None, None, model_id)
 
 
 def _confine_source_images(image_url, reference_image_urls, task_id, *, permitted: tuple = ("image",)):
@@ -789,19 +853,49 @@ def _handle_image_generate(args, **kw):
         args.get("image_url"), args.get("reference_image_urls"), task_id)
     if confine_error is not None:
         return confine_error
+    # One routing decision and one brief snapshot: the guard checks exactly the route that runs.
+    # Resolving some routes consults an authenticated catalog. Do it lazily, after
+    # reading the brief, and reuse that same route for the dispatch below.
+    resolve = cache(_resolve_image_route)
+    pinned, brief_block = image_brief.generation_decision(lambda: _route_shapes(resolve()))
+    if brief_block is not None:
+        return tool_error(brief_block)
+    route = resolve()
+    aspect_ratio = (pinned or {}).get("shape") or aspect_ratio
+    if pinned and route.kind == "fal" and not _fal_matches_pin(route, pinned, edit=bool(image_url or reference_image_urls)):
+        return tool_error("This image request cannot use the confirmed size. Nothing was generated. "
+                          "Review the model and input with the user before trying again.")
     # Order matters: explicit plugin provider, then the model-driven managed gateways (Krea /
     # Portal — only under the "nous"/unset selection, so BYO/direct FAL stays untouched), then FAL.
     sources = dict(image_url=image_url, reference_image_urls=reference_image_urls,
                    upscale=upscale if isinstance(upscale, bool) else None)
     controls = {name: args[name] for name in _CREATIVE_CONTROL_PARAMS if name in args}
-    raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, controls=controls or None, **sources)
+    # A confirmed brief pins the backend AND model the guard just checked: the exact model is passed
+    # (no plugin default-chain fallback) and no automatic fallback may render elsewhere.
+    raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, controls=controls or None, route=route,
+                                       model=route.model if pinned is not None else None, **sources)
     if raw is None:
-        raw = _maybe_route_managed_model(prompt, aspect_ratio, controls=controls or None, **sources)
-        if raw is not None:
+        raw = _maybe_route_managed_model(prompt, aspect_ratio, controls=controls or None, route=route, **sources)
+        if raw is not None and pinned is None:
             raw = _fall_back_to_fal(raw, prompt, aspect_ratio, sources)
     if raw is None:
-        raw = image_generate_tool(prompt, aspect_ratio, **sources)
+        if pinned is not None and route.kind != "fal":
+            return tool_error(
+                f"The user's confirmed image brief targets {pinned.get('provider')} {pinned.get('model')}, "
+                "which cannot run this request, and it will not fall back to FAL automatically. Nothing "
+                "was generated. Ask the user to review it with `/image brief` and confirm (or clear) it.")
+        raw = image_generate_tool(prompt, aspect_ratio, fal_model=route.model, **sources)
     return _postprocess_image_generate_result(raw, task_id=task_id)
+
+
+def _fal_matches_pin(route: "_ImageRoute", pinned: dict, *, edit: bool) -> bool:
+    """Check the actual edit or generation payload against the confirmed native size."""
+    meta = FAL_MODELS[route.model]
+    size_key = _SIZE_KEY_BY_STYLE.get(meta["size_style"])
+    if not size_key or (edit and not meta.get("edit_endpoint")):
+        return False
+    payload = _build_payload(route.model, "", pinned["shape"], None, None, image_urls=[""] if edit else None)
+    return str(payload.get(size_key)) == pinned["size"]
 
 
 def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[str, Any]) -> str:
@@ -836,55 +930,78 @@ def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[st
 # --- Dynamic schema — reflect the active backend's image-to-image capability ---
 # Advertising edit capability up front saves a wasted turn. Memoized by config.yaml mtime in
 # tools.schemas.get_tool_definitions(), so it rebuilds on switch.
+FAL_PROVIDER_LABEL = "FAL.ai"  # the in-tree FAL path's provider name in capabilities and brief pins
+FAL_PROVIDER_ID = "fal"  # stable id of the in-tree FAL path (direct key or managed FAL gateway)
 _NO_CAPABILITIES = {"modalities": ["text"], "max_reference_images": 0, "supports_upscale": False}
 
 
-def _active_image_capabilities() -> dict[str, Any]:
-    """Best-effort capabilities of the active backend/model; never raises.
+def _plugin_capabilities(provider) -> dict[str, Any]:
+    try:
+        caps = provider.capabilities() or {}
+    except Exception:  # third-party plugin code
+        logger.debug("image_gen plugin capabilities() failed", exc_info=True)
+        return {}
+    return caps if isinstance(caps, dict) else {}
 
-    Mirrors runtime dispatch: a Krea or Portal model id under the managed selection asks that
-    plugin, a set ``image_gen.provider`` asks that plugin, else the FAL catalog.
-    Fail-closed: an undeclared capability is advertised as absent.
-    """
-    info: dict[str, Any] = dict(_NO_CAPABILITIES)
-    configured_provider = _read_configured_image_provider()
-    managed = _managed_model_plugin()
-    if managed is not None:
-        plugin_name = managed[0]
-    elif configured_provider and configured_provider != "fal":
-        plugin_name = configured_provider
+
+def _route_shapes(route: "_ImageRoute") -> dict[str, Any]:
+    """``provider``, ``provider_id``, ``model`` and ``shapes`` (semantic shape -> native size) of ``route``."""
+    info = _route_capabilities(route)
+    if route.kind == "fal":
+        meta = FAL_MODELS.get(route.model) or _resolve_fal_model()[1]
+        shapes = {k: str(v) for k, v in meta["sizes"].items() if k in VALID_ASPECT_RATIOS}
     else:
-        plugin_name = None
-    if plugin_name:
-        try:
-            provider = _get_plugin_provider(plugin_name)
-            if provider is not None:
-                try:
-                    caps = provider.capabilities() or {}
-                except Exception:
-                    caps = {}
-                info["provider"] = provider.display_name
-                info["model"] = _read_configured_image_model() or (provider.default_model() or "")
-                if caps.get("modalities"):
-                    info["modalities"] = list(caps["modalities"])
-                if caps.get("max_reference_images"):
-                    info["max_reference_images"] = int(caps["max_reference_images"])
-                if caps.get("max_source_images"):
-                    info["max_source_images"] = int(caps["max_source_images"])
-                # Plugins opt in explicitly; absent = no upscale param.
-                info["supports_upscale"] = bool(caps.get("supports_upscale"))
-                if caps.get("creative_controls"):
-                    info["creative_controls"] = list(caps["creative_controls"])
-                if caps.get("source_image_role") == "style":
-                    info["source_image_role"] = "style"
-                return info
-        except Exception:
-            pass
-    # In-tree FAL path (provider unset or == "fal"); _resolve_fal_model() never raises.
-    model_id, meta = _resolve_fal_model()
+        declared = _plugin_capabilities(route.provider).get("aspect_ratios") if route.provider else None
+        if isinstance(declared, dict):
+            shapes = {k: str(v) for k, v in declared.items() if k in VALID_ASPECT_RATIOS}
+        elif isinstance(declared, (list, tuple)):
+            shapes = {k: "" for k in declared if k in VALID_ASPECT_RATIOS}
+        else:  # undeclared: the brief falls back to "every shape" at the provider's own size
+            shapes = {k: "" for k in VALID_ASPECT_RATIOS}
+    return {"provider": info.get("provider", ""), "provider_id": info.get("provider_id", ""),
+            "model": info.get("model", ""), "shapes": shapes}
+
+
+def active_image_shapes() -> dict[str, Any]:
+    """``provider``, ``provider_id`` (stable backend id), ``model`` (the exact model the next call runs)
+    and ``shapes`` (semantic shape -> native size) of the active backend.
+
+    FAL reads the model's catalog size table. A plugin declares ``aspect_ratios`` in
+    ``capabilities()`` (a list of shapes, or a shape -> native size mapping); undeclared means
+    every shape is accepted at the provider's own size (shown as ``""``). Never raises.
+    """
+    return _route_shapes(_resolve_image_route())
+
+
+def _route_capabilities(route: "_ImageRoute") -> dict[str, Any]:
+    """Capabilities of ``route``'s backend/model. Fail-closed: an undeclared capability is absent."""
+    info: dict[str, Any] = dict(_NO_CAPABILITIES)
+    info["provider_id"] = route.provider_id
+    if route.kind != "fal":
+        provider = route.provider
+        info["model"] = route.model
+        if provider is None:  # selected plugin missing: dispatch refuses, never renders elsewhere
+            info["provider"] = route.plugin or ""
+            return info
+        caps = _plugin_capabilities(provider)
+        info["provider"] = provider.display_name
+        if caps.get("modalities"):
+            info["modalities"] = list(caps["modalities"])
+        if caps.get("max_reference_images"):
+            info["max_reference_images"] = int(caps["max_reference_images"])
+        if caps.get("max_source_images"):
+            info["max_source_images"] = int(caps["max_source_images"])
+        # Plugins opt in explicitly; absent = no upscale param.
+        info["supports_upscale"] = bool(caps.get("supports_upscale"))
+        if caps.get("creative_controls"):
+            info["creative_controls"] = list(caps["creative_controls"])
+        if caps.get("source_image_role") == "style":
+            info["source_image_role"] = "style"
+        return info
+    meta = FAL_MODELS.get(route.model) or _resolve_fal_model()[1]
     can_edit = bool(meta.get("edit_endpoint"))
-    info["provider"] = "FAL.ai"
-    info["model"] = meta.get("display", model_id)
+    info["provider"] = FAL_PROVIDER_LABEL
+    info["model"] = meta.get("display", route.model)
     info["modalities"] = ["text", "image"] if can_edit else ["text"]
     info["max_reference_images"] = int(meta.get("max_reference_images") or 1) if can_edit else 0
     # The FAL catalog cap counts image_url too (same meaning as a plugin's ``max_source_images``).
@@ -892,6 +1009,15 @@ def _active_image_capabilities() -> dict[str, Any]:
     # Clarity is available on request for ANY catalog model (``upscale`` is only the default).
     info["supports_upscale"] = True
     return info
+
+
+def _active_image_capabilities() -> dict[str, Any]:
+    """Best-effort capabilities of the active backend/model (the route dispatch takes); never raises."""
+    try:
+        return _route_capabilities(_resolve_image_route())
+    except Exception:
+        logger.debug("image_gen capability resolution failed", exc_info=True)
+        return dict(_NO_CAPABILITIES)
 
 
 # Param snippets assembled per-capability by _build_dynamic_image_schema.

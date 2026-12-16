@@ -59,9 +59,9 @@ def _summarize_error_body(body: str) -> str:
     return text[:_MAX_ERROR_BODY_CHARS]
 
 
-def _resolve_model() -> tuple[str, dict[str, Any]]:
+def _resolve_model(pinned: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     return resolve_static_model(
-        GPT_IMAGE_2_TIERS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai-codex")
+        GPT_IMAGE_2_TIERS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai-codex", explicit=pinned)
 
 
 def _read_codex_credential() -> tuple[Optional[str], Optional[str]]:
@@ -258,6 +258,10 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
                 "if you haven't already. No API key needed."),
         }
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
+
     def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["text", "image"], "max_reference_images": _MAX_REFERENCE_IMAGES}
 
@@ -277,7 +281,7 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
             return error_factory("openai-codex", aspect)(
                 "httpx Python package not installed (pip install httpx)", "missing_dependency")
 
-        tier_id, meta = _resolve_model()
+        tier_id, meta = _resolve_model(kwargs.get("_brief_model"))
         size = size_for(aspect)
         fail = error_factory("openai-codex", aspect, model=tier_id, prompt=prompt)
         try:

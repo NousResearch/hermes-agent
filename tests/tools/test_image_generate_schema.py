@@ -44,6 +44,12 @@ class TestCatalogCapabilityCoverage(unittest.TestCase):
 
 
 class TestDynamicParamGating(unittest.TestCase):
+    def setUp(self):
+        # Managed Krea models describe Krea only when its gateway serves them (else dispatch runs FAL).
+        gateway = patch("plugins.image_gen.krea._resolve_managed_krea_gateway", return_value=object())
+        gateway.start()
+        self.addCleanup(gateway.stop)
+
     def _schema_for(self, model_id):
         with patch.object(ig, "_resolve_fal_model",
                           return_value=(model_id, FAL_MODELS[model_id])), \

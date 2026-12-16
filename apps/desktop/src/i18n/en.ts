@@ -22,6 +22,7 @@ import { enFirstRun } from './en_first_run'
 import { enGatewayAutostart } from './en_gateway_autostart'
 import { enGatewayHost } from './en_gateway_host'
 import { enGithubPrLink } from './en_github_pr'
+import { enImageBrief } from './en_image_brief'
 import { enInbox } from './en_inbox'
 import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
@@ -3810,6 +3811,7 @@ export const en: Translations = {
     folder: 'Folder…',
     images: 'Images…',
     pasteImage: 'Paste image',
+    imageBrief: enImageBrief,
     url: 'URL…',
     promptSnippets: 'Prompt snippets…',
     tipPre: 'Tip: type ',

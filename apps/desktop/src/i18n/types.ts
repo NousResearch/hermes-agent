@@ -28,6 +28,7 @@ import type { FirstRunCopy } from './types_first_run'
 import type { GatewayAutostartCopy } from './types_gateway_autostart'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { GithubPrLinkCopy } from './types_github_pr'
+import type { ImageBriefCopy } from './types_image_brief'
 import type { InboxCopy } from './types_inbox'
 import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MemoryLayersTranslations } from './types_memory_layers'
@@ -3311,6 +3312,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     folder: string
     images: string
     pasteImage: string
+    imageBrief: ImageBriefCopy
     url: string
     promptSnippets: string
     tipPre: string

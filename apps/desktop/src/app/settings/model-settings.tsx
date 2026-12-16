@@ -447,6 +447,14 @@ interface MainModelDefaultsProps {
   unifiedLayout?: boolean
 }
 
+function mainEffortSelection(raw: string, persistentOffered: boolean) {
+  if (raw === 'persistent' && !persistentOffered) {
+    return ''
+  }
+
+  return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
+}
+
 function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
@@ -475,7 +483,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     .trim()
     .toLowerCase()
 
-  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
+  const effortValue = mainEffortSelection(rawEffort, mainPersistent)
 
   // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
   // only shows as a choice on models that offer it.
@@ -492,7 +500,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
       {reasoningSupported && (
         <ListRow
           action={
-            <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue === 'persistent' && !mainPersistent ? '' : effortValue}>
+            <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue}>
               <SelectTrigger aria-label={m.reasoning} className={cn('min-w-28', CONTROL_TEXT)}>
                 <SelectValue placeholder={t.shell.modelOptions.persistent} />
               </SelectTrigger>

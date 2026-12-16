@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useState } from 'react'
 
 import { Textarea } from '@/components/ui/textarea'
 import { useImageDownload } from '@/hooks/use-image-download'
@@ -17,23 +17,36 @@ import {
   resolveImagePinEditCapability
 } from '@/lib/image-pins/adapter'
 import { imagePinApiAdapter, imagePinResultSrc } from '@/lib/image-pins/api-adapter'
+import { imagePinDraftOwner } from '@/lib/image-pins/draft-owner'
 import {
   addImagePin,
   applySourceHash,
   applySourceHashError,
   canPlacePins,
-  clearImagePins,
-  emptyImagePinSession,
   type ImagePin,
   type ImagePinSession,
+  MAX_IMAGE_PIN_NOTE_CHARS,
+  MAX_IMAGE_PINS,
   moveImagePin,
   normalizePoint,
+  noteLength,
   removeImagePin,
+  removeSentImagePins,
   updateImagePinNote
 } from '@/lib/image-pins/pins'
 import { hashImageSource, type ImageBytesReader } from '@/lib/image-pins/source-hash'
 import { cn } from '@/lib/utils'
-import { $imagePinSessions, updateImagePinSession } from '@/store/image-pins'
+import {
+  $imagePinDrafts,
+  emptyImagePinDraft,
+  imagePinDraft,
+  imagePinDraftKey,
+  type ImagePinSendState,
+  isCurrentImagePinHashTicket,
+  nextImagePinHashTicket,
+  setImagePinSend,
+  updateImagePinSession
+} from '@/store/image-pins'
 
 const NUDGE = 0.01
 const NUDGE_FAST = 0.05
@@ -45,10 +58,16 @@ const ARROWS: Record<string, [number, number]> = {
   ArrowUp: [0, -1]
 }
 
+/** A capability answer is only trusted for the draft it was asked for. */
+interface CapabilityAnswer {
+  capability: ImagePinEditCapability
+  key: null | string
+}
+
 /**
- * Pin editing state for one lightbox source: the hash binding, the pins and
- * the backend capability. `rehash()` runs on every image load while editing,
- * so new bytes behind the same URL drop the old pins.
+ * Pin editing state for one lightbox source: the owner-scoped draft (pins, hash
+ * binding, pending send), and the backend capability. `rehash()` runs on every
+ * image load while editing, so new bytes behind the same file drop the old pins.
  */
 export function useImagePinEditor({
   editing,
@@ -62,71 +81,96 @@ export function useImagePinEditor({
   readBytes?: ImageBytesReader
   src: string
 }) {
-  const sessions = useStore($imagePinSessions)
-  const session = sessions[src] ?? emptyImagePinSession()
+  const drafts = useStore($imagePinDrafts)
   // A registered adapter (tests, alternative hosts) wins; production talks to /api/image-pins.
   const adapter = useStore($imagePinEditAdapter) ?? imagePinApiAdapter
-  const [capability, setCapability] = useState<ImagePinEditCapability | null>(null)
-  const [capabilityTick, setCapabilityTick] = useState(0)
   const sourcePath = pinSource?.path ?? ''
   const sourceSession = pinSource?.sessionId ?? null
-  const hashTicket = useRef(0)
+  // Draft key per source request; null key = no owner or no editable file, so nothing is drafted.
+  const [owned, setOwned] = useState<{ key: null | string; for: string } | null>(null)
+  const [answer, setAnswer] = useState<CapabilityAnswer | null>(null)
+  const [capabilityTick, setCapabilityTick] = useState(0)
+  const request = `${sourcePath}\u0000${sourceSession ?? ''}`
+  const key = editing && owned?.for === request ? owned.key : null
+  const draft = key ? (drafts[key] ?? emptyImagePinDraft()) : emptyImagePinDraft()
+  const capability = answer && answer.key === key ? answer.capability : null
 
-  const rehash = useCallback(() => {
-    if (!editing || !src) {
+  useEffect(() => {
+    if (!editing) {
       return
     }
 
-    const ticket = ++hashTicket.current
-    updateImagePinSession(src, current =>
+    let live = true
+    const source = sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
+    void (source ? imagePinDraftOwner(adapter, source) : Promise.resolve(null)).then(
+      owner => live && setOwned({ for: request, key: owner ? imagePinDraftKey(owner) : null }),
+      () => live && setOwned({ for: request, key: null })
+    )
+
+    return () => {
+      live = false
+    }
+  }, [adapter, editing, request, sourcePath, sourceSession])
+
+  const rehash = useCallback(() => {
+    if (!key || !src) {
+      return
+    }
+
+    // The hash lands on the draft it was started for, and only if no newer hash started there.
+    const ticket = nextImagePinHashTicket(key)
+    updateImagePinSession(key, current =>
       current.source.kind === 'ready' ? current : { ...current, source: { kind: 'hashing' } }
     )
     hashImageSource(src, readBytes).then(
-      sha256 => ticket === hashTicket.current && updateImagePinSession(src, current => applySourceHash(current, sha256)),
-      () => ticket === hashTicket.current && updateImagePinSession(src, applySourceHashError)
+      sha256 => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, current => applySourceHash(current, sha256)),
+      () => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, applySourceHashError)
     )
-  }, [editing, readBytes, src])
+  }, [key, readBytes, src])
 
   useEffect(() => {
     rehash()
   }, [rehash])
 
   useEffect(() => {
-    if (!editing) {
-      setCapability(null)
-
+    if (!editing || owned?.for !== request) {
       return
     }
 
     let live = true
-    setCapability(null)
+    const asked = owned.key
     void resolveImagePinEditCapability(adapter, sourcePath ? { path: sourcePath, sessionId: sourceSession } : null).then(
-      result => live && setCapability(result)
+      capability => live && setAnswer({ capability, key: asked })
     )
 
     return () => {
       live = false
     }
-  }, [adapter, capabilityTick, editing, sourcePath, sourceSession, src])
+  }, [adapter, capabilityTick, editing, owned, request, sourcePath, sourceSession])
+
+  const update = (fn: (session: ImagePinSession) => ImagePinSession) => key && updateImagePinSession(key, fn)
 
   const place = (clientX: number, clientY: number, img: HTMLElement | null) => {
     const point = img ? normalizePoint(clientX, clientY, img.getBoundingClientRect()) : null
 
     if (point) {
-      updateImagePinSession(src, current => addImagePin(current, point))
+      update(current => addImagePin(current, point))
     }
   }
 
   return {
     adapter,
     capability,
+    /** Draft key, or null while the owner resolves or when the source has none. */
+    draftKey: key,
     /** Ask the backend again, e.g. after it refused a stale target. */
     recheck: () => setCapabilityTick(tick => tick + 1),
-    placeAtCenter: () => updateImagePinSession(src, current => addImagePin(current, { x: 0.5, y: 0.5 })),
+    placeAtCenter: () => update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
     place,
     rehash,
-    session,
-    update: (fn: (session: ImagePinSession) => ImagePinSession) => updateImagePinSession(src, fn)
+    send: draft.send,
+    session: draft.session,
+    update
   }
 }
 
@@ -221,13 +265,6 @@ function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | 
   return session.invalidated ? copy.invalidated : null
 }
 
-type SendState =
-  | { kind: 'confirm' }
-  | { kind: 'failed'; message: string }
-  | { kind: 'idle' }
-  | { kind: 'sending' }
-  | { image: string; kind: 'sent'; route?: ImagePinRoute }
-
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
 function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
   const [display, setDisplay] = useState('')
@@ -268,46 +305,49 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
   const { t } = useI18n()
   const copy = t.imagePins
   const { capability, session } = editor
-  const [send, setSend] = useState<SendState>({ kind: 'idle' })
+  const { draftKey, send } = editor
+  const setSend = (next: ImagePinSendState) => draftKey && setImagePinSend(draftKey, next)
   const batch = buildImagePinEditBatch(session, src)
   const supported = capability?.kind === 'supported' ? capability : null
   const status = sourceMessage(copy, session)
   const unsupported = capabilityMessage(copy, capability)
 
-  useEffect(() => {
-    setSend({ kind: 'idle' })
-  }, [src])
-
   const confirm = async () => {
     const adapter = editor.adapter
+    // The result belongs to the draft this batch came from, even if the lightbox
+    // closed, re-opened or moved to another image while the request was pending.
+    const key = draftKey
 
-    if (!batch || !supported || !adapter) {
+    if (!batch || !supported || !adapter || !key || imagePinDraft(key).send.kind === 'sending') {
       return
     }
 
-    setSend({ kind: 'sending' })
+    const settle = (next: ImagePinSendState) => setImagePinSend(key, next)
+    settle({ kind: 'sending' })
 
     try {
       const result = await adapter.submit({ ...batch, confirmed: supported })
 
       if (result.ok) {
-        editor.update(clearImagePins)
-        setSend({ image: result.image, kind: 'sent', route: result.route })
+        updateImagePinSession(key, current => removeSentImagePins(current, batch.pins))
+        settle({ image: result.image, kind: 'sent', route: result.route })
       } else if (result.code === 'source_changed') {
         // The file on disk is not the image the pins were placed on: never re-apply them.
-        editor.update(current => ({ ...current, invalidated: true, pins: [] }))
-        editor.rehash()
-        setSend({ kind: 'failed', message: copy.sourceChanged })
+        updateImagePinSession(key, current => ({ ...current, invalidated: true, pins: [] }))
+        editor.draftKey === key && editor.rehash()
+        settle({ kind: 'failed', message: copy.sourceChanged })
       } else if (result.code === 'stale_target') {
         editor.recheck()
-        setSend({ kind: 'failed', message: copy.staleTarget })
+        settle({ kind: 'failed', message: copy.staleTarget })
       } else {
-        setSend({ kind: 'failed', message: result.error })
+        settle({ kind: 'failed', message: result.error })
       }
     } catch (error) {
-      setSend({ kind: 'failed', message: error instanceof Error ? error.message : String(error) })
+      settle({ kind: 'failed', message: error instanceof Error ? error.message : String(error) })
     }
   }
+
+  const atPinLimit = session.pins.length >= MAX_IMAGE_PINS
 
   return (
     <div
@@ -323,7 +363,7 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
       </p>
       <button
         className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-        disabled={!canPlacePins(session)}
+        disabled={!draftKey || !canPlacePins(session) || atPinLimit}
         onClick={editor.placeAtCenter}
         type="button"
       >
@@ -344,6 +384,11 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
                 rows={1}
                 value={pin.note}
               />
+              {noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS && (
+                <span className="sr-only" role="status">
+                  {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+                </span>
+              )}
               <button
                 aria-label={copy.removePin(pin.number)}
                 className="mt-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -355,6 +400,16 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
             </li>
           ))}
         </ol>
+      )}
+      {atPinLimit && (
+        <p className="text-xs text-muted-foreground" data-slot="image-pin-limit" role="status">
+          {copy.pinLimit(MAX_IMAGE_PINS)}
+        </p>
+      )}
+      {session.pins.some(pin => noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS) && (
+        <p className="text-xs text-muted-foreground" data-slot="image-pin-note-limit">
+          {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+        </p>
       )}
       <p className="text-xs text-muted-foreground">{copy.approximate}</p>
       {unsupported && (

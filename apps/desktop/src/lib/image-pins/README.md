@@ -9,6 +9,12 @@ and send the whole batch as one image-edit request.
   lightbox source serves (SHA-256, hex). A new hash for the same source
   (re-opened, re-loaded, replaced on disk) clears the pins and the panel says
   why. If the bytes can't be read, no pins can be placed.
+- **Drafts belong to an owner, not a URL.** `store/image-pins.ts` keys each draft (pins,
+  digest binding, pending send and its result) by the chat owner's gateway connection +
+  profile, the stored session and the gateway-side source path (`draft-owner.ts`). Display
+  URLs (data URLs included) are never keys. A send's result lands on the draft it came from,
+  through close/reopen; only pins still exactly as sent are consumed, later edits stay.
+  Limits match the backend: 20 pins, 500 characters per note (code points), both shown.
 - **Image space, not screen space.** Pins are stored as normalized `x`/`y`
   (0..1, origin top-left) measured against the image's transformed box, so
   zoom, pan and window resize never move a pin off its target.

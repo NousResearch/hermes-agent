@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { type ImagePinEditAdapter, registerImagePinEditAdapter } from '@/lib/image-pins/adapter'
-import { resetImagePinSessions } from '@/store/image-pins'
+import { $imagePinDrafts, resetImagePinSessions } from '@/store/image-pins'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ZoomableImage } from './zoomable-image'
@@ -13,11 +13,24 @@ const ALT = 'generated scene'
 const SOURCE_PATH = '/home/u/.hermes/cache/images/generated.png'
 let served = 'pixels-v1'
 
-async function openEditor() {
+// Owner of each stored session, as the session-owner ladder would resolve it.
+const OWNERS: Record<string, { connectionId: string; profile: string }> = {
+  'stored-1': { connectionId: 'local', profile: 'default' },
+  'stored-2': { connectionId: 'local', profile: 'work' }
+}
+
+const draftOwner: NonNullable<ImagePinEditAdapter['draftOwner']> = async source =>
+  source.sessionId && OWNERS[source.sessionId] ? { ...OWNERS[source.sessionId], sessionId: source.sessionId, sourcePath: source.path } : null
+
+function withOwnerAdapter(adapter: Omit<ImagePinEditAdapter, 'draftOwner'>) {
+  registerImagePinEditAdapter({ ...adapter, draftOwner })
+}
+
+async function openEditor({ sessionId = 'stored-1', src = SRC }: { sessionId?: string; src?: string } = {}) {
   await act(async () => {
     render(
       <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
-        <ZoomableImage alt={ALT} pinSource={{ path: SOURCE_PATH, sessionId: 'stored-1' }} src={SRC} />
+        <ZoomableImage alt={ALT} pinSource={{ path: SOURCE_PATH, sessionId }} src={src} />
       </I18nProvider>
     )
   })
@@ -62,6 +75,10 @@ describe('lightbox correction pins', () => {
   beforeEach(() => {
     served = 'pixels-v1'
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new TextEncoder().encode(served))))
+    withOwnerAdapter({
+      capability: async () => ({ kind: 'unsupported', reason: 'no-backend' }),
+      submit: async () => ({ error: 'unused', ok: false })
+    })
   })
 
   afterEach(() => {
@@ -123,7 +140,7 @@ describe('lightbox correction pins', () => {
     // A provider that cannot edit images: still unavailable, named, no text-only fallback.
     const submit = vi.fn<ImagePinEditAdapter['submit']>(async () => ({ image: '/home/u/.hermes/cache/images/edited.png', ok: true }))
     await act(async () => {
-      registerImagePinEditAdapter({
+      withOwnerAdapter({
         capability: async () => ({ kind: 'unsupported', provider: 'TextOnly', reason: 'provider-cannot-edit' }),
         submit
       })
@@ -132,7 +149,7 @@ describe('lightbox correction pins', () => {
     expect(within(dialog).getByRole('button', { name: /Send 1 correction/ })).toHaveProperty('disabled', true)
 
     await act(async () => {
-      registerImagePinEditAdapter({
+      withOwnerAdapter({
         capability: async () => ({ kind: 'supported', model: 'edit-1', provider: 'PixelEdit' }),
         submit
       })
@@ -182,5 +199,92 @@ describe('lightbox correction pins', () => {
 
     fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Pin 1' }), { key: 'Delete' })
     expect(markers(dialog)).toEqual([])
+  })
+
+  it('keeps drafts apart per owner for the same data URL, and never keys them by it', async () => {
+    const dataUrl = `data:image/png;base64,${'A'.repeat(4096)}`
+    let dialog = await openEditor({ sessionId: 'stored-1', src: dataUrl })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add pin at center' }))
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Correction for pin 1' }), {
+      target: { value: 'default profile note' }
+    })
+
+    // Same bytes, same URL, another profile's chat: an empty draft, not the first chat's note.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openEditor({ sessionId: 'stored-2', src: dataUrl })
+    expect(markers(dialog)).toEqual([])
+
+    // Back to the first chat: its note is still there.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openEditor({ sessionId: 'stored-1', src: dataUrl })
+    await waitFor(() =>
+      expect(within(dialog).getByRole('textbox', { name: 'Correction for pin 1' })).toHaveProperty('value', 'default profile note')
+    )
+    expect(Object.keys($imagePinDrafts.get()).some(key => key.includes('data:'))).toBe(false)
+  })
+
+  it('keeps edits made while a send is pending, and its result across close and reopen', async () => {
+    let finish: (value: Awaited<ReturnType<ImagePinEditAdapter['submit']>>) => void = () => {}
+    const submit = vi.fn<ImagePinEditAdapter['submit']>(() => new Promise(resolve => (finish = resolve)))
+    withOwnerAdapter({ capability: async () => ({ kind: 'supported', model: 'edit-1', provider: 'PixelEdit' }), submit })
+    let dialog = await openEditor()
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add pin at center' }))
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Correction for pin 1' }), { target: { value: 'sent note' } })
+    const send = await waitFor(() => {
+      const button = within(dialog).getByRole('button', { name: /Send 1 correction/ })
+      expect(button).toHaveProperty('disabled', false)
+
+      return button
+    })
+    await act(async () => {
+      fireEvent.click(send)
+    })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
+    })
+    expect(submit).toHaveBeenCalledTimes(1)
+
+    // While the request is pending: a second pin with its own note.
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add pin at center' }))
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Correction for pin 2' }), { target: { value: 'later note' } })
+
+    // Close the lightbox, let the edit finish, reopen.
+    cleanup()
+    resetTranscriptLightbox()
+    await act(async () => finish({ image: '/home/u/.hermes/cache/images/edited.png', ok: true }))
+    dialog = await openEditor()
+
+    await waitFor(() => expect(within(dialog).getByText('Corrections sent.')).toBeTruthy())
+    expect(within(dialog).queryByRole('textbox', { name: 'Correction for pin 1' })).toBeNull()
+    expect(within(dialog).getByRole('textbox', { name: 'Correction for pin 2' })).toHaveProperty('value', 'later note')
+  })
+
+  it('caps pins at 20 and notes at 500 characters, and says so', async () => {
+    const dialog = await openEditor()
+    const add = within(dialog).getByRole('button', { name: 'Add pin at center' })
+
+    for (let i = 0; i < 21; i += 1) {
+      await act(async () => {
+        fireEvent.click(add)
+      })
+    }
+
+    expect(markers(dialog)).toHaveLength(20)
+    expect(add).toHaveProperty('disabled', true)
+    expect(within(dialog).getByText('Up to 20 pins per edit.')).toBeTruthy()
+
+    const note = within(dialog).getByRole('textbox', { name: 'Correction for pin 1' })
+    fireEvent.change(note, { target: { value: '🙂'.repeat(600) } })
+    expect(Array.from((note as HTMLTextAreaElement).value)).toHaveLength(500)
+    expect(within(dialog).getAllByText('Notes are limited to 500 characters.').length).toBeGreaterThan(0)
   })
 })

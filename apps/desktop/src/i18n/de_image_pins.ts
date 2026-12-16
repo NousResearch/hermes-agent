@@ -31,5 +31,7 @@ export const deImagePins: ImagePinsCopy = {
   sourceChanged: 'Die Bilddatei hat sich seit dem Setzen der Markierungen geändert, daher wurden sie entfernt. Setze sie erneut.',
   staleTarget: 'Das Bild-Backend hat sich geändert. Prüfe das neue und bestätige erneut.',
   resultReady: 'Bearbeitetes Bild',
-  saveResult: 'Bearbeitetes Bild speichern'
+  saveResult: 'Bearbeitetes Bild speichern',
+  pinLimit: (max: number) => `Bis zu ${max} Markierungen pro Bearbeitung.`,
+  noteLimit: (max: number) => `Notizen sind auf ${max} Zeichen begrenzt.`
 }

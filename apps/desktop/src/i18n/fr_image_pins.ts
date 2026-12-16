@@ -31,5 +31,7 @@ export const frImagePins: ImagePinsCopy = {
   sourceChanged: 'Le fichier image a changé depuis la pose des repères, ils ont donc été effacés. Posez-les à nouveau.',
   staleTarget: 'Le moteur d’images a changé. Vérifiez le nouveau et confirmez à nouveau.',
   resultReady: 'Image modifiée',
-  saveResult: 'Enregistrer l’image modifiée'
+  saveResult: 'Enregistrer l’image modifiée',
+  pinLimit: (max: number) => `Jusqu’à ${max} repères par modification.`,
+  noteLimit: (max: number) => `Les notes sont limitées à ${max} caractères.`
 }

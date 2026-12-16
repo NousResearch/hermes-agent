@@ -31,5 +31,7 @@ export const jaImagePins: ImagePinsCopy = {
   sourceChanged: 'ピンを置いた後に画像ファイルが変更されたため、ピンを消去しました。もう一度置いてください。',
   staleTarget: '画像バックエンドが変更されました。新しいバックエンドを確認して、もう一度確定してください。',
   resultReady: '編集された画像',
-  saveResult: '編集された画像を保存'
+  saveResult: '編集された画像を保存',
+  pinLimit: (max: number) => `1 回の編集につきピンは ${max} 個までです。`,
+  noteLimit: (max: number) => `メモは ${max} 文字までです。`
 }

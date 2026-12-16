@@ -31,4 +31,6 @@ export interface ImagePinsCopy {
   staleTarget: string
   resultReady: string
   saveResult: string
+  pinLimit: (max: number) => string
+  noteLimit: (max: number) => string
 }

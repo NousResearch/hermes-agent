@@ -31,5 +31,7 @@ export const arImagePins: ImagePinsCopy = {
   sourceChanged: 'تغيّر ملف الصورة بعد وضع الدبابيس، لذا تمت إزالتها. ضعها مرة أخرى.',
   staleTarget: 'تغيّرت واجهة الصور. راجع الواجهة الجديدة وأكّد مرة أخرى.',
   resultReady: 'الصورة المعدّلة',
-  saveResult: 'حفظ الصورة المعدّلة'
+  saveResult: 'حفظ الصورة المعدّلة',
+  pinLimit: (max: number) => `حتى ${max} دبوسًا لكل تعديل.`,
+  noteLimit: (max: number) => `الملاحظات محدودة بـ ${max} حرفًا.`
 }

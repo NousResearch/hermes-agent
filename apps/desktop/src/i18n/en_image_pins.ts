@@ -33,5 +33,7 @@ export const enImagePins: ImagePinsCopy = {
   sourceChanged: 'The image file changed since the pins were placed, so they were cleared. Place them again.',
   staleTarget: 'The image backend changed. Review the new one and confirm again.',
   resultReady: 'Edited image',
-  saveResult: 'Save edited image'
+  saveResult: 'Save edited image',
+  pinLimit: (max: number) => `Up to ${max} pins per edit.`,
+  noteLimit: (max: number) => `Notes are limited to ${max} characters.`
 }

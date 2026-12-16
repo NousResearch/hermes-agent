@@ -84,8 +84,20 @@ export type ImagePinEditResult =
   | { image: string; notice?: string; ok: true; route?: ImagePinRoute }
   | { code?: ImagePinEditFailureCode; error: string; ok: false }
 
+/** Who owns an edit and which file it edits: the identity a pin draft is stored under. */
+export interface ImagePinDraftOwner {
+  /** Gateway connection the owner profile lives on (untagged routes name the serving machine). */
+  connectionId: string
+  profile: string
+  sessionId: string
+  /** Gateway-side absolute path of the source file. */
+  sourcePath: string
+}
+
 export interface ImagePinEditAdapter {
   capability: (source: ImagePinSourceRef) => Promise<ImagePinEditCapability>
+  /** Draft identity for a source; null when it has no owner or no editable file. Defaults to the session owner. */
+  draftOwner?: (source: ImagePinSourceRef) => Promise<ImagePinDraftOwner | null>
   submit: (batch: ImagePinConfirmedBatch) => Promise<ImagePinEditResult>
 }
 

@@ -31,5 +31,7 @@ export const zhImagePins: ImagePinsCopy = {
   sourceChanged: '放置图钉后图片文件发生了变化，因此已清除图钉。请重新放置。',
   staleTarget: '图片后端已更改。请查看新的后端并再次确认。',
   resultReady: '编辑后的图片',
-  saveResult: '保存编辑后的图片'
+  saveResult: '保存编辑后的图片',
+  pinLimit: (max: number) => `每次编辑最多 ${max} 个标记。`,
+  noteLimit: (max: number) => `备注最多 ${max} 个字符。`
 }

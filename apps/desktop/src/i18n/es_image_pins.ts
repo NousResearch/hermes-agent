@@ -31,5 +31,7 @@ export const esImagePins: ImagePinsCopy = {
   sourceChanged: 'El archivo de imagen cambió después de colocar los marcadores, así que se borraron. Vuelve a colocarlos.',
   staleTarget: 'El backend de imágenes cambió. Revisa el nuevo y confirma de nuevo.',
   resultReady: 'Imagen editada',
-  saveResult: 'Guardar imagen editada'
+  saveResult: 'Guardar imagen editada',
+  pinLimit: (max: number) => `Hasta ${max} marcas por edición.`,
+  noteLimit: (max: number) => `Las notas tienen un límite de ${max} caracteres.`
 }

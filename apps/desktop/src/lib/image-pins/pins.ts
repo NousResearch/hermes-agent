@@ -33,6 +33,15 @@ export interface ImagePinSession {
   source: ImagePinSourceState
 }
 
+/** Backend contract (hermes_cli/web_routers/image_pins.py MAX_PINS / MAX_NOTE_CHARS). */
+export const MAX_IMAGE_PINS = 20
+export const MAX_IMAGE_PIN_NOTE_CHARS = 500
+
+/** Characters as the backend counts them (code points, not UTF-16 units). */
+export function noteLength(note: string): number {
+  return Array.from(note).length
+}
+
 export function emptyImagePinSession(): ImagePinSession {
   return { invalidated: false, nextNumber: 1, pins: [], source: { kind: 'hashing' } }
 }
@@ -75,7 +84,7 @@ export function canPlacePins(session: ImagePinSession): boolean {
 }
 
 export function addImagePin(session: ImagePinSession, point: { x: number; y: number }): ImagePinSession {
-  if (!canPlacePins(session)) {
+  if (!canPlacePins(session) || session.pins.length >= MAX_IMAGE_PINS) {
     return session
   }
 
@@ -98,8 +107,26 @@ export function moveImagePin(session: ImagePinSession, id: string, dx: number, d
   }
 }
 
+/** Longer notes (typed or pasted) are cut at the backend limit; the panel says so. */
 export function updateImagePinNote(session: ImagePinSession, id: string, note: string): ImagePinSession {
-  return { ...session, pins: session.pins.map(pin => (pin.id === id ? { ...pin, note } : pin)) }
+  const capped = noteLength(note) > MAX_IMAGE_PIN_NOTE_CHARS ? Array.from(note).slice(0, MAX_IMAGE_PIN_NOTE_CHARS).join('') : note
+
+  return { ...session, pins: session.pins.map(pin => (pin.id === id ? { ...pin, note: capped } : pin)) }
+}
+
+/**
+ * Drop the pins a successful edit consumed: only those still exactly as they
+ * were sent. Pins added, re-worded or moved while the send was pending stay,
+ * so edits made during the request are never lost.
+ */
+export function removeSentImagePins(
+  session: ImagePinSession,
+  sent: readonly { note: string; number: number; x: number; y: number }[]
+): ImagePinSession {
+  const consumed = (pin: ImagePin) =>
+    sent.some(item => item.number === pin.number && item.note === pin.note.trim() && item.x === pin.x && item.y === pin.y)
+
+  return { ...session, pins: session.pins.filter(pin => !consumed(pin)) }
 }
 
 export function removeImagePin(session: ImagePinSession, id: string): ImagePinSession {

@@ -31,5 +31,7 @@ export const zhHantImagePins: ImagePinsCopy = {
   sourceChanged: '放置圖釘後圖片檔案已變更，因此已清除圖釘。請重新放置。',
   staleTarget: '圖片後端已變更。請檢視新的後端並再次確認。',
   resultReady: '編輯後的圖片',
-  saveResult: '儲存編輯後的圖片'
+  saveResult: '儲存編輯後的圖片',
+  pinLimit: (max: number) => `每次編輯最多 ${max} 個標記。`,
+  noteLimit: (max: number) => `備註最多 ${max} 個字元。`
 }

@@ -36,8 +36,14 @@ def terminal_stub(args: dict, content: str, line_count: int) -> str:
     under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
     cmd = " ".join(_cc()._str_arg(args, "command").splitlines())
     cmd = cmd if len(cmd) <= 80 else cmd[:77] + "..."
+    body = _cc()._json_dict(content)
+    if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
+        reason = " ".join(str(body.get("error") or "").split())
+        stub = f"[terminal] did not run `{cmd}`"
+        room = _cc()._PRUNE_MIN_CHARS - 1 - len(stub) - len(" | ")
+        return stub + (f" | {reason[:room]}" if reason and room >= 20 else "")
     exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
-    output = _cc()._json_dict(content).get("output")
+    output = body.get("output")
     lines = output.splitlines() if isinstance(output, str) else []
     if isinstance(output, str):
         line_count = len(lines)

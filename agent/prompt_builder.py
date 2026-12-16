@@ -1530,6 +1530,17 @@ def _build_skills_system_prompt_inner(
 TRUNCATION_READ_HINT = "If you need the full instructions, read the complete file with the read_file tool: "
 
 
+_comparison_root: contextvars.ContextVar[Optional[Path]] = contextvars.ContextVar("comparison_root", default=None)
+
+
+def _instruction_pointer(path: str) -> str:
+    """Only generated pointers are relative for comparisons. Never search authored prose for markers."""
+    root = _comparison_root.get()
+    if root is not None and Path(path).is_relative_to(root):
+        return str(Path("<folder>") / Path(path).relative_to(root))
+    return path
+
+
 def _truncate_content(
     content: str, filename: str, max_chars: Optional[int] = None, context_length: Optional[int] = None,
     read_path: Optional[str] = None, queue_warning: bool = True,
@@ -1558,7 +1569,7 @@ def _truncate_content(
     sections = f" Omitted sections: {'; '.join(omitted)}." if omitted else ""
     marker = (
         f"\n\n[...truncated {filename}: kept {head_chars}+{tail_chars} of {len(content)} chars. The middle is "
-        f"omitted.{sections} {TRUNCATION_READ_HINT}{read_path or filename}]\n\n"
+        f"omitted.{sections} {TRUNCATION_READ_HINT}{_instruction_pointer(read_path or filename)}]\n\n"
     )
     return content[:head_chars] + marker + content[-tail_chars:]
 
@@ -1842,6 +1853,16 @@ def render_project_context(cwd_path: Path, context_length: Optional[int] = None,
             or _load_agents_md(cwd_path, context_length, pick("agents_md"))
             or _load_claude_md(cwd_path, context_length, pick("claude_md"))
             or _load_cursorrules(cwd_path, context_length, pick("cursorrules")))
+
+
+def comparable_project_context(path: Path, context_length: Optional[int], discovered: list) -> str:
+    """Render the discovery snapshot without publishing warnings or counting the folder prefix as a rule."""
+    def render() -> str:
+        _truncation_warnings.set(None)
+        _comparison_root.set(path)
+        return render_project_context(path, context_length, discovered)
+
+    return contextvars.copy_context().run(render)
 
 
 def build_context_files_prompt(

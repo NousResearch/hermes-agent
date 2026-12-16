@@ -93,6 +93,8 @@ def test_conflict_reads_authored_paths_as_written_and_cutoff_sizes_the_stripped_
 
     assert conflict(f"Build in {a}/out.\n", f"Build in {a}/out.\n") is False
     assert conflict(f"Build in {a}/out.\n", f"Build in {b}/out.\n") is True
+    # Even a verbatim copy of a read hint is content when the author wrote it.
+    assert conflict(f"{pb.TRUNCATION_READ_HINT}{a}/out", f"{pb.TRUNCATION_READ_HINT}{b}/out") is True
     big = "Use tabs.\n" + "x" * (cap + 500) + "\n"
     assert conflict(big, big) is False and f"tool: {a}" in build_context_files_prompt(cwd=str(a), skip_soul=True)
 

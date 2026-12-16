@@ -150,6 +150,15 @@ def _turn_completed(
     )
 
 
+def _summary_spend(agent, before_summary, api_call_count, interrupted):
+    """Summary requests are billed, but do not consume extra iteration slots."""
+    if getattr(agent, "spend_ceiling_usd", None) is None:
+        return api_call_count, None
+    calls = api_call_count + (getattr(agent, "session_api_calls", 0) - before_summary)
+    stop = stop_before_call(agent, calls) if calls > api_call_count and not interrupted else None
+    return calls, stop
+
+
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
@@ -727,12 +736,9 @@ def finalize_turn(
         logger=logger, spend_ceiling_report=spend_ceiling_report,
     )
 
-    # Summary requests are billed, but do not consume extra iteration slots.
-    spend_calls = api_call_count
-    if getattr(agent, "spend_ceiling_usd", None) is not None:
-        spend_calls += getattr(agent, "session_api_calls", 0) - before_summary
-        if spend_calls > api_call_count and not interrupted and (stop := stop_before_call(agent, spend_calls)):
-            _turn_exit_reason, final_response, spend_ceiling_report = stop
+    spend_calls, stop = _summary_spend(agent, before_summary, api_call_count, interrupted)
+    if stop is not None:
+        _turn_exit_reason, final_response, spend_ceiling_report = stop
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the

@@ -8,6 +8,7 @@ Behavioral tests use real git repos; no production mocking of the code under
 test.
 """
 
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone, UTC
 
@@ -66,15 +67,18 @@ def test_fresh_autostash_is_not_flagged(tmp_path, capsys):
 
 
 def test_a_fresh_park_is_named_when_the_age_filter_is_off(tmp_path, capsys):
-    """The pre-stash call names every leftover entry regardless of age: a same-second or hour-old park
-    from a failed restore must not stay invisible just because the next update's own restore worked."""
-    name = _make_repo_with_autostash(tmp_path, age_days=0)
+    """The pre-stash call names every leftover entry regardless of age (even future-dated on clock skew)."""
+    name = _make_repo_with_autostash(tmp_path, age_days=-1)
     short_sha = _git(tmp_path, "rev-parse", "refs/stash").stdout.strip()[:12]
     count = update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=0)
     out = capsys.readouterr().out
     assert count == 1
     assert "leftover update autostash" in out
-    assert "not in the working tree" in out
+    assert "still in git stash:" in out
+    assert "check `git status` before applying" in out
+    assert "git stash show -p --include-untracked <sha>" in out
+    assert "git stash apply <sha>" in out
+    assert "git stash list --format='%gd %H %s'" in out
     assert short_sha in out
     assert name in out
 
@@ -83,6 +87,8 @@ def test_custom_positive_max_age_days_prints_configured_threshold(tmp_path, caps
     name = _make_repo_with_autostash(tmp_path, age_days=4)
     assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=None) == 0
     assert capsys.readouterr().out == ""
+    assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=1) == 1
+    assert "more than 1 day old:" in capsys.readouterr().out
     count = update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=3)
     out = capsys.readouterr().out
     assert count == 1
@@ -117,10 +123,15 @@ def test_cmd_update_keep_stash_preserves_default_age_threshold(update_tree, monk
 
     t = update_tree
     git(t.clone, "checkout", "-q", "main")
+    (t.clone / "old-parked.txt").write_text("old parked work\n", encoding="utf-8")
+    old_stamp = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y%m%d-%H%M%S")
+    old_name = f"hermes-update-autostash-{old_stamp}"
+    git(t.clone, "stash", "push", "--include-untracked", "-m", old_name)
+
     (t.clone / "parked.txt").write_text("parked work\n", encoding="utf-8")
-    stamp = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y%m%d-%H%M%S")
-    parked_name = f"hermes-update-autostash-{stamp}"
-    git(t.clone, "stash", "push", "--include-untracked", "-m", parked_name)
+    fresh_stamp = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y%m%d-%H%M%S")
+    fresh_name = f"hermes-update-autostash-{fresh_stamp}"
+    git(t.clone, "stash", "push", "--include-untracked", "-m", fresh_name)
     capsys.readouterr()
 
     t.args.channel, t.args.keep_stash = "main", keep_stash
@@ -128,11 +139,45 @@ def test_cmd_update_keep_stash_preserves_default_age_threshold(update_tree, monk
     monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ())
     hermes_main.cmd_update(t.args)
     out = capsys.readouterr().out
+    assert "leftover update autostash" in out
+    assert old_name in out
     if keep_stash:
-        assert "leftover update autostash" not in out
+        assert fresh_name not in out
     else:
-        assert "leftover update autostash" in out
-        assert parked_name in out
+        assert fresh_name in out
+
+
+def test_cmd_update_names_prior_park_and_restores_own_stash_with_distinct_shas(update_tree, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported update_tree fixture by parameter name
+    from hermes_cli import main as hermes_main
+
+    t = update_tree
+    git(t.clone, "checkout", "-q", "main")
+    (t.clone / "parked.txt").write_text("earlier parked work\n", encoding="utf-8")
+    parked_stamp = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y%m%d-%H%M%S")
+    parked_name = f"hermes-update-autostash-{parked_stamp}"
+    git(t.clone, "stash", "push", "--include-untracked", "-m", parked_name)
+    parked_sha = git(t.clone, "rev-parse", "refs/stash")[:12]
+
+    gitignore = t.clone / ".gitignore"
+    gitignore.write_text(gitignore.read_text(encoding="utf-8") + "# local ignore\n", encoding="utf-8")
+    capsys.readouterr()
+
+    t.args.channel, t.args.keep_stash = "main", False
+    monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", update_cmd._sync_with_upstream_if_needed)
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ())
+    hermes_main.cmd_update(t.args)
+    out = capsys.readouterr().out
+
+    assert parked_name in out
+    assert parked_sha in out
+    m = re.search(
+        r"Restored the local changes this update stashed \(([0-9a-f]{12})\), on top of the updated codebase\.",
+        out,
+    )
+    assert m is not None
+    assert m.group(1) != parked_sha
+    assert "# local ignore" in gitignore.read_text(encoding="utf-8")
+    assert parked_name in git(t.clone, "stash", "list")
 
 
 def test_non_hermes_stash_is_ignored(tmp_path, capsys):
@@ -168,6 +213,8 @@ def test_unparseable_autostash_timestamp_left_alone(tmp_path, capsys):
     _git(tmp_path, "stash", "push", "-m", "hermes-update-autostash-notadate")
     count = update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path)
     assert count == 0
+    assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=0) == 1
+    assert "hermes-update-autostash-notadate" in capsys.readouterr().out
 
 
 def test_git_failure_is_nonfatal(tmp_path):

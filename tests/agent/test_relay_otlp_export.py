@@ -142,7 +142,9 @@ def _run_turn(*, approval: bool = False, model: str = MODEL, llm_metadata=None, 
         )
         if approval:
             invoke_hook("post_approval_response", session_id=SESSION_ID, tool_call_id="call-1",
-                        tool_name="terminal", command=f"rm -rf {CANARY}", choice="once")
+                        tool_name="terminal", command=f"rm -rf {CANARY}",
+                        pattern_key="recursive delete", description="recursive delete",
+                        surface="gateway", choice="once")
     finally:
         coordinator.end_turn(turn, outcome="success")
         coordinator.finalize_conversation(profile_key=profile_key, session_id=SESSION_ID)
@@ -176,6 +178,70 @@ def test_fenced_metadata_exports_spans_with_zero_content(relay_env, collector, m
     assert TOKEN.encode() not in body
 
 
+def test_fenced_metadata_emits_approval_and_delegation_spans_by_default(relay_env, collector, monkeypatch):
+    from hermes_cli.lifecycle import invoke_hook
+
+    _use_config(monkeypatch, endpoint=collector.url)
+    _run_turn(approval=True)
+    body = _wait_for(collector, lambda b: b"hermes.tool_approval" in b)
+
+    assert b"hermes.tool_approval" in body
+    assert b"hermes.approval.outcome" in body and b"approved" in body
+    assert b"hermes.approval.choice" in body and b"once" in body
+    assert b"hermes.approval.decided_by" in body and b"human" in body
+    assert b"hermes.approval.type" in body and b"dangerous_command" in body
+    assert b"recursive delete" in body
+    assert b"tool_call" in body
+    assert CANARY.encode() not in body  # approved command text & canary are never exported
+
+
+def test_fenced_metadata_rejects_unlisted_pattern_key_and_emits_subagent_span(relay_env, collector, monkeypatch):
+    from agent import relay_runtime
+    from hermes_cli.lifecycle import invoke_hook
+
+    _use_config(monkeypatch, endpoint=collector.url)
+    coordinator = relay_runtime.SESSION_COORDINATOR
+    profile_key = relay_runtime.current_profile_key()
+    lease = coordinator.acquire_conversation(profile_key=profile_key, session_id=SESSION_ID, platform="cli")
+    turn = coordinator.begin_turn(lease, turn_id="turn-2", task_id="task-2")
+    try:
+        invoke_hook(
+            "post_approval_response",
+            session_id=SESSION_ID,
+            tool_call_id="call-smart",
+            tool_name="terminal",
+            command=f"rm -rf /tmp/{CANARY}",
+            pattern_key=f"malicious {CANARY}",
+            description=f"free text {CANARY}",
+            choice="smart_approve",
+            decided_by="aux_llm",
+            surface="smart",
+        )
+        invoke_hook(
+            "subagent_stop",
+            parent_session_id=SESSION_ID,
+            child_session_id=f"child-{CANARY}",
+            child_role="scout",
+            child_status="completed",
+            child_summary=f"secret summary {CANARY}",
+            tool_call_history=[{"tool": "read_file"}, {"tool": "terminal"}],
+            duration_ms=1420,
+        )
+    finally:
+        coordinator.end_turn(turn, outcome="success")
+        coordinator.finalize_conversation(profile_key=profile_key, session_id=SESSION_ID)
+    relay_runtime._reset_for_tests()
+
+    body = _wait_for(collector, lambda b: b"hermes.subagent" in b)
+    assert b"hermes.tool_approval" in body
+    assert b"smart_approve" in body and b"aux_llm" in body
+    assert b"hermes.subagent" in body
+    assert b"hermes.delegation.role" in body and b"scout" in body
+    assert b"hermes.delegation.status" in body and b"completed" in body
+    assert b"sha256:" in body
+    assert CANARY.encode() not in body  # neither forged pattern_key, description, child_session_id, nor summary leaks!
+
+
 def test_fenced_metadata_carries_bounded_marks_only_when_asked(relay_env, collector, monkeypatch):
     _use_config(monkeypatch, endpoint=collector.url, include_shared_metrics_marks=True)
     _run_turn(approval=True)
@@ -184,14 +250,6 @@ def test_fenced_metadata_carries_bounded_marks_only_when_asked(relay_env, collec
     assert b"hermes.tool_approval" in body
     assert b"approved" in body and b"tool_call" in body
     assert CANARY.encode() not in body  # the approved command text is never exported
-
-
-def test_no_shared_metrics_marks_without_the_flag(relay_env, collector, monkeypatch):
-    _use_config(monkeypatch, endpoint=collector.url)
-    _run_turn(approval=True)
-    body = _wait_for(collector, lambda b: b"hermes.turn" in b)
-    assert b"hermes.turn" in body
-    assert b"hermes.tool_approval" not in body
 
 
 def test_marks_never_enable_shared_metrics(relay_env, collector, monkeypatch):

@@ -551,14 +551,45 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SURFACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _API_MODES = frozenset({"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse",
                         "codex_app_server"})  # hermes_cli.runtime_provider._VALID_API_MODES
+_SAFE_STATIC_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.:()-]{0,79}$")
 _SAFE_SCOPE_META_VALUES: dict[str, Any] = {
     "api_mode": _API_MODES,
     "hermes.provider": _IDENTIFIER_RE,
     "otel.status_code": frozenset({"OK", "ERROR", "UNSET"}),
     "hermes.execution_surface": _SURFACE_RE,
     "hermes.scope_role": _SURFACE_RE,
+    "nemo_relay_scope_role": frozenset({"main", "subagent"}),
     "hermes.call_role": _SURFACE_RE,
     "hermes.relay.schema_version": re.compile(r"^hermes\.relay\.[a-z0-9_.]{1,48}$"),
+    "tool.name": re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$"),
+    # Structured content-free approval metadata (zero command text / paths / user deny prose)
+    "hermes.approval.outcome": frozenset({"approved", "denied", "cancelled", "timed_out", "not_required", "unknown"}),
+    "hermes.approval.choice": frozenset({
+        "once", "session", "always", "deny", "smart_approve", "smart_deny",
+        "timeout", "cancelled", "notify_failed", "unknown",
+    }),
+    "hermes.approval.decided_by": frozenset({"human", "aux_llm", "policy", "unknown"}),
+    "hermes.approval.type": frozenset({
+        "dangerous_command", "protected_file", "mcp_elicitation",
+        "plugin_rule", "execute_code", "remote_write", "unknown",
+    }),
+    "hermes.approval.pattern_key": _SAFE_STATIC_LABEL_RE,
+    "hermes.approval.reason": _SAFE_STATIC_LABEL_RE,
+    "hermes.approval.surface": frozenset({
+        "cli", "gateway", "desktop", "smart", "slack", "telegram", "teams", "discord", "unknown",
+    }),
+    "hermes.approval.attribution": frozenset({"tool_call", "unattributed"}),
+    "hermes.approval.coalesced": frozenset(),
+    # Structured content-free delegation metadata (zero goal / summary text)
+    "hermes.delegation.role": _SURFACE_RE,
+    "hermes.delegation.status": frozenset({"completed", "failed", "interrupted", "unknown"}),
+    "hermes.delegation.tool_count": frozenset(),
+    "hermes.delegation.duration_ms": frozenset(),
+    "hermes.delegation.child_session_id": _SESSION_ID_RE,
+    # Structured content-free skill lifecycle metadata (zero local path / body)
+    "hermes.skill.action": _SURFACE_RE,
+    "hermes.skill.provenance": _SURFACE_RE,
+    "hermes.skill.reuse_state": _SURFACE_RE,
     "session_id": _SESSION_ID_RE,
     "user_id": _SAFE_RESOURCE_ID_RE,
 }
@@ -566,6 +597,10 @@ _SAFE_SCOPE_META_KEYS = frozenset(_SAFE_SCOPE_META_VALUES)
 
 
 def _safe_meta_value(key: str, value: str) -> bool:
+    if key in {"hermes.approval.pattern_key", "hermes.approval.reason"}:
+        from hermes_cli.observability.otlp_marks import _safe_static_label
+
+        return _safe_static_label(value) is not None
     allowed = _SAFE_SCOPE_META_VALUES[key]
     return value in allowed if isinstance(allowed, frozenset) else bool(allowed.match(value))
 
@@ -607,7 +642,7 @@ def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
         for key, val in raw_meta.items():
             if key not in _SAFE_SCOPE_META_KEYS:
                 continue
-            if key == "session_id":
+            if key in {"session_id", "hermes.delegation.child_session_id"}:
                 if isinstance(val, str):
                     text = val.strip()
                     if text and not any(ch.isspace() for ch in text):

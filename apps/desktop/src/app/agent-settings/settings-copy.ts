@@ -57,7 +57,7 @@ const copy = {
     sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
     sttViewPlans: 'View plans',
     voiceModeDescription:
-      'Live voice handles conversation and sends tasks to your agent. Choose a sign-in or key below. An OpenAI API key bills $0.05 per minute for voice. Fish Audio Realtime requires a scoped key. Voice Chat transcribes your speech for the agent and reads replies aloud using the settings below.',
+      'Live voice handles conversation and sends tasks to your agent. Choose a sign-in or key below. An OpenAI API key bills $0.05 per minute for voice. Fish Audio Realtime requires an API key. Voice Chat transcribes your speech for the agent and reads replies aloud using the settings below.',
     descriptions: {
       general: 'Name, color, and where this agent runs.',
       instructions: 'The system prompt and persona for this agent. Every new chat starts from it.',

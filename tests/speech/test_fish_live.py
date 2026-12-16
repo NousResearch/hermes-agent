@@ -90,7 +90,7 @@ def test_rejected_key_points_to_realtime_setup(monkeypatch, header, reason):
     assert _KEY not in str(err.value)
     assert "Settings → Voice" in str(err.value)
     if "classic" in (header or reason):
-        assert "Classic" in str(err.value)
+        assert "cannot create temporary tokens for calls" in str(err.value)
 
 
 @pytest.mark.parametrize("raw", [b"not JSON", b"{}", json.dumps({"token": _KEY}).encode()])

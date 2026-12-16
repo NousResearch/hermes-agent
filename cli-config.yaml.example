@@ -1857,7 +1857,7 @@ stt:
 #     # wake_names: ["Jarvis"]   # extra 1-2 word names; the bot's name is included
 #     # discord_text_mirror: false  # true = also post answers to the bound text channel
 
-# Fish Audio Realtime in Desktop. Connect a scoped key in Settings → Voice → Conversation.
+# Fish Audio Realtime in Desktop. Add your Fish Audio API key in Settings → Voice → Conversation.
 # For manual setup, set FISH_REALTIME_API_KEY in the profile's .env with tokens:mint and realtime:write.
 # Select explicitly. Fish bills connected time, even on mute, up to 30 minutes per call.
 # voice:

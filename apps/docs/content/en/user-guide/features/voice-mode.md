@@ -331,11 +331,11 @@ Grok Voice, Gemini Live, ElevenLabs Realtime and Fish Audio Realtime use your ac
 
 #### Fish Audio Realtime
 
-1. In [Fish Audio API Keys](https://fish.audio/app/api-keys/), create a [scoped key](https://docs.fish.audio/developer-guide/getting-started/api-keys-and-scopes) for Realtime with `realtime:write` and `tokens:mint`.
+1. Create a [Fish Audio API key](https://fish.audio/app/api-keys/) and allow Realtime calls and temporary tokens.
 2. Open **Settings → Voice → Conversation → Fish Audio Realtime**. Choose **Connect Fish Audio**, paste the key and choose **Check and save**. Use **Check access** to verify a saved key. Neither action starts a call. A failed check leaves the saved key unchanged.
 3. Once you see **Ready for calls**, select **Fish Audio Realtime** under **Voice Chat Mode** and start a call in your chat.
 
-For manual setup, set `FISH_REALTIME_API_KEY` in the profile's `.env`. Each profile has its own Realtime key and voice, independent of speech synthesis and transcription settings.
+For manual setup, set `FISH_REALTIME_API_KEY` in the profile's `.env`. The key needs the [permissions](https://docs.fish.audio/developer-guide/getting-started/api-keys-and-scopes) `realtime:write` and `tokens:mint`. Each profile has its own Realtime key and voice, independent of speech synthesis and transcription settings.
 
 The gateway gives Desktop a [single-use token](https://docs.fish.audio/developer-guide/getting-started/ephemeral-tokens) for a direct connection to Fish. Fish receives microphone audio, voice instructions, recent chat context, task updates and spoken replies.
 

@@ -157,7 +157,7 @@ def _refusal(exc: urllib.error.HTTPError) -> RuntimeError:
         raw = exc.read(4096).decode("utf-8", "replace")
         detail = (headers.get("x-fish-error-code", "") + " " + raw).lower()
         if "classic_key_cannot_mint" in detail:
-            return _key_rejected(exc.code, "Classic keys cannot start direct calls")
+            return _key_rejected(exc.code, "This API key cannot create temporary tokens for calls")
         if "ephemeral_token_cannot_mint" in detail:
             return _key_rejected(exc.code, "Use an API key instead of a one-time token")
         missing = _missing_scopes(raw, headers.get("x-fish-required-scope", ""))

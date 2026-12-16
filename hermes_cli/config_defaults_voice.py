@@ -12,7 +12,7 @@ VOICE_ENV_VARS = {
         "ElevenLabs API key", "https://elevenlabs.io/",
         tools=["elevenlabs_tts", "voice_transcription"]),
     "FISH_REALTIME_API_KEY": _tool(
-        "Scoped key for Fish Audio Realtime calls. Requires realtime:write and tokens:mint.",
+        "Fish Audio API key for Realtime calls.",
         "Fish Audio Realtime API key", "https://fish.audio/app/api-keys"),
 }
 
@@ -31,7 +31,7 @@ VOICE_DEFAULTS = {
     #                 (no Google plan covers Live)
     #   elevenlabs-live — ElevenLabs Realtime speech-to-speech over WebSocket; needs an ElevenLabs
     #                 API key ($0.08/min + model tokens, from the plan's credits); never picked by auto
-    #   fish-live   — Fish Audio Realtime speech-to-speech over WebSocket with a scoped Fish key;
+    #   fish-live   — Fish Audio Realtime speech-to-speech over WebSocket with a Fish Audio API key;
     #                 billed for connected time, including silence; never picked by auto
     # A live engine handles the conversation and hands questions and requests to Hermes, which
     # answers with the selected model and tools. Existing configs keep "chained" (migration v58).

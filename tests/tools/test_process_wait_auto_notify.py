@@ -158,3 +158,22 @@ def test_a_finite_first_wait_promises_only_a_job_its_stop_gate_reserved(sleeper)
             {"action": "wait", "session_id": session.id, "timeout": 1}, task_id=session.owner_task_id))
         assert "you will be notified" in owned["timeout_note"].lower()
         assert held_for_finite_turn(session.id)
+
+
+def test_a_finite_repeated_check_promotes_only_a_job_its_stop_gate_reserved(sleeper, monkeypatch):
+    """The repeated-check promotion on a finite turn: another task's job (same session) and a tool
+    worker outliving its turn (closed hold) get the wait hint, never a promise nothing honours."""
+    import contextvars
+    from gateway.session_finite import finite_turn_scope, held_for_finite_turn
+    import tools.process_registry_wait_policy as policy
+
+    _home, session = sleeper
+    monkeypatch.setattr(policy, "_count_unchanged", lambda _session: policy._PROMOTE_AFTER)
+    with finite_turn_scope(True):
+        other = policy.apply_wait_poll_policy("poll", session.id, {"status": "running"}, "t-other")
+        ended = contextvars.copy_context()
+    late = ended.run(policy.apply_wait_poll_policy, "poll", session.id, {"status": "running"},
+                     session.owner_task_id)
+    for result in (other, late):
+        assert "process_manage(action=\"wait\"" in result["note"] and "notify_on_complete" not in result
+    assert not session.notify_on_complete and not held_for_finite_turn(session.id)

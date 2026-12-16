@@ -27,11 +27,14 @@ def hooks_command(args) -> None:
 
 def _cmd_list(_args) -> None:
     from hermes_cli.config import load_config
-    from agent import outbound_webhooks, shell_hooks
 
     cfg = load_config()
-    specs = shell_hooks.iter_configured_hooks(cfg)
-    outbound = outbound_webhooks.iter_configured_targets(cfg)
+    specs, outbound = [], []
+    if cfg.get("hooks"):
+        from agent import outbound_webhooks, shell_hooks
+
+        specs = shell_hooks.iter_configured_hooks(cfg)
+        outbound = outbound_webhooks.iter_configured_targets(cfg)
 
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")

@@ -376,6 +376,7 @@ export const zhHantChrome = {
       machineStatus: (machine, status) => `${machine} 狀態：${status}`,
 
       address: '位址',
+      cloudMachine: 'Hermes Cloud 機器',
       deviceActions: device => `${device} 的裝置詳細資料與操作`,
       expandAgentsFor: device => `展開 ${device} 的代理程式`,
       collapseAgentsFor: device => `收合 ${device} 的代理程式`,

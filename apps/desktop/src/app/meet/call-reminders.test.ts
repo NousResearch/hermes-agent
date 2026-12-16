@@ -17,6 +17,7 @@ import {
   installCallReminders,
   onCallStateGatewayEvent,
   parseCallStateEvent,
+  REMINDER_OPT_IN_PREFIX,
   reminderScope,
   resetCallRemindersForTests,
   setCallRemindersEnabled,
@@ -155,6 +156,11 @@ describe('call reminders', () => {
     expect(
       handleCallStateReport(frame('cal', { call_id: 'e1', ...ids, scheduled_start: s1, state: 'starting' }), owner)
     ).not.toBeNull()
+    declineCallReminder()
+    handleCallStateReport(
+      frame('cal', { call_id: 'e1', ...ids, scheduled_start: s1 + week, state: 'scheduled' }),
+      owner
+    )
     // The meeting app reports it live late, undated and by join URL: same occurrence.
     expect(
       handleCallStateReport(frame('meet', { call_id: 'm9', join_url: ids.join_url, state: 'started' }), owner)
@@ -256,6 +262,33 @@ describe('call reminder gateway subscription', () => {
     $gatewayState.set('idle')
   })
 
+  it('keeps local preferences across port changes but separates remote routes', () => {
+    const scope = (mode: string, port: number) =>
+      reminderScope({ ...workOwner, gateway: `${mode}|http://127.0.0.1:${port}` })
+    expect(scope('local', 40111)).toBe(scope('local', 40112))
+    expect(scope('remote', 40111)).not.toBe(scope('remote', 40112))
+  })
+
+  it('retires a prompt and unsubscribes when another window disables reminders', async () => {
+    const a = fakeGateway()
+    $gateway.set(a.gateway)
+    const off = installCallReminders()
+    try {
+      const scope = reminderScope(workOwner)
+      setCallRemindersEnabled(scope, true)
+      await syncCallReminderSubscription()
+      handleCallStateReport(frame('cal', { call_id: 'now', state: 'started' }), workOwner)
+      expect($callReminder.get()).not.toBeNull()
+      const key = REMINDER_OPT_IN_PREFIX + scope
+      window.localStorage.removeItem(key)
+      window.dispatchEvent(new StorageEvent('storage', { key }))
+      expect($callReminder.get()).toBeNull()
+      await vi.waitFor(() => expect(calls(a.request).at(-1)).toEqual([METHOD, 'work', false]))
+    } finally {
+      off()
+    }
+  })
+
   it('subscribes only after opt-in, drops it on opt-out and owner switch, resubscribes after reconnect', async () => {
     const a = fakeGateway()
     const b = fakeGateway()
@@ -308,7 +341,9 @@ describe('call reminder gateway subscription', () => {
 
   it('undoes a subscribe acknowledged after the owner already moved on', async () => {
     let ack!: () => void
-    const pending = fakeGateway(params => (params.enabled ? new Promise(resolve => (ack = () => resolve({}))) : Promise.resolve({})))
+    const pending = fakeGateway(params =>
+      params.enabled ? new Promise(resolve => (ack = () => resolve({}))) : Promise.resolve({})
+    )
     $gateway.set(pending.gateway)
     setCallRemindersEnabled(reminderScope(workOwner), true)
     const off = installCallReminders()
@@ -322,7 +357,10 @@ describe('call reminder gateway subscription', () => {
         [METHOD, 'work', true],
         [METHOD, 'work', false]
       ])
-      expect($callReminderDelivery.get()).toEqual({ scope: reminderScope({ ...workOwner, profile: 'home' }), state: 'off' })
+      expect($callReminderDelivery.get()).toEqual({
+        scope: reminderScope({ ...workOwner, profile: 'home' }),
+        state: 'off'
+      })
     } finally {
       off()
     }

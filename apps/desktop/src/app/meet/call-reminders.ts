@@ -151,7 +151,11 @@ const scopes = new Map<string, ScopeState>()
 export const $callReminder = atom<CallReminder | null>(null)
 
 export function reminderScope(owner: MeetOwner): string {
-  return meetOwnerKey(owner)
+  // Only a local gateway's ephemeral loopback port changes across restarts.
+  // Keep remote tunnels (even loopback URLs), profiles and non-port path components distinct.
+  const gateway = owner.gateway.replace(/^(local\|https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])):\d+(?=\/|$)/i, '$1')
+
+  return meetOwnerKey({ ...owner, gateway })
 }
 
 function storage(): null | Storage {
@@ -229,7 +233,9 @@ function linkOccurrence(scope: string, state: ScopeState, report: CallStateRepor
   const matches = [...state.calls.values()].filter(call => sharesIdentity(call, ids) && sameOccurrence(call, start))
   // Prefer the occurrence whose start the report names, else the newest open one.
   const exact = start === null ? undefined : matches.find(call => call.start === start)
-  const primary = exact ?? matches.at(-1)
+  // A future calendar reservation must not steal a live meeting app's undated signal.
+  const active = start === null ? [...matches].reverse().find(call => call.reminded) : undefined
+  const primary = exact ?? active ?? matches.at(-1)
 
   if (!primary) {
     const call: CallOccurrence = {
@@ -426,7 +432,8 @@ async function reconcileSubscription(): Promise<void> {
     return
   }
 
-  if (held) {
+  const current = wantedSubscription()
+  if (held || !current || current.scope !== scope || !sameHold(current, want)) {
     return
   }
 
@@ -477,7 +484,19 @@ export function installCallReminders(): () => void {
       sync()
     }
 
+    const onPreferenceChange = (event: StorageEvent) => {
+      const scope = reminderScope(currentMeetOwner())
+      if (event.key !== null && event.key !== REMINDER_OPT_IN_PREFIX + scope) {
+        return
+      }
+      if (!callRemindersEnabled(scope) && $callReminder.get()?.scope === scope) {
+        $callReminder.set(null)
+      }
+      $callReminderOptInVersion.set($callReminderOptInVersion.get() + 1)
+    }
+    window.addEventListener('storage', onPreferenceChange)
     const offs = [
+      () => window.removeEventListener('storage', onPreferenceChange),
       onGatewayEvent('*', onCallStateGatewayEvent),
       $activeGatewayProfile.listen(retire),
       $connection.listen(retire),

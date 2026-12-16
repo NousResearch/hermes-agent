@@ -583,6 +583,9 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        """``session.create``: a new local session (or the one a title names), with the caller attached
+        as its viewer. The ``request_id`` is set first so that a create that fails before that viewer
+        attaches can name the session whose held editor servers it must close."""
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
         params.setdefault('request_id', uuid.uuid4().hex)

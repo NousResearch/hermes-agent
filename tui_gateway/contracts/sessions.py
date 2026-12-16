@@ -9,7 +9,7 @@ from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage)
+                     UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -309,6 +309,9 @@ method("session.delete", params=SessionDeleteParams, result=SessionDeleteResult,
 
 class SessionTitleParams(SessionParams):
     title: str | None = None  # absent: read; present: set (non-empty)
+    # The chat of a Desktop voice call the voice answered itself: the canonical wire carries it as
+    # ``session.mutate rename`` + ``voice_chat`` (``persistence.authority.runtime.Rename``); this wire sets the title.
+    voice_chat: bool | None = None
 
 
 class SessionTitleResult(Result):
@@ -660,6 +663,7 @@ class CorrectionStatus(WireEnum):
 
 class SessionCorrectionParams(SessionParams):
     text: str
+    voice_aside: VoiceAside | None = None
 
 
 class SessionCorrectionResult(Result):

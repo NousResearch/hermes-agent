@@ -12,8 +12,8 @@ Routing, so no view ever loses a room it listed before:
 - a room only the standalone store holds runs locally (a gateway cannot have it);
 - a room handed to the gateway goes to the ROOT home's gateway, the only one that imports;
 - anything else (``groups.create``, rooms the gateway made) goes to the selected profile's gateway;
-- ``groups.list`` is that gateway's list plus the standalone rooms not handed over, plus, for a
-  named profile, its handed rooms read from the root gateway.
+- ``groups.list`` (and ``groups.list_all``) is that gateway's list plus the standalone rooms not
+  handed over, plus, for a named profile, its handed rooms read from the root gateway.
 
 The call runs locally only when no gateway serves the profile (``absent``, or an ``incompatible``
 one that never imports) and the room was not handed over: a handed room is never written to the
@@ -166,8 +166,8 @@ def forward(server, rid, method: str, params: dict) -> dict | None:
             # answers for its own profile, so the view's profile does not travel with the call.
             home = _root_home()
             params = {key: value for key, value in params.items() if key != "profile"}
-        if method == "groups.list":
-            return _list(server, rid, home, params)
+        if method in ("groups.list", "groups.list_all"):
+            return _list(server, rid, home, params, method)
         endpoint = owner_endpoint(home)
     except _OwnerBusy as exc:
         return _busy(server, rid, exc, not_admitted)
@@ -183,10 +183,11 @@ def forward(server, rid, method: str, params: dict) -> dict | None:
     return _call(server, rid, home, endpoint, method, params)
 
 
-def _list(server, rid, home, params: dict) -> dict | None:
+def _list(server, rid, home, params: dict, method: str = "groups.list") -> dict | None:
     """One Group Chat list that hides no existing room: the profile's gateway rooms, plus (on the
     first page) the rooms only the standalone store holds and, for a named profile, the standalone
-    rooms already handed to the root gateway."""
+    rooms already handed to the root gateway. For ``groups.list_all`` the added rooms carry the
+    asking profile, as the gateway-less answer does: none of them lives in a profile's store."""
     from gateway.hosted_rooms import MAX_ROOM_LIST_LIMIT, default_db_path
     from gateway.hosted_rooms_gateway_import import handed_room_ids
     endpoint = owner_endpoint(home)
@@ -198,7 +199,7 @@ def _list(server, rid, home, params: dict) -> dict | None:
     if endpoint is None:
         reply = server._ok(rid, {"rooms": [], "next_offset": None})
     else:
-        reply = _call(server, rid, home, endpoint, "groups.list", params)
+        reply = _call(server, rid, home, endpoint, method, params)
     if "error" in reply or int(params.get("offset") or 0) != 0:
         return reply
     rooms = list(reply["result"].get("rooms") or [])
@@ -210,6 +211,10 @@ def _list(server, rid, home, params: dict) -> dict | None:
         if "error" in page:
             return page
         extra += [room for room in page["result"].get("rooms") or [] if str(room.get("room_id")) in handed]
+    if method == "groups.list_all":
+        from tui_gateway.methods_groups import _requested_profile
+        profile = _requested_profile(params)
+        extra = [{**room, "profile": profile} for room in extra]
     seen = {str(room.get("room_id")) for room in rooms}
     for room in extra:
         if str(room.get("room_id")) not in seen:

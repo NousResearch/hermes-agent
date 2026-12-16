@@ -185,9 +185,8 @@ class ProcessSession:
     _watch_strike_candidate: bool = field(default=False, repr=False)
     _watch_consecutive_strikes: int = field(default=0, repr=False)
     _completion_event: threading.Event = field(default_factory=threading.Event, repr=False)
-    # Set by the _move_to_finished call that moved the session out of _running; only that call
-    # publishes the completion, so a duplicate finisher must not release waiters early.
     _finish_claimed: bool = field(default=False, repr=False)
+    _receipt_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
@@ -1160,15 +1159,14 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return was_running
 
     def arm_completion_notice(self, session: ProcessSession) -> None:
-        """Turn on ``notify_on_complete`` for a session its caller just spawned. A command that already
-        exited (``echo``, a failed ``cd``) read the flag as off at its exit, so its completion is
-        queued here instead: the caller was promised a notice and gets exactly one."""
+        """Arm exactly one notice even when the process finished before the caller could arm it."""
         with self._lock:
             if session.notify_on_complete:
                 return
             session.notify_on_complete = True
             exited_first = session._finish_claimed
         if exited_first:
+            save_completed_result(session)
             self._queue_completion(session)
 
     def _publish_finished(self, session: ProcessSession, publish_completion: bool) -> None:

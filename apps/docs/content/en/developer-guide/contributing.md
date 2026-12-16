@@ -336,6 +336,11 @@ gh run view <run-id> --job <job-id> --log > run<run-id>-<job-id>.log   # each sl
 python scripts/run_tests_parallel.py --write-slice-weights run*.log
 ```
 
+Or let `scripts/ci/refresh_slice_weights.py <run-id> ...` download every green test job
+of those runs and do both; it also prints the measured wall of each Windows install +
+update journey job. Windows logs never become weights: the slices are Linux lanes, and a
+Windows journey that takes 15 min on its runner is skipped in seconds on Linux.
+
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
 See [Package management](../reference/package-management.md) for PM commands and runtime ownership.

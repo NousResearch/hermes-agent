@@ -22,7 +22,7 @@ from hermes_cli.home_data_layout import (
 from hermes_platform.host.facts import os_family
 
 
-# The bundled google-workspace skill's OAuth stores at the HERMES_HOME root: the live refresh token,
+# The google-workspace skill's OAuth stores at the HERMES_HOME root: the live refresh token,
 # the OAuth client secret and the in-flight PKCE exchange state. Only the skill's own scripts touch
 # them (direct file I/O, never through these guards); terminal_backends.credential_files still mounts the two
 # the skill declares in required_credential_files.
@@ -115,14 +115,16 @@ def is_pseudo_filesystem_write_path(path: str) -> bool:
 
 
 def _is_under(resolved: str | Path, base: str | Path) -> bool:
-    """True when ``resolved`` equals ``base`` or lies below it (both already resolved);
-    ``Path`` inputs use ``relative_to`` (platform semantics), ``str`` a realpath prefix test."""
-    if isinstance(resolved, Path):
-        try:
-            return resolved.relative_to(base) is not None
-        except ValueError:
+    """True when ``resolved`` equals ``base`` or lies below it (stdlib-only for python -S bootstrap)."""
+    try:
+        path_str, root_str = os.fspath(resolved), os.fspath(base)
+        if not path_str or not root_str:
             return False
-    return resolved == base or resolved.startswith(str(base) + os.sep)
+        target = Path(os.path.normpath(path_str))
+        root = Path(os.path.normpath(root_str))
+        return ".." not in target.relative_to(root).parts
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
 
 
 def _resolve_target(path: str) -> Optional[Path]:
@@ -323,6 +325,35 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
 HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".config/gcloud")
+
+
+# Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
+# refuse or skip them under every root, including operator-allowed ones (agent.outbound_files).
+CREDENTIAL_NAME_GLOBS = (
+    ".env*", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    "*_history", *HOME_CREDENTIAL_FILES)
+
+
+def is_credential_name(name: str) -> bool:
+    """True when basename ``name`` matches ``CREDENTIAL_NAME_GLOBS`` (case-folded, like ``is_project_env_basename``)."""
+    import fnmatch
+    folded = name.casefold()
+    return any(fnmatch.fnmatchcase(folded, glob) for glob in CREDENTIAL_NAME_GLOBS)
+
+
+def credential_locations() -> tuple[frozenset[str], tuple[str, ...]]:
+    """``(files, dirs)`` as ``deny_key`` text: every resolved home credential store plus the Hermes credential
+    files and directories of every Hermes home, for callers that vet many paths against one snapshot."""
+    files, dirs = resolved_home_credential_stores()
+    for home in _credential_store_dirs():
+        files.update(os.path.realpath(home / name) for name in _CREDENTIAL_FILE_NAMES)
+        dirs.extend(os.path.realpath(home / entry[0]) for entry in _READ_DENIED_DIRS)
+    return frozenset(map(deny_key, files)), tuple(map(deny_key, dirs))
+
+
+def is_broad_root(resolved: str) -> bool:
+    """True for ``/`` (or a drive root) and every guard home: never a sensible tree to send anywhere."""
+    return os.path.dirname(resolved) == resolved or resolved in _guard_homes()
 
 
 def hermes_credential_homes() -> list[Path]:

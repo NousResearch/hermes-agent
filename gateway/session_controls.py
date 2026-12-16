@@ -17,8 +17,15 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
+
+
+def _storage_failure_data(exc: BaseException | None) -> dict:
+    """The ``error.data`` for a store failure. The reason stays ``storage_unavailable`` (clients retry on
+    it); a full disk adds ``cause`` so the client can say so instead of blaming the model connection."""
+    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
@@ -26,7 +33,7 @@ logger = logging.getLogger(__name__)
 def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
-    data = {'reason': exc.reason}
+    data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
     for key in ('field', 'detail'):
         value = getattr(exc, key, None)
         if value:
@@ -262,6 +269,17 @@ class AuthorityConnection:
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
         raise AuthorityRefusal('profile_mismatch')
 
+    def serving_connection(self, params):
+        """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
+        served ``profile`` names (``_sibling_for``); None when dispatch would refuse the profile."""
+        profile = params.get('profile') if isinstance(params, dict) else None
+        if not (isinstance(profile, str) and profile):
+            return self
+        try:
+            return self._sibling_for(profile) or self
+        except AuthorityRefusal:
+            return None
+
     def awaits_profile_start(self, request, held=()):
         """Whether a shared socket holds *request* off its serial lane: ``(key, started)`` when a
         host-scoped frame names a profile hot-serve is still building (``started`` is set once the
@@ -325,10 +343,13 @@ class AuthorityConnection:
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
+        handlers['media.attach_bytes'] = partial(attach_bytes, self, media=True)
         from gateway.session_complete_path import complete_path
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune
         handlers['session.prune'] = partial(prune, self)
+        from gateway.session_prompt_history import handlers as prompt_history_handlers
+        handlers.update(prompt_history_handlers(self))
         from gateway.session_usage import account_usage, stats
         handlers['session.stats'] = partial(stats, self)
         handlers['session.account_usage'] = partial(account_usage, self)
@@ -467,7 +488,7 @@ class AuthorityConnection:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}
+                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward
@@ -708,13 +729,16 @@ class AuthorityConnection:
             store = authority_persistence(self.authority)
             row = store.sessions.get(found.session_id)
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
+            # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
+            sid = found.session_id
+            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
                                   'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
-                                  'message_count': row.message_count if row is not None else 0,
+                                  'message_count': served.message_count if served is not None else 0,
                                   'running': found.session_id in self.authority.sessions}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
@@ -738,8 +762,17 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:  # a history mount runs nothing
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
+            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            from gateway.session_local import local_session_info
+            try:
+                return await asyncio.to_thread(local_session_info, self.authority, ref)
+            except Exception:  # health: allow BLE001 -- a display read never fails the open
+                logger.warning('messaging session info unavailable on resume', exc_info=True)
+                return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
@@ -1005,7 +1038,8 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'display_kind', 'title_preview',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')

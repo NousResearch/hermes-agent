@@ -209,9 +209,19 @@ export function cancelHermesUpdate(
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
- *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
-  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+ *  distinct from the Electron client clone's git state. `passive` asks only an
+ *  already-warm backend (main never dials, bootstraps or spawns for it);
+ *  `timeoutMs` bounds the request for a caller the user is waiting on. */
+export function checkHermesUpdate(
+  force = false,
+  owner?: ResolvedOwner,
+  { passive, timeoutMs }: { passive?: boolean; timeoutMs?: number } = {}
+): Promise<BackendUpdateCheckResponse> {
+  const request = {
+    path: `/api/hermes/update/check${force ? '?force=true' : ''}`,
+    ...(passive ? { passive: true } : {}),
+    ...(timeoutMs ? { timeoutMs } : {})
+  }
 
   return owner
     ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
@@ -381,9 +391,19 @@ export function runDebugShare(owner: ResolvedOwner): Promise<DebugShareResponse>
   return hermesApiAs<DebugShareResponse>(owner, {
     path: '/api/ops/debug-share',
     method: 'POST',
-    // Only called after the user confirmed the upload; the backend refuses a missing consent.
-    body: { consent: true },
-    // Synchronous upload of the allowlisted summary to the public paste service.
+    // Only called after the user confirmed the Nous-private notice. `nous_consent`, not the old
+    // `consent`: an older backend refuses this body (400) instead of publishing a public paste.
+    body: { nous_consent: true },
+    // Synchronous: collect the full logs and upload them to Nous diagnostics storage.
     timeoutMs: 120_000
   })
+}
+
+// A backend from before the private debug share knows only the public-paste `consent` field, so it
+// refuses `nous_consent` with this 400. Nothing was uploaded; the fix is updating Hermes on that
+// machine, not retrying. The current backend's own refusal names `nous_consent` and is not this.
+export function isPreNousDebugShareRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b400\b/.test(message) && message.includes('(consent: true)') && !message.includes('nous_consent')
 }

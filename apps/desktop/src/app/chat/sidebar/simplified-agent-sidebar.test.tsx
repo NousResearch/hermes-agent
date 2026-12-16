@@ -605,6 +605,19 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
     expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
+  it('states the folded chats on Show more and pages them in one click once expanded (HADESK-837)', async () => {
+    $sessions.set(Array.from({ length: 20 }, (_, i) => makeSessionInfo({ id: `older-${i}`, profile: 'default' })))
+    $sessionProfilesTruncated.set({ default: true })
+    const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+    const showMore = await within(hermes()).findByRole('button', { name: 'Show more (17+)' })
+    expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(showMore)
+    fireEvent.click(await within(hermes()).findByRole('button', { name: 'Show more (7+)' }))
+    fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+  })
 
   // HADESK-489: only the window's own machine reported truncation, so another machine's agent stopped at page one.
   it('pages older chats inside an agent on another machine once its window comes back full', async () => {
@@ -1643,7 +1656,7 @@ describe('Portal sidebar', () => {
     expect(agent.getByText('9 chats')).toBeTruthy()
 
     // The cap counts its five unpinned chats: Show more reveals the rest, still no pin among them.
-    fireEvent.click(agent.getByRole('button', { name: 'Show more' }))
+    fireEvent.click(agent.getByRole('button', { name: /Show more/ }))
     expect(agent.getAllByText(/^Recent \d$/)).toHaveLength(5)
     expect(agent.queryAllByText(/^Pinned \d$/)).toHaveLength(0)
 
@@ -1702,7 +1715,7 @@ describe('Portal sidebar', () => {
     expect(agent.getByText('Human newer')).toBeTruthy()
     expect(agent.getByText('Human older')).toBeTruthy()
     expect(agent.getByText('2 chats')).toBeTruthy()
-    expect(agent.queryByRole('button', { name: 'Show more' })).toBeNull()
+    expect(agent.queryByRole('button', { name: /Show more/ })).toBeNull()
 
     // A pinned run stays reachable from Pinned, and search still finds a run to open explicitly.
     fireEvent.click(pins.getByText('Pinned routine run'))
@@ -1975,10 +1988,10 @@ describe('Portal sidebar', () => {
       expect(view.container.querySelectorAll('.portal-session-row[data-provisional="true"]')).toHaveLength(1)
       expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP)
 
-      fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+      fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
 
       expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP + 12)
-      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
     } finally {
       view?.unmount()
       $freshDraftReady.set(false)

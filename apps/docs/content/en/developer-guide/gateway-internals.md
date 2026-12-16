@@ -117,6 +117,24 @@ Text-only submissions keep the `{text}` payload and fingerprint. The ACP transpo
 agent uses this for image, image resource-link and embedded-image prompt blocks;
 Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPCs.
 
+## Hosted gateway ownership
+
+A warm-pool gateway starts its Webapp listener **before it has an owner**.
+An authenticated, single-use `POST /api/pool/claim` installs the owner in the
+running process. Neither gateway startup nor the HTTP lifespan runs again.
+
+When adding a service that needs the owner's login or configuration, share its
+initialisation between cold startup and `gateway/pool_claim/apply.py`. Keep it
+dormant until ownership is established. For example, `_start_owner_watchers`
+arms idle sleep and status reporting, while `machines.start_discovery` runs on
+signed-in boot, claim and interactive sign-in. A slow Portal must not hold up
+the claim. An interrupted claim must never make the slot available for reuse.
+
+Extend the shared assertions in `tests/gateway/test_pool_claim_lifecycle.py`
+for cold boot, live claim and restart. Observe the service's effect before any
+UI action that could trigger it independently. Run that file together with
+`tests/gateway/test_pool_claim.py` via `scripts/run_tests.sh`.
+
 ## Native admission startup recovery
 
 Ordinary gateway startup recovers accepted native inputs after adapter connection,
@@ -822,13 +840,14 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
 ├── sms/adapter.py          # SMS via Twilio
-├── feishu/adapter.py       # Feishu/Lark WebSocket or webhook
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
 ├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-└── …                       # google_chat, ntfy, photon, raft, simplex, …
+└── …                       # google_chat, ntfy, photon, raft, simplex, a2a, …
+                            # (feishu, weixin, qqbot, homeassistant, dingtalk,
+                            #  wecom, yuanbao ship as catalog plugins)
 
 gateway/platforms/                  # core base + HTTP ingress adapters
 ├── base.py              # BasePlatformAdapter — shared logic for all platforms
@@ -841,10 +860,12 @@ gateway/platforms/                  # core base + HTTP ingress adapters
 
 Experimental connector-backed platforms use the generic relay adapter in `gateway/relay/` instead of a direct platform module. When `GATEWAY_RELAY_URL` or `gateway.relay_url` is configured, the gateway registers the `relay` platform, dials the connector over an outbound WebSocket, and receives `descriptor`, `inbound`, and `interrupt_inbound` frames on that same socket. The connector advertises a `CapabilityDescriptor`; Hermes can send normal outbound replies, token-less `follow_up` operations, and interrupt frames back through the relay. The source-grounded wire contract lives in [Relay ↔ Connector contract](relay-connector-contract.md).
 
-Adapters implement a common interface:
-- `connect()` / `disconnect()` — lifecycle management
-- `send()` — outbound message delivery
-- inbound events are normalized into a `MessageEvent` and forwarded via `handle_message()`
+Adapters implement the four abstract methods of `BasePlatformAdapter`:
+- `connect(*, is_reconnect=False)` / `disconnect()` — lifecycle management (`is_reconnect=True` when the reconnect watcher re-establishes a dropped adapter)
+- `send(chat_id, content, reply_to=None, metadata=None)` — outbound message delivery
+- `get_chat_info(chat_id)` — chat or channel metadata
+
+Inbound events take a separate path: `GatewayRunner` installs its callback with `set_message_handler()`, and each adapter's platform listener normalizes events into a `MessageEvent` and forwards it via the base `handle_message()`.
 
 Internal push wakes use `gateway.wake.admit_internal_event`: the public
 `handle_message()` still returns `None`, but the event's process-local
@@ -898,7 +919,7 @@ When a memory provider plugin (e.g., Honcho) is enabled:
 
 1. Gateway creates an `AIAgent` per message with the session ID
 2. The `MemoryManager` initializes the provider with the session context
-3. Provider tools (e.g., `honcho_profile`, `viking_search`) are routed through:
+3. Tools registered by the active memory provider are routed through:
 
 ```text
 AIAgent._invoke_tool()
@@ -1012,7 +1033,7 @@ With `gateway.multiplex_profiles: true` one process serves the default agent plu
 |---|---|
 | Routed turn | `gateway/run.py::_profile_runtime_scope(home)` via `run_turn.py::_profile_scope_for_source` |
 | Agent release / eviction (TTL, LRU, memory pressure) | `gateway/run_agent_cache.py::_run_release_in_profile_scope` |
-| Shutdown | `gateway/run_shutdown.py::_finalize_session` |
+| Shutdown | `gateway/run_shutdown_session_end.py::_finalize_session_off_loop` |
 | Post-turn media delivery | `gateway/platforms/base.py::_media_delivery_scope` |
 | Cron tick | `cron/scheduler_provider.py::_profile_cron_scope(home)` (one ticker, agents in sequence) |
 | Child processes (`hermes -p X` workers, relay turns, browser drivers) | `terminal_backends/local.py::served_profile_child_env` |
@@ -1038,6 +1059,10 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 - **`reload-plugins` control verb** — other processes (`hermes plugins install`, `hermes serve`) ask the
   running gateway to force-rescan the requested (served) home; the answer carries `plugins`, per-plugin
   `activations` and `adapters_rewired`, so the caller can say "active now" truthfully.
+- **Updated platform plugins** — an adapter's build print carries the owning plugin's code revision (a
+  digest of its source, equal across reloads of an untouched plugin). The reload reconciles the
+  profile's platforms, so a platform plugin whose code changed gets its adapter drained and rebuilt from
+  the reloaded module (`platforms_restarted` in the answer) while every other adapter keeps running.
 - **Scope limit** — handlers only. Tools and system-prompt sections of a late plugin wait for the next
   session (prompt-cache invariant); portable MCP servers wait for `mcp.reload`. Nothing un-wires on disable.
 

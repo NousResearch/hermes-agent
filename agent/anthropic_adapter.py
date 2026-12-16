@@ -268,10 +268,12 @@ _claude_code_version_cache: Optional[str] = None
 # so a PATH-only lookup finds nothing there even with the CLI installed — detection then returns
 # the stale fallback and Anthropic 400s with "Claude Code X does not support this model".
 # These are additive: on Windows none resolve to a file and detection falls back to the PATH
-# lookup (which handles PATHEXT), leaving current behaviour there unchanged.
+# lookup (which handles PATHEXT), leaving current behaviour there unchanged. Version managers'
+# shim dirs come last: a systemd unit's fixed PATH replaces the user manager's, which carries them (#150427).
 _CLAUDE_CODE_PREFIXES = (
     "~/.local/bin", "~/.claude/local", "~/bin", "~/.npm-global/bin", "~/.bun/bin",
     "~/.volta/bin", "/opt/homebrew/bin", "/usr/local/bin",
+    "~/.local/share/mise/command-wrappers/bin", "~/.local/share/mise/shims", "~/.asdf/shims", "~/.nix-profile/bin",
 )
 
 

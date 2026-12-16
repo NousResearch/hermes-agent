@@ -22,8 +22,9 @@ from typing import Optional, Dict
 from pathlib import Path
 
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
-from terminal_backends.environment import env_uses_host_filesystem
-from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path
+from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
+from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
+from tools import results as _results
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -32,6 +33,7 @@ from tools.builtin.files.models import (
     _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
+from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
@@ -421,9 +423,9 @@ class Shell:
         """Quote a path for a NATIVE Windows binary (rg, node, git ...): those don't
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
-        is accepted by every layer. Identical to ``quote`` off Windows."""
-        if _IS_WINDOWS and arg:
-            arg = _msys_to_windows_path(arg).replace("\\", "/")
+        is accepted by every layer. The device running the binary can differ from the gateway."""
+        if getattr(self.env, "uses_windows_native_paths", _IS_WINDOWS) and arg:
+            arg = msys_drive_to_windows(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 
     def expand_path(self, path: str) -> str:
@@ -579,6 +581,10 @@ class ShellFileOperations(FileOperations):
                     os.close(fd)
             except OSError:
                 pass  # missing/unreadable/would-block: the shell read below reports it the usual way
+        return self._read_exact_shell(path, max_bytes, too_large)
+
+    def _read_exact_shell(self, path: str, max_bytes: int | None, too_large: _TooLarge | None,
+                          ) -> tuple[bytes | None, ExecuteResult | None]:
         # Fenced like the compound read probe, and for the same reason: a backend whose merged
         # stdout carries login-shell noise (a remote shell announcing TERM, a banner) would
         # otherwise have it whitespace-joined onto the payload and decoded INTO the file's bytes,
@@ -586,8 +592,11 @@ class ShellFileOperations(FileOperations):
         # INSIDE the fence decodes too, so only a read that matches it is ever handed to a writer.
         arg = self._escape_shell_arg(path)
         # ``head -c`` bounds the transfer itself, so a stale size probe cannot pull the whole file.
+        # A capped backend continues from the first full chunk. _bounded reads one past its limit.
+        chunk = getattr(type(self.env), "exact_read_chunk_bytes", None)
+        first_limit = chunk - 1 if chunk and (max_bytes is None or chunk <= max_bytes) else max_bytes
         segments, read_rc, result = self._fenced_read(
-            self._bounded("base64", arg, max_bytes), f"wc -c < {arg}")
+            self._bounded("base64", arg, first_limit), f"wc -c < {arg}")
         garbled = ExecuteResult(stdout=f"{path}: the backend returned a garbled byte-exact read", exit_code=1)
         if segments is None:
             # No fenced reply: the command never ran as written (a wrapper ``cd`` failed, the backend
@@ -606,6 +615,15 @@ class ShellFileOperations(FileOperations):
         data = self._decode_base64_sample(payload)
         if data is not None and max_bytes is not None and len(data) > max_bytes:
             return None, too_large  # before the size match: a capped read is shorter than wc -c
+        if data is not None and len(data) == chunk and size.strip().isdecimal():
+            total = int(size.strip())
+            if max_bytes is not None and total > max_bytes:
+                return None, too_large
+            if total > len(data):
+                try:
+                    return self.env.fetch_file_chunks(path, total, data), None
+                except FileFetchError as exc:
+                    return None, ExecuteResult(stdout=str(exc), exit_code=1)
         if data is None or not self._matches_size(data, size):  # stray output: refuse, never echo it back
             return None, garbled
         return data, None
@@ -715,20 +733,27 @@ class ShellFileOperations(FileOperations):
         return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
     def _add_line_numbers(self, content: str, start_line: int = 1) -> str:
+        return ShellFileOperations._numbered_page(content, start_line)[0]
+
+    @staticmethod
+    def _numbered_page(content: str, start_line: int) -> tuple[str, bool]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
+        max_line_length = _results.get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
         # gutter line on every newline-terminated file (`cat -n` semantics).
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
-        content = content.removesuffix('\n')
-        return '\n'.join(
-            f"{i}|{line if len(line) <= max_line_length else line[:max_line_length] + '... [truncated]'}"
-            for i, line in enumerate(content.split('\n'), start=start_line))
+        lines = content.removesuffix('\n').split('\n')
+        truncated = False
+        for index, line in enumerate(lines):
+            if len(line) > max_line_length:
+                line = line[:max_line_length] + '... [truncated]'
+                truncated = True
+            lines[index] = f"{index + start_line}|{line}"
+        return '\n'.join(lines), truncated
 
     def _expand_path(self, path: str) -> str:
         return self.shell.expand_path(path)
@@ -983,11 +1008,9 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
+        numbered, truncated_lines = self._numbered_page(content, offset)
         return ReadResult(
-            content=self._add_line_numbers(content, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
             truncated_lines=True if truncated_lines else None)
 
@@ -1140,16 +1163,15 @@ class ShellFileOperations(FileOperations):
                         break
                     digest.update(chunk)
                     last_byte = chunk[-1:]
-                    if lineno > end_line:
-                        # Past the window: only the line count and trailing byte
-                        # are needed, so let memchr do it instead of per-line work.
-                        total_lines += chunk.count(b"\n")
-                        have_partial = chunk[-1:] != b"\n"
-                        continue
                     pos, n = 0, len(chunk)
                     while pos < n:
+                        if lineno > end_line:
+                            # Count the unread suffix in bulk, including the chunk
+                            # where the page ends. The digest still covers every byte.
+                            total_lines += chunk.count(b"\n", pos)
+                            break
                         nl = chunk.find(b"\n", pos)
-                        in_page = offset <= lineno <= end_line
+                        in_page = offset <= lineno
                         if nl < 0:
                             if in_page and len(kept) < clamp:
                                 kept += chunk[pos:pos + (clamp - len(kept))]
@@ -1330,11 +1352,9 @@ class ShellFileOperations(FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
+        numbered, truncated_lines = self._numbered_page(read_output, offset)
         return ReadResult(
-            content=self._add_line_numbers(read_output, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
 
@@ -1828,10 +1848,15 @@ class ShellFileOperations(FileOperations):
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
         ``@@ hint @@`` hunks / ``*** End Patch``)."""
-        from tools.builtin.files.v4a import parse_v4a_patch, apply_v4a_operations
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")
+        # Refuse a denied Add/Update target before anything is applied, on the backend's spelling:
+        # the apply loop writes in order, so a later refusal would leave earlier edits on disk.
+        for op in operations:
+            if op.operation in (OperationType.ADD, OperationType.UPDATE):
+                if denied := get_write_denied_error(self._expand_path(op.file_path)):
+                    return PatchResult(error=denied)
         return apply_v4a_operations(operations, self)
 
     # --- SEARCH -------------------------------------------------------------

@@ -28,8 +28,8 @@ name: Install & Update E2E
 # gate.
 #
 # The starting versions are chosen at runtime from the repo's release tags
-# (scripts/sandbox/pick-release-tags.sh): newest, oldest, and a spread
-# between. A hardcoded list would stop covering the newest release the day
+# (scripts/releases/pick_tags.py): newest, oldest since v1.0.0, and a
+# spread between. A hardcoded list would stop covering the newest release the day
 # after it ships, and would pin an "oldest" that nobody still runs.
 #
 # Triggers: release builds only. The stable-release gate calls it
@@ -40,6 +40,21 @@ name: Install & Update E2E
 on:
   workflow_dispatch:
     inputs:
+      # Re-run one leg after the run that failed it: dispatch this workflow from the branch
+      # with the CI fix, pin the candidate here and select the leg by name in route.
+      commit:
+        description: 'Commit to test (e.g. the release candidate a failed leg ran against). Empty = the dispatch ref.'
+        required: false
+        type: string
+        default: ''
+      # A leg that failed on a broken test: rerun it against the same candidate with the fixed
+      # tests by passing the overlay `python scripts/release.py test-overlay` prints (the
+      # candidate with only tests/ replaced); the product and HERMES_TESTED_COMMIT stay `commit`.
+      tested-commit:
+        description: 'Test overlay to check out for the test code: a commit whose only parent is `commit` and that changes nothing outside tests/ (release.py test-overlay). Empty = the candidate''s own tests.'
+        required: false
+        type: string
+        default: ''
       route:
         description: 'Which legs to run: all = every OS; both/update/installer = the linux legs; windows-desktop / macos-desktop = that OS; bundled / windows-bundled / macos-bundled = the signed-bundle legs. Anything else selects legs by name (a leg or job name, or a fragment of one).'
         required: false
@@ -54,7 +69,7 @@ on:
         type: string
         default: ''
       tag-count:
-        description: 'How many release tags to sample (newest, oldest, and a spread between).'
+        description: 'How many release tags to sample since v1.0.0 (newest, oldest, and a spread between).'
         required: false
         type: string
         default: '3'
@@ -75,6 +90,10 @@ on:
     inputs:
       commit:
         description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
         type: string
         default: ''
       release:
@@ -98,7 +117,7 @@ on:
         type: string
         default: ''
       tag-count:
-        description: 'How many release tags to sample (newest, oldest, and a spread between).'
+        description: 'How many release tags to sample since v1.0.0 (newest, oldest, and a spread between).'
         required: false
         type: string
         default: '3'
@@ -141,13 +160,65 @@ jobs:
       # has none.
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.tested-commit || inputs.commit }}
           filter: blob:none
           fetch-tags: true
           sparse-checkout: |
-            scripts/sandbox/pick-release-tags.sh
             scripts/releases/pick_tags.py
           sparse-checkout-cone-mode: false
+      # The sampling policy (which releases are still in support) comes from the
+      # workflow's own revision, not the candidate: a rerun of an older candidate
+      # must sample the same baselines, and its tree may predate this picker.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-picker
+          sparse-checkout: |
+            scripts/releases/pick_tags.py
+          sparse-checkout-cone-mode: false
+      # Only reviewed code can feed a release run. A hand dispatch may name any fetchable
+      # commit, so before anything runs from it (here, and in every job that waits for this
+      # one: prepare-inputs saves the setup-pm tools cache from its checkout) it must be on the
+      # default branch or be named by a release or claim tag. A stable-release or canary call
+      # (release: true) passes its admitted candidate.
+      - name: Check the dispatched commit
+        if: inputs.commit != '' && inputs.release != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$sha" --jq .status)"
+          if [ "$status" = behind ] || [ "$status" = identical ]; then
+            echo "$COMMIT ($sha) is on $DEFAULT_BRANCH"; exit 0
+          fi
+          tags="$(git ls-remote --tags origin | awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/tags\/(v[0-9]|rc\.[0-9])/ { print $2 }')"
+          if [ -n "$tags" ]; then
+            echo "$COMMIT ($sha) is named by: $tags"; exit 0
+          fi
+          echo "::error::commit $COMMIT ($sha) is not on $DEFAULT_BRANCH and no release or claim tag names it: only reviewed code can feed a release run"
+          exit 1
+      # Same rule stable-release admission applies (scripts/releases/resume.validate_overlay):
+      # a dispatch may swap only the test code, so a green leg still speaks for `commit`.
+      # cat-file reads the raw parent line, which a shallow checkout's graft would hide.
+      - name: Check the test overlay
+        if: inputs.tested-commit != ''
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+          TESTED: ${{ inputs.tested-commit }}
+        run: |
+          set -euo pipefail
+          [[ "$TESTED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::tested-commit must be a full commit SHA, got: $TESTED"; exit 1; }
+          git fetch --quiet --no-tags --filter=blob:none origin "$COMMIT" "$TESTED"
+          base="$(git rev-parse --verify "$COMMIT^{commit}")"
+          parents="$(git cat-file -p "$TESTED" | sed -n 's/^parent //p')"
+          [ "$parents" = "$base" ] \
+            || { echo "::error::tested-commit $TESTED must have $base as its only parent (python scripts/release.py test-overlay)"; exit 1; }
+          outside="$(git diff --name-only --no-renames "$base" "$TESTED" -- . ':(exclude)tests/')"
+          [ -z "$outside" ] || { echo "::error::tested-commit changes files outside tests/: $outside"; exit 1; }
+          echo "Legs run the tests of $TESTED over candidate $base"
       - id: pick
         env:
           # Inputs never touch shell syntax directly: TAG_COUNT arrives via
@@ -163,7 +234,6 @@ jobs:
           TAG_COUNT: ${{ inputs.tag-count || 2 }}
           INSTALL_REF: ${{ inputs.install-ref }}
           EXCLUDE_REF: ${{ inputs.exclude-ref }}
-          RELEASE_MODE: ${{ inputs.release }}
         run: |
           set -euo pipefail
           [[ "$TAG_COUNT" =~ ^(10|[1-9])$ ]] || { echo "tag-count must be 1-10, got: $TAG_COUNT" >&2; exit 1; }
@@ -174,10 +244,8 @@ jobs:
               || git fetch --quiet --no-tags origin "+refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
             git rev-parse --verify "refs/tags/$INSTALL_REF^{commit}" >/dev/null
             tags="$(jq -cn --arg ref "$INSTALL_REF" '[$ref]')"
-          elif [ "$RELEASE_MODE" = true ]; then
-            tags="$(python3 -m scripts.releases.pick_tags --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
           else
-            tags="$(scripts/sandbox/pick-release-tags.sh --count "$TAG_COUNT")"
+            tags="$(python3 .release-picker/scripts/releases/pick_tags.py --repo . --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
           fi
           echo "Testing updates from: $tags"
           # Annotate each tag with what its own tree supports, so run
@@ -211,7 +279,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.tested-commit || inputs.commit }}
           sparse-checkout: scripts/sandbox/generate-e2e-matrix.mjs
           sparse-checkout-cone-mode: false
       - id: gen
@@ -257,6 +325,9 @@ jobs:
 
   bundle-inputs:
     name: Validate pinned bundle transitions
+    # Runs setup-pm and pnpm from its checkout, so it waits for pick-releases' commit and
+    # overlay checks.
+    needs: pick-releases
     # Only the bundled legs read this plan, so source-only runs skip it; an explicit
     # bundled route still runs it, so bundle-plan.mjs fails fast on a missing manifest.
     if: >-
@@ -273,7 +344,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.tested-commit || inputs.commit }}
       # The repo's engines require the locked Node (>=26); the runner's system Node is older.
       - uses: ./.github/actions/setup-pm
         with:
@@ -300,6 +371,7 @@ jobs:
     uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.install_ref }}
@@ -317,6 +389,7 @@ jobs:
     uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.install_ref }}
@@ -324,12 +397,150 @@ jobs:
       bundle-manifest-url: ${{ inputs.macos-bundle-manifest }}
       bundle-arch: ${{ needs.bundle-inputs.outputs.macos-arch }}
 
+  # What every leg of an OS would otherwise fetch on its own, fetched ONCE per OS per run and
+  # beside pick-releases, so it costs no wall time: the driver tools (setup-pm's tools cache,
+  # saved here and only restored by the legs) and the published bootstrap installers plus
+  # AutoHotkey (an artifact the legs copy from a file:// URL). A runner whose network went
+  # away then takes down one prepare job, not 40 legs each hung in its own setup step (rc.2-v1.0.2:
+  # 33 macOS legs spent 40-59 min there and hit the 60 min timeout). Best effort: a leg whose
+  # inputs are missing fetches them itself, with the same bounded retries.
+  prepare-inputs:
+    name: Prepare ${{ matrix.os }} leg inputs
+    # Its checkout runs setup-pm and saves the tools cache, so it waits for pick-releases'
+    # commit check (seconds; the legs wait for generate-matrix after it anyway).
+    needs: pick-releases
+    # Best effort, and green: every step is continue-on-error and the step budgets (28 min) fit
+    # the job's, so a runner network blip leaves a warning, never a red job. A red here would
+    # read as a planner red to the auto-waiver (the legs need it) and block a release whose only
+    # other red is a flaky leg. The job-level continue-on-error stays as a backstop so even a
+    # red one never fails the workflow; a leg whose inputs are missing fetches them itself.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: blacksmith-4vcpu-ubuntu-2404, packages: ffmpeg, assets: '' }
+          - { os: macos, runner: blacksmith-6vcpu-macos-latest, packages: ffmpeg, assets: 'Hermes-Setup.dmg' }
+          - { os: windows, runner: blacksmith-4vcpu-windows-2025, packages: 'ffmpeg,ripgrep', assets: 'Hermes-Setup.exe AutoHotkey_2.0.19.zip' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          ref: ${{ inputs.tested-commit || inputs.commit }}
+      # The legs' exact setup-pm inputs: the tools cache key is target + toolchain + packages.
+      - name: Warm the driver tools cache
+        id: tools
+        if: steps.checkout.outcome == 'success'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          toolchain: all
+          packages: ${{ matrix.packages }}
+          cache-python: false
+          cache-node: false
+      - name: Warm the driver tools cache (second try)
+        id: tools-retry
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          toolchain: all
+          packages: ${{ matrix.packages }}
+          cache-python: false
+          cache-node: false
+      - name: Fetch the published installers once for every leg
+        id: fetch
+        if: matrix.assets != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: bash
+        env:
+          ASSETS: ${{ matrix.assets }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/e2e-inputs"
+          for name in $ASSETS; do
+            case "$name" in
+              AutoHotkey_*) url="https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/$name" ;;
+              *) url="https://hermes-assets.nousresearch.com/$name" ;;
+            esac
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 \
+              -o "$RUNNER_TEMP/e2e-inputs/$name" "$url"
+            ls -l "$RUNNER_TEMP/e2e-inputs/$name"
+          done
+      # HEAD's default tools for the macOS OLD -> HEAD GUI legs (install-e2e-macos-run.yml seeds
+      # them into each leg's PM fetch cache). The candidate's own pins; the pinned mirror backs
+      # the upstream url, and the hash decides.
+      - name: Fetch HEAD's default tool archives once for the macOS GUI legs
+        id: pm-fetch
+        if: matrix.os == 'macos' && steps.checkout.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pm-fetch" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+          out = pathlib.Path(sys.argv[1])
+          lock = json.loads(pathlib.Path("pm/lock.json").read_text(encoding="utf-8"))["packages"]
+          mirror = json.loads(pathlib.Path("pm/artifact-mirror.json").read_text(encoding="utf-8"))
+          for name in ("chromium", "cua-driver"):
+              pin = lock[name]["artifacts"]["darwin-arm64"]
+              dest = out / f"fetch-{pin['sha256']}" / pin["url"].rsplit("/", 1)[-1]
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              for url in (pin["url"], f"{mirror['origin']}/{mirror['prefix']}{pin['sha256']}"):
+                  curl = ["curl", "-fsSL", "--retry", "4", "--retry-all-errors", "--retry-delay", "3",
+                          "--connect-timeout", "20", "--max-time", "240", "-o", str(dest), url]
+                  if subprocess.run(curl, check=False).returncode == 0 and \
+                          hashlib.sha256(dest.read_bytes()).hexdigest() == pin["sha256"]:
+                      print(f"{name}: {dest.stat().st_size} bytes from {url}")
+                      break
+              else:
+                  sys.exit(f"{name}: no url served the pinned bytes")
+          PY
+      - name: Upload HEAD's default tool archives
+        id: pm-upload
+        if: steps.pm-fetch.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: install-e2e-pm-fetch-${{ matrix.os }}
+          path: ${{ runner.temp }}/pm-fetch
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload the leg inputs
+        id: upload
+        if: steps.fetch.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: install-e2e-inputs-${{ matrix.os }}
+          path: ${{ runner.temp }}/e2e-inputs
+          retention-days: 3
+          if-no-files-found: error
+      - name: Say what the legs fetch themselves
+        if: >-
+          steps.checkout.outcome != 'success' || steps.fetch.outcome == 'failure' || steps.upload.outcome == 'failure'
+          || steps.pm-fetch.outcome == 'failure' || steps.pm-upload.outcome == 'failure'
+          || (steps.tools.outcome == 'failure' && steps.tools-retry.outcome != 'success')
+        shell: bash
+        run: echo "::warning title=Leg inputs::preparing the ${{ matrix.os }} leg inputs failed; each leg fetches its own, with bounded retries"
+
   linux:
     name: ${{ matrix.name }}
     # The generator applies the route; an OS it selected no legs for is skipped
-    # (GitHub rejects an empty matrix).
-    if: needs.generate-matrix.outputs.linux-legs != '0'
-    needs: generate-matrix
+    # (GitHub rejects an empty matrix). prepare-inputs is best effort: its failure never
+    # skips a leg, which then fetches its own inputs.
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.linux-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       # One leg breaking is worth knowing about even if another already
       # failed, so let every leg report.
@@ -338,6 +549,7 @@ jobs:
     uses: ./.github/workflows/install-e2e-run.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}
@@ -347,14 +559,16 @@ jobs:
 
   windows:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.windows-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.windows-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.windows) }}
     uses: ./.github/workflows/install-e2e-windows-run.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
+      inputs-artifact: install-e2e-inputs-windows
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}
@@ -364,14 +578,15 @@ jobs:
 
   macos:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.macos-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos) }}
     uses: ./.github/workflows/install-e2e-run.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}
@@ -382,14 +597,17 @@ jobs:
 
   macos-gui:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.macos-gui-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-gui-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos-gui) }}
     uses: ./.github/workflows/install-e2e-macos-run.yml
     with:
       commit: ${{ inputs.commit }}
+      tested-commit: ${{ inputs.tested-commit }}
+      inputs-artifact: install-e2e-inputs-macos
+      pm-fetch-artifact: install-e2e-pm-fetch-macos
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}
@@ -406,12 +624,13 @@ jobs:
   # looks it up by that name.
   leg-player:
     name: Upload leg player
+    needs: pick-releases
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.tested-commit || inputs.commit }}
           sparse-checkout: tests/install/e2e-assets/playback.html
           sparse-checkout-cone-mode: false
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -477,7 +696,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.tested-commit || inputs.commit }}
           sparse-checkout: |
             scripts/sandbox/generate-e2e-matrix.mjs
             tests/install/e2e-assets/known-failures.json

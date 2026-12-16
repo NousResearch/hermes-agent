@@ -51,6 +51,9 @@ Pick a model, hit **Switch**, and Hermes writes it to `~/.hermes/config.yaml` un
 
 Speed is separate from reasoning effort. On supported subscription models, **Fast** requests Priority; **Ultrafast** requests the Ultrafast tier. Selecting one clears the other. The chosen tier is remembered per model and carried into a new chat. The agent default lives under **Settings → Model → Main model → Speed** (`agent.service_tier`: `normal`, `fast` or `ultrafast`); Ultrafast is listed only for models that offer it, and on a subscription only when your account's Codex catalog lists it for that model. A legacy setting can be cleared with **Use standard speed**. An accepted request does not guarantee that OpenAI served the requested tier.
 
+For a time limit rather than an always-on speed preference, use `/fast auto` for the first `agent.fast_auto_seconds` seconds of each turn, or `/fast cold` for that window only when there is no prior conversation. After the window closes, new requests use standard speed.
+
+
 Hermes creates a `-900k` choice (for example **GPT-6.2 Sol-900k**) for every model your account's Codex catalog publishes a larger maximum window for (`max_context_window` above `context_window`), so new models get one with no Hermes update; without a readable catalog it falls back to the known list (GPT-6.2 Sol and Astra, GPT-6.1 Sol and Terra, and the GPT-6 and GPT-5.6 tiers). The CLI, TUI and messaging `/model` pickers list it as its own row; the desktop app shows the model once with a **900K context** switch (labelled with your account's real budget, such as 872K) in its **Options**, next to Thinking, Fast and Daybreak, and the subagent route editor offers it as **Context: Standard / Extended**. The `-900k` suffix is a local context choice, removed from the model ID sent to OpenAI. Hermes limits its budget to the account catalog's maximum, and Codex may report a smaller usable context after its own reserve. Use **Refresh models** if a new model is absent. A failed discovery uses short-lived compatibility hints instead of caching them as a successful account catalog.
 
 ### Mid-session switches and context warnings
@@ -104,7 +107,7 @@ Every auxiliary task defaults to `auto` — meaning Hermes tries your main model
 | **Approval** | For `approval_mode: smart` — a fast/cheap model (haiku, flash, gpt-5-mini) decides whether to auto-approve low-risk commands. Expensive models here are waste. |
 | **Review** | The `/review` reviewer subagent. `auto` uses the main model; pin a different (often stronger) model for reviews. See [Review model](./features/delegation.md#review-model). |
 | **MCP** | MCP tool routing. Usually fine at `auto`. |
-| **Voice Chat** | Spoken voice-chat replies. Unset model and effort follow the live session; optionally select a faster model or explicit effort. GPT-Live voice chat ignores this slot. See [Voice chat model](./features/voice-mode.md#voice-chat-model). |
+| **Voice Chat** | Spoken voice-chat replies. Point it at a faster model than your main one; reasoning is off on voice turns by default (`""` inherits the session's thinking, which keeps Anthropic's cache shared with typed turns). GPT-Live, Grok and Gemini live voice never use this model, but their task delegations take its reasoning effort. See [Voice chat model](./features/voice-mode.md#voice-chat-model). |
 | **Triage Specifier** | Routes the Kanban triage specifier (`hermes kanban specify`) that expands a rough one-liner into a concrete spec. A cheap, capable model works well. |
 | **Kanban Decomposer** | Routes Kanban task decomposition — splits a triage task into a graph of child tasks for specialist agents. |
 | **Profile Describer** | Routes agent-description generation (`hermes profile describe --auto` / the dashboard auto-generate button). Short, cheap call. |
@@ -324,7 +327,7 @@ Three things to check:
 
 1. **Did you start a new session?** Existing chats don't re-read config.
 2. **Is `provider` set to something other than `auto`?** If the field shows `auto`, the task is still using your main model. Click **Change** and pick a real provider.
-3. **Is the provider authenticated?** If you assigned `minimax` to a task but don't have a MiniMax API key, that task falls back to the openrouter default and logs a warning in `agent.log`.
+3. **Is the provider authenticated?** If you assigned `minimax` to a task but don't have a MiniMax API key, Hermes does not switch to another provider on its own. It tries that task's `fallback_chain` if you configured one; otherwise the task fails with an error such as `Provider 'minimax' is set in config.yaml but no API key was found. Set the MINIMAX_API_KEY environment variable, or switch to a different provider with hermes model.` Add the credential, declare a `fallback_chain` (see [Fallback Providers](./features/fallback-providers.md)), or pick a different provider for the task.
 
 ### I picked a model but Hermes switched providers on me
 
@@ -363,7 +366,7 @@ model_aliases:
     model: claude-sonnet-4.6
     provider: anthropic
   grok:
-    model: grok-4
+    model: grok-4.6
     provider: x-ai
 ```
 
@@ -391,7 +394,7 @@ one provider's secret to another provider's host.
 
 ```bash
 hermes config set model.aliases.fav anthropic/claude-opus-4.6
-hermes config set model.aliases.grok x-ai/grok-4
+hermes config set model.aliases.grok x-ai/grok-4.6
 ```
 
 > `hermes config set` also accepts inline **list/mapping literals** (JSON/YAML flow style). Quote them so your shell passes them through intact:

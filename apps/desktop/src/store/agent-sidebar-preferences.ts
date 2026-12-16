@@ -56,6 +56,26 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+const sanitizePinnedHeight = (value: unknown): null | number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
+
+/** Redesign-only Pinned height the user dragged to (px), or null for the stock cap (45% of the
+ *  sections column). The sections' own flexbox still shrinks it when the window is shorter. */
+export const $portalPinnedSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
+  null,
+  Codecs.json(sanitizePinnedHeight)
+)
+
+/** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the
+ *  age. On by default; only an explicit 'false' hides them, so a stray stored value never does,
+ *  and the default encodes as removal. */
+export const $portalPinnedShowDetails = persistentAtom<boolean>(
+  'hermes.desktop.portalSidebar.pinnedDetails.global.v1',
+  true,
+  { decode: raw => raw !== 'false', encode: value => (value ? null : 'false') }
+)
+
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
 export interface AgentChatOrder {
   at: number

@@ -614,6 +614,11 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         }}
         searchPlaceholder={copy.searchPlaceholder(items.length, copy.actions.toLocaleLowerCase())}
       />
+      {/* The context engine is a choice, not an action switch: point to where it is picked. */}
+      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+        {copy.contextEngineLink}
+        <Codicon aria-hidden name="chevron-right" />
+      </button>
       <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
         <AgentToolKeys owner={owner} />
         <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />

@@ -5,9 +5,21 @@ import { getApiRequestConnection } from '@/api/client'
 import type { HermesBranchPullRequest } from '@/global'
 import type { GitOwnerRoute } from '@/lib/desktop-git'
 
+import { $primaryGatewayGeneration, $primaryGatewayRoute } from './gateway-primary-route'
 import { branchPrKey, ownedRepoKey, pullRequestBucket } from './pull-requests'
+import {
+  $activeSessionId,
+  $cronSessions,
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows
+} from './session'
 import { isSessionOwnerRoute } from './session-request-router'
-import { knownOwnerForSession } from './session-states'
+import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
+import { $sessionTiles, knownOwnerForSession } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 /** One lane that worked in a checkout: a delegated child, or (`subagentId: null`) the chat itself. */
 export interface SessionLane {
@@ -27,14 +39,102 @@ export interface SessionBranch {
 /** `session.worktrees` per session id: the checkouts the backend saw its lanes work in. */
 export const $sessionWorktreesBySession = atom<Record<string, SessionWorktree[]>>({})
 
-export function setSessionWorktrees(sessionId: string, rows: SessionWorktree[]): void {
-  const current = $sessionWorktreesBySession.get()
+const EMPTY_WORKTREES: SessionWorktree[] = []
+const worktreeSliceOwner = new WeakMap<readonly SessionWorktree[], string>()
 
-  if (JSON.stringify(current[sessionId] ?? null) === JSON.stringify(rows)) {
+/** Authoritative stores read by `sessionWorktreeOwnerKey` (tiles, session rows, owner hints,
+ *  runtime bindings, and the primary gateway's generation/route for profile-only owners). */
+export const SESSION_WORKTREE_OWNER_STORES = [
+  $sessionTiles,
+  $sessions,
+  $cronSessions,
+  $messagingSessions,
+  $unlistedSessionOwnerRows,
+  $sessionOwnerHintsVersion,
+  $storedIdByRuntime,
+  $activeSessionId,
+  $selectedStoredSessionId,
+  $runtimeSessionOwnersVersion,
+  $primaryGatewayRoute,
+  $primaryGatewayGeneration
+] as const
+
+/** Canonical owner identity for worktree request sharing, acceptance, and display fencing.
+ *  Profile-only owners resolve against the window primary (or its pool) so they include the
+ *  primary generation and serving route to prevent collisions across local/remote primary swaps. */
+export function sessionWorktreeOwnerKey(sessionId: null | string | undefined): string {
+  const owner = knownOwnerForSession(sessionId)
+
+  if (!owner) {
+    return ''
+  }
+
+  if (typeof owner === 'string') {
+    const primary = $primaryGatewayRoute.get()
+
+    return `profile:${owner}\0${$primaryGatewayGeneration.get()}\0${primary.connectionId ?? ''}\0${primary.mode ?? ''}`
+  }
+
+  return `${owner.connectionId}\0${owner.profile}\0${owner.targetProfile ?? ''}`
+}
+
+/** The owner key that published `rows`, when stamped via `setSessionWorktrees`. */
+export function sessionWorktreesOwnerOf(rows: readonly SessionWorktree[] | undefined): string | undefined {
+  return rows ? worktreeSliceOwner.get(rows) : undefined
+}
+
+/** Read a session's worktree rows fenced to `ownerKey`: returns empty when the stored slice
+ *  was published by a different owner so stale cross-machine rows never display. */
+export function readSessionWorktrees(
+  sessionId: null | string | undefined,
+  rowsBySession: Record<string, SessionWorktree[] | undefined> = $sessionWorktreesBySession.get(),
+  ownerKey = sessionWorktreeOwnerKey(sessionId)
+): SessionWorktree[] {
+  if (!sessionId) {
+    return EMPTY_WORKTREES
+  }
+
+  const rows = rowsBySession[sessionId]
+
+  if (!rows) {
+    return EMPTY_WORKTREES
+  }
+
+  const taggedOwner = worktreeSliceOwner.get(rows)
+
+  if (taggedOwner !== undefined && taggedOwner !== ownerKey) {
+    return EMPTY_WORKTREES
+  }
+
+  return rows
+}
+
+export function setSessionWorktrees(
+  sessionId: string,
+  rows: SessionWorktree[],
+  ownerKey = sessionWorktreeOwnerKey(sessionId)
+): void {
+  const current = $sessionWorktreesBySession.get()
+  const existing = current[sessionId]
+
+  if (existing && worktreeSliceOwner.get(existing) === ownerKey && JSON.stringify(existing) === JSON.stringify(rows)) {
     return
   }
 
-  $sessionWorktreesBySession.set({ ...current, [sessionId]: rows })
+  const stamped = [...rows]
+  worktreeSliceOwner.set(stamped, ownerKey)
+  $sessionWorktreesBySession.set({ ...current, [sessionId]: stamped })
+}
+
+export function clearSessionWorktrees(sessionId: string): void {
+  const current = $sessionWorktreesBySession.get()
+
+  if (!(sessionId in current)) {
+    return
+  }
+
+  const { [sessionId]: _removed, ...rest } = current
+  $sessionWorktreesBySession.set(rest)
 }
 
 const trimSlash = (path: string): string => path.replace(/[\\/]+$/, '') || path

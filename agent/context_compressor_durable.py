@@ -58,7 +58,7 @@ class DurableStateMixin:
     ):
         """Best-effort read of a durable per-session value; ``default`` when unbound/unsupported/failed.
         Returns ``(found, value)``: ``found`` is False when no read happened; ``value`` is None when the
-        row held a non-numeric value. Defaults to the bound session row; pass
+        row held a non-numeric value. ``coerce=None`` returns the stored value as is. Defaults to the bound session row; pass
         ``session_db``/``session_id`` (and the handle beside that store) to read another row (parent lineage)."""
         if session_db is None:
             session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
@@ -70,6 +70,8 @@ class DurableStateMixin:
             if not session_id or not callable(getter):
                 return False, default
             stored = getter(session_id, *args)
+            if coerce is None:  # a structured value (a JSON object), returned as stored
+                return True, stored
             if isinstance(stored, (int, float, str)):
                 return True, max(default, coerce(stored))
             return True, None

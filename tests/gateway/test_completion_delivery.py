@@ -210,7 +210,10 @@ async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
         assert async_delegation._DB_LOCK.locked()
         adapter.handle_message.assert_awaited_once()
         assert 'watch pattern "READY"' in adapter.handle_message.await_args.args[0].text
-        assert not runner._scale_to_zero_has_live_background_work()
+        # Each tick hands the requeued batch to a fresh delivery task, live until its first step runs;
+        # a loaded loop can wake this poll before that step. Only work that STAYS live counts.
+        await async_wait_until(lambda: not runner._scale_to_zero_has_live_background_work(),
+                               what="no background work left live while the sweep holds the ledger lock")
 
         watcher.cancel()
         with pytest.raises(asyncio.CancelledError):

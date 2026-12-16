@@ -402,18 +402,31 @@ class PluginHost:
 
     def asgi_request(self, plugin_name: str, dashboard_dir: str, api_file: str, method: str, path: str,
                      query: str, headers: list, body: bytes, *, timeout: Optional[float] = None,
-                     authenticated: bool = False) -> dict[str, Any]:
+                     authenticated: bool = False, revision: str = "") -> dict[str, Any]:
         """One dashboard ``/api/plugins/<name>/`` request, served by the plugin's router in the host;
-        ``TimeoutError`` when no answer comes within ``timeout`` seconds (the host is left running)."""
+        ``TimeoutError`` when no answer comes within ``timeout`` seconds (the host is left running).
+        ``revision``: the code revision the dashboard mounted; the host re-imports the API when it
+        loaded another one (the plugin was updated)."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
         # The request waited in its profile's queue, and the host may have just started or have releases to flush
         # first, since the lookup read ``dashboard_dir``: its name is checked right before the host is sent it.
         return self._call("asgi", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
                                    "method": method, "path": path, "query": query,
-                                   "authenticated": authenticated is True,
+                                   "authenticated": authenticated is True, "revision": revision,
                                    "headers": [list(h) for h in headers], "body": encode(body)},
                           timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+
+    def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, revision: str, *,
+                  timeout: Optional[float] = None) -> None:
+        """Have the host import the plugin's dashboard API at ``revision`` now; raises when it does not
+        import (the host keeps serving the version it had). The dashboard validates an update with
+        this before it sends ``revision`` with requests and reports the update as live."""
+        from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
+        self.ensure_started()
+        self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
+                                 "revision": revision},
+                   timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def _unload(self, plugin_key: str) -> None:
         self._contexts.pop(plugin_key, None)

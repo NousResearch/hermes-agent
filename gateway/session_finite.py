@@ -143,8 +143,9 @@ def _may_run_unattended(connection, ref):
 async def execute_finite_admission(authority, ref, row):
     from gateway.session_ingress import execute_admission
     from gateway.session_display import display_turn_scope, submission_turn_scope
-    from gateway.session_surface import surface_turn_scope
+    from gateway.session_surface import execution_surface_row, surface_turn_scope
     from gateway.session_cli_turn import cli_turn_scope
+    row = await execution_surface_row(authority, ref, row)
     with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
                            row['payload'].get('hermes_launched') is True), \
             surface_turn_scope(row['payload'].get('surface_v1')), \

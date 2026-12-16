@@ -118,6 +118,17 @@ def _arm_rate_limit_cooldown(
     return backoff_seconds
 
 
+def reset_backoff_on_primary_success(agent) -> None:
+    """End the consecutive rate-limit run after the primary actually answers.
+
+    Restoring the primary runtime is not proof the provider recovered: the next
+    request can still be rate-limited, so the counter survives a restore and
+    only clears once a response comes back from the primary route.
+    """
+    if not getattr(agent, "_fallback_activated", False):
+        agent._rate_limit_backoff_count = 0
+
+
 def _mark_entitlement_rejected_model(agent, api_error) -> bool:
     """Record a Codex ChatGPT-account 400 that rejects the current model for this account.
 

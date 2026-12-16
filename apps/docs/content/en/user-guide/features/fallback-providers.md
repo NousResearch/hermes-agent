@@ -39,7 +39,7 @@ fallback_providers:
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
 
-When a rate-limit response includes a valid future reset time, Hermes honors it even if it exceeds the local cap. Without a usable reset time, the cooldown starts at 60 seconds and doubles on consecutive failures up to the configured maximum (4 hours by default). A successful primary restore resets the counter.
+When a rate-limit response includes a valid future reset time, Hermes honors it even if it exceeds the local cap. Without a usable reset time, the cooldown starts at 60 seconds and doubles on consecutive failures up to the configured maximum (4 hours by default). The counter resets only after the primary answers successfully; restoring the primary route after a cooldown does not reset it.
 
 ```yaml
 fallback:

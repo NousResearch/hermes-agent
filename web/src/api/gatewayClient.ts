@@ -890,11 +890,20 @@ export class HermesGatewayClient {
     return this.request<TurnCancelResult>("turn.cancel", { session_id: sessionId });
   }
 
-  respondApproval(approvalId: string, choice: ApprovalChoice): Promise<ApprovalRespondResult> {
-    return this.request<ApprovalRespondResult>("approval.respond", {
+  respondApproval(
+    approvalId: string,
+    choice: ApprovalChoice,
+    sessionId?: string,
+  ): Promise<ApprovalRespondResult> {
+    const params: Record<string, unknown> = {
       approval_id: approvalId,
       choice,
-    });
+    };
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId) {
+      params.session_id = trimmedSessionId;
+    }
+    return this.request<ApprovalRespondResult>("approval.respond", params);
   }
 
   listCronJobs(): Promise<CronJobRecord[]> {

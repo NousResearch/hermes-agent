@@ -278,6 +278,7 @@ describe("Hermes Dashboard App", () => {
         (req) =>
           req.method === "approval.respond" &&
           req.params.approval_id === "ap-7" &&
+          req.params.session_id === "sess-alpha" &&
           req.params.choice === "deny",
       ),
     ).toBe(true);

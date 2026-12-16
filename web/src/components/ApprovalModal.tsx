@@ -6,12 +6,14 @@ import type { ApprovalChoice, PendingApproval } from "@/api/types";
 
 export interface ApprovalModalProps {
   request: PendingApproval | null;
+  pendingCount?: number;
   submitting?: boolean;
   onRespond: (callId: string, choice: ApprovalChoice) => void;
 }
 
 export function ApprovalModal({
   request,
+  pendingCount = 1,
   submitting = false,
   onRespond,
 }: ApprovalModalProps): React.JSX.Element | null {
@@ -123,12 +125,26 @@ export function ApprovalModal({
                 Tool Approval Required
               </h2>
               <p className="m-0 text-xs text-content-muted">
-                Tool: <code className="text-accent-text">{request.tool}</code> · Call{" "}
+                Session:{" "}
+                <code className="font-semibold text-content" data-testid="approval-session-id">
+                  {request.sessionId || "active"}
+                </code>{" "}
+                · Tool: <code className="text-accent-text">{request.tool}</code> · Call{" "}
                 <code>{request.callId}</code>
               </p>
             </div>
           </div>
-          <Badge severity={request.risk}>{request.risk.toUpperCase()} RISK</Badge>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <Badge severity={request.risk}>{request.risk.toUpperCase()} RISK</Badge>
+            {pendingCount > 1 ? (
+              <span
+                className="rounded border border-line-subtle bg-inset px-1.5 py-0.5 text-[11px] font-medium text-content-muted"
+                data-testid="approval-queue-count"
+              >
+                1 of {pendingCount}
+              </span>
+            ) : null}
+          </div>
         </div>
 
         <p className="mt-4 text-sm text-content-secondary" id={descId}>

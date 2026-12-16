@@ -362,4 +362,50 @@ describe("HermesGatewayClient", () => {
     expect(full).toBe("Hello Hermes!");
     expect(parseOpenAiSseData("[DONE]")).toEqual({ done: true });
   });
+
+  it("includes session_id in approval.respond when provided and omits it when blank", async () => {
+    let socket: MockWebSocket | undefined;
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        socket = ws;
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    });
+    await client.connect();
+
+    const scoped = client.respondApproval("call-1", "approve_once", "sess-a");
+    const scopedFrame = JSON.parse(socket?.sent[0] ?? "{}") as RpcRequest;
+    expect(scopedFrame).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "approval.respond",
+      params: { approval_id: "call-1", choice: "approve_once", session_id: "sess-a" },
+    });
+    socket?.emitServerJson({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { approval_id: "call-1", accepted: true },
+    });
+    await expect(scoped).resolves.toEqual({ approval_id: "call-1", accepted: true });
+
+    const unscoped = client.respondApproval("call-2", "deny", "   ");
+    const unscopedFrame = JSON.parse(socket?.sent[1] ?? "{}") as RpcRequest;
+    expect(unscopedFrame).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "approval.respond",
+      params: { approval_id: "call-2", choice: "deny" },
+    });
+    socket?.emitServerJson({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { approval_id: "call-2", accepted: false },
+    });
+    await expect(unscoped).resolves.toEqual({ approval_id: "call-2", accepted: false });
+
+    client.disconnect();
+  });
 });

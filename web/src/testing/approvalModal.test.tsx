@@ -20,7 +20,9 @@ describe("ApprovalModal", () => {
 
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(screen.getByText("Tool Approval Required")).toBeInTheDocument();
+    expect(screen.getByTestId("approval-session-id")).toHaveTextContent("sess-1");
     expect(screen.getByText("git clean -fdx /workspace/tmp")).toBeInTheDocument();
+    expect(screen.queryByTestId("approval-queue-count")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Approve Once/i }));
     expect(onRespond).toHaveBeenLastCalledWith("call-99", "approve_once");
@@ -72,5 +74,11 @@ describe("ApprovalModal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onRespond).toHaveBeenCalledTimes(1);
     expect(onRespond).toHaveBeenCalledWith("call-99", "deny");
+  });
+
+  it("displays queue count badge when multiple approvals are pending", () => {
+    render(<ApprovalModal onRespond={vi.fn()} pendingCount={3} request={SAMPLE_APPROVAL} />);
+    expect(screen.getByTestId("approval-session-id")).toHaveTextContent("sess-1");
+    expect(screen.getByTestId("approval-queue-count")).toHaveTextContent("1 of 3");
   });
 });

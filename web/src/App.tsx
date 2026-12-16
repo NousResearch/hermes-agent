@@ -268,7 +268,10 @@ export function App({
       </div>
 
       <ApprovalModal
-        onRespond={(callId, choice) => void dashboard.respondApproval(callId, choice)}
+        onRespond={(callId, choice) =>
+          void dashboard.respondApproval(callId, choice, dashboard.pendingApproval?.sessionId)
+        }
+        pendingCount={dashboard.pendingApprovalCount}
         request={dashboard.pendingApproval}
         submitting={dashboard.respondingApproval}
       />

@@ -631,7 +631,9 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     if complete and uses_host:
         try:
             from tools.skill_manager_guards import mark_background_review_skill_read
-            mark_background_review_skill_read(Path(resolved_str))
+            digest = snap[-1] if snap is not None else None  # the bytes this read served
+            mark_background_review_skill_read(Path(resolved_str), (
+                "sha256:" + digest.hex() if isinstance(digest, (bytes, bytearray)) else None))
         except Exception:
             logger.debug("background-review read-mark failed", exc_info=True)
     return count

@@ -33,6 +33,7 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
+    background_review_read_version, note_background_review_wrote,
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
@@ -445,22 +446,30 @@ def _tree_digest(skill_dir: Path) -> str:
     return "tree:sha256:" + h.hexdigest()
 
 
+def _staged_target(name: str, file: str) -> tuple[Optional[Path], Optional[str]]:
+    """``(path, None)`` for a write to ``file`` of skill ``name``, resolved through the same
+    validated lookup the write runs, else ``(None, version)``: ``absent``/``invalid``, or the
+    ``tree:sha256:`` digest for the whole tree (``file == ""``)."""
+    if _validate_name(Path(name).name):
+        return None, "invalid"
+    found = _find_skill(name)
+    if not found:
+        return None, "absent"
+    skill_dir = Path(found["path"])
+    if not file:
+        return None, _tree_digest(skill_dir)
+    target, err = _resolve_supporting_file(skill_dir, file)
+    return (None, "invalid") if err else (target, None)
+
+
 def staged_target_version(name: str, file: str) -> str:
     """Version of what a staged write to ``file`` of skill ``name`` touches (``""`` = the whole
-    tree), resolved through the same validated lookup the write runs, so nothing outside the skill
-    is read: ``sha256:``/``tree:sha256:`` digest, ``absent``, ``invalid`` or ``unreadable``."""
-    if _validate_name(Path(name).name):
-        return "invalid"
+    tree), so nothing outside the skill is read: ``sha256:``/``tree:sha256:`` digest, ``absent``,
+    ``invalid`` or ``unreadable``."""
     try:
-        found = _find_skill(name)
-        if not found:
-            return "absent"
-        skill_dir = Path(found["path"])
-        if not file:
-            return _tree_digest(skill_dir)
-        target, err = _resolve_supporting_file(skill_dir, file)
-        if err:
-            return "invalid"
+        target, version = _staged_target(name, file)
+        if target is None:
+            return version
         try:
             data = target.read_bytes()
         except FileNotFoundError:
@@ -470,15 +479,41 @@ def staged_target_version(name: str, file: str) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def _review_base_version(name: str, file: str) -> tuple[str, Optional[str]]:
+    """``(base version, refusal)`` for one target a background review stages. An existing file is
+    pinned to the version the review READ (skill_view/read_file), not to what is on disk at staging,
+    so an edit another session made in between (Desktop, a foreground turn) is never approved away
+    (LIFE-054). Unread existing files are refused like a direct write; new files and whole-tree
+    deletes keep the staging-time version."""
+    current = staged_target_version(name, file)
+    if not file or current in ("absent", "invalid"):
+        return current, None
+    if current == "unreadable":
+        return current, _err(f"Skill '{name}/{file}' could not be read; nothing was staged.")
+    target, _ = _staged_target(name, file)
+    if (refusal := _background_review_read_before_write_guard(name, target, "write", file)) is not None:
+        return current, refusal  # unread, or changed since the review read it
+    return background_review_read_version(target), None
+
+
 # Target versions that never match: approving against them would be a blind overwrite.
 _UNVERIFIED_VERSIONS = frozenset({"unreadable", "invalid"})
 
 
-def skill_base_versions(payload: dict[str, Any]) -> list[dict[str, str]]:
-    """The version of every target a staged skill write touches, recorded when it is staged.
-    Structured entries, so a ``category/name`` skill or a nested file never splits wrongly."""
-    return [{"name": name, "file": file, "version": staged_target_version(name, file)}
-            for name, file in _wa.skill_write_targets(payload)]
+def skill_base_versions(payload: dict[str, Any]) -> tuple[list[dict[str, str]], Optional[dict[str, Any]]]:
+    """``(base_versions, refusal)``: the version of every target a staged skill write touches.
+    Structured entries, so a ``category/name`` skill or a nested file never splits wrongly. A
+    background review pins what it read (see ``_review_base_version``); a refusal stages nothing."""
+    base = []
+    for name, file in _wa.skill_write_targets(payload):
+        if _is_background_review():
+            version, refusal = _review_base_version(name, file)
+            if refusal is not None:
+                return [], refusal
+        else:
+            version = staged_target_version(name, file)
+        base.append({"name": name, "file": file, "version": version})
+    return base, None
 
 
 def stale_skill_bases(payload: dict[str, Any]) -> list[str]:
@@ -533,6 +568,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        note_background_review_wrote(target)
         return None
     if original is not None:
         atomic_write_text(target, original, preserve_mode=True)
@@ -781,6 +817,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
     target.unlink()
+    note_background_review_wrote(target)
     _rmdir_if_empty(target.parent, skill_dir)
     return {"success": True, "message": f"File '{file_path}' removed from skill '{name}'."}
 
@@ -806,7 +843,10 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    payload = {**payload, "base_versions": skill_base_versions(payload)}  # checked on approve
+    base_versions, refusal = skill_base_versions(payload)
+    if refusal is not None:
+        return json.dumps(refusal, ensure_ascii=False)
+    payload = {**payload, "base_versions": base_versions}  # checked on approve
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)

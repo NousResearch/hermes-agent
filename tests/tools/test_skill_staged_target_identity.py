@@ -77,6 +77,51 @@ def test_approve_refuses_when_the_real_target_changed(skills_root, stage_kwargs,
     assert json.loads(apply_skill_pending(_stage(**stage_kwargs)))["success"] is True
 
 
+@pytest.mark.parametrize("gate", [True, False])
+def test_review_write_never_replaces_an_edit_made_after_it_read_the_skill(skills_root, gate):
+    """LIFE-054: a review reads a skill, another session (Desktop) edits it, then the review writes
+    its rewrite of the text it read. Staged or applied directly, the edit is kept; an untouched
+    skill the review read the same way (control) still gets its write."""
+    import hermes_cli.config as cfg
+    from approval import write_approval as wa
+    from tools.skill_manager_guards import _reset_background_review_read_marks
+    from tools.skill_manager_tool import _edit_skill, apply_skill_pending, skill_manage
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+    from tools.skills_tool import skill_view
+    c = cfg.load_config()
+    c["skills"]["write_approval"] = gate
+    cfg.save_config(c)
+    control = skills_root.parent / "fixture-control" / "SKILL.md"
+    control.parent.mkdir()
+    control.write_text(SKILL_MD.format(name="fixture-control"), encoding="utf-8")
+    corrected = SKILL_MD.format(name="fixture-deploy") + "- Desktop correction: cache moved to /srv/b\n"
+
+    token = set_current_write_origin(BACKGROUND_REVIEW)
+    _reset_background_review_read_marks()
+    try:
+        for name in ("fixture-deploy", "fixture-control"):
+            assert json.loads(skill_view(name))["success"]
+        desktop = []  # another session (own thread, foreground origin) saves meanwhile
+        t = threading.Thread(target=lambda: desktop.append(_edit_skill("fixture-deploy", corrected)))
+        t.start()
+        t.join(10)
+        assert desktop and desktop[0]["success"], desktop
+        stale = json.loads(skill_manage(action="patch", name="fixture-deploy",
+                                        content=SKILL_MD.format(name="fixture-deploy") + "- review rewrite\n"))
+        ctrl = json.loads(skill_manage(action="patch", name="fixture-control",
+                                       old_string="/srv/a", new_string="/srv/control"))
+    finally:
+        _reset_background_review_read_marks()
+        reset_current_write_origin(token)
+
+    assert stale["success"] is False and "after this review read it" in stale["error"], stale
+    assert ctrl["success"] is True, ctrl
+    for rec in wa.list_pending(wa.SKILLS):  # approving whatever was staged applies only the control
+        assert json.loads(apply_skill_pending(rec["payload"], origin=BACKGROUND_REVIEW))["success"]
+    assert (skills_root / "SKILL.md").read_text(encoding="utf-8") == corrected
+    assert "/srv/control" in control.read_text(encoding="utf-8")
+
+
 def test_dashboard_edit_waits_for_the_replay_locks(skills_root):
     """The editor's full rewrite takes the same locks approval replay holds across its check."""
     from tools.skill_manager_tool import _edit_skill, _skill_mutation_locks

@@ -331,8 +331,8 @@ def export_snapshot(app_id: str) -> dict:
               f'Read-only copy with {count}: no live data or live actions (any controls shown do '
               f'nothing), nothing in this file runs '
               f'or connects anywhere.</p></header>')
-    page = (f'<section><h2>The page, as kept</h2><p>Shown with its layout and styles but without '
-            f'its scripts, so anything the app draws or fills in while running (including from '
+    page = (f'<section><h2>The page, as kept</h2><p>Shown with its layout and styles. Scripts do not '
+            f'run, so anything the app draws or fills in while running (including from '
             f'its saved entries) is missing here; the entries are listed in full below.</p>'
             f'<div class="frame"><iframe sandbox title="{title}" referrerpolicy="no-referrer" '
             f'srcdoc="{_html.escape(_LINK_TAG.sub("&lt;", got["html"]))}"></iframe></div></section>')

@@ -61,7 +61,7 @@ export const frKeptApps: KeptAppsCopy = {
     snapshot: 'Instantané',
     snapshotTitle: 'Copie hors ligne des entrées enregistrées',
     snapshotDescription:
-      'Enregistre un fichier avec toutes les entrées que cette app a enregistrées, votre dernière modification comprise. Les scripts sont exclus : les vues que l’app construit en s’exécutant peuvent manquer, et le fichier ne peut exécuter aucune action de l’app en votre nom.',
+      'Enregistre un fichier avec toutes les entrées que cette app a enregistrées, votre dernière modification comprise. Les scripts ne s’exécutent pas : les vues que l’app construit en s’exécutant peuvent manquer, et le fichier ne peut exécuter aucune action de l’app en votre nom.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · de l’agent ${agent} · ${when} · ${entries} entrées enregistrées`,
     snapshotSave: 'Enregistrer le fichier',

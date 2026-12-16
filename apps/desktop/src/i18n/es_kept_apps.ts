@@ -60,7 +60,7 @@ export const esKeptApps: KeptAppsCopy = {
     snapshot: 'Instantánea',
     snapshotTitle: 'Copia sin conexión de las entradas guardadas',
     snapshotDescription:
-      'Guarda un archivo con todas las entradas que esta app ha guardado, incluido tu último cambio. Se omiten los scripts, así que pueden faltar vistas que la app genera al ejecutarse, y el archivo no puede ejecutar ninguna acción de la app en tu nombre.',
+      'Guarda un archivo con todas las entradas que esta app ha guardado, incluido tu último cambio. Los scripts no se ejecutan, así que pueden faltar vistas que la app genera al ejecutarse, y el archivo no puede ejecutar ninguna acción de la app en tu nombre.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · del agente ${agent} · ${when} · ${entries} entradas guardadas`,
     snapshotSave: 'Guardar archivo',

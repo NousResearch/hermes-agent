@@ -65,7 +65,11 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
-        if isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):
+        if (
+            key in {"path", "command"}
+            and isinstance(value, str)
+            and _schema_accepts_kind(prop_schema, "string", parameters)
+        ):
             value = _strip_leaked_tool_arg_closer(value)
             args[key] = value
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)

@@ -311,6 +311,20 @@ def update_manifest_statuses(delegation_id: Optional[str],
         _dump_json(mp, manifest)
 
 
+def record_task_routes(delegation_id: Optional[str], routes: dict[int, dict[str, Any]],
+                       home: Optional[Path] = None) -> None:
+    """Best-effort: each built task's route report (``child_run.route_disclosure``) into the batch manifest."""
+    if not delegation_id or not routes:
+        return
+    with _best_effort("manifest route update"):
+        mp = _manifest_path(delegation_id, home)
+        manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
+        for task in manifest.get("tasks", []):
+            if task.get("index") in routes:
+                task["route"] = routes[task["index"]]
+        _dump_json(mp, manifest)
+
+
 def prune_stale_live_dirs(max_age_days: int = LIVE_RETENTION_DAYS, root: Optional[Path] = None) -> int:
     """Remove live/<delegation_id> dirs older than the retention window. Best-effort.
 

@@ -63,3 +63,23 @@ def test_prose_ending_in_a_known_extension_never_hides_the_real_attachment(tmp_p
     media, _ = BasePlatformAdapter.extract_media(f"MEDIA:{tmp_path}/run.py — exported as out.png")
 
     assert str((tmp_path / "run.py").resolve()) in [p for p, _ in media]
+
+
+def test_underscore_continues_the_filename_after_a_known_extension(tmp_path, monkeypatch):
+    (tmp_path / "report.pdf").write_bytes(b"original")
+    backup = tmp_path / "report.pdf_backup"
+    backup.write_bytes(b"backup")
+    _allow(monkeypatch, tmp_path)
+
+    text = f"Here.\nMEDIA:{backup}"
+    media, cleaned = BasePlatformAdapter.extract_media(text)
+
+    assert media == [(str(backup.resolve()), False)]
+    assert cleaned == "Here."
+    assert BasePlatformAdapter.strip_media_directives_for_display(text).strip() == "Here."
+
+    other = tmp_path / "other.pdf"
+    other.write_bytes(b"other")
+    media, cleaned = BasePlatformAdapter.extract_media(f"{text} MEDIA:{other}")
+    assert sorted(media) == sorted([(str(other), False), (str(backup.resolve()), False)])
+    assert cleaned == "Here."

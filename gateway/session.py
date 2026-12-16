@@ -670,12 +670,13 @@ def is_shared_multi_user_session(
     source: SessionSource, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
 ) -> bool:
-    """True when a non-DM session is shared across participants (mirrors the
-    isolation rules in :func:`build_session_key`)."""
-    if source.chat_type == "dm":
-        return False
+    """True when a session is shared across participants (mirrors the
+    isolation rules in :func:`build_session_key`). A DM is shared only when its
+    source is flagged ``shared_session`` (Slack group DMs, #170792)."""
     if getattr(source, "shared_session", False):
         return True
+    if source.chat_type == "dm":
+        return False
     return not (thread_sessions_per_user if source.thread_id else group_sessions_per_user)
 
 

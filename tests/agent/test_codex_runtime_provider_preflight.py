@@ -61,6 +61,35 @@ def test_missing_table_warns_once(tmp_path, monkeypatch, caplog):
     assert "[model_providers." in logged[0]
 
 
+def test_missing_table_quotes_a_dotted_provider_id(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("# no model_providers tables\n", encoding="utf-8")
+    agent = _agent(requested_provider="custom:my.gw")
+    with caplog.at_level(logging.WARNING, logger="agent.codex_runtime"):
+        codex_runtime._warn_codex_provider_preflight(agent, "my.gw")
+    assert len(agent.warnings) == 1
+    assert '[model_providers."my.gw"]' in agent.warnings[0]
+    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(logged) == 1
+    assert '[model_providers."my.gw"]' in logged[0]
+
+
+def test_snippet_reads_base_url_and_key_env_from_hermes_provider_entry(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("# no model_providers tables\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"providers": {"opencode-go": {"base_url": "https://hermes.example/v1", "key_env": "OPENCODE_KEY"}}},
+    )
+    agent = _agent(base_url="", key_env="")
+    with caplog.at_level(logging.WARNING, logger="agent.codex_runtime"):
+        codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
+    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(logged) == 1
+    assert 'base_url = "https://hermes.example/v1"' in logged[0]
+    assert 'env_key = "OPENCODE_KEY"' in logged[0]
+
+
 def test_present_table_does_not_warn(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(

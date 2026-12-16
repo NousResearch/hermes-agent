@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tomllib
+
 from hermes_cli.codex_provider_tables import (
     codex_config_path,
     current_model_provider,
@@ -52,6 +54,12 @@ def test_snippet_is_copyable_responses_table_without_secrets():
     assert "[model_providers.opencode-go]" in text
     assert 'wire_api = "responses"' in text
     assert "api_key =" not in text
+
+
+def test_snippet_quotes_a_provider_id_that_needs_it():
+    text = model_provider_table_snippet("my.gw")
+    assert '[model_providers."my.gw"]' in text
+    assert list(tomllib.loads(text)["model_providers"]) == ["my.gw"]
 
 
 def test_current_model_provider_reads_top_level_value(tmp_path):

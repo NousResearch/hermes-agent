@@ -120,11 +120,19 @@ def model_provider_table_snippet(provider_id: str, *, base_url: str = "", env_ke
     url = str(base_url or "").strip() or _PLACEHOLDER_BASE_URL
     key = str(env_key or "").strip() or "<PROVIDER_ID>_API_KEY"
     return (
-        f"[model_providers.{table}]\n"
+        f"[model_providers.{toml_key(table)}]\n"
         f"base_url = {_toml_string(url)}\n"
         f"env_key = {_toml_string(key)}\n"
         f'wire_api = "responses"\n'
     )
+
+
+def toml_key(name: str) -> str:
+    """A TOML key as written in a table header: bare only when it is A-Za-z0-9_-."""
+    name = str(name)
+    if name and all(ch.isascii() and (ch.isalnum() or ch in "_-") for ch in name):
+        return name
+    return _toml_string(name)
 
 
 def _toml_string(value: str) -> str:

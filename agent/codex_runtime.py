@@ -645,6 +645,23 @@ def _codex_checks_current_provider() -> bool:
     return parsed is not None and (0, 166, 0) <= parsed < (0, 168, 0)
 
 
+def _hermes_named_provider_settings(provider_name: str) -> dict[str, str]:
+    """``base_url`` / ``key_env`` Hermes holds for a named provider, for the TOML snippet only."""
+    try:
+        from hermes_cli.config import load_config
+        providers = load_config().get("providers")
+    except Exception:
+        logger.debug("could not read Hermes provider settings for codex preflight", exc_info=True)
+        return {}
+    entry = providers.get(provider_name) if isinstance(providers, dict) else None
+    if not isinstance(entry, dict):
+        return {}
+    return {
+        "base_url": str(entry.get("base_url") or "").strip(),
+        "key_env": str(entry.get("key_env") or entry.get("api_key_env") or "").strip(),
+    }
+
+
 def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
     """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
 
@@ -674,6 +691,7 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
             codex_config_path,
             codex_provider_config,
             model_provider_table_snippet,
+            toml_key,
         )
         snapshot = codex_provider_config()
         if snapshot is None:
@@ -694,18 +712,21 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
                 Path.home().resolve()).as_posix()
         except (OSError, ValueError):
             display = str(config_path)
+        table_header = f"[model_providers.{toml_key(model_provider)}]"
         if reason == "table":
-            snippet = model_provider_table_snippet(
-                model_provider,
-                base_url=str(getattr(agent, "base_url", "") or ""),
-                env_key=str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or ""),
-            )
+            base_url = str(getattr(agent, "base_url", "") or "")
+            env_key = str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or "")
+            if not (base_url and env_key):
+                settings = _hermes_named_provider_settings(model_provider)
+                base_url = base_url or settings.get("base_url", "")
+                env_key = env_key or settings.get("key_env", "")
+            snippet = model_provider_table_snippet(model_provider, base_url=base_url, env_key=env_key)
             logger.warning(
-                "codex has no [model_providers.%s] table in %s; this turn will fail until you add:\n%s",
-                model_provider, display, snippet.rstrip(),
+                "codex has no %s table in %s; this turn will fail until you add:\n%s",
+                table_header, display, snippet.rstrip(),
             )
             user_message = (
-                f"Codex has no [model_providers.{model_provider}] table in {display}; "
+                f"Codex has no {table_header} table in {display}; "
                 "this turn will fail until you add it (see log) or switch runtime with /codex-runtime auto."
             )
         else:
@@ -713,13 +734,13 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
             logger.warning(
                 "codex's current provider is %s, but this thread asks for %s (%s); every turn will be "
                 "rejected until %s sets at the top level:\nmodel_provider = \"%s\"\n"
-                "(top level, not inside [model_providers.%s])",
-                shown, model_provider, display, display, model_provider, model_provider,
+                "(top level, not inside %s)",
+                shown, model_provider, display, display, model_provider, table_header,
             )
             user_message = (
                 f"Codex's current provider is {shown}, but this chat needs {model_provider}; "
                 f"set model_provider = \"{model_provider}\" at the top of {display} "
-                "(or switch runtime with /codex-runtime auto)."
+                f"(top level, not inside {table_header}) or switch runtime with /codex-runtime auto."
             )
         checked[model_provider] = reason
         agent._emit_warning(user_message)

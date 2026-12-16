@@ -22,7 +22,8 @@ from agent.conversation_compression import (
 )
 from agent.conversation_compression_image_shrink import (
     apply_cached_image_shrinks, compute_payload_image_target_bytes,
-    parse_payload_limit_bytes, shrink_and_cache_image_parts,
+    has_cached_image_shrinks, parse_payload_limit_bytes,
+    shrink_and_cache_image_parts,
 )
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
@@ -266,7 +267,7 @@ def _wire_equivalent_bytes(agent: Any, messages: Any) -> int:
     """
     if not isinstance(messages, list) or not messages:
         return 0
-    if not getattr(agent, "_shrunk_image_cache", None):
+    if not has_cached_image_shrinks(agent):
         return serialized_messages_bytes(messages)
     wire_copy = [dict(m) if isinstance(m, dict) else m for m in messages]
     apply_cached_image_shrinks(agent, wire_copy)
@@ -299,8 +300,6 @@ def _user_turn_dominates_payload(api_messages: Any, messages: Any) -> bool:
 def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> Optional[OverflowVerdict]:
     """Shrink inline image data URLs before touching history compression on HTTP 413."""
     if _retry.payload_image_shrink_attempts >= _MAX_413_IMAGE_SHRINK_ATTEMPTS:
-        return None
-    if not callable(getattr(st.agent, "_try_shrink_image_parts_in_messages", None)):
         return None
     total_api_bytes = serialized_messages_bytes(st.api_messages)
     target_bytes = compute_payload_image_target_bytes(

@@ -189,14 +189,27 @@ def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messa
 
 def _route_cache_key(agent: Any) -> tuple[str, str, str]:
     return (
-        str(getattr(agent, "provider", "") or "").strip().lower(),
-        str(getattr(agent, "base_url", "") or "").strip().rstrip("/").lower(),
-        str(getattr(agent, "model", "") or "").strip().lower(),
+        str(agent.provider or "").strip().lower(),
+        str(agent.base_url or "").strip().rstrip("/").lower(),
+        str(agent.model or "").strip().lower(),
     )
 
 
 def _url_digest(url: str) -> str:
     return hashlib.sha256(url.encode("ascii", "replace")).hexdigest()
+
+
+def _get_shrunk_image_cache(agent: Any) -> Optional[OrderedDict]:
+    try:
+        cache = agent._shrunk_image_cache
+    except AttributeError:
+        return None
+    return cache if isinstance(cache, OrderedDict) else None
+
+
+def has_cached_image_shrinks(agent: Any) -> bool:
+    """True when ``agent`` holds at least one cached route-scoped image shrink."""
+    return bool(_get_shrunk_image_cache(agent))
 
 
 def record_shrunk_image_replacements(
@@ -213,8 +226,8 @@ def record_shrunk_image_replacements(
     """
     if not replacements:
         return
-    cache = getattr(agent, "_shrunk_image_cache", None)
-    if not isinstance(cache, OrderedDict):
+    cache = _get_shrunk_image_cache(agent)
+    if cache is None:
         cache = OrderedDict()
         agent._shrunk_image_cache = cache
     rkey = _route_cache_key(agent)
@@ -252,7 +265,7 @@ def record_shrunk_image_replacements(
 
 def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
     """Apply previously shrunk data URLs for the active route copy-on-write onto ``api_messages``."""
-    cache = getattr(agent, "_shrunk_image_cache", None)
+    cache = _get_shrunk_image_cache(agent)
     if not cache or not api_messages:
         return 0
     rkey = _route_cache_key(agent)
@@ -289,11 +302,8 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
 
 def shrink_and_cache_image_parts(agent: Any, api_messages: list, **shrink_kwargs: Any) -> bool:
     """Invoke ``agent._try_shrink_image_parts_in_messages`` and record replacements per route."""
-    shrink_fn = getattr(agent, "_try_shrink_image_parts_in_messages", None)
-    if not callable(shrink_fn):
-        return False
     before_urls = snapshot_image_urls(api_messages)
-    if not shrink_fn(api_messages, **shrink_kwargs):
+    if not agent._try_shrink_image_parts_in_messages(api_messages, **shrink_kwargs):
         return False
     record_shrunk_image_replacements(
         agent,

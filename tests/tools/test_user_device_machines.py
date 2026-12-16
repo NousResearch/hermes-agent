@@ -214,6 +214,34 @@ def test_machine_children_share_transport_but_inherit_private_shell_and_cwd(mach
     assert len({paths[0], nested_paths[0], sibling_paths[0], "root.sh"}) == 4
 
 
+@pytest.mark.parametrize("owners", [("child", "chat"), ("chat", "child")])
+def test_machine_search_resolves_rg_in_each_callers_shell(machine_terminal, monkeypatch, owners):
+    import tools.terminal_tool as terminal
+    from tools.builtin.files import tool as files
+
+    _, env = machine_terminal
+    key = ssh_machine_env_key("devbox", "chat")
+    monkeypatch.setattr(terminal, "_active_environments", {key: env})
+    monkeypatch.setattr(terminal, "_last_activity", {})
+    monkeypatch.setattr(files, "_file_ops_cache", {})
+
+    def probe(command, **kwargs):
+        assert command.startswith("command -v rg")
+        owner = "chat" if env._shell_state_paths()[0] == "root.sh" else "child"
+        return {"output": f"/{owner}/bin/rg", "returncode": 0}
+
+    monkeypatch.setattr(env, "execute", probe)
+
+    def resolve(args, kwargs):
+        ops = files._get_file_ops(kwargs["task_id"])
+        assert ops.env is env
+        return ops.shell.resolve_command("rg")
+
+    for owner in owners:
+        path = device_dispatch("search_files", {"device": "devbox"}, {"task_id": owner}, "tc", resolve)
+        assert path == f"/{owner}/bin/rg"
+
+
 def test_machine_file_shell_follows_caller_cwd_until_host_changes(monkeypatch, tmp_path):
     import tools.terminal_tool as terminal
     from tools.builtin.files.operations import Shell

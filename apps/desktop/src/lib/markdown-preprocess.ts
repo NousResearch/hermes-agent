@@ -14,6 +14,7 @@ import {
   replaceProseCitationMarkers,
   splitInlineCode
 } from '@/lib/citation-sources'
+import { parseMarkdownIntoBlocksCached, referenceBlocks } from '@/lib/markdown-blocks'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
@@ -839,27 +840,105 @@ type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
 // (a bare URL the GFM autolinker reads is not one).
 const AUTHORED_LINK_TYPES = new Set(['definition', 'image', 'imageReference', 'link', 'linkReference'])
 
-// [start, end) of every link the author wrote, as the renderer's own Markdown
-// parser reads the reply: an inline link or image (whose label may span lines
-// or hold inline code), a reference link whose label has a definition anywhere
-// in the reply (`[manual][3]` with `[3]: url`), and the definition itself. A
-// bracketed number the parser leaves as text (`[docs][ref][2]` with no `[2]:`)
-// is still a citation.
-function authoredLinkSpans(text: string): Array<[number, number]> {
-  const spans: Array<[number, number]> = []
+type Span = [number, number]
+
+// [start, end) of every link the author wrote in `doc` that ends by `limit`,
+// as the renderer's own Markdown parser reads it.
+function parsedLinkSpans(doc: string, limit: number): Span[] {
+  const spans: Span[] = []
 
   const visit = (node: MarkdownNode) => {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
 
-    if (AUTHORED_LINK_TYPES.has(node.type) && start !== undefined && end !== undefined && /[[!<]/.test(text[start])) {
-      spans.push([start, end])
+    if (AUTHORED_LINK_TYPES.has(node.type) && start !== undefined && end !== undefined && /[[!<]/.test(doc[start])) {
+      if (end <= limit) {
+        spans.push([start, end])
+      }
     } else if ('children' in node) {
       node.children.forEach(visit)
     }
   }
 
-  visit(markdownParser.parse(text))
+  visit(markdownParser.parse(doc))
+
+  return spans
+}
+
+// Spans per block document (the block plus the definitions it uses), keyed by
+// that exact text so an unchanged block never parses again, and a block whose
+// definitions change (one arriving late) misses. The last block, the one still
+// streaming, is never stored. Bounded by total characters, least recent first.
+const BLOCK_SPAN_CACHE_MAX_CHARS = 1 << 20
+const blockSpanCache = new Map<string, Span[]>()
+let blockSpanCacheChars = 0
+
+function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
+  const hit = blockSpanCache.get(doc)
+
+  if (hit) {
+    blockSpanCache.delete(doc)
+    blockSpanCache.set(doc, hit)
+
+    return hit
+  }
+
+  const spans = parsedLinkSpans(doc, limit)
+
+  if (remember && doc.length <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+    blockSpanCache.set(doc, spans)
+    blockSpanCacheChars += doc.length
+
+    for (const key of blockSpanCache.keys()) {
+      if (blockSpanCacheChars <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+        break
+      }
+
+      blockSpanCache.delete(key)
+      blockSpanCacheChars -= key.length
+    }
+  }
+
+  return spans
+}
+
+// [start, end) of every link the author wrote, as the renderer reads the reply:
+// block by block (the library splitter's blocks), each with the definitions it
+// uses appended wherever in the reply they sit. That covers an inline link or
+// image (whose label may span lines or hold inline code), a reference link
+// whose label has a definition (`[manual][3]` with `[3]: url`, even one that
+// arrives later), and the definition itself. A bracketed number the parser
+// leaves as text (`[docs][ref][2]` with no `[2]:`) is still a citation. When
+// the blocks do not join back to the reply byte for byte (the splitter folds
+// `\r\n`), offsets are unknowable and the whole reply parses at once.
+function authoredLinkSpans(text: string): Span[] {
+  const raw = parseMarkdownIntoBlocksCached(text)
+  let offset = 0
+
+  for (const block of raw) {
+    if (!text.startsWith(block, offset)) {
+      return parsedLinkSpans(text, text.length)
+    }
+
+    offset += block.length
+  }
+
+  const docs = referenceBlocks(raw)
+
+  if (offset !== text.length || docs.length !== raw.length || docs.some((doc, i) => !doc.startsWith(raw[i]))) {
+    return parsedLinkSpans(text, text.length)
+  }
+
+  const spans: Span[] = []
+
+  offset = 0
+  raw.forEach((block, i) => {
+    for (const [start, end] of blockLinkSpans(docs[i], block.length, i < raw.length - 1)) {
+      spans.push([offset + start, offset + end])
+    }
+
+    offset += block.length
+  })
 
   return spans
 }

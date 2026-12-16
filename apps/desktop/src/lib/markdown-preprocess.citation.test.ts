@@ -149,6 +149,26 @@ describe('citation markers inside authored links', () => {
     expect(preprocessMarkdown('Fact.[1] See [docs[2]](https://exa')).toBe('Fact. See [docs[2]](https://exa')
   })
 
+  // Settled blocks reuse what they parsed on earlier flushes; a definition
+  // arriving, leaving or meeting `\r\n` must still decide every reference.
+  it('reads references from the current reply on every streaming flush', () => {
+    const head = 'Read the [manual][3].\n\nSee [chart[1]](https://example.net/c "Fig [2]") now.'
+    const tail = '\n\nMore text.[1]'
+    const definition = '\n\n[3]: https://example.net/manual'
+
+    for (const eol of ['\n', '\r\n']) {
+      const reply = (text: string) => preprocessMarkdown(text.replaceAll('\n', eol))
+      const linked = reply(`${head}${tail}${definition}${SOURCES}`)
+
+      expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
+      expect(linked).toContain('Read the [manual][3].')
+      expect(linked).toContain('[chart[1]](https://example.net/c "Fig [2]")')
+      expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
+    }
+
+    expect(preprocessMarkdown(`${head}${tail}${definition}${SOURCES}`)).toContain('More text.[\\[1\\]](#cite/1)')
+  })
+
   it('keeps a literal U+E005 the reply itself holds', () => {
     for (const reply of ['Glyph \uE005 stays.[1]', 'Glyph \uE005 and [x[1]](https://example.net/x "t").[2]']) {
       expect(preprocessMarkdown(`${reply}${SOURCES}`)).toContain('Glyph \uE005')

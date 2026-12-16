@@ -467,7 +467,9 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str, *, resent: 
         _replace_parts(api_messages[msg_idx], replacements)
     count = len(latched_pairs)
     after = serialized_messages_bytes(api_messages) + fixed
-    verdict = settle_fit(plan, request_bytes=after, floor_bytes=upload_bytes + fixed, changed=count > 0)
+    # Compaction removes neither the uploads (fitted now or in an earlier turn) nor the tools.
+    kept = sum(len(url) for *_, url in attached) - sum(len(url) for *_, url in uploads)
+    verdict = settle_fit(plan, request_bytes=after, floor_bytes=upload_bytes + kept + fixed, changed=count > 0)
     if verdict is not Fit.TURN_TOO_LARGE and latched_pairs:
         for url, new_url in latched_pairs:
             _latch_rendition(agent, url, new_url)

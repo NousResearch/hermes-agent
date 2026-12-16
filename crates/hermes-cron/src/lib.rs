@@ -9,7 +9,9 @@ pub mod scheduler;
 
 pub use expr::CronExpr;
 pub use natural::parse_schedule_input;
-pub use scheduler::{CronScheduler, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy};
+pub use scheduler::{
+    CronScheduler, DEFAULT_JOB_TIMEOUT, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy,
+};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

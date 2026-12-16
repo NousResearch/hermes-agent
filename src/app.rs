@@ -132,6 +132,36 @@ impl Environment {
         cli: &Cli,
         approval_handler: Arc<dyn ApprovalHandler>,
     ) -> HermesResult<AgentRuntime> {
+        let (runtime, _) = self.build_agent_inner(cli, approval_handler, false).await?;
+        Ok(runtime)
+    }
+
+    /// Build the interactive gateway agent alongside a dedicated non-interactive
+    /// agent configured with [`DenyAllApprovalHandler`] for background cron jobs.
+    ///
+    /// Both agents share the same provider, tool registry, state store, skills,
+    /// secrets, terminal, and background process registry so MCP tools and
+    /// SQLite connections are not duplicated, while keeping per-session approval
+    /// state isolated and preventing background jobs from blocking on interactive
+    /// approvals.
+    pub(crate) async fn build_agent_with_cron(
+        &self,
+        cli: &Cli,
+        approval_handler: Arc<dyn ApprovalHandler>,
+    ) -> HermesResult<(AgentRuntime, Arc<AIAgent>)> {
+        let (runtime, cron_agent) = self.build_agent_inner(cli, approval_handler, true).await?;
+        let cron_agent = cron_agent.ok_or_else(|| {
+            HermesError::Config("failed to construct dedicated cron agent".to_owned())
+        })?;
+        Ok((runtime, cron_agent))
+    }
+
+    async fn build_agent_inner(
+        &self,
+        cli: &Cli,
+        approval_handler: Arc<dyn ApprovalHandler>,
+        include_cron_agent: bool,
+    ) -> HermesResult<(AgentRuntime, Option<Arc<AIAgent>>)> {
         let config = self.effective_config(cli)?;
         self.home.ensure_layout()?;
         let workspace_root = canonical_workspace()?;
@@ -156,29 +186,54 @@ impl Environment {
         )?;
         register_mcp_tools(&config, self.secrets.as_ref(), &mut registry).await;
         let tool_names = registry.names();
+        let tools = Arc::new(registry);
         let agent = Arc::new(AIAgent::new(
             AgentConfig {
                 config: config.clone(),
                 context_window,
-                workspace_root,
+                workspace_root: workspace_root.clone(),
                 home: self.home.clone(),
             },
-            provider,
-            Arc::new(registry),
+            Arc::clone(&provider),
+            Arc::clone(&tools),
             Arc::clone(&store),
-            skills,
+            Arc::clone(&skills),
             Arc::clone(&self.secrets),
             approval_handler,
-            terminal,
-            background,
+            Arc::clone(&terminal),
+            Arc::clone(&background),
             Vec::new(),
         )?);
-        Ok(AgentRuntime {
-            agent,
-            store,
-            config,
-            tool_names,
-        })
+        let cron_agent = if include_cron_agent {
+            Some(Arc::new(AIAgent::new(
+                AgentConfig {
+                    config: config.clone(),
+                    context_window,
+                    workspace_root,
+                    home: self.home.clone(),
+                },
+                provider,
+                tools,
+                Arc::clone(&store),
+                skills,
+                Arc::clone(&self.secrets),
+                Arc::new(DenyAllApprovalHandler),
+                terminal,
+                background,
+                Vec::new(),
+            )?))
+        } else {
+            None
+        };
+        Ok((
+            AgentRuntime {
+                agent,
+                store,
+                config,
+                tool_names,
+            },
+            cron_agent,
+        ))
     }
 
     /// Persist a modified configuration with private, atomic semantics.
@@ -792,7 +847,8 @@ pub(crate) fn initial_tui_state(
     Ok(state)
 }
 
-/// Scheduled-job executor that runs prompts through the shared agent.
+/// Scheduled-job executor that runs prompts through a dedicated
+/// non-interactive agent configured with [`DenyAllApprovalHandler`].
 pub(crate) struct AgentJobExecutor {
     agent: Arc<AIAgent>,
     store: Arc<StateStore>,
@@ -800,10 +856,11 @@ pub(crate) struct AgentJobExecutor {
 }
 
 impl AgentJobExecutor {
-    /// Create an executor over the same state used by the gateway.
-    pub(crate) fn new(runtime: &AgentRuntime) -> Self {
+    /// Create an executor backed by a dedicated non-interactive `agent`
+    /// sharing `runtime`'s store and configuration.
+    pub(crate) fn new(runtime: &AgentRuntime, agent: Arc<AIAgent>) -> Self {
         Self {
-            agent: Arc::clone(&runtime.agent),
+            agent,
             store: Arc::clone(&runtime.store),
             config: runtime.config.clone(),
         }
@@ -812,6 +869,15 @@ impl AgentJobExecutor {
 
 impl JobExecutor for AgentJobExecutor {
     fn execute(&self, job: CronJobRecord) -> JobFuture<'_> {
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        self.execute_with_cancel(job, cancel_rx)
+    }
+
+    fn execute_with_cancel(
+        &self,
+        job: CronJobRecord,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> JobFuture<'_> {
         let agent = Arc::clone(&self.agent);
         let store = Arc::clone(&self.store);
         let config = self.config.clone();
@@ -827,7 +893,6 @@ impl JobExecutor for AgentJobExecutor {
                 &config,
                 &workspace_root,
             )?;
-            let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
             let outcome = agent.run_turn(&session.id, &job.prompt, cancel_rx).await?;
             Ok(JobDispatchResult {
                 ok: true,

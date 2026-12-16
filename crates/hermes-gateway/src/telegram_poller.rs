@@ -29,6 +29,8 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
 const MAX_UPDATE_TASKS: usize = 32;
 const MAX_OOB_TASKS: usize = 32;
+const MAX_PAIR_TASKS: usize = 4;
+const MAX_PAIR_ATTEMPTS_PER_SENDER_PER_BATCH: usize = 5;
 const MAX_PENDING_CHATS: usize = 128;
 const MAX_CHAT_QUEUE_LEN: usize = 64;
 const MAX_OFFSET_FILE_BYTES: u64 = 64;
@@ -623,6 +625,7 @@ pub struct TelegramPoller {
     chat_queues: Mutex<HashMap<i64, mpsc::Sender<TelegramUpdate>>>,
     task_limit: Arc<Semaphore>,
     oob_task_limit: Arc<Semaphore>,
+    pair_task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
     health: Arc<TelegramPollerHealth>,
 }
@@ -672,6 +675,7 @@ impl TelegramPoller {
             chat_queues: Mutex::new(HashMap::new()),
             task_limit: Arc::new(Semaphore::new(MAX_UPDATE_TASKS)),
             oob_task_limit: Arc::new(Semaphore::new(MAX_OOB_TASKS)),
+            pair_task_limit: Arc::new(Semaphore::new(MAX_PAIR_TASKS)),
             config,
             health: Arc::new(TelegramPollerHealth::default()),
         }
@@ -737,108 +741,85 @@ impl TelegramPoller {
                 if *shutdown.borrow_and_update() {
                     break;
                 }
-                tokio::select! {
-                    () = wait_for_shutdown(&mut shutdown) => break,
-                    completed = tasks.join_next(), if !tasks.is_empty() => {
-                        if let Some(Err(error)) = completed {
-                            tracing::warn!(%error, "Telegram update task failed");
-                        }
-                        self.drain_pending_chats(&mut pending_chats, &mut tasks);
-                    }
-                    result = self.adapter.get_updates(offset, self.config.poll_timeout_secs) => {
-                        match result {
-                            Ok(updates) => {
-                                let prev_offset = offset;
-                                let mut batch_offset = offset;
-                                let mut seen_ids = BTreeSet::new();
-                                let mut oob_updates = Vec::new();
-                                let mut chat_updates = Vec::new();
-                                for update in updates {
-                                    let Some(next) = (update.update_id >= 0)
-                                        .then(|| update.update_id.checked_add(1))
-                                        .flatten()
-                                    else {
-                                        tracing::warn!(
-                                            update_id = update.update_id,
-                                            "skipping Telegram update with out-of-range update_id"
-                                        );
-                                        continue;
-                                    };
-                                    if prev_offset.is_some_and(|expected| update.update_id < expected) {
-                                        if let Some(expected) = prev_offset {
-                                            tracing::debug!(
-                                                update_id = update.update_id,
-                                                next_offset = expected,
-                                                "skipping already-processed Telegram update"
-                                            );
-                                        }
-                                        continue;
-                                    }
-                                    if !seen_ids.insert(update.update_id) {
-                                        tracing::debug!(
-                                            update_id = update.update_id,
-                                            "skipping duplicate Telegram update in batch"
-                                        );
-                                        continue;
-                                    }
-                                    batch_offset = Some(
-                                        batch_offset.map_or(next, |current: i64| current.max(next)),
-                                    );
-                                    if !self.should_admit_update(&update) {
-                                        continue;
-                                    }
-                                    if is_out_of_band_update(&update) {
-                                        oob_updates.push(update);
-                                    } else {
-                                        chat_updates.push(update);
-                                    }
-                                }
-                                if batch_offset != prev_offset {
-                                    if let (Some(next), Some(path)) =
-                                        (batch_offset, self.config.offset_path.clone())
-                                        && let Err(error) =
-                                            save_persisted_offset_async(path, next).await
-                                    {
-                                        self.health.record_failure();
-                                        tracing::error!(
-                                            %error,
-                                            next_offset = next,
-                                            backoff_ms = backoff.as_millis(),
-                                            "failed to persist Telegram offset; deferring batch"
-                                        );
-                                        let sleep = tokio::time::sleep(backoff);
-                                        tokio::pin!(sleep);
-                                        tokio::select! {
-                                            () = &mut sleep => {}
-                                            () = wait_for_shutdown(&mut shutdown) => break,
-                                        }
-                                        backoff = backoff
-                                            .checked_mul(2)
-                                            .unwrap_or(self.config.max_backoff)
-                                            .min(self.config.max_backoff);
-                                        continue;
-                                    }
-                                    offset = batch_offset;
-                                }
-                                backoff = base_backoff;
-                                self.health.mark_ready();
-                                for update in oob_updates {
-                                    self.spawn_oob_update(update, &mut tasks);
-                                }
-                                for update in chat_updates {
-                                    if let Some((chat, receiver)) = self.enqueue_chat_update(update) {
-                                        self.dispatch_chat_queue(
-                                            chat,
-                                            receiver,
-                                            &mut pending_chats,
-                                            &mut tasks,
-                                        );
-                                    }
-                                }
+                let poll = self
+                    .adapter
+                    .get_updates(offset, self.config.poll_timeout_secs);
+                tokio::pin!(poll);
+                let Some(result) = (loop {
+                    tokio::select! {
+                        () = wait_for_shutdown(&mut shutdown) => break None,
+                        completed = tasks.join_next(), if !tasks.is_empty() => {
+                            if let Some(Err(error)) = completed {
+                                tracing::warn!(%error, "Telegram update task failed");
                             }
-                            Err(error) => {
+                            self.drain_pending_chats(&mut pending_chats, &mut tasks);
+                        }
+                        result = &mut poll => break Some(result),
+                    }
+                }) else {
+                    break;
+                };
+                match result {
+                    Ok(updates) => {
+                        let prev_offset = offset;
+                        let mut batch_offset = offset;
+                        let mut seen_ids = BTreeSet::new();
+                        let mut pair_updates = Vec::new();
+                        let mut oob_updates = Vec::new();
+                        let mut chat_updates = Vec::new();
+                        for update in updates {
+                            let Some(next) = (update.update_id >= 0)
+                                .then(|| update.update_id.checked_add(1))
+                                .flatten()
+                            else {
+                                tracing::warn!(
+                                    update_id = update.update_id,
+                                    "skipping Telegram update with out-of-range update_id"
+                                );
+                                continue;
+                            };
+                            if prev_offset.is_some_and(|expected| update.update_id < expected) {
+                                if let Some(expected) = prev_offset {
+                                    tracing::debug!(
+                                        update_id = update.update_id,
+                                        next_offset = expected,
+                                        "skipping already-processed Telegram update"
+                                    );
+                                }
+                                continue;
+                            }
+                            if !seen_ids.insert(update.update_id) {
+                                tracing::debug!(
+                                    update_id = update.update_id,
+                                    "skipping duplicate Telegram update in batch"
+                                );
+                                continue;
+                            }
+                            batch_offset =
+                                Some(batch_offset.map_or(next, |current: i64| current.max(next)));
+                            if !self.should_admit_update(&update) {
+                                continue;
+                            }
+                            if is_pair_update(&update) {
+                                pair_updates.push(update);
+                            } else if is_out_of_band_update(&update) {
+                                oob_updates.push(update);
+                            } else {
+                                chat_updates.push(update);
+                            }
+                        }
+                        if batch_offset != prev_offset {
+                            if let (Some(next), Some(path)) =
+                                (batch_offset, self.config.offset_path.clone())
+                                && let Err(error) = save_persisted_offset_async(path, next).await
+                            {
                                 self.health.record_failure();
-                                tracing::warn!(%error, backoff_ms = backoff.as_millis(), "Telegram polling failed; retrying");
+                                tracing::error!(
+                                    %error,
+                                    next_offset = next,
+                                    backoff_ms = backoff.as_millis(),
+                                    "failed to persist Telegram offset; deferring batch"
+                                );
                                 let sleep = tokio::time::sleep(backoff);
                                 tokio::pin!(sleep);
                                 tokio::select! {
@@ -849,8 +830,40 @@ impl TelegramPoller {
                                     .checked_mul(2)
                                     .unwrap_or(self.config.max_backoff)
                                     .min(self.config.max_backoff);
+                                continue;
+                            }
+                            offset = batch_offset;
+                        }
+                        backoff = base_backoff;
+                        self.health.mark_ready();
+                        for update in oob_updates {
+                            self.spawn_oob_update(update, &mut tasks);
+                        }
+                        self.dispatch_pair_updates(pair_updates, &mut tasks);
+                        for update in chat_updates {
+                            if let Some((chat, receiver)) = self.enqueue_chat_update(update) {
+                                self.dispatch_chat_queue(
+                                    chat,
+                                    receiver,
+                                    &mut pending_chats,
+                                    &mut tasks,
+                                );
                             }
                         }
+                    }
+                    Err(error) => {
+                        self.health.record_failure();
+                        tracing::warn!(%error, backoff_ms = backoff.as_millis(), "Telegram polling failed; retrying");
+                        let sleep = tokio::time::sleep(backoff);
+                        tokio::pin!(sleep);
+                        tokio::select! {
+                            () = &mut sleep => {}
+                            () = wait_for_shutdown(&mut shutdown) => break,
+                        }
+                        backoff = backoff
+                            .checked_mul(2)
+                            .unwrap_or(self.config.max_backoff)
+                            .min(self.config.max_backoff);
                     }
                 }
             }
@@ -886,6 +899,64 @@ impl TelegramPoller {
                 tracing::warn!(%error, "Telegram control update failed");
             }
         });
+    }
+
+    fn dispatch_pair_updates(
+        self: &Arc<Self>,
+        pair_updates: Vec<TelegramUpdate>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        if pair_updates.is_empty() {
+            return;
+        }
+        let mut attempts_by_sender: HashMap<i64, usize> = HashMap::new();
+        for update in pair_updates {
+            let Some(message) = update.message.as_ref() else {
+                continue;
+            };
+            let Some(sender) = message.from.as_ref() else {
+                continue;
+            };
+            let Some(text) = message.text.as_deref().map(str::trim) else {
+                continue;
+            };
+            let attempts = attempts_by_sender.entry(sender.id).or_insert(0);
+            if *attempts >= MAX_PAIR_ATTEMPTS_PER_SENDER_PER_BATCH {
+                tracing::warn!(
+                    chat_id = message.chat.id,
+                    sender_id = sender.id,
+                    update_id = update.update_id,
+                    batch_limit = MAX_PAIR_ATTEMPTS_PER_SENDER_PER_BATCH,
+                    "Telegram pairing command dropped after per-sender batch limit"
+                );
+                continue;
+            }
+            *attempts += 1;
+            if !self.evaluate_pair(message, text) {
+                continue;
+            }
+            let chat_id = message.chat.id.to_string();
+            let Ok(permit) = Arc::clone(&self.pair_task_limit).try_acquire_owned() else {
+                tracing::warn!(
+                    chat_id = message.chat.id,
+                    sender_id = sender.id,
+                    update_id = update.update_id,
+                    task_limit = MAX_PAIR_TASKS,
+                    "Telegram pairing confirmation dropped because the pair reply limit is full"
+                );
+                continue;
+            };
+            let adapter = Arc::clone(&self.adapter);
+            tasks.spawn(async move {
+                let _permit = permit;
+                if let Err(error) = adapter
+                    .send_chunked(&chat_id, "Pairing accepted. You may now use Hermes.")
+                    .await
+                {
+                    tracing::warn!(%error, "Telegram pairing confirmation failed");
+                }
+            });
+        }
     }
 
     fn dispatch_chat_queue(
@@ -1171,31 +1242,47 @@ impl TelegramPoller {
                     .is_authorized(TELEGRAM_PLATFORM, user_id))
     }
 
-    async fn handle_pair(&self, message: &TelegramIncomingMessage, text: &str) -> HermesResult<()> {
-        let chat_id = message.chat.id.to_string();
+    fn evaluate_pair(&self, message: &TelegramIncomingMessage, text: &str) -> bool {
         let Some(user) = message.from.as_ref() else {
-            return Ok(());
+            return false;
+        };
+        let Some((_, code)) =
+            command(text).filter(|(name, code)| *name == "pair" && !code.is_empty())
+        else {
+            return false;
         };
         let user_id = user.id.to_string();
-        let Some((_, code)) = command(text).filter(|(_, code)| !code.is_empty()) else {
-            return self
-                .adapter
-                .send_chunked(&chat_id, "Usage: /pair <single-use-code>")
-                .await;
-        };
-        let result = self.pairing_lock().pair(TELEGRAM_PLATFORM, &user_id, code);
-        match result {
-            Ok(()) => {
-                self.adapter
-                    .send_chunked(&chat_id, "Pairing accepted. You may now use Hermes.")
-                    .await
-            }
-            Err(_) => {
-                self.adapter
-                    .send_chunked(&chat_id, "Pairing refused: invalid or expired code.")
-                    .await
-            }
+        let mut gate = self.pairing_lock();
+        if gate.is_sender_locked(TELEGRAM_PLATFORM, &user_id) {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = user.id,
+                message_id = message.message_id,
+                "Telegram pairing command dropped because sender is locked out"
+            );
+            return false;
         }
+        if gate.pair(TELEGRAM_PLATFORM, &user_id, code).is_ok() {
+            true
+        } else {
+            tracing::warn!(
+                chat_id = message.chat.id,
+                sender_id = user.id,
+                message_id = message.message_id,
+                "Telegram pairing attempt refused"
+            );
+            false
+        }
+    }
+
+    async fn handle_pair(&self, message: &TelegramIncomingMessage, text: &str) -> HermesResult<()> {
+        if !self.evaluate_pair(message, text) {
+            return Ok(());
+        }
+        let chat_id = message.chat.id.to_string();
+        self.adapter
+            .send_chunked(&chat_id, "Pairing accepted. You may now use Hermes.")
+            .await
     }
 
     async fn process_authorized(
@@ -1439,13 +1526,22 @@ fn is_operator_name(operator: &str) -> bool {
     )
 }
 
+fn is_pair_update(update: &TelegramUpdate) -> bool {
+    update
+        .message
+        .as_ref()
+        .and_then(|message| message.text.as_deref())
+        .and_then(command)
+        .is_some_and(|(operator, _)| operator == "pair")
+}
+
 fn is_out_of_band_update(update: &TelegramUpdate) -> bool {
     update
         .message
         .as_ref()
         .and_then(|message| message.text.as_deref())
         .and_then(command)
-        .is_some_and(|(operator, _)| is_operator_name(operator))
+        .is_some_and(|(operator, _)| operator != "pair" && is_operator_name(operator))
 }
 
 fn telegram_session_id(chat: i64) -> SessionId {
@@ -2369,6 +2465,132 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fixture.api.sent_texts().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pair_flood_is_isolated_from_oob_controls_and_silent_on_refusal() {
+        let fixture = Fixture::new("", "").await;
+        assert!(fixture.poller.config.allow_pairing);
+
+        // Authorize operator 42 via pairing.
+        let op_code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+        fixture
+            .pairing
+            .lock()
+            .unwrap()
+            .pair(TELEGRAM_PLATFORM, "42", &op_code)
+            .unwrap();
+
+        let approved_one = fixture.broker.register("telegram-42");
+        fixture.broker.associate_call_id("live-call", "telegram-42");
+
+        // 40 invalid /pair attempts from one sender ahead of an authorized /approve
+        // in the same batch must lock out sender 99 synchronously without dropping
+        // the /approve or sending outbound refusal replies.
+        let mut batch: Vec<TelegramUpdate> = (1_i64..=40)
+            .map(|id| update(id, 99, 99, &format!("/pair wrong-{id}")))
+            .collect();
+        batch.push(update(41, 42, 42, "/approve live-call"));
+        fixture.api.updates.lock().unwrap().push_back(json!(batch));
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let run = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), approved_one)
+                .await
+                .unwrap()
+                .unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+        assert!(
+            fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_sender_locked(TELEGRAM_PLATFORM, "99")
+        );
+
+        // Eight distinct unauthenticated senders sending 4 invalid /pair each
+        // (32 total) ahead of another authorized /approve must also stay silent
+        // and leave OOB permits unaffected.
+        let approved_two = fixture.broker.register("telegram-42");
+        fixture
+            .broker
+            .associate_call_id("live-call-2", "telegram-42");
+        let mut spread_batch = Vec::new();
+        let mut next_id = 50_i64;
+        for sender in 100_i64..108 {
+            for attempt in 0..4 {
+                spread_batch.push(update(
+                    next_id,
+                    sender,
+                    sender,
+                    &format!("/pair nope-{sender}-{attempt}"),
+                ));
+                next_id += 1;
+            }
+        }
+        spread_batch.push(update(next_id, 42, 42, "/approve live-call-2"));
+        fixture
+            .api
+            .updates
+            .lock()
+            .unwrap()
+            .push_back(json!(spread_batch));
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), approved_two)
+                .await
+                .unwrap()
+                .unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let sent = fixture.api.sent_texts();
+        assert!(
+            !sent
+                .iter()
+                .any(|text| text.contains("Pairing refused") || text.contains("Usage: /pair")),
+            "unexpected refusal reply: {sent:?}"
+        );
+        assert_eq!(
+            fixture.poller.oob_task_limit.available_permits(),
+            MAX_OOB_TASKS
+        );
+
+        // Direct process_update stays silent on refusal and confirms valid pairing.
+        let before = fixture.api.sent_texts().len();
+        fixture
+            .poller
+            .process_update(&update(200, 200, 200, "/pair invalid"))
+            .await
+            .unwrap();
+        assert_eq!(fixture.api.sent_texts().len(), before);
+
+        let valid_code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+        fixture
+            .poller
+            .process_update(&update(201, 201, 201, &format!("/pair {valid_code}")))
+            .await
+            .unwrap();
+        assert_eq!(fixture.api.sent_texts().len(), before + 1);
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .last()
+                .unwrap()
+                .contains("Pairing accepted")
+        );
     }
 
     #[tokio::test]

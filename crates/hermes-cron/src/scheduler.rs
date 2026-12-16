@@ -13,10 +13,19 @@ use hermes_storage::{CronJobRecord, CronRunRecord, StateStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Semaphore, watch};
-use tokio::time::MissedTickBehavior;
+use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
 use crate::{CronExpr, parse_schedule_input};
+
+/// Default maximum runtime allowed for a single cron job execution.
+pub const DEFAULT_JOB_TIMEOUT: Duration = Duration::from_secs(300);
+
+const MIN_JOB_TIMEOUT: Duration = Duration::from_secs(1);
+const INITIAL_TICK_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_TICK_BACKOFF: Duration = Duration::from_secs(60);
+const CANCEL_SETTLE_GRACE: Duration = Duration::from_millis(200);
+const SHUTDOWN_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Future returned by a [`JobExecutor`].
 pub type JobFuture<'a> = Pin<Box<dyn Future<Output = HermesResult<JobDispatchResult>> + Send + 'a>>;
@@ -40,6 +49,19 @@ pub trait JobExecutor: Send + Sync {
     /// Returning an error records a failed cron run; it does not bypass run
     /// history or prevent other due jobs from executing.
     fn execute(&self, job: CronJobRecord) -> JobFuture<'_>;
+
+    /// Execute `job` with a cancellation watch that flips to `true` (or closes)
+    /// when the job exceeds [`CronScheduler::job_timeout`] or the scheduler
+    /// shuts down.
+    ///
+    /// The default implementation delegates to [`JobExecutor::execute`].
+    fn execute_with_cancel(
+        &self,
+        job: CronJobRecord,
+        _cancel: watch::Receiver<bool>,
+    ) -> JobFuture<'_> {
+        self.execute(job)
+    }
 }
 
 impl<F> JobExecutor for F
@@ -69,7 +91,10 @@ pub struct CronScheduler {
     semaphore: Arc<Semaphore>,
     max_concurrency: usize,
     missed_run_policy: MissedRunPolicy,
+    job_timeout: Duration,
     secrets: Option<SecretScope>,
+    #[cfg(test)]
+    fail_next_ticks: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Error)]
@@ -104,13 +129,33 @@ impl CronScheduler {
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
             max_concurrency,
             missed_run_policy,
+            job_timeout: DEFAULT_JOB_TIMEOUT,
             secrets: None,
+            #[cfg(test)]
+            fail_next_ticks: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
     /// Add profile-scoped secrets used to redact every persisted run summary.
     pub fn with_secret_scope(mut self, secrets: SecretScope) -> Self {
         self.secrets = Some(secrets);
+        self
+    }
+
+    /// Override the per-job execution timeout (clamped to at least 1 second).
+    pub fn with_job_timeout(mut self, timeout: Duration) -> Self {
+        self.job_timeout = timeout.max(MIN_JOB_TIMEOUT);
+        self
+    }
+
+    /// Configured maximum runtime for a single job execution.
+    pub fn job_timeout(&self) -> Duration {
+        self.job_timeout
+    }
+
+    #[cfg(test)]
+    fn with_test_job_timeout(mut self, timeout: Duration) -> Self {
+        self.job_timeout = timeout;
         self
     }
 
@@ -217,21 +262,38 @@ impl CronScheduler {
         self.tick_once_inner(now, executor, None).await
     }
 
-    async fn tick_once_inner(
+    fn collect_due_jobs(
         &self,
         now: DateTime<Utc>,
-        executor: &dyn JobExecutor,
-        shutdown: Option<watch::Receiver<bool>>,
-    ) -> HermesResult<Vec<CronRunRecord>> {
-        if shutdown_requested(shutdown.as_ref()) {
-            return Ok(Vec::new());
+        shutdown: Option<&watch::Receiver<bool>>,
+    ) -> HermesResult<DueScan> {
+        #[cfg(test)]
+        {
+            let remaining = self
+                .fail_next_ticks
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if remaining > 0
+                && self
+                    .fail_next_ticks
+                    .compare_exchange(
+                        remaining,
+                        remaining - 1,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok()
+            {
+                return Err(HermesError::Storage(
+                    "simulated transient cron storage failure".to_owned(),
+                ));
+            }
         }
         let jobs = self.store.list_cron_jobs()?;
-        let mut executions: Vec<ExecutionFuture<'_>> = Vec::new();
+        let mut ready = Vec::new();
         let mut failed_schedules = Vec::new();
 
         for job in jobs {
-            if shutdown_requested(shutdown.as_ref()) {
+            if shutdown_requested(shutdown) {
                 break;
             }
             let Some(scheduled_at) = job.next_run_at else {
@@ -292,7 +354,28 @@ impl CronScheduler {
                 }
                 continue;
             }
+            ready.push((job, scheduled_at, next_run_at));
+        }
 
+        Ok(DueScan {
+            ready,
+            failed_schedules,
+        })
+    }
+
+    async fn tick_once_inner(
+        &self,
+        now: DateTime<Utc>,
+        executor: &dyn JobExecutor,
+        shutdown: Option<watch::Receiver<bool>>,
+    ) -> HermesResult<Vec<CronRunRecord>> {
+        if shutdown_requested(shutdown.as_ref()) {
+            return Ok(Vec::new());
+        }
+        let scan = self.collect_due_jobs(now, shutdown.as_ref())?;
+        let mut executions: Vec<ExecutionFuture<'_>> = Vec::with_capacity(scan.ready.len());
+
+        for (job, scheduled_at, next_run_at) in scan.ready {
             let semaphore = Arc::clone(&self.semaphore);
             let mut execution_shutdown = shutdown.clone();
             executions.push(Box::pin(async move {
@@ -323,20 +406,78 @@ impl CronScheduler {
                     return Ok(None);
                 };
                 let result = self
-                    .execute_and_record(job, now, Some(claim_generation), executor)
+                    .execute_and_record(
+                        job,
+                        now,
+                        Some(claim_generation),
+                        executor,
+                        execution_shutdown,
+                    )
                     .await;
                 drop(permit);
                 result
             }));
         }
 
-        let mut runs = failed_schedules;
+        let mut runs = scan.failed_schedules;
         let completed = join_all(executions)
             .await
             .into_iter()
             .collect::<HermesResult<Vec<_>>>()?;
         runs.extend(completed.into_iter().flatten());
         Ok(runs)
+    }
+
+    fn dispatch_due_jobs(
+        self: &Arc<Self>,
+        now: DateTime<Utc>,
+        executor: &Arc<dyn JobExecutor>,
+        shutdown: &watch::Receiver<bool>,
+        running_jobs: &mut JoinSet<HermesResult<Option<CronRunRecord>>>,
+    ) -> HermesResult<DispatchOutcome> {
+        if shutdown_requested(Some(shutdown)) {
+            return Ok(DispatchOutcome::default());
+        }
+        let scan = self.collect_due_jobs(now, Some(shutdown))?;
+        let mut started = 0_usize;
+        let mut deferred = false;
+        for (job, scheduled_at, next_run_at) in scan.ready {
+            if shutdown_requested(Some(shutdown)) {
+                break;
+            }
+            let Ok(permit) = Arc::clone(&self.semaphore).try_acquire_owned() else {
+                deferred = true;
+                break;
+            };
+            let Some(claim_generation) =
+                self.store
+                    .claim_scheduled_cron_job(&job.id, scheduled_at, next_run_at)?
+            else {
+                drop(permit);
+                continue;
+            };
+            let scheduler = Arc::clone(self);
+            let executor = Arc::clone(executor);
+            let job_shutdown = shutdown.clone();
+            running_jobs.spawn(async move {
+                let _permit = permit;
+                scheduler
+                    .execute_and_record(
+                        job,
+                        now,
+                        Some(claim_generation),
+                        executor.as_ref(),
+                        Some(job_shutdown),
+                    )
+                    .await
+            });
+            started += 1;
+        }
+        Ok(DispatchOutcome {
+            started,
+            failed_schedules: scan.failed_schedules.len(),
+            deferred,
+        })
     }
 
     /// Execute a job immediately, including when it is paused.
@@ -355,7 +496,9 @@ impl CronScheduler {
                 "cron execution semaphore closed unexpectedly: {error}"
             ))
         })?;
-        let result = self.execute_and_record(job, now, None, executor).await;
+        let result = self
+            .execute_and_record(job, now, None, executor, None)
+            .await;
         drop(permit);
         result?.ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))
     }
@@ -363,14 +506,35 @@ impl CronScheduler {
     /// Poll and dispatch jobs until `shutdown` becomes `true` or its sender is
     /// dropped.
     ///
-    /// The polling interval must be non-zero. Tokio's own missed tick behavior
-    /// is set to skip so delayed polls do not create a burst of immediate
-    /// scheduler ticks.
+    /// Due jobs are spawned into a `JoinSet` bounded by the scheduler semaphore
+    /// so slow executions never block subsequent ticks or shutdown. Transient
+    /// storage/tick errors are logged and retried with exponential backoff
+    /// (1 s to 60 s, reset on success) instead of terminating the loop.
     pub async fn run_loop(
         self: Arc<Self>,
         executor: Arc<dyn JobExecutor>,
         poll_interval: Duration,
+        shutdown: watch::Receiver<bool>,
+    ) -> HermesResult<()> {
+        self.run_loop_with_backoff(
+            executor,
+            poll_interval,
+            shutdown,
+            INITIAL_TICK_BACKOFF,
+            MAX_TICK_BACKOFF,
+            SHUTDOWN_DRAIN_GRACE,
+        )
+        .await
+    }
+
+    async fn run_loop_with_backoff(
+        self: Arc<Self>,
+        executor: Arc<dyn JobExecutor>,
+        poll_interval: Duration,
         mut shutdown: watch::Receiver<bool>,
+        initial_backoff: Duration,
+        max_backoff: Duration,
+        drain_grace: Duration,
     ) -> HermesResult<()> {
         if poll_interval.is_zero() {
             return Err(SchedulerConfigError::ZeroPollInterval.into_hermes());
@@ -379,35 +543,67 @@ impl CronScheduler {
             return Ok(());
         }
 
-        let mut ticker = tokio::time::interval(poll_interval);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let base_backoff = initial_backoff.min(max_backoff);
+        let mut backoff = base_backoff;
+        let mut has_error_backoff = false;
+        let mut deferred = false;
+        let mut next_poll = Some(tokio::time::Instant::now());
+        let mut running_jobs = JoinSet::new();
+
         tracing::info!(
             poll_interval_ms = %poll_interval.as_millis(),
             max_concurrency = self.max_concurrency,
+            job_timeout_secs = %self.job_timeout.as_secs(),
             "cron scheduler started"
         );
 
         loop {
+            let sleep = sleep_until_optional(next_poll);
+            tokio::pin!(sleep);
             tokio::select! {
                 biased;
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        break;
+                () = wait_for_shutdown(&mut shutdown) => break,
+                completed = running_jobs.join_next(), if !running_jobs.is_empty() => {
+                    log_completed_job(completed);
+                    if deferred && !has_error_backoff {
+                        next_poll = Some(tokio::time::Instant::now());
                     }
                 }
-                _ = ticker.tick() => {
-                    let runs = self.tick_once_inner(
-                        Utc::now(),
-                        executor.as_ref(),
-                        Some(shutdown.clone()),
-                    ).await?;
-                    if !runs.is_empty() {
-                        tracing::debug!(run_count = runs.len(), "cron tick completed");
+                () = &mut sleep => {
+                    match self.dispatch_due_jobs(Utc::now(), &executor, &shutdown, &mut running_jobs) {
+                        Ok(dispatched) => {
+                            backoff = base_backoff;
+                            has_error_backoff = false;
+                            deferred = dispatched.deferred;
+                            if dispatched.started > 0 || dispatched.failed_schedules > 0 {
+                                tracing::debug!(
+                                    started = dispatched.started,
+                                    failed_schedules = dispatched.failed_schedules,
+                                    deferred = dispatched.deferred,
+                                    "cron tick dispatched"
+                                );
+                            }
+                            next_poll = tokio::time::Instant::now().checked_add(poll_interval);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                backoff_ms = %backoff.as_millis(),
+                                "cron scheduler tick failed; backing off"
+                            );
+                            next_poll = tokio::time::Instant::now().checked_add(backoff);
+                            has_error_backoff = true;
+                            backoff = backoff
+                                .checked_mul(2)
+                                .unwrap_or(max_backoff)
+                                .min(max_backoff);
+                        }
                     }
                 }
             }
         }
 
+        drain_running_jobs(&mut running_jobs, drain_grace).await;
         tracing::info!("cron scheduler stopped");
         Ok(())
     }
@@ -455,6 +651,7 @@ impl CronScheduler {
         now: DateTime<Utc>,
         claim_generation: Option<i64>,
         executor: &dyn JobExecutor,
+        shutdown: Option<watch::Receiver<bool>>,
     ) -> HermesResult<Option<CronRunRecord>> {
         let started = serde_json::json!({
             "event": "cron_run_started",
@@ -467,9 +664,44 @@ impl CronScheduler {
         tracing::info!(event = %started, "cron job dispatch started");
 
         let dispatch_job = duplicate_job(&job);
-        let (ok, raw_summary) = match executor.execute(dispatch_job).await {
-            Ok(result) => (result.ok, result.summary),
-            Err(error) => (false, error.to_string()),
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let job_timeout = self.job_timeout;
+        let (ok, raw_summary) = {
+            let mut exec_future = executor.execute_with_cancel(dispatch_job, cancel_rx);
+            let sleep = tokio::time::sleep(job_timeout);
+            tokio::pin!(sleep);
+            if let Some(mut shutdown_rx) = shutdown {
+                tokio::select! {
+                    biased;
+                    result = &mut exec_future => match result {
+                        Ok(result) => (result.ok, result.summary),
+                        Err(error) => (false, error.to_string()),
+                    },
+                    () = wait_for_shutdown(&mut shutdown_rx) => {
+                        let _ = cancel_tx.send(true);
+                        let _ = tokio::time::timeout(CANCEL_SETTLE_GRACE, &mut exec_future).await;
+                        (false, "cron job cancelled by scheduler shutdown".to_owned())
+                    }
+                    () = &mut sleep => {
+                        let _ = cancel_tx.send(true);
+                        let _ = tokio::time::timeout(CANCEL_SETTLE_GRACE, &mut exec_future).await;
+                        (false, format!("cron job timed out after {}ms", job_timeout.as_millis()))
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    result = &mut exec_future => match result {
+                        Ok(result) => (result.ok, result.summary),
+                        Err(error) => (false, error.to_string()),
+                    },
+                    () = &mut sleep => {
+                        let _ = cancel_tx.send(true);
+                        let _ = tokio::time::timeout(CANCEL_SETTLE_GRACE, &mut exec_future).await;
+                        (false, format!("cron job timed out after {}ms", job_timeout.as_millis()))
+                    }
+                }
+            }
         };
         let summary = Redactor::redact_text(&raw_summary, self.secrets.as_ref());
         let status = if ok { "success" } else { "failed" }.to_owned();
@@ -509,11 +741,69 @@ impl CronScheduler {
     }
 }
 
+struct DueScan {
+    ready: Vec<(CronJobRecord, DateTime<Utc>, DateTime<Utc>)>,
+    failed_schedules: Vec<CronRunRecord>,
+}
+
+#[derive(Default)]
+struct DispatchOutcome {
+    started: usize,
+    failed_schedules: usize,
+    deferred: bool,
+}
+
+fn log_completed_job(completed: Option<Result<HermesResult<Option<CronRunRecord>>, JoinError>>) {
+    match completed {
+        Some(Err(error)) => tracing::warn!(%error, "cron job task panicked"),
+        Some(Ok(Err(error))) => tracing::warn!(%error, "cron job failed while persisting outcome"),
+        Some(Ok(Ok(_))) | None => {}
+    }
+}
+
+async fn drain_running_jobs(
+    running_jobs: &mut JoinSet<HermesResult<Option<CronRunRecord>>>,
+    drain_grace: Duration,
+) {
+    if running_jobs.is_empty() {
+        return;
+    }
+    let deadline = tokio::time::Instant::now().checked_add(drain_grace);
+    while !running_jobs.is_empty() {
+        let next = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, running_jobs.join_next())
+                .await
+                .ok(),
+            None => Some(running_jobs.join_next().await),
+        };
+        match next {
+            Some(completed @ Some(_)) => log_completed_job(completed),
+            Some(None) => break,
+            None => {
+                tracing::warn!(
+                    remaining = running_jobs.len(),
+                    "aborting cron jobs still running after shutdown drain grace"
+                );
+                running_jobs.abort_all();
+                while running_jobs.join_next().await.is_some() {}
+                break;
+            }
+        }
+    }
+}
+
 type ExecutionFuture<'a> =
     Pin<Box<dyn Future<Output = HermesResult<Option<CronRunRecord>>> + Send + 'a>>;
 
 fn shutdown_requested(shutdown: Option<&watch::Receiver<bool>>) -> bool {
     shutdown.is_some_and(|receiver| *receiver.borrow() || receiver.has_changed().is_err())
+}
+
+async fn sleep_until_optional(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -1229,5 +1519,202 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    struct CancelAwareExecutor {
+        started: Arc<tokio::sync::Notify>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        fast_done: Arc<tokio::sync::Notify>,
+    }
+
+    impl JobExecutor for CancelAwareExecutor {
+        fn execute(&self, job: CronJobRecord) -> JobFuture<'_> {
+            let (_tx, rx) = watch::channel(false);
+            self.execute_with_cancel(job, rx)
+        }
+
+        fn execute_with_cancel(
+            &self,
+            job: CronJobRecord,
+            mut cancel: watch::Receiver<bool>,
+        ) -> JobFuture<'_> {
+            let started = Arc::clone(&self.started);
+            let cancelled = Arc::clone(&self.cancelled);
+            let fast_done = Arc::clone(&self.fast_done);
+            Box::pin(async move {
+                if job.name == "hanging" {
+                    started.notify_one();
+                    wait_for_shutdown(&mut cancel).await;
+                    cancelled.store(true, Ordering::SeqCst);
+                    Err(HermesError::Cancelled("cancelled".to_owned()))
+                } else {
+                    fast_done.notify_one();
+                    Ok(JobDispatchResult {
+                        ok: true,
+                        summary: "fast-ok".to_owned(),
+                    })
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn job_timeout_cancels_hanging_job_without_blocking_other_jobs_or_shutdown() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let clamped = CronScheduler::new(store.clone(), 2, MissedRunPolicy::RunOnce).unwrap();
+        assert_eq!(clamped.job_timeout(), DEFAULT_JOB_TIMEOUT);
+        assert_eq!(
+            clamped
+                .with_job_timeout(Duration::from_millis(10))
+                .job_timeout(),
+            Duration::from_secs(1)
+        );
+
+        let scheduler = Arc::new(
+            CronScheduler::new(store.clone(), 2, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_test_job_timeout(Duration::from_millis(60)),
+        );
+        let now = Utc::now();
+        let hanging = create_job(&scheduler, "hanging", "* * * * *");
+        let fast = create_job(&scheduler, "fast", "* * * * *");
+        mark_due(&store, &hanging.id, now);
+        mark_due(&store, &fast.id, now);
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fast_done = Arc::new(tokio::sync::Notify::new());
+        let executor: Arc<dyn JobExecutor> = Arc::new(CancelAwareExecutor {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+            fast_done: Arc::clone(&fast_done),
+        });
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let running = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            async move {
+                scheduler
+                    .run_loop(executor, Duration::from_millis(5), shutdown_rx)
+                    .await
+            }
+        });
+
+        timeout(Duration::from_secs(1), fast_done.notified())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(1), async {
+            while store.list_cron_runs(&hanging.id, 10).unwrap().is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(cancelled.load(Ordering::SeqCst));
+        let hanging_runs = store.list_cron_runs(&hanging.id, 10).unwrap();
+        assert_eq!(hanging_runs[0].status, "failed");
+        assert!(hanging_runs[0].summary.contains("timed out"));
+
+        let fast_runs = store.list_cron_runs(&fast.id, 10).unwrap();
+        assert_eq!(fast_runs[0].status, "success");
+
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(1), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_tick_errors_back_off_without_exiting_run_loop() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        scheduler.fail_next_ticks.store(2, Ordering::SeqCst);
+        let job = create_job(&scheduler, "recoverable", "* * * * *");
+        mark_due(&store, &job.id, Utc::now());
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let running = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            async move {
+                scheduler
+                    .run_loop_with_backoff(
+                        Arc::new(success_executor()),
+                        Duration::from_millis(5),
+                        shutdown_rx,
+                        Duration::from_millis(5),
+                        Duration::from_millis(20),
+                        Duration::from_millis(200),
+                    )
+                    .await
+            }
+        });
+
+        timeout(Duration::from_secs(1), async {
+            while store.list_cron_runs(&job.id, 10).unwrap().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!running.is_finished());
+        assert_eq!(scheduler.fail_next_ticks.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            store.list_cron_runs(&job.id, 10).unwrap()[0].status,
+            "success"
+        );
+
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(1), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_signals_cancel_and_exits_promptly_for_in_flight_job() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = Arc::new(
+            CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_job_timeout(Duration::from_secs(60)),
+        );
+        let job = create_job(&scheduler, "hanging", "* * * * *");
+        mark_due(&store, &job.id, Utc::now());
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fast_done = Arc::new(tokio::sync::Notify::new());
+        let executor: Arc<dyn JobExecutor> = Arc::new(CancelAwareExecutor {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+            fast_done,
+        });
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let running = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            async move {
+                scheduler
+                    .run_loop(executor, Duration::from_millis(10), shutdown_rx)
+                    .await
+            }
+        });
+
+        timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(1), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+        let runs = store.list_cron_runs(&job.id, 10).unwrap();
+        assert_eq!(runs[0].status, "failed");
+        assert!(runs[0].summary.contains("cancelled"));
     }
 }

@@ -813,8 +813,8 @@ pub(crate) async fn serve_gateway(
         } else {
             Arc::clone(&approval_broker) as Arc<dyn ApprovalHandler>
         };
-    let runtime = environment
-        .build_agent_with_approval(cli, approval_handler)
+    let (runtime, cron_agent) = environment
+        .build_agent_with_cron(cli, approval_handler)
         .await?;
     let mut config = runtime.config.gateway.clone();
     if let Some(bind) = bind {
@@ -896,7 +896,7 @@ pub(crate) async fn serve_gateway(
     let cron_task = tokio::spawn({
         let cron = Arc::clone(&cron);
         let shutdown = shutdown_rx.clone();
-        let executor = Arc::new(AgentJobExecutor::new(&runtime));
+        let executor = Arc::new(AgentJobExecutor::new(&runtime, cron_agent));
         async move {
             cron.run_loop(executor, Duration::from_secs(5), shutdown)
                 .await

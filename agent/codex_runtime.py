@@ -220,7 +220,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
     cost_usd = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
     if cost_usd is not None:
         agent.session_estimated_cost_usd += cost_usd
-    agent.session_cost_status, agent.session_cost_source = cost_result.status, cost_result.source
+    from agent.turn_usage import set_response_cost_status
+    set_response_cost_status(agent, cost_result.status, cost_result.source)
     cost_fields = {"estimated_cost_usd": cost_usd, "cost_status": cost_result.status, "cost_source": cost_result.source}
     # The app-server builds its own requests (cache options included), so Hermes cannot know the
     # window: an explicit unknown keeps an older window from outliving this cache activity.

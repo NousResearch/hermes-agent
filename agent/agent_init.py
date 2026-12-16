@@ -1986,6 +1986,7 @@ _USAGE_STATE: dict[str, Any] = {
     "session_estimated_cost_usd": 0.0,
     "session_cost_status": "unknown",
     "session_cost_source": "none",
+    "session_cost_unmetered": False,  # any response this session went unpriced (turn_usage.set_response_cost_status)
     # Status-bar latency/velocity history (last 10 calls), shared by loop + codex_runtime.
     "_api_latency_history": lambda: deque(maxlen=10),
     "_api_output_history": lambda: deque(maxlen=10),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -54,6 +55,9 @@ _RESOURCE_COLUMNS = ("hermes_version", "os_family", "architecture", "install_met
 _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
 # Quarantined copies kept for forensics; older ones are deleted on the next quarantine.
 _QUARANTINED_COPIES_KEPT = 5
+_QUARANTINE_STAMP_FORMAT = "%Y%m%dT%H%M%S_%fZ"
+_QUARANTINE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_RECOVERY_LOCK_TIMEOUT_SECONDS = 10.0
 
 _CREATE_TELEMETRY_STATE_SQL = """
             CREATE TABLE IF NOT EXISTS telemetry_state (
@@ -231,6 +235,32 @@ def _ensure_private(path: Path, mode: int) -> None:
         path.chmod(mode)
     except OSError:
         pass
+
+
+def _is_corrupt_database_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _CORRUPT_DB_MARKERS)
+
+
+_RECOVERY_LOCK_HOLDERS: dict[str, threading.local] = {}
+_RECOVERY_LOCK_HOLDERS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _recovery_lock(lock_path: Path) -> Iterator[None]:
+    """Serialize recovery for one database across processes and threads."""
+    # Imported lazily: hermes_cli.auth is a heavy module and recovery is a rare path.
+    from hermes_cli.auth import _file_lock
+
+    with _RECOVERY_LOCK_HOLDERS_GUARD:
+        holder = _RECOVERY_LOCK_HOLDERS.setdefault(str(lock_path), threading.local())
+    with _file_lock(
+        lock_path,
+        holder,
+        _RECOVERY_LOCK_TIMEOUT_SECONDS,
+        f"Timed out waiting for shared-metrics recovery lock ({lock_path})",
+    ):
+        yield
 
 
 class SharedMetricsStore:
@@ -673,37 +703,77 @@ class SharedMetricsStore:
         except sqlite3.DatabaseError as exc:
             # A mangled header never heals by itself: without this branch every
             # process opening the store raises on first touch and telemetry stays
-            # down until a human quarantines the file. Rebuild once and let a
-            # second failure propagate — a fresh create cannot hit the same
-            # corruption twice, so this never loops.
-            if not any(marker in str(exc).lower() for marker in _CORRUPT_DB_MARKERS):
+            # down until a human quarantines the file.
+            if not _is_corrupt_database_error(exc):
                 raise
+            self._recover_corrupt_database(exc)
+
+    def _recover_corrupt_database(self, exc: sqlite3.DatabaseError) -> None:
+        lock_path = self.database_path.with_name(self.database_path.name + ".recovery.lock")
+        with _recovery_lock(lock_path):
+            # A sibling may have rebuilt the store while we waited for the lock. Re-check
+            # under it so a healthy replacement is never quarantined.
+            try:
+                self._ensure_schema_once()
+                return
+            except sqlite3.DatabaseError as recheck:
+                if not _is_corrupt_database_error(recheck):
+                    raise
             self._quarantine_corrupt_database(exc)
+            # Quarantining removed the file; rebuilding must restore the 0600 mode that
+            # __init__ applied before the corruption was detected.
+            _ensure_private(self.database_path, 0o600)
             self._ensure_schema_once()
 
     def _quarantine_corrupt_database(self, exc: Exception) -> None:
         path = self.database_path
-        stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
+        stamp = _utc_now().strftime(_QUARANTINE_STAMP_FORMAT)
         quarantined = path.with_name(f"{path.name}.corrupt_{stamp}")
+        # Move the damaged file's sidecars aside first: left behind they would be
+        # replayed onto the rebuilt database. Moving them (not deleting) keeps them
+        # with the quarantined copy for forensics, and doing it before the main
+        # rename means nothing is removed after the path has been recreated.
+        for suffix in _QUARANTINE_SIDECAR_SUFFIXES:
+            sidecar = path.with_name(path.name + suffix)
+            try:
+                sidecar.replace(quarantined.with_name(quarantined.name + suffix))
+            except FileNotFoundError:
+                pass
         try:
             path.replace(quarantined)
         except FileNotFoundError:
-            # A sibling process quarantined (or already rebuilt) it; rebuild too.
-            pass
-        for suffix in ("-wal", "-shm", "-journal"):
-            # The sidecars belong to the quarantined file; left behind they would
-            # be replayed onto the freshly created database.
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
+            # Removed outside this lock between the re-check and the rename; the retry
+            # below opens or creates the database.
+            logger.warning(
+                "Shared-metrics store is corrupt (%s); the damaged file was already removed; rebuilding it",
+                exc,
+            )
+            return
         logger.warning(
             "Shared-metrics store is corrupt (%s); quarantined as %s and rebuilding it",
             exc, quarantined.name,
         )
-        stale = sorted(path.parent.glob(f"{path.name}.corrupt_*"))[:-_QUARANTINED_COPIES_KEPT]
-        for old in stale:
-            try:
-                old.unlink()
-            except OSError:
-                pass
+        self._prune_quarantined_copies()
+
+    def _prune_quarantined_copies(self) -> None:
+        path = self.database_path
+        main = re.compile(re.escape(path.name) + r"\.corrupt_(\d{8}T\d{6}_\d{6}Z)$")
+        try:
+            entries = list(path.parent.iterdir())
+        except FileNotFoundError:
+            return
+        copies = sorted(
+            (match.group(1), entry)
+            for entry in entries
+            if (match := main.fullmatch(entry.name)) is not None
+        )
+        for _stamp, old in copies[:-_QUARANTINED_COPIES_KEPT]:
+            victims = (old, *(old.with_name(old.name + suffix) for suffix in _QUARANTINE_SIDECAR_SUFFIXES))
+            for victim in victims:
+                try:
+                    victim.unlink()
+                except OSError:
+                    pass
 
     def _ensure_schema_once(self) -> None:
         # Serialize first-run creation and upgrades across Hermes processes.

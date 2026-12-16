@@ -182,9 +182,28 @@ def test_bind_allows_a_non_loopback_host_with_the_opt_in():
 
 
 def test_bind_allows_loopback_by_default():
-    """The default bind is loopback on both spellings of the address."""
-    for host in ("127.0.0.1", "::1", "localhost"):
+    """The default bind accepts the IPv4 loopback hosts this server can bind."""
+    for host in ("127.0.0.1", "localhost"):
         assert tts_server._resolve_bind_address(host, 5099, allow_remote=False)[0] == host
+
+
+def test_every_allowed_loopback_host_actually_binds():
+    """The loopback allowlist must only name hosts this IPv4 server can bind."""
+    from http.server import ThreadingHTTPServer
+
+    for host in sorted(tts_server._LOOPBACK_HOSTS):
+        httpd = ThreadingHTTPServer(
+            (host, 0), tts_server._build_handler("piper", "", ""))
+        try:
+            assert httpd.server_address[1] > 0
+        finally:
+            httpd.server_close()
+
+
+def test_ipv6_loopback_is_refused_rather_than_failing_at_bind():
+    """``::1`` cannot be bound by the IPv4 server; refuse it at validation."""
+    with pytest.raises(ValueError, match="IPv4"):
+        tts_server._resolve_bind_address("::1", 5099, allow_remote=False)
 
 
 def test_tts_without_a_subcommand_reports_usage(capsys):

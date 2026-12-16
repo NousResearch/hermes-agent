@@ -316,7 +316,7 @@ hermes tts serve --port 5099                    # default profile
 hermes -p foodcoordinator tts serve --port 5101 # that profile's own provider/voice
 ```
 
-`GET /health` reports which profile the server is speaking for, so you can confirm at a glance:
+`GET /health` reports the provider and voice the server is speaking with; the startup banner also names the profile it serves, so you can confirm at a glance:
 
 ```json
 {"ok": true, "provider": "piper", "voice": "en_US-lessac-medium"}

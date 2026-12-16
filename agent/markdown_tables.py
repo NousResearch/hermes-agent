@@ -64,6 +64,13 @@ def _not_a_code_span(row: str, opener: int, opener_end: int, closing_end: int) -
     their cells (`` `` | x | `` ``). Code glued to the text outside it (``运行`ls | grep`即可``,
     ``run`ls | grep x`now``) is still code: only ASCII contraction tails count as apostrophes."""
     closer = closing_end - (opener_end - opener)
+    # Matched padding inside glued code (执行` ls | grep `即可) is not a
+    # word ending in one cell and another starting in the next.
+    if (row[opener_end] == row[closer - 1] == " "
+            and opener > 0 and closing_end < len(row)
+            and all(row[i] != "|" and not row[i].isspace()
+                    for i in (opener - 1, opener_end + 1, closer - 2, closing_end))):
+        return False
     return (_is_apostrophe(row, opener, opener_end)
             or (_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
             or (_is_space(row, closer - 1) and not _is_space(row, closing_end))

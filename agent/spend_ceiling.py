@@ -295,12 +295,21 @@ def note_unbudgeted(kind: str, key: str) -> None:
 
 def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:
     """The producer recorded for *key* (this process first, then the durable record), None when unknown."""
+    return producers_of([(kind, key)], home)[0]
+
+
+def producers_of(keys: list[tuple[str, str]], home=None) -> list[Optional[tuple]]:
+    """Resolve a folded completion from one cache snapshot and at most one durable read."""
     with _PRODUCED_LOCK:
-        found = _PRODUCED.get((kind, key))
-    if found is not None:
-        return found
-    stored = _durable_read(home).get(f"{kind}:{key}")
-    return tuple(stored) if stored is not None and valid_producer(stored) and stored[0] is not None else None
+        found = [_PRODUCED.get(key) for key in keys]
+    if None in found:
+        records = _durable_read(home)
+        for i, (kind, key) in enumerate(keys):
+            if found[i] is None:
+                stored = records.get(f"{kind}:{key}")
+                if stored is not None and valid_producer(stored) and stored[0] is not None:
+                    found[i] = tuple(stored)
+    return found
 
 
 def valid_producer(value) -> bool:

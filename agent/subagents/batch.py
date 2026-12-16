@@ -279,7 +279,7 @@ _SYNC_FALLBACK_NOTES = {
     "no_async": (
         "Background delegation is not available in this session — it cannot "
         "receive a detached subagent result after the turn ends (a "
-        "finite chat using -Q, --oneshot, or non-TTY stdio, `hermes -z`, a /bg background task, a cron "
+        "budgeted run, finite chat using -Q, --oneshot, or non-TTY stdio, `hermes -z`, a /bg background task, a cron "
         "job, a Kanban worker, or a stateless HTTP endpoint). The subagent(s) ran SYNCHRONOUSLY and the result is included above."
     ),
     "at_capacity": (
@@ -306,6 +306,13 @@ def _resolve_async_wake_sid(
     *oneshot_session*: the parent's tools[] froze the one-shot ``delegate_task`` ("joined in this call", no
     list/steer/stop) for the whole session, so a later interactive turn (``chat -q`` then ``--resume``) joins too."""
     from gateway.session_context import get_session_env
+
+    # A completion on a resumed interactive chat can still belong to a budgeted run.
+    # Join before settlement so child charges cannot land between its turn baselines.
+    from agent.spend_ceiling import current_producer
+    producer = current_producer()
+    if producer is not None and producer[0] is not None:
+        return None
 
     # Finite consumers need the result in this tool round. Owner admission scope
     # wins over legacy standalone launch markers, without changing terminal delivery.

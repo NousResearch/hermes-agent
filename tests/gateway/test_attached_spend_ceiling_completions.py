@@ -187,6 +187,31 @@ async def test_background_results_run_under_their_exact_producer(tmp_path, monke
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+@pytest.mark.asyncio
+async def test_messaging_completion_uses_its_producer_off_loop(monkeypatch):
+    from types import SimpleNamespace
+    from agent import spend_ceiling
+    from gateway.session_cli_turn import attached_spend_row, turn_message_id
+    held = {'usd': 2.0, 'require_pricing': True, 'spent_usd': 2.0, 'unmetered': False}
+    live = SimpleNamespace(spend_limits={'sub-a': held}, spend_owners={})
+    authority, ref = SimpleNamespace(sessions={'s': live}), SimpleNamespace(session_id='s')
+    identity = '["completion","proc-a",""]'
+    descriptor = {'identity': identity, 'identities': [identity, '["completion","proc-b",""]']}
+    row = {'admission_id': 'gateway-row', 'payload': {'native_text_v1': {'automation': descriptor}}}
+    readers = []
+
+    def read(home):
+        readers.append(threading.get_ident())
+        return {'process:proc-a': ['sub-a', 2.0], 'process:proc-b': ['sub-a', 2.0]}
+
+    monkeypatch.setattr(spend_ceiling, '_durable_read', read)
+    committed, producer, subscription = await attached_spend_row(authority, ref, row)
+    assert committed.get('spend_ceiling') == held
+    assert producer == ('sub-a', 2.0) and subscription == 'sub-a'
+    assert turn_message_id(row) == identity
+    assert len(readers) == 1 and threading.get_ident() not in readers
+
+
 def test_folded_and_watch_results_resolve_every_producer():
     import json
     from types import SimpleNamespace

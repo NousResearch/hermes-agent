@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from typing import TypeGuard
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import automation_descriptor
 
 _SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch', 'spend_ceiling')
 _API_TEXT_LIMIT = 1_000_000
@@ -361,8 +362,8 @@ def _background_producers(automation, home=None):
     """The recorded producer of every piece of background work this automation row carries (a fold
     carries several), ``_UNKNOWN`` for one recorded nowhere. Empty for any other automation."""
     import json
-    from agent.spend_ceiling import producer_of
-    found = []
+    from agent.spend_ceiling import producers_of
+    keys = []
     for raw in {automation.get('identity'), *(automation.get('identities') or ())}:
         try:
             parts = json.loads(raw) if isinstance(raw, str) else None
@@ -373,8 +374,8 @@ def _background_producers(automation, home=None):
         kind = _BACKGROUND_KINDS.get(parts[0])
         if kind is None or (parts[0] == 'heartbeat' and 'tick' not in automation):
             continue  # a session heartbeat is not a process's
-        found.append(producer_of(kind, str(parts[1]), home) or _UNKNOWN)
-    return found
+        keys.append((kind, str(parts[1])))
+    return [producer or _UNKNOWN for producer in producers_of(keys, home)]
 
 
 def _refused(usd):
@@ -386,7 +387,7 @@ def _could_settle_into(earlier, row):
     run: a budgeted turn of the same principal, or gateway-admitted background work (the ledger does
     not name its producer)."""
     payload = earlier.payload if isinstance(earlier.payload, dict) else {}
-    if 'local_automation_v1' in payload:
+    if automation_descriptor(payload):
         return True
     turn = payload.get('cli_turn_v1')
     budgeted = bool(turn.get('spend_ceiling')) if isinstance(turn, dict) else bool(turn)
@@ -436,11 +437,13 @@ async def attached_spend_row(authority, ref, row):
                    'unmetered': bool(own.get('unmetered')) or held['unmetered'],
                    **_unresolved(own.get('spend_unresolved'), held.get('spend_unresolved'))}
         return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription
-    automation = row['payload'].get('local_automation_v1')
-    if automation is None:
+    automation = automation_descriptor(row['payload'])
+    if not automation:
         return committed, (None, None), None
     home = _profile_home(authority)
-    producers = _background_producers(automation, home)
+    producers = await asyncio.to_thread(_background_producers, automation, home)
+    live = authority.sessions.get(ref.session_id)  # attachment can change during the durable read
+    limits = live.spend_limits if live is not None else {}
     if not producers:
         return committed, None, None  # plugin injections, notices, a session heartbeat
     budgeted = {p for p in producers if p is not _UNKNOWN and p[0] is not None}
@@ -489,8 +492,7 @@ def settle_attached_spend(authority, ref, subscription, captured):
 def turn_message_id(row):
     """The id the executing turn reads its CLI fields by (``cli_turn``): a gateway-admitted turn's event
     carries its producer identity (``restore_local_automation``), any other its admission id."""
-    automation = row['payload'].get('local_automation_v1')
-    return automation.get('identity', row.get('admission_id')) if automation else row.get('admission_id')
+    return automation_descriptor(row['payload']).get('identity', row.get('admission_id'))
 
 
 def one_turn_reasoning(turn, reasoning_config):

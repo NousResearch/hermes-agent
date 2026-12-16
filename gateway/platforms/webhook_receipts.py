@@ -68,6 +68,13 @@ _ABANDONED_REASON = "abandoned before it was admitted; a retry is processed"
 # ``ref`` of a terminal answer to an exhausted delivery: not an attempt, so it never counts as one.
 GAVE_UP_REF = "gave_up"
 
+
+@dataclass(frozen=True)
+class Exhausted:
+    """``claim``'s answer for a delivery that already failed ``max_attempts`` times: no claim was taken."""
+
+    attempts: int
+
 @dataclass
 class DeliveryReceipt:
     """What one authenticated delivery did, filled in by the handlers as they decide and filed once
@@ -153,6 +160,9 @@ class WebhookReceipts:
         # Claim rows whose cron run THIS process started and has not finished. A row still marked
         # ``RUN_PENDING`` that is not in here was left by a gateway that stopped mid-run.
         self._running: set[int] = set()
+        # History (``claim = 0``) rows, counted once and then kept in step with every write, so the cap
+        # holds after each write without a table scan per delivery. None = recount on the next write.
+        self._history_rows: Optional[int] = None
 
     def close(self) -> None:
         """Release the cached connection (adapter teardown); a later call reopens it."""
@@ -175,7 +185,7 @@ class WebhookReceipts:
                 self._conn = conn
             yield self._conn
 
-    def claim(self, identity, event_type: str, now: float) -> Optional[int]:
+    def claim(self, identity, event_type: str, now: float, max_attempts: int = 0) -> int | Exhausted | None:
         """Durably claim *identity* as ``pending``; the new row id, or None when a claim already holds
         it. A ``pending`` claim no holder in this process owns (a cancelled request, a buffer lost with
         the previous process) is closed and claimed afresh under a new row id."""
@@ -183,6 +193,11 @@ class WebhookReceipts:
             with conn:
                 self._prune(conn, now)
                 self._drain_unreleased(conn)
+                expired = conn.execute(
+                    "UPDATE receipts SET claim = 0 WHERE profile = ? AND route = ? AND delivery_id = ? AND claim = 1"
+                    " AND received_at < ?",
+                    (identity.profile, identity.route, identity.delivery_id, now - self.retention_seconds)).rowcount
+                self._note_history(conn, expired)
                 held = conn.execute(
                     "SELECT id, outcome FROM receipts WHERE profile = ? AND route = ? AND delivery_id = ? AND claim = 1",
                     (identity.profile, identity.route, identity.delivery_id)).fetchone()
@@ -191,6 +206,9 @@ class WebhookReceipts:
                         return None
                     conn.execute("UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE id = ? AND claim = 1",
                                  (FAILED, _ABANDONED_REASON, held[0]))
+                    self._note_history(conn, 1)
+                if max_attempts > 0 and (attempts := self._count_failures(conn, identity, now)) >= max_attempts:
+                    return Exhausted(attempts)
                 try:
                     cursor = conn.execute(
                         "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, received_at, claim)"
@@ -313,11 +331,14 @@ class WebhookReceipts:
         """How many times this delivery was tried and failed inside the retention window. One row per
         failure in its own table, so each failure expires on its own and the history cap never lowers it."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM failed_attempts WHERE profile = ? AND route = ? AND delivery_id = ?"
-                " AND failed_at >= ?",
-                (identity.profile, identity.route, identity.delivery_id, now - self.retention_seconds),
-            ).fetchone()
+            return self._count_failures(conn, identity, now)
+
+    def _count_failures(self, conn: sqlite3.Connection, identity, now: float) -> int:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM failed_attempts WHERE profile = ? AND route = ? AND delivery_id = ?"
+            " AND failed_at >= ?",
+            (identity.profile, identity.route, identity.delivery_id, now - self.retention_seconds),
+        ).fetchone()
         return int(row[0])
 
     @staticmethod
@@ -346,6 +367,8 @@ class WebhookReceipts:
                     (outcome, reason, ref, int(keep_claim), row_id)).rowcount
                 if settled and outcome == FAILED:
                     self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
+                if settled and not keep_claim:
+                    self._note_history(conn, 1)
         except sqlite3.Error:
             if not keep_claim:
                 self._remember_unreleased(row_id, identity, reason)
@@ -376,13 +399,13 @@ class WebhookReceipts:
         finally:
             self._live.discard(row_id)
 
-    @classmethod
-    def _release(cls, conn: sqlite3.Connection, row_id: int, identity, reason: str) -> None:
+    def _release(self, conn: sqlite3.Connection, row_id: int, identity, reason: str) -> None:
         released = conn.execute(
             "UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE id = ? AND claim = 1",
             (FAILED, reason, row_id)).rowcount
         if released:
-            cls._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
+            self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
+            self._note_history(conn, released)
 
     def _remember_unreleased(self, row_id: int, identity, reason: str) -> None:
         with self._lock:
@@ -403,6 +426,19 @@ class WebhookReceipts:
                 (identity.profile, identity.route, identity.delivery_id, event_type, outcome, reason, ref, now))
             if outcome == FAILED and ref != GAVE_UP_REF:  # the terminal answer itself is not an attempt
                 self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, now)
+            self._note_history(conn, 1)
+
+    def _note_history(self, conn: sqlite3.Connection, added: int) -> None:
+        """Account for *added* new history rows and trim the oldest past ``MAX_HISTORY_ROWS``. Live claims
+        are never trimmed, so trimming never re-opens a delivery to a replay."""
+        if self._history_rows is None:
+            self._history_rows = conn.execute("SELECT COUNT(*) FROM receipts WHERE claim = 0").fetchone()[0]
+        else:
+            self._history_rows += added
+        if (excess := self._history_rows - MAX_HISTORY_ROWS) > 0:
+            conn.execute("DELETE FROM receipts WHERE id IN"
+                         " (SELECT id FROM receipts WHERE claim = 0 ORDER BY id LIMIT ?)", (excess,))
+            self._history_rows = MAX_HISTORY_ROWS
 
     def _prune(self, conn: sqlite3.Connection, now: float) -> None:
         if now < self._next_prune_at:
@@ -410,11 +446,7 @@ class WebhookReceipts:
         self._next_prune_at = now + _PRUNE_INTERVAL_SECONDS
         conn.execute("DELETE FROM receipts WHERE received_at < ?", (now - self.retention_seconds,))
         conn.execute("DELETE FROM failed_attempts WHERE failed_at < ?", (now - self.retention_seconds,))
-        # Live claims are bounded by the per-route rate limit over the retention window; the cap only
-        # trims history rows, so trimming never re-opens a delivery to a replay.
-        conn.execute(
-            "DELETE FROM receipts WHERE claim = 0 AND id NOT IN"
-            " (SELECT id FROM receipts WHERE claim = 0 ORDER BY id DESC LIMIT ?)", (MAX_HISTORY_ROWS,))
+        self._history_rows = None  # recounted (and capped) by the next write's ``_note_history``
 
 
 def read_history(path: Path, route: Optional[str] = None, limit: int = 20, *, delivery_id: Optional[str] = None,

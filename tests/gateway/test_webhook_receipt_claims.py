@@ -2,11 +2,13 @@
 undone, a release the store could not write is landed later, and a retired adapter closes its store."""
 
 import sqlite3
+from unittest.mock import patch
 
 import pytest
 
 from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import _WebhookDeliveryIdentity
+from gateway.platforms import webhook_receipts
 from gateway.platforms.webhook_receipts import ACCEPTED, FAILED, WebhookReceipts
 
 from tests.gateway.test_webhook_receipts import _gateway, _post
@@ -94,3 +96,58 @@ async def test_disconnect_closes_the_receipts_store():
     await adapter.disconnect()
 
     assert adapter._receipts._conn is None
+
+
+@pytest.mark.asyncio
+async def test_a_failure_whose_release_landed_late_still_counts_against_the_next_attempt():
+    adapter = _gateway([], max_delivery_attempts=1)
+    sent = _flaky_target(adapter, [SendResult(success=False, error="chat not found"), SendResult(success=True)])
+    store, real_settle = adapter._receipts, adapter._receipts.settle
+
+    def settle_while_locked(*args, **kwargs):
+        real_connect = store._connect
+        store._connect = lambda: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked"))
+        try:
+            return real_settle(*args, **kwargs)
+        finally:
+            store._connect = real_connect
+
+    with patch.object(store, "settle", settle_while_locked):
+        assert await _post(adapter, "d-once") == (502, "error")
+    # The one allowed attempt failed; its release lands with the next claim and must close the delivery.
+    status, body = await _post(adapter, "d-once", full=True)
+    assert (status, body["status"], body.get("terminal")) == (200, "failed", True)
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_is_deduped_only_for_the_retention_window():
+    adapter = _gateway([], receipt_retention_days=60 / 86400)  # a one-minute window
+    sent = _flaky_target(adapter, [SendResult(success=True)] * 3)
+    with patch("gateway.platforms.webhook.time.time", return_value=1_700_000_000) as clock:
+        assert await _post(adapter, "d-old") == (200, "delivered")
+        clock.return_value += 30
+        assert await _post(adapter, "d-old") == (200, "duplicate")
+        for later in (270, 600):  # 300 s (before the store's next prune) and 900 s after the first
+            clock.return_value += later
+            assert await _post(adapter, "d-old") == (200, "delivered")
+    assert len(sent) == 3
+
+
+def test_history_never_exceeds_its_cap_between_prunes(tmp_path, monkeypatch):
+    monkeypatch.setattr(webhook_receipts, "MAX_HISTORY_ROWS", 5)
+    store = WebhookReceipts(tmp_path / "r.db")
+
+    def history_rows():
+        with store._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM receipts WHERE claim = 0").fetchone()[0]
+
+    for n in range(8):  # one prune window: rows filed directly and claims given back both count
+        if n % 2:
+            store.record(_identity(f"r-{n}"), "push", ACCEPTED, "", "", 100.0 + n)
+        else:
+            row = store.claim(_identity(f"c-{n}"), "push", 100.0 + n)
+            store.settle(row, _identity(f"c-{n}"), FAILED, "target rejected", "", keep_claim=False)
+        assert history_rows() <= 5
+    held = store.claim(_identity("held"), "push", 200.0)
+    assert history_rows() == 5 and store.claim(_identity("held"), "push", 201.0) is None and held

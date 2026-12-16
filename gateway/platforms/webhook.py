@@ -471,25 +471,26 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def _record_delivery_id(self, identity: _WebhookDeliveryIdentity, now: float,
-                                  receipt: receipts.DeliveryReceipt, event_type: str) -> bool:
+                                  receipt: receipts.DeliveryReceipt, event_type: str,
+                                  max_attempts: int = 0) -> bool | receipts.Exhausted:
         """Durably claim this route/profile-qualified delivery (``pending``); False when a claim already
         holds it, even one a previous gateway process filed. The claim row id rides on *receipt* so the
         final answer settles it. A failed receipts write raises: the caller answers 5xx and the provider
         retries. Cancelled while the worker thread commits, the claim it takes is let go once it lands,
         so the provider's retry retakes it instead of waiting on a request that no longer exists."""
-        claim = asyncio.ensure_future(asyncio.to_thread(self._receipts.claim, identity, event_type, now))
+        claim = asyncio.ensure_future(asyncio.to_thread(self._receipts.claim, identity, event_type, now, max_attempts))
         try:
             row_id = await asyncio.shield(claim)
         except asyncio.CancelledError:
             claim.add_done_callback(self._let_go_of_claim)
             raise
-        if row_id is None:
-            return False
+        if row_id is None or isinstance(row_id, receipts.Exhausted):
+            return row_id or False
         receipt.claim_row = row_id
         return True
 
     def _let_go_of_claim(self, claim: asyncio.Future) -> None:
-        if not claim.cancelled() and claim.exception() is None and claim.result() is not None:
+        if not claim.cancelled() and claim.exception() is None and isinstance(claim.result(), int):
             self._receipts.abandon([claim.result()])
 
     async def _hand_off(self, row_ids, reason: str = "") -> bool:
@@ -906,17 +907,11 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.warning("[webhook] Skill loading failed: %s", e)
         return prompt
 
-    async def _gave_up_response(self, identity: _WebhookDeliveryIdentity, route_config: dict,
-                                now: float) -> Optional[web.Response]:  # ty: ignore[missing-union-attribute]
-        """A terminal 200 once this delivery has failed ``max_delivery_attempts`` times, so the provider stops
-        retrying it; None while it may still be tried. Recovery is a resend under a fresh delivery id."""
-        limit = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)
-        if limit <= 0:
-            return None
-        attempts = await asyncio.to_thread(self._receipts.failed_attempts, identity, now)
-        if attempts < limit:
-            return None
-        return web.json_response({"status": "failed", "terminal": True, "attempts": attempts,  # ty: ignore[missing-union-attribute]
+    @staticmethod
+    def _gave_up_response(identity: _WebhookDeliveryIdentity, exhausted: receipts.Exhausted) -> web.Response:  # ty: ignore[missing-union-attribute]
+        """The terminal 200 for a delivery that failed ``max_delivery_attempts`` times, so the provider stops
+        retrying it. Recovery is a resend under a fresh delivery id."""
+        return web.json_response({"status": "failed", "terminal": True, "attempts": exhausted.attempts,  # ty: ignore[missing-union-attribute]
                                   "delivery_id": identity.delivery_id}, status=200)
 
     async def _handle_webhook(self, request: web.Request) -> web.Response:
@@ -1021,12 +1016,16 @@ class WebhookAdapter(BasePlatformAdapter):
                            or isinstance(coalesce, dict))
         if route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
             receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"  # ty: ignore[missing-union-attribute]
-        if non_durable and (gave_up := await self._gave_up_response(delivery_identity, route_config, now)):  # ty: ignore[invalid-argument-type]
-            logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_id, route_name)
-            receipt.ref = receipts.GAVE_UP_REF
-            return gave_up
-        if non_durable and not await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type):
-            return await self._replay_response(delivery_identity, route_name)
+        if non_durable:
+            max_attempts = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)  # ty: ignore[missing-union-attribute]
+            claimed = await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type, max_attempts)
+            if isinstance(claimed, receipts.Exhausted):
+                logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_id,
+                            route_name)
+                receipt.ref = receipts.GAVE_UP_REF
+                return self._gave_up_response(delivery_identity, claimed)
+            if not claimed:
+                return await self._replay_response(delivery_identity, route_name)
         if route_config.get("cron_job") or route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
             # Both act outside the admission ledger: once the effect may have started, a cut-short
             # request must never be retried into a second fire or send.

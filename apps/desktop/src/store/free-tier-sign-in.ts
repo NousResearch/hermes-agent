@@ -497,9 +497,8 @@ export function handoffStillMoving(handoff: AppHandoffStatus): boolean {
 // true either way: the move continues in the background whether or not this window hears about it.
 const HANDOFF_READ_RETRIES = 4
 
-/** Keep a shown handoff current while the move is retried, until it settles or `live` goes false
- *  (the screen showing it left). A failed read leaves the last answer up: it already says the move
- *  continues. A settled move changed the apps, so the cached connector reads are dropped. */
+/** Follow the move for the connector cache even after Done or Begin. Only publish to a live screen,
+ *  and never continue polling a different gateway route. */
 export async function followHandoff(
   shown: AppHandoffStatus,
   live: () => boolean,
@@ -509,7 +508,9 @@ export async function followHandoff(
   let current = shown
   let failures = 0
 
-  while (live() && handoffStillMoving(current)) {
+  const isCurrent = sameGatewayRoute()
+
+  while (isCurrent() && handoffStillMoving(current)) {
     const askedAt = Date.now()
 
     try {
@@ -526,11 +527,13 @@ export async function followHandoff(
       continue
     }
 
-    if (!live()) {
+    if (!isCurrent()) {
       return
     }
 
-    publish(current)
+    if (live()) {
+      publish(current)
+    }
 
     if (!handoffStillMoving(current)) {
       invalidateAllConnectors()

@@ -40,6 +40,7 @@ beforeEach(() => {
 afterEach(async () => {
   const { closeFreeTierSignIn } = await import('./free-tier-sign-in')
   closeFreeTierSignIn()
+  getNousHandoffStatus.mockReset()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -166,19 +167,23 @@ describe('free-tier sign-in long-polls', () => {
     expect(getNousHandoffStatus).toHaveBeenCalledTimes(1)
   })
 
-  it('stops following the move once the dialog closes', async () => {
-    const { beginFreeTierSignIn, closeFreeTierSignIn } = await import('./free-tier-sign-in')
+  it('refreshes connectors when the move settles after Done without reopening the dialog', async () => {
+    const { $freeTierSignIn, beginFreeTierSignIn, closeFreeTierSignIn } = await import('./free-tier-sign-in')
+    const { queryClient } = await import('@/lib/query-client')
+    const list = ['connectors', 'default', 'list']
     startOAuthLogin.mockResolvedValueOnce(start('session-moved'))
     pollOAuthSession.mockResolvedValue(approvedWith(retrying))
-    getNousHandoffStatus.mockResolvedValue(retrying)
+    getNousHandoffStatus.mockResolvedValueOnce(retrying).mockResolvedValueOnce({ state: 'claimed', lines: [] })
 
     await beginFreeTierSignIn(requestGateway)
     await vi.advanceTimersByTimeAsync(10)
     closeFreeTierSignIn()
-    const asked = getNousHandoffStatus.mock.calls.length
+    queryClient.setQueryData(list, [])
 
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(getNousHandoffStatus.mock.calls.length).toBe(asked)
+    expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true)
+    expect($freeTierSignIn.get()).toEqual({ status: 'closed' })
+    queryClient.clear()
   })
 
   it('keeps following the move through a failed read', async () => {

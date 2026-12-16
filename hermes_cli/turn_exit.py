@@ -45,6 +45,18 @@ def turn_exit_code(
     return 1
 
 
+def goal_turn_outcome(result) -> dict:
+    """One goal-mode turn as ``run_kanban_goal_loop`` reads it. A failed turn and a spend-ceiling stop
+    both end continuation: the stopped turn, not another nudge, decides the worker's exit code."""
+    if not isinstance(result, dict):
+        return {"response": str(result or ""), "failed": False, "failure_reason": None}
+    from agent.spend_ceiling import exit_code_for
+    stopped = exit_code_for(result) is not None
+    return {"response": result.get("final_response") or "",
+            "failed": bool(result.get("failed")) or stopped,
+            "failure_reason": result.get("failure_reason") or ("spend_ceiling" if stopped else None)}
+
+
 def credential_failure_flags(exc) -> dict:
     """``turn_exit_code`` credential kwargs for an exception raised before any turn result exists.
 

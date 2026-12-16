@@ -51,12 +51,14 @@ def _interrupt_agent_for_signal(agent, signum) -> None:
         pass  # never block signal handling
 
 
-def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, log=None) -> None:
+def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, log=None, on_result=None) -> None:
     """Drive a kanban goal_mode worker through ``hermes_cli.goals.run_kanban_goal_loop`` after its first turn.
 
     ``run_turn`` defaults to the bare ``-Q`` turn (final answer only). The ``-q`` worker path
     passes ``cli.chat`` so every follow-up turn keeps the tool activity feed that the Kanban
-    worker log is made of. The caller swallows all errors: a broken loop must never wedge a worker.
+    worker log is made of. ``on_result`` receives each bare turn's raw result, so the caller's exit
+    decision reads the last turn the loop ran. The caller swallows all errors: a broken loop must
+    never wedge a worker.
     """
     from cli import _int_or, _sync_cli_session_id_from_agent
     task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
@@ -70,6 +72,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
     from hermes_cli import kanban_db as _kb
     from hermes_cli import kanban_db_connect as _kbc
     from hermes_cli.goals import DEFAULT_MAX_TURNS as _DEF_TURNS, run_kanban_goal_loop as _run_loop
+    from hermes_cli.turn_exit import goal_turn_outcome
 
     # Goal text = title + body (the acceptance criteria the judge evaluates against).
     with _kbc.connect_closing() as conn:
@@ -90,16 +93,14 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
         _steers: list = []
         pop_pending_steer(result, _steers)
         report_undelivered_steers(_steers)
-        resp = result.get("final_response", "") if isinstance(result, dict) else str(result)
-        if resp:
-            print(resp)
-        # Carry failed/failure_reason so run_kanban_goal_loop can stop on a failed
-        # worker turn instead of grinding out empty continuation turns (#91264).
-        return {
-            "response": resp or "",
-            "failed": result.get("failed", False) if isinstance(result, dict) else False,
-            "failure_reason": result.get("failure_reason") if isinstance(result, dict) else None,
-        }
+        if on_result is not None:
+            on_result(result)
+        outcome = goal_turn_outcome(result)
+        if outcome["response"]:
+            print(outcome["response"])
+        # Carry failed/failure_reason (a spend-ceiling stop included) so run_kanban_goal_loop
+        # stops on that turn instead of grinding out empty continuation turns (#91264).
+        return outcome
 
     def _task_status() -> str | None:
         with _kbc.connect_closing() as c:
@@ -127,7 +128,14 @@ def _run_kanban_goal_loop_chat(cli: HermesCLI, first_response: str) -> None:
         logger.info("%s", msg)
         print(msg, flush=True)
 
-    _run_kanban_goal_loop_q(cli, first_response, run_turn=lambda p: cli.chat(p) or "", log=_log)
+    from hermes_cli.turn_exit import goal_turn_outcome
+
+    def _chat_turn(prompt: str) -> dict:
+        response = cli.chat(prompt) or ""
+        # chat() records the raw turn; its failure or spend-ceiling stop ends the loop like -Q's.
+        return {**goal_turn_outcome(getattr(cli, "_last_turn_result", None)), "response": response}
+
+    _run_kanban_goal_loop_q(cli, first_response, run_turn=_chat_turn, log=_log)
 
 
 def _sync_cli_session_id_from_agent(cli) -> None:
@@ -263,9 +271,6 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
 
         _report_turn(result)
-        if isinstance(result, dict) and result.get("spend_ceiling"):
-            # The machine-readable stop (ceiling, estimate, overshoot, calls) for CI logs; the exit code says which.
-            print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
         if isinstance(result, dict) and not result.get("failed"):
             history = result.get("messages") or cli.conversation_history
 
@@ -351,10 +356,20 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     # reports "running" and a continue verdict would re-enter the model under an
     # authority this process can no longer prove (round-3 finding).
     if os.environ.get("HERMES_KANBAN_GOAL_MODE") == "1" and _exit_code == 0:
+        goal_turns: list = []
         try:
-            _run_kanban_goal_loop_q(cli, response)
+            _run_kanban_goal_loop_q(cli, response, on_result=goal_turns.append)
         except Exception as _goal_exc:
             logger.debug("kanban goal loop failed: %s", _goal_exc)
+        if goal_turns:  # the last goal turn (a spend-ceiling stop included) is this run's outcome
+            result = goal_turns[-1]
+            _exit_code = _single_query_exit_code(result)
+            _report_turn(result)
+
+    # Emitted from the settled result, after every follow-up / steer / goal turn that could replace it.
+    if isinstance(result, dict) and result.get("spend_ceiling"):
+        # The machine-readable stop (ceiling, estimate, overshoot, calls) for CI logs; the exit code says which.
+        print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
 
     if emitter is None:
         print(f"\nsession_id: {cli.session_id}", file=sys.stderr)

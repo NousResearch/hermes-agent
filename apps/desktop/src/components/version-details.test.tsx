@@ -4,12 +4,13 @@ import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 import type { DesktopVersionInfo } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $previewTabs, closeRightRail } from '@/store/preview'
-import { $updateStatus } from '@/store/updates'
+import { $backendUpdateStatus, $updateStatus } from '@/store/updates'
 
 import { VersionDetails } from './version-details'
 
 afterEach((): void => {
   cleanup()
+  $backendUpdateStatus.set(null)
   $updateStatus.set(null)
   closeRightRail()
   vi.unstubAllGlobals()
@@ -183,5 +184,44 @@ describe('VersionDetails', () => {
     $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
     render_(true)
     expect(screen.queryByText('Channel')).toBeNull()
+  })
+
+  it('attributes backend channel provenance explicitly on both desktop and browser builds', () => {
+    $backendUpdateStatus.set({ supported: true, channel: 'canary', channelSelectable: true })
+
+    // On Electron Desktop targeting a remote backend, label the channel explicitly as the backend's
+    // (beside Connected backend) instead of bare "Channel" mixed into local Desktop build rows.
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <VersionDetails
+          target="backend"
+          version={{
+            ...baseVersion,
+            backendVersion: '0.24.0',
+            clientVersion: '0.23.6',
+            commit: 'd233b6d7a9c5b79288e48dfb3b29e2ead106ac73'
+          }}
+        />
+      </I18nProvider>
+    )
+
+    expect(screen.queryByText('Channel')).toBeNull()
+    expect(screen.getByText('Machine update channel')).toBeTruthy()
+    expect(screen.getByText('Canary')).toBeTruthy()
+    const labels = Array.from(container.querySelectorAll('dt')).map(el => el.textContent)
+    expect(labels.indexOf('Machine update channel')).toBeLessThan(labels.indexOf('Commit'))
+    cleanup()
+
+    // In the browser/Webapp (including relayed connections where `$desktopVersion` comes from
+    // the serving host), backend target still uses the explicit machine/backend channel label.
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <VersionDetails target="backend" version={{ ...baseVersion, platform: 'browser' }} />
+      </I18nProvider>
+    )
+
+    expect(screen.queryByText('Channel')).toBeNull()
+    expect(screen.getByText('Machine update channel')).toBeTruthy()
+    expect(screen.getByText('Canary')).toBeTruthy()
   })
 })

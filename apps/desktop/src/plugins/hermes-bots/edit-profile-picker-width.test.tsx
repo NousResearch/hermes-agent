@@ -43,9 +43,11 @@ const widestCellPx = () => {
   return (Number(amount) * (unit === 'rem' ? 16 : 1)) / GRID_COLUMNS
 }
 
-// #163640: the artwork grid's 8 columns divide the picker's width, so opening
-// Advanced (which widens the dialog) blew each orb up from ~32px to ~150px.
-// A grid cell's widest size must stay small and identical with Advanced open or closed.
+// #163640: the artwork grid's 8 columns divide the picker's width. The dialog
+// used to widen when Advanced opened, which blew each orb up from ~32px to
+// ~150px; the picker's own cap now keeps the orb size fixed at any dialog
+// width. A grid cell's widest size must stay small and identical with Advanced
+// open or closed.
 it('bounds each artwork cell to the same small size whether Advanced is open or closed', () => {
   render(<EditProfileDialog bot={bot} onClose={vi.fn()} open />)
 

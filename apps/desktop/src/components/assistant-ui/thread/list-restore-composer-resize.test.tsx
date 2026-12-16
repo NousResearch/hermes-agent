@@ -274,7 +274,16 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     expect(vp.scrollTop).toBe(1000)
 
-    // CONTROL: real transcript growth re-pins the bottom target.
+    // A reply arriving during the draft must not undo the hold.
+    viewportScrollHeight += 100
+    fireContentResizes()
+    expect(vp.scrollTop).toBe(1000)
+
+    // CONTROL: real transcript growth follows again after catching up.
+    act(() => {
+      vp.scrollTop = viewportScrollHeight - viewportClientHeight
+      vp.dispatchEvent(new Event('scroll'))
+    })
     viewportScrollHeight = SCROLL_H + 80 + 600
     fireContentResizes()
 

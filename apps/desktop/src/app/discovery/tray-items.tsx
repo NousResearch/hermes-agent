@@ -11,25 +11,17 @@ import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
-import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
-import { $connection } from '@/store/session'
-import {
-  $backendUpdateApply,
-  $backendUpdateStatus,
-  $updateApply,
-  $updateOverlayOpen,
-  $updateStatus,
-  openUpdateOverlayFor,
-  startActiveUpdate
-} from '@/store/updates'
+import { $updateSignal } from '@/store/update-signal'
+import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
+import { openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
 import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
@@ -115,27 +107,10 @@ export function TrayCard({ action, clear: ownClear, description, glyph, title, u
   )
 }
 
-/** An update for the target this window would install (the same choice as the palette's Update
- *  row), while it waits and nothing is installing it. Hermes Cloud updates its own agents. */
-const $pendingUpdate = computed(
-  [$connection, $cloudOwnsUpdates, $updateStatus, $backendUpdateStatus, $updateApply, $backendUpdateApply],
-  (connection, cloudOwns, client, backend, clientApply, backendApply) => {
-    const target = updateTargetFor(connection)
-    const status = target === 'backend' ? backend : client
-    const applying = (target === 'backend' ? backendApply : clientApply).applying
-
-    if (cloudOwns[target] || applying || !status?.supported || status.error) {
-      return null
-    }
-
-    if (!((status.behind ?? 0) > 0 || status.updateAvailable)) {
-      return null
-    }
-
-    // What the update installs: a newer target is news again. Checks run at most daily in the
-    // background (store/updates.ts), so a busy branch lights the bell no more often than that.
-    return { news: status.targetSha ?? status.latestTag ?? 'available', target }
-  }
+/** The waiting update (store/update-signal.ts), while nothing is installing it: the rail's update row
+ *  carries the install itself. */
+const $pendingUpdate = computed($updateSignal, signal =>
+  signal && signal.phase !== 'installing' ? { news: signal.news, target: signal.target } : null
 )
 
 function AppUpdateCard({ close, unseen }: TrayCardProps) {
@@ -147,7 +122,14 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
         label: copy.action,
         run: () => {
           close()
-          startActiveUpdate($pendingUpdate.get()?.target)
+          const target = $pendingUpdate.get()?.target
+
+          // An update waiting on another saved machine is that machine's own Update, on Settings ▸ Machines.
+          if (target === 'machines') {
+            openMachinesSettings()
+          } else {
+            startActiveUpdate(target)
+          }
         }
       }}
       description={copy.description}

@@ -237,6 +237,11 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         if not isinstance(retryable, bool):
             retryable = reason not in _NON_RETRYABLE_REASONS
         surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+        if reason == "data_policy_denied":
+            from agent.turn_failure_copy import is_free_model
+
+            if is_free_model(model):
+                surface["free_model"] = True
         if reason == "invalid_provider" and error_text:
             # The resolver's sentence names the stale provider and where to pick another one.
             surface["message"] = error_text

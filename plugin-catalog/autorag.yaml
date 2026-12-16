@@ -1,10 +1,39 @@
 name: autorag
 title: AutoRAG
 repo: https://github.com/Marker-Inc-Korea/AutoRAG
-sha: 40ef977a1262fb1090b2be04556739994eb29225
+sha: 3765e39155ee7cfeb8ee539b1813a25c2434361a
 subdir: plugins/hermes
-version: "1.0.0"
-description: "Search your own files and configured chat/mail archives from Hermes with AutoRAG Lite. Local hybrid retrieval, file-name search, cited evidence and duplicate detection without editing original documents. Supports PDF, DOCX, PPTX, XLSX, Markdown and Korean HWP/HWPX; existing integrations include Slack, Discord, Telegram, WhatsApp, KakaoTalk, email, Notion and Obsidian. Bundles four skills and a Hermes Desktop Finder pane. Requires Node.js 24+; runs pinned @autorag/librarian@2.13.12 through npx stdio. The Desktop backend installs that same pinned package once in plugin data, with npm lifecycle scripts disabled. First refresh can provision minsync and jikji and download local embedding models (roughly 1.5 GB). Reads only configured folders and archives; writes its own index/report state. User-requested automation also writes rule/scripts and creates Hermes cron jobs. No telemetry, self-update or stored-login discovery. Search snippets read by Hermes reach its selected model provider; configured remote connectors or embedders use their selected services. Disclosure — runs the pinned @autorag/librarian@2.13.12 MCP server through npx (Node.js 24+); the Desktop pane installs the same package once under $HERMES_HOME/plugin-data/autorag with lifecycle scripts disabled, but its own dependencies are version ranges (plus an xlsx tarball from cdn.sheetjs.com, allowed via npm_config_allow_remote=all) resolved at install time; the first refresh downloads local embedding models (~1.5 GB) and helper tools; it reads only the folders and crawler archives you configure and writes its own index under the workspace's .autorag/ and plugin data; on request the schedule/automate skills write scripts under $HERMES_HOME/scripts/ and create Hermes cron jobs (remove deletes them); search snippets Hermes reads go to your model provider, and configured remote embedders/connectors get your content; no telemetry."
+version: "1.1.0"
+description: >-
+  Search your own files and configured chat/mail archives from Hermes with AutoRAG Lite
+  locally (stdio) or across a remote computer via the Dazzi OAuth 2.1 relay
+  (https://relay.dazziapp.com/mcp). Local hybrid retrieval, file-name search, cited
+  evidence and duplicate detection without editing original documents. Supports PDF,
+  DOCX, PPTX, XLSX, Markdown and Korean HWP/HWPX; existing integrations include Slack,
+  Discord, Telegram, WhatsApp, KakaoTalk, email, Notion and Obsidian. Bundles four
+  skills and a Hermes Desktop Finder pane.
+  Disclosure — local mode requires Node.js 24+ and runs pinned @autorag/librarian@2.16.4
+  through npx stdio; the Desktop pane installs that same pinned package once under
+  $HERMES_HOME/plugin-data/autorag with npm lifecycle scripts disabled, though its
+  dependencies use version ranges (plus an xlsx tarball from cdn.sheetjs.com allowed
+  via npm_config_allow_remote=all) resolved at install time. First refresh can provision
+  minsync and download local embedding models (~1.5 GB). Reads only configured folders
+  and crawler archives; writes its own index/report state under workspace .autorag/ and
+  plugin data. On request, schedule/automate skills write rule/scripts under
+  $HERMES_HOME/scripts/ and create Hermes cron jobs (remove deletes them). No telemetry,
+  self-update, or stored-login discovery. Remote mode uses the hosted Dazzi
+  streamable-http MCP relay at https://relay.dazziapp.com/mcp (OAuth 2.1 with PKCE,
+  Client ID Metadata Document, and Dynamic Client Registration, or a 10-minute
+  connection code, with Dazzi account sign-in via https://api.dazziapp.com; tokens are
+  managed by Hermes, not the plugin). It requires the Dazzi desktop app or
+  autorag-mcp --http --relay https://relay.dazziapp.com running online on your computer.
+  Every relay tool is read-only, and personal data (phone numbers, email addresses,
+  card/bank numbers, national IDs, street addresses, IP addresses, and secrets; people's
+  names are not masked) is masked on your computer by default before results leave it
+  unless disabled in Dazzi. Search snippets read by Hermes (local or traversing
+  relay.dazziapp.com/mcp) reach your selected Hermes model provider; configured remote
+  connectors or embedders use their selected services. Remote tool definitions are
+  served by relay.dazziapp.com/mcp at runtime and are not covered by the pinned sha.
 maintainer: Marker-Inc-Korea
 tier: community
 category: tools
@@ -12,6 +41,7 @@ requires_hermes: ">=0.22.3"
 docs_url: https://github.com/Marker-Inc-Korea/AutoRAG/tree/main/plugins/hermes
 platforms: [macos]
 known_issues:
+  - "Remote Dazzi relay (`dazzi`) requires a one-time OAuth sign-in because portable mcp.json cannot start OAuth automatically: run `hermes mcp login dazzi` (or `hermes mcp add dazzi --url https://relay.dazziapp.com/mcp --auth oauth` on older Hermes releases) and then `/reload-mcp`."
   - "Verified on macOS only; Linux and Windows have not been verified for this plugin."
   - "Local chat/mail search requires existing configured crawler archives; installation does not sign into those services."
 capabilities:

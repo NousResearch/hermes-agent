@@ -54,6 +54,11 @@ interface GridCheckFailure {
   detail: string
 }
 
+// A chat's run of calls is one row per call, live and settled (532a8133ae01): the live cases are that
+// work log. Only a finished record outside a chat still sums a run into the "N steps" summary line
+// (the fixture paints the settled cases as records), so only those carry the header and chevron.
+const SUMMARIZED_CASES = ['expanded-search-and-table', 'settled-long-summary'] as const
+
 const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; selector: string }[]> = {
   'delegate-live': [
     { minCount: 1, selector: '[data-delegate-card]' },
@@ -69,14 +74,12 @@ const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; sele
     { minCount: 1, selector: 'table' }
   ],
   'live-long-summary': [
-    { minCount: 1, selector: '[data-tool-summary]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-tool-steps]' },
+    { minCount: 2, selector: '[data-tool-row]' }
   ],
   'live-short-summary': [
-    { minCount: 1, selector: '[data-tool-summary]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-tool-steps]' },
+    { minCount: 2, selector: '[data-tool-row]' }
   ],
   'settled-long-summary': [{ minCount: 1, selector: '[data-tool-summary]' }]
 }
@@ -101,7 +104,7 @@ async function assertRequiredTargetsVisible(
       expect(await locator.count(), `${caseId}: ${target.selector} count`).toBeGreaterThanOrEqual(target.minCount)
     }
 
-    if (caseId !== 'delegate-live') {
+    if ((SUMMARIZED_CASES as readonly string[]).includes(caseId)) {
       for (const selector of headerSelectors) {
         await expect(host.locator(selector).first(), `${caseId}: ${selector} visible`).toBeVisible()
       }
@@ -184,6 +187,8 @@ async function auditContainment(page: Page): Promise<{
         '[data-tool-steps] [data-slot="tool-meta"]',
         '[data-tool-ticker]',
         '.tool-ticker__row',
+        '[data-tool-row]',
+        '[data-tool-row] [data-slot="tool-title"]',
         'ol a',
         '[data-slot="tool-entry-body"]'
       ]) {
@@ -233,12 +238,14 @@ async function auditUnclippedCounts(page: Page): Promise<GridCheckFailure[]> {
       }
 
       if (caseId === 'live-long-summary') {
-        const title = host.querySelector('.tool-summary-title')
+        // The running call's row carries the long command; its title text clips inside the row.
+        const titles = [...host.querySelectorAll('[data-tool-row] [data-slot="tool-title"] > span')]
+        const title = titles[titles.length - 1]
 
         if (!title || title.scrollWidth <= title.clientWidth + 1 || title.getBoundingClientRect().width <= 0) {
           failures.push({
             caseId,
-            detail: `.tool-summary-title did not truncate cleanly: clientWidth=${title?.clientWidth ?? 0}px scrollWidth=${title?.scrollWidth ?? 0}px`
+            detail: `live row [data-slot="tool-title"] text did not truncate cleanly: clientWidth=${title?.clientWidth ?? 0}px scrollWidth=${title?.scrollWidth ?? 0}px`
           })
         }
       }
@@ -310,12 +317,9 @@ test('tool groups, tickers, search lists, and delegate cards stay within card bo
         expect(failures, `containment at ${entry.width}px (${group.query})`).toEqual([])
 
         if (isPortal) {
-          expect(chevronReachable, `chevron hit targets at ${entry.width}px (${group.query})`).toEqual({
-            'expanded-search-and-table': true,
-            'live-long-summary': true,
-            'live-short-summary': true,
-            'settled-long-summary': true
-          })
+          expect(chevronReachable, `chevron hit targets at ${entry.width}px (${group.query})`).toEqual(
+            Object.fromEntries(SUMMARIZED_CASES.map(caseId => [caseId, true]))
+          )
         }
       }
     } finally {

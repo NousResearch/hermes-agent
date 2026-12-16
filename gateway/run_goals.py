@@ -20,6 +20,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -49,16 +50,16 @@ class GatewayGoalsMixin:
                 from hermes_cli.config import load_config
 
                 goals_cfg = (load_config() or {}).get("goals") or {}
-            return int(goals_cfg.get("max_turns", 20) or 20)
+            return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
         except Exception:
-            return 20
+            return DEFAULT_MAX_TURNS
 
     async def _warm_goals_session_db(self, label: str) -> None:
         """Warm the goals SessionDB cache off-loop (best-effort): a cold cache runs the state.db
         init on the loop thread and freezes the loop. The executor hop keeps the profile home
         override alive under multiplex; a failed warm-up is a bounded stall, never a crash."""
         try:
-            from hermes_cli.goals import _get_session_db as _warm_goals_db
+            from hermes_cli.goals.manager import _get_session_db as _warm_goals_db
 
             await self._run_in_executor_with_context(_warm_goals_db)
         except Exception as exc:
@@ -345,17 +346,22 @@ class GatewayGoalsMixin:
 
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
-        run_generation: int | None = None,
+        run_generation: int | None = None, turn_received_at: float | None = None,
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
-        continuation through the adapter FIFO so a simultaneous real user message takes priority."""
+        continuation through the adapter FIFO so a simultaneous real user message takes priority.
+        A goal set after the turn arrived (a local mid-run /goal) is not judged by it: its client
+        submits the kickoff once the turn settles."""
         def _load():
             from hermes_cli.goals import GoalManager
             max_turns = self._goal_max_turns_from_config()
             return lambda sid: GoalManager(session_id=sid, default_max_turns=max_turns)
 
         mgr = await self._post_turn_manager(session_entry, "goal continuation", "goals", _load)
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
+            return
+        if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
         _bg_procs, _active_deleg = None, 0
@@ -369,12 +375,17 @@ class GatewayGoalsMixin:
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
+        def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
+            with mgr.unless_replaced():
+                return mgr.evaluate_after_turn(
+                    final_response or "", user_initiated=True, background_processes=_bg_procs,
+                    active_delegations=_active_deleg,
+                )
         decision = await self._run_in_executor_with_context(
-            lambda: mgr.evaluate_after_turn(
-                final_response or "", user_initiated=True, background_processes=_bg_procs,
-                active_delegations=_active_deleg,
-            ),
+            judge,
         )
+        if mgr.superseded:
+            return
         msg = decision.get("message") or ""
         # Deferred until the visible final response is delivered, else "✓ Goal achieved" precedes it.
         if msg and source is not None:
@@ -424,11 +435,15 @@ class GatewayGoalsMixin:
         # released with no text, so a --until judge never grades it.
         failed = self._turn_failed()
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
-        # tick, any other turn ("") never does while a claim is held.
-        tick = loop_tick_id(event) or (None if is_internal and not getattr(event, "message_id", None) else "")
+        # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
+        # claim: it was completed at dispatch.
+        meta = getattr(event, "metadata", None) or {}
+        unnamed = not getattr(event, "message_id", None) and LOOP_TICK_METADATA not in meta
+        tick = loop_tick_id(event) or (None if is_internal and unnamed else "")
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not failed:
-            hooks.insert(0, ("goal continuation", self._post_turn_goal_continuation))
+            hooks.insert(0, ("goal continuation", functools.partial(
+                self._post_turn_goal_continuation, turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs
@@ -560,7 +575,7 @@ class GatewayGoalsMixin:
         """
         from gateway.session_authorities import active_authority
         from gateway.session_viewer_automation import viewer_driven
-        from hermes_cli.goals import _get_session_db
+        from hermes_cli.goals.manager import _get_session_db
         from persistence.core.identity import SessionId
 
         store = getattr(self, "session_store", None)
@@ -577,9 +592,10 @@ class GatewayGoalsMixin:
         return source, entry.session_key
 
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], quiet_sid: Optional[str]) -> Any:
-        """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked."""
+        """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.
+        A slash tick (completed at dispatch) carries ``""``: no claim to guard, and never another tick's."""
         event = self._synthetic_prompt_event(source, wakeup, internal=True)
-        if claim:
+        if claim is not None:
             event.metadata = {**(event.metadata or {}), LOOP_TICK_METADATA: claim}
         if quiet_sid:
             event._heartbeat_session_id = quiet_sid  # heartbeat's quiet delivery (no typing, chrome or notices)
@@ -649,6 +665,7 @@ class GatewayGoalsMixin:
         # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.
         claim = getattr(mgr.state, "queued_turn", "") or None
         quiet = bool(getattr(mgr.state, "quiet", False))
+        slash = wakeup.lstrip().startswith("/")
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user
         # prompt.
@@ -665,7 +682,7 @@ class GatewayGoalsMixin:
             from gateway.session_automation import admit_route_wake
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
-            if wakeup.lstrip().startswith("/") or not await admit_route_wake(
+            if slash or not await admit_route_wake(
                     self, adapter, source, wakeup, "loop-tick", request_id=claim,
                     heartbeat_session_id=sid if quiet else None):
                 if busy:
@@ -674,10 +691,14 @@ class GatewayGoalsMixin:
                 if not self._revived_sender_authorized(source, "loop", sid):
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
-                await adapter.handle_message(self._loop_tick_event(source, wakeup, claim, sid if quiet else None))
-            # Slash-command loops dispatch through the command path and never hit the post-turn
-            # completion hook — complete the tick immediately (caps + scheduling).
-            if wakeup.lstrip().startswith("/"):
+                # A slash tick is completed below while its command's turn is only spawned: its claim is
+                # released by then, so the turn carries the empty one (the guard passes it, and its own
+                # post-turn hook never completes a later tick's claim).
+                await adapter.handle_message(
+                    self._loop_tick_event(source, wakeup, "" if slash else claim, sid if quiet else None))
+            # A slash tick is completed here, at dispatch (caps + scheduling): a pure command never reaches
+            # the post-turn completion hook, and a skill's spawned turn reaches it with the empty claim.
+            if slash:
                 await self._run_in_executor_with_context(mgr.complete_tick, "")
         except Exception as exc:
             logger.warning("loop wakeup injection failed for %s: %s", sid, exc)

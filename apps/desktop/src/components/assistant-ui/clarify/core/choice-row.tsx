@@ -25,11 +25,24 @@ export function ChoiceLabel({ choice }: { choice: string }) {
 export const OPTION_ROW_CLASS =
   'flex w-full items-start gap-2 rounded-[0.25rem] px-1.5 py-1 text-left disabled:cursor-not-allowed disabled:opacity-50'
 
-export function KeyBadge({ char, preview, selected }: { char: string; preview?: boolean; selected: boolean }) {
+export function KeyBadge({
+  char,
+  disabled,
+  preview,
+  selected
+}: {
+  char: string
+  disabled?: boolean
+  preview?: boolean
+  selected: boolean
+}) {
+  // The "Other" row is a <label>, which has no :disabled state of its own —
+  // dim its badge alongside the disabled textarea so it matches the options.
   return (
     <Kbd
       className={cn(
         'mt-px',
+        disabled && 'opacity-50',
         selected && 'border-primary bg-primary text-white shadow-none',
         !selected && preview && 'border-primary text-primary shadow-none'
       )}

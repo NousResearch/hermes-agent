@@ -1684,7 +1684,7 @@ describe('createBackendSessionForSend profile routing', () => {
     expect(createParams).not.toHaveProperty('service_tier')
   })
 
-  it('falls back to the entered project cwd when the current cwd is blank', async () => {
+  it('starts detached in Home when the current cwd is blank even if a project scope is persisted', async () => {
     const params = await createWith(() => {
       $projectTree.set([
         {
@@ -1699,7 +1699,7 @@ describe('createBackendSessionForSend profile routing', () => {
       $currentCwd.set('')
     })
 
-    expect(params).toMatchObject({ cwd: '/repo/app' })
+    expect(params).not.toHaveProperty('cwd')
   })
 })
 
@@ -4256,8 +4256,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
 
     const sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>> = {
       current: new Map([
-        ['runtime-warm', clientState('stored-warm')],
-        ['runtime-legacy', clientState('stored-legacy')]
+        ['runtime-warm', { ...clientState('stored-warm'), owner: ownerRoute }],
+        ['runtime-legacy', { ...clientState('stored-legacy'), owner: ownerRoute }]
       ])
     }
 

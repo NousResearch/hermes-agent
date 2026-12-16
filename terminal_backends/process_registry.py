@@ -40,9 +40,11 @@ from terminal_backends.process_registry_output_log import ProcessOutputLogMixin,
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
-from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
+from terminal_backends.process_registry_env_log import (
+    fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
-from terminal_backends.process_registry_wait import max_wait_timeout
+from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +264,8 @@ _WSL_CHAIN_NOTE = (
 )
 
 
-class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin):
+class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
+                      ProcessLingerMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -873,10 +876,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         q = shlex.quote
         bg_command = (
-            f"mkdir -p {q(temp_dir)} && "
-            f"( nohup bash -lc {q(command)} > {q(log_path)} 2>&1; "
-            f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) & "
-            f"echo $! > {q(pid_path)} && cat {q(pid_path)}")
+            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(command)} > {q(log_path)} 2>&1; "  # own group
+            f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) </dev/null >/dev/null 2>&1 & "  # never holds exec's pipes
+            f"echo $! > {q(pid_path)} && cat {q(pid_path)}; }}")
         result = env.execute(bg_command, cwd=cwd or "", timeout=timeout, rewrite_compound_background=False, allow_cwd_fallback=allow_cwd_fallback)
         session.cwd = (result.get("cwd_fallback") or {}).get("used") or session.cwd
         output = result.get("output", "").strip()
@@ -1012,16 +1014,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         One ``execute()`` per tick: the read command also reports the process
         status (see ``log_delta_command``). Sandboxes rate-limit exec starts."""
         q = shlex.quote
-        # Byte offset already read from the log (bytes, not chars: the shell counts bytes).
-        prev_output_bytes = 0
+        prev_output_bytes = 0  # byte offset already read from the log (bytes, not chars: the shell counts bytes)
         while not session.exited:
             time.sleep(2)
             try:
-                # Read only the bytes written since the last poll, plus the process status.
-                raw = env.execute(  # absolute paths only: "/" survives the job deleting its cwd
-                    log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path)),
-                    cwd="/", timeout=10).get("output", "")
-                reply = parse_log_delta_reply(raw)
+                result = env.execute(  # new bytes + status; absolute paths: "/" survives the job deleting its cwd
+                    log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path)), cwd="/", timeout=10)
+                if unreachable_tick(env, result, session):  # the poll never reached the process: not an exit
+                    continue
+                reply = parse_log_delta_reply(result.get("output", ""))
                 delta = reply.delta if reply else ""
                 if reply:
                     if reply.offset < prev_output_bytes:  # log rotated/truncated: what we hold no longer lines up
@@ -1084,12 +1085,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                             chunk, replies = responder.process(chunk)
                             if replies:
                                 try:
-                                    pty.write(replies)
+                                    write_pty(pty, replies)  # canonical mode: replies pend in the line too
                                 except Exception:
-                                    logger.debug(
-                                        "PTY query response write failed",
-                                        exc_info=True,
-                                    )
+                                    logger.debug("PTY query response write failed", exc_info=True)
                         text = chunk if isinstance(chunk, str) else decoder.decode(chunk)
                         if text:
                             ingest(text)
@@ -1131,6 +1129,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         Returns True when this call is the one that persisted the session."""
         with self._lock:
             was_running = session.id in self._running
+            # Read under the lock: arm_completion_notice flips the flag under it, so a spawn that
+            # races this exit either lands before it (published here) or after (published there).
+            publish = was_running and session.notify_on_complete
             if was_running:
                 session._finish_claimed = True
                 session.exited_at = time.time()
@@ -1150,7 +1151,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # that was just killed. poll()/wait()/read_log() serve from the
         # buffered ``output_buffer``, never from the pipe.
         try:
-            self._publish_finished(session, was_running)
+            self._publish_finished(session, publish)
         finally:
             # The owner releases waiters only after its notice is queued (or its publish
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
@@ -1158,28 +1159,43 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 session._completion_event.set()
         return was_running
 
-    def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
+    def arm_completion_notice(self, session: ProcessSession) -> None:
+        """Turn on ``notify_on_complete`` for a session its caller just spawned. A command that already
+        exited (``echo``, a failed ``cd``) read the flag as off at its exit, so its completion is
+        queued here instead: the caller was promised a notice and gets exactly one."""
+        with self._lock:
+            if session.notify_on_complete:
+                return
+            session.notify_on_complete = True
+            exited_first = session._finish_claimed
+        if exited_first:
+            self._queue_completion(session)
+
+    def _publish_finished(self, session: ProcessSession, publish_completion: bool) -> None:
         self._release_finished_handles(session)
         self._write_checkpoint()
-        if was_running and session.notify_on_complete:
-            notification = {
-                "type": "completion",
-                "session_id": session.id,
-                "session_key": session.session_key,
-                "task_id": session.task_id,
-                "owner_task_id": session.owner_task_id,
-                **producer_fields(session.sandbox_key),
-                "command": session.command,
-                **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
-                **self._exit_fields(session),
-                # A consumer that relays the output (a bot DM's reply) must know it is not whole.
-                **_completion_output(session),
-                # Stable producer identity across checkpoint recovery (unlike a
-                # consumer-observed completion timestamp).
-                "started_at": session.started_at,
-            }
-            _redact_process_result(notification)
-            self.completion_queue.put(notification)
+        if publish_completion and session.notify_on_complete:
+            self._queue_completion(session)
+
+    def _queue_completion(self, session: ProcessSession) -> None:
+        notification = {
+            "type": "completion",
+            "session_id": session.id,
+            "session_key": session.session_key,
+            "task_id": session.task_id,
+            "owner_task_id": session.owner_task_id,
+            **producer_fields(session.sandbox_key),
+            "command": session.command,
+            **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
+            **self._exit_fields(session),
+            # A consumer that relays the output (a bot DM's reply) must know it is not whole.
+            **_completion_output(session),
+            # Stable producer identity across checkpoint recovery (unlike a
+            # consumer-observed completion timestamp).
+            "started_at": session.started_at,
+        }
+        _redact_process_result(notification)
+        self.completion_queue.put(notification)
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:
@@ -1253,89 +1269,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session = refreshed
         return not session.exited and not (
             session.watch_patterns and not session._watch_disabled and session._watch_hits > 0)
-
-    def wait_for_pending_completions(
-        self, task_id: Optional[str] = None, *, timeout: float | None = None, poll_interval: float = 1.0,
-    ) -> dict:
-        """Bounded linger for ``notify_on_complete`` background processes at one-shot exit.
-        A one-shot CLI run (``hermes -q/-Q/-z``) exits when its turn ends; a background
-        process it spawned still holds a stdout pipe owned by the dying parent and dies of
-        SIGPIPE seconds later (Bot Mode handoff replies were the visible casualty). Only
-        ``notify_on_complete`` processes carry a completion contract — servers/daemons/
-        watchers aren't the parent's to wait for. ``task_id=None`` waits on every tracked
-        process; ``timeout=None`` reads ``terminal.oneshot_completion_wait_seconds`` (``<= 0``
-        disables). Each pass re-reconciles child state so an orphaned-pipe exit can't wedge
-        the linger. Returns ``{"waited", "completed", "timed_out"}`` id lists.
-
-        Bot Mode handoff REPLIES are the visible casualty (#90879): a recipient invoked as ``hermes -p <bot>
-        chat -Q --query-file ...`` dispatches its reply via ``message_agent`` / ``bot_relay`` exactly this
-        way, then exits, and the reply process is destroyed ~3s later. The sender waits forever for a reply
-        that was already killed.
-        See #17327.
-        """
-        if timeout is None:
-            timeout = self._oneshot_completion_wait_seconds()
-        result: dict = {"waited": [], "completed": [], "timed_out": []}
-        with self._lock:
-            # `_finished` too: `_move_to_finished` pops a session from `_running` and enqueues its completion
-            # only after releasing handles and writing the checkpoint. A parent whose turn ends inside that
-            # window would otherwise see nothing pending, drain nothing and exit without the follow-up turn.
-            pending = [
-                s for store in (self._running, self._finished) for s in store.values()
-                if s.notify_on_complete and not s._completion_event.is_set()
-                and (task_id is None or s.owner_task_id == task_id)
-            ]
-        if not pending or timeout <= 0:
-            return result
-        result["waited"] = [s.id for s in pending]
-        logger.info(
-            "One-shot exit lingering (bounded %ss) for %d notify_on_complete "
-            "background process(es): %s",
-            timeout, len(pending), ", ".join(s.id for s in pending))
-        deadline = time.monotonic() + max(float(timeout), 0.0)
-        interval = max(float(poll_interval), 0.05)
-        try:
-            from tools.context import is_interrupted as _is_interrupted
-        except Exception:
-            _is_interrupted = lambda: False
-        interrupted = False
-        for session in pending:
-            try:
-                while not session._completion_event.is_set():
-                    if interrupted or _is_interrupted():
-                        interrupted = True
-                        break
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    # Reconcile first so orphaned-pipe and detached exits fire the event.
-                    with suppress(Exception):
-                        # Reconcile first: catches direct-child exits whose reader is blocked on a pipe held
-                        # open by a descendant (#17327) and detached/env sessions, so the event actually
-                        # fires.
-                        # Reconcile against real child state before reading session.exited. Guards against
-                        # orphaned-pipe reader hangs (issue #17327).
-                        # Reconcile against real child state — guards against orphaned- pipe reader hangs
-                        # where the reader is blocked but the direct child has already exited (issue
-                        # #17327).
-                        self._reconcile_local_exit(session)
-                        if self._refresh_detached_session(session) is None:
-                            break
-                    if session._completion_event.is_set():
-                        break
-                    session._completion_event.wait(min(remaining, interval))
-            except KeyboardInterrupt:
-                # Stop waiting, but never let the interrupt skip the caller's durable
-                # teardown (session flush, end_session) that follows.
-                interrupted = True
-            result["completed" if session._completion_event.is_set() else "timed_out"].append(session.id)
-        if result["timed_out"]:
-            logger.warning(
-                "One-shot exit linger timed out after %ss with %d background "
-                "process(es) still running: %s — they may be killed when this "
-                "process exits.",
-                timeout, len(result["timed_out"]), ", ".join(result["timed_out"]))
-        return result
 
     @staticmethod
     def _oneshot_completion_wait_seconds() -> float:
@@ -1829,7 +1762,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # leaves Git Bash descendants behind.
             self._terminate_host_pid(session.process.pid, session.host_start_time)
         elif session.env_ref and session.pid:
-            session.env_ref.execute(f"kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
+            session.env_ref.execute(f"kill -- -{session.pid} 2>/dev/null || kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
         elif session.detached and session.pid_scope == "host" and session.pid:
             # Same fate as poll/list: a gone or reused PID means our process is
             # gone — never tree-kill the stranger — but a live PID with an
@@ -1889,13 +1822,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Send raw data to a running process's stdin (no newline appended)."""
 
         def via_pty(pty):
-            # pywinpty expects str on Windows; ptyprocess expects bytes on POSIX.
-            if _IS_WINDOWS:
+            if _IS_WINDOWS:  # pywinpty expects str; ptyprocess (POSIX) expects bytes
                 pty.write(data.decode("utf-8") if isinstance(data, bytes) else str(data))
-            else:
-                # surrogateescape: a PTY is a byte stream — round-trip the original
-                # bytes instead of crashing on surrogate content.
-                pty.write(data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data)
+            else:  # surrogateescape: a PTY is a byte stream, so round-trip the original bytes
+                write_pty(pty, data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data)
 
         def via_pipe(stdin):
             stdin.write(data)
@@ -1933,7 +1863,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session = self.get(session_id)
         msg = "EOF sent" if session is not None and session._pty else "stdin closed"
         return self._stdin_op(
-            session_id, lambda pty: pty.sendeof(), lambda stdin: stdin.close(), {"status": "ok", "message": msg})
+            session_id, send_pty_eof, lambda stdin: stdin.close(), {"status": "ok", "message": msg})
 
     def count_running(self) -> int:
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""

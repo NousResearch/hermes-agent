@@ -7,6 +7,8 @@ JsonObject = Mapping[str, object]
 
 # Authenticated local WebSocket family, separate from the legacy Desktop API contract.
 CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+# Refusal tags for requests that require an active ``session.resume`` subscription on this connection.
+SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
 
 
 @dataclass(frozen=True)

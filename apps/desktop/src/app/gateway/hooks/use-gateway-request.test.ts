@@ -328,7 +328,7 @@ describe('useGatewayRequest', () => {
     expect(desktop.getConnectionFor).toHaveBeenCalledTimes(2)
     expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId: 'ssh-source', profile: 'research' })
     expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledTimes(2)
-    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'ssh-source', profile: 'research' })
+    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-source', profile: 'research' }))
     expect(desktop.getConnection).not.toHaveBeenCalled()
     expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
     expect(gateway.connect).toHaveBeenLastCalledWith(expect.stringContaining('ticket=fresh-2'))
@@ -982,5 +982,51 @@ describe('a write the old backend already received, cut off during a planned tra
     })
 
     expect(ran).toEqual({ before: ['pet.generate'], after: ['pet.generate'] })
+  })
+
+  it('a stall-probe drop holds and resends a safe read during a planned transition, and refuses unkeyed writes outside one', async () => {
+    const STALL_CUT = 'WebSocket stalled: liveness probe failed (request timed out after 5s: gateway.ping)'
+    const { ran } = twoBackends(STALL_CUT)
+    beginBackendTransition('work', 'restarting', { source: 'launcher' })
+
+    const { result } = renderHook(() => useGatewayRequest())
+    const duringTransition = result.current.requestGateway('session.resume', { session_id: 's1' })
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      endBackendTransition('work', { source: 'launcher' })
+      await duringTransition
+    })
+
+    await expect(duringTransition).resolves.toEqual({ ok: true })
+    expect(ran).toEqual({ after: ['session.resume'], before: ['session.resume'] })
+
+    const unplanned = twoBackends(STALL_CUT)
+    $profileRemoteOverrides.set({})
+    const { result: result2 } = renderHook(() => useGatewayRequest())
+
+    await act(async () => {
+      await expect(result2.current.requestGateway('pet.generate', { prompt: 'a fox' })).rejects.toThrow(STALL_CUT)
+    })
+
+    expect(unplanned.ran).toEqual({ after: [], before: ['pet.generate'] })
+  })
+
+  it.each([
+    'Hermes gateway connection closed (code 4513: gateway_unavailable: starting)',
+    'Hermes gateway connection closed (code 4514: gateway_lost)',
+    'Hermes gateway connection closed before protocol readiness (code 4513: gateway_unavailable: dial_failed)'
+  ])('still classifies relay close error as a retryable transport error: %s', async relayCut => {
+    const { ran } = twoBackends(relayCut)
+    $profileRemoteOverrides.set({})
+
+    const { result } = renderHook(() => useGatewayRequest())
+
+    await act(async () => {
+      await expect(result.current.requestGateway('session.resume', { session_id: 's1' })).resolves.toEqual({ ok: true })
+    })
+
+    expect(ran).toEqual({ before: ['session.resume'], after: ['session.resume'] })
   })
 })

@@ -361,9 +361,10 @@ def _discover_repos_payload(
 # apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
-    "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",
-    "photon", "homeassistant", "email", "sms", "webhook", "api_server", "weixin", "wecom", "qqbot",
-    "yuanbao", "dingtalk", "feishu",
+    "telegram", "discord", "slack", "teams", "mattermost", "matrix", "signal", "whatsapp",
+    "whatsapp_cloud", "bluebubbles", "photon", "homeassistant", "email", "sms", "irc", "line",
+    "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
+    "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
 
@@ -376,7 +377,9 @@ def _project_tree_row(entry) -> dict:
         "id": s.session_id, "_lineage_root_id": entry.lineage_root_id,
         "_lineage_ids": list(entry.lineage_ids) or None,
         "parent_session_id": s.parent_session_id, "_reset_from": s.reset_from, "_branched_from": s.branched_from,
-        "title": s.title, "preview": entry.preview,
+        **({"fork_after_row_id": s.fork_after_row_id} if s.fork_after_row_id is not None else {}),
+        **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
+        "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,

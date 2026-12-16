@@ -6,7 +6,8 @@ name: Plugin catalog trusted tier
 # needs an approval from teknium1 or unsupportedpastels.
 # scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
 # "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
-# it is posted on EVERY PR (success at once when no entry changes tier).
+# it is posted on EVERY PR into the default branch (success at once when no entry changes tier);
+# a stacked PR into another branch gets none, since nothing would ever settle its pending.
 #
 # It runs only on workflow_run, which always executes this file and the script from the default
 # branch, never from the PR, and the script reads the PR only through the API: a PR cannot rewrite

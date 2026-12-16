@@ -635,9 +635,14 @@ class SessionManager:
         # those rows then restore onto the endpoint they used instead of failing closed.
         requested = requested_provider or config_provider
         if requested == "custom" and base_url:
-            from hermes_cli.runtime_provider_custom import find_custom_provider_identity
+            from agent.custom_entry_pool import bare_custom_withheld
+            from hermes_cli.runtime_provider_custom import find_custom_provider_identity, routed_custom_identity
             try:
-                requested = find_custom_provider_identity(base_url) or requested
+                # Entries sharing one relay URL differ by key and model: the one serving the row's
+                # model owns it, not the first on the URL (#143568). A bare block with its own key
+                # beside another account's entry stays bare.
+                if not bare_custom_withheld(base_url) and (owner := find_custom_provider_identity(base_url)):
+                    requested = routed_custom_identity(base_url, model or default_model) or owner
             except Exception:
                 logger.debug("ACP session could not map its recorded base_url back to a "
                              "named custom provider", exc_info=True)
@@ -651,7 +656,9 @@ class SessionManager:
                                "endpoint %s; using the resolved one", session_id, base_url, runtime["base_url"])
                 base_url, api_mode = None, None
             kwargs.update({
-                "provider": runtime.get("provider"), "api_mode": api_mode or runtime.get("api_mode"),
+                # The healed entry, so construction gates its pool and headers by it, not the URL's first entry.
+                "provider": runtime.get("provider"), "requested_provider": runtime.get("requested_provider"),
+                "api_mode": api_mode or runtime.get("api_mode"),
                 "base_url": base_url or runtime.get("base_url"), "api_key": runtime.get("api_key"),
                 "credential_pool": runtime.get("credential_pool"),
                 "command": runtime.get("command"), "args": list(runtime.get("args") or []),

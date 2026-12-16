@@ -101,10 +101,20 @@ function forward(host: string, port: number): Promise<Server> {
   })
 }
 
-async function startGateway(label: string, host: string, password: null | string): Promise<Gateway> {
+async function startGateway(
+  label: string,
+  host: string,
+  password: null | string,
+  extraProfiles: string[] = []
+): Promise<Gateway> {
   const model = await startScriptedProvider()
   const sandbox = createCoreSandbox(label)
   writeProviderHome(sandbox.hermesHome, model.url)
+
+  for (const profile of extraProfiles) {
+    writeProviderHome(path.join(sandbox.hermesHome, 'profiles', profile), model.url)
+  }
+
   const port = await freePort('127.0.0.1')
   const origin = `http://${host}:${port}`
   let config = `\nwebapp:\n  enabled: true\n  port: ${port}\n`
@@ -187,8 +197,10 @@ test('popping out a relayed session in Webapp boots directly on the relayed gate
     expect(storedSessionForMarker(hub.sandbox, 'default', U(1))).toBeNull()
 
     // Now start and view a Hub chat in the opener tab so the opener is actively on Hub.
+    // Once main holds a chat, the agent "+" stacks a new tab asynchronously (HADESK-437).
     const hubAgentGroup = page.getByRole('group', { name: 'Hermes · This device' })
     await hubAgentGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    await expect(page.getByRole('tab', { name: 'Untitled chat', selected: true })).toBeVisible({ timeout: 30_000 })
     hub.model.script(U(0), [{ text: [`${A(0)} `, 'answered ', 'on ', 'Hub'] }])
     await send(page, `${U(0)} stay on hub`, 'Enter', hubWs)
     await expect(page.getByText(`${A(0)} answered on Hub`).first()).toBeVisible({ timeout: 120_000 })
@@ -272,6 +284,154 @@ test('popping out a relayed session in Webapp boots directly on the relayed gate
     await expect(stalePopup.getByText(`No connection with id "${id}"`).first()).toBeVisible({ timeout: 60_000 })
     expect(staleSockets.filter(url => url.includes('/api/ws'))).toEqual([])
     await stalePopup.close()
+    await context.close()
+  } finally {
+    await browser?.close().catch(() => undefined)
+
+    for (const gateway of gateways) {
+      for (const proc of sandboxProcesses(gateway.sandbox)) {
+        try {
+          process.kill(proc.pid, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      }
+
+      gateway.forwarder?.close()
+      await gateway.model.close()
+      gateway.sandbox.cleanup()
+    }
+  }
+})
+
+test('remote chat URLs stay portable without stale ?profile= and remote Open in new window boots onto Mini (HADESK-577, HADESK-578)', async () => {
+  test.skip(process.platform !== 'linux', 'uses 127.0.0.0/8 loopback aliases')
+  test.setTimeout(420_000)
+  test.skip(!fs.existsSync(path.join(DESKTOP_ROOT, 'dist-webapp/index.html')), 'needs apps/desktop/dist-webapp')
+
+  const gateways: Gateway[] = []
+  let browser: Browser | null = null
+
+  try {
+    const password = `pass-url-${nonce}`
+    const hub = await startGateway('remote-url-hub', '127.0.0.2', password, ['work'])
+    gateways.push(hub)
+    const mini = await startGateway('remote-url-mini', '127.0.0.1', null)
+    gateways.push(mini)
+
+    const miniToken = fs.readFileSync(path.join(mini.sandbox.hermesHome, 'webapp', 'session-token'), 'utf8').trim()
+    expect(miniToken.length).toBeGreaterThan(20)
+
+    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    const context = await browser.newContext({ viewport: { width: 1280, height: 820 } })
+    const page = await context.newPage()
+    const hubWs = recordWebSockets(page)
+
+    await signIn(page, hub, password)
+    const saveRes = await page.request.post(`${hub.origin}/api/gateway-connections`, {
+      data: { authMode: 'token', kind: 'remote', label: 'Mini', token: miniToken, url: mini.origin },
+      headers: { Origin: hub.origin }
+    })
+    expect(saveRes.status(), await saveRes.text()).toBe(200)
+    const id = ((await saveRes.json()) as { connection: { id: string } }).connection.id
+    expect(id).toBeTruthy()
+
+    // Boot Hub Webapp explicitly on ?profile=work (matching the reported screenshot setup).
+    await page.goto(`${hub.origin}/?profile=work#/`)
+    await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => new URL(page.url()).searchParams.get('profile')).toBe('work')
+
+    // Start a live chat on Mini from the Portal sidebar while ?profile=work is in the address bar.
+    const miniAgentGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    await expect(miniAgentGroup).toBeVisible({ timeout: 60_000 })
+    await miniAgentGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    mini.model.script(U(10), [{ text: [`${A(10)} `, 'remote ', 'url ', 'ok'] }])
+    await send(page, `${U(10)} remote url check`, 'Enter', hubWs)
+    await expect(page.getByText(`${A(10)} remote url ok`).first()).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => storedSessionForMarker(mini.sandbox, 'default', U(10))).not.toBeNull()
+    const miniSessionId = storedSessionForMarker(mini.sandbox, 'default', U(10))!
+
+    // HADESK-577: URL drops stale ?profile=work and carries the remote owner on the hash route.
+    await expect.poll(() => new URL(page.url()).searchParams.has('profile')).toBe(false)
+    const remoteChatUrl = new URL(page.url())
+    expect(remoteChatUrl.hash).toBe(
+      `#/${encodeURIComponent(miniSessionId)}?connection=${encodeURIComponent(id)}&profile=default`
+    )
+
+    // Opening that exact URL in a brand-new BrowserContext with empty localStorage (and a saved local
+    // default profile set to `work`) loads Mini's transcript cleanly without stamping ?profile=work back.
+    const freshContext = await browser.newContext({ viewport: { width: 1280, height: 820 } })
+    const freshPage = await freshContext.newPage()
+    const freshWs = recordWebSockets(freshPage)
+    await signIn(freshPage, hub, password)
+    await freshPage.addInitScript(() => {
+      window.localStorage.setItem(
+        'hermes:webapp:default-profile:/',
+        JSON.stringify({ connectionId: 'local', profile: 'work' })
+      )
+    })
+    await freshPage.goto(remoteChatUrl.href)
+    await expect(freshPage.getByText(`${A(10)} remote url ok`).first()).toBeVisible({ timeout: 120_000 })
+    expect(new URL(freshPage.url()).searchParams.has('profile')).toBe(false)
+    mini.model.script(U(11), [{ text: [`${A(11)} `, 'fresh ', 'device ', 'reply'] }])
+    await send(freshPage, `${U(11)} reply from fresh device`, 'Enter', freshWs)
+    await expect(freshPage.getByText(`${A(11)} fresh device reply`).first()).toBeVisible({ timeout: 120_000 })
+    expect(mini.model.completions.some(completion => completion.marker === U(11))).toBe(true)
+    expect(hub.model.completions.some(completion => completion.marker === U(11))).toBe(false)
+    await freshContext.close()
+
+    // Also verify clicking an existing Mini session from the sidebar while ?profile=work is in the address bar.
+    await page.goto(`${hub.origin}/?profile=work#/`)
+    await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => new URL(page.url()).searchParams.get('profile')).toBe('work')
+    const existingMiniRow = page
+      .getByRole('group', { name: 'Hermes · Mini' })
+      .getByRole('button', { name: new RegExp(U(10)) })
+      .first()
+    await expect(existingMiniRow).toBeVisible({ timeout: 60_000 })
+    await existingMiniRow.click()
+    await expect(page.getByText(`${A(10)} remote url ok`).first()).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => new URL(page.url()).searchParams.has('profile')).toBe(false)
+    expect(new URL(page.url()).hash).toBe(
+      `#/${encodeURIComponent(miniSessionId)}?connection=${encodeURIComponent(id)}&profile=default`
+    )
+
+    // HADESK-578: Open in new window from Mini's agent menu opens a full-chrome peer tab on Mini.
+    const peerSocketUrls: string[] = []
+    let peerWs: ReturnType<typeof recordWebSockets> | null = null
+    const peerPromise = context.waitForEvent('page', { timeout: 30_000 })
+    context.once('page', opened => {
+      peerWs = recordWebSockets(opened)
+      opened.on('websocket', sock => peerSocketUrls.push(sock.url()))
+    })
+    const miniGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    await miniGroup.hover()
+    await miniGroup.getByRole('button', { name: /Hermes · Mini/ }).click()
+    await page.getByRole('menuitem', { name: 'New window' }).click()
+
+    const peerPage = await peerPromise
+    await expect(composer(peerPage)).toBeVisible({ timeout: 120_000 })
+    await expect(peerPage.getByRole('navigation', { name: 'Hermes' })).toBeVisible({ timeout: 30_000 })
+    const peerUrl = new URL(peerPage.url())
+    expect(peerUrl.searchParams.get('peer')).toBe('1')
+    expect(peerUrl.searchParams.get('profileWindow')).toBe('1')
+    expect(peerUrl.searchParams.get('connectionId')).toBe(id)
+    expect(peerUrl.searchParams.get('profile')).toBe('default')
+    expect(peerUrl.searchParams.has('win')).toBe(false)
+    expect(peerUrl.hash).toBe('#/')
+    expect(peerUrl.href).not.toContain(miniToken)
+    await expect
+      .poll(() => peerSocketUrls.some(url => url.includes(`/api/relay/${id}/api/ws`)), { timeout: 30_000 })
+      .toBe(true)
+    expect(peerSocketUrls.filter(url => url.startsWith(`ws://${mini.host}:`))).toEqual([])
+
+    // Sending a prompt in the new remote-agent window runs on Mini, never Hub.
+    mini.model.script(U(12), [{ text: [`${A(12)} `, 'peer ', 'window ', 'mini'] }])
+    await send(peerPage, `${U(12)} from remote agent window`, 'Enter', peerWs!)
+    await expect(peerPage.getByText(`${A(12)} peer window mini`).first()).toBeVisible({ timeout: 120_000 })
+    expect(mini.model.completions.some(completion => completion.marker === U(12))).toBe(true)
+    expect(hub.model.completions.some(completion => completion.marker === U(12))).toBe(false)
+    await peerPage.close()
     await context.close()
   } finally {
     await browser?.close().catch(() => undefined)

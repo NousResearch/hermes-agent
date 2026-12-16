@@ -18,7 +18,7 @@ const LINES = {
   exitBadge: { at: 9.6, scope: "[data-slot='aui_thread-content']", text: 'exit 1' },
   toolCount: { at: 10, scope: "[data-tool-count='1']", text: '3 results' },
   toolDuration: { at: 10, scope: "[data-tool-count='1']", text: '2.0s' },
-  tickerCount: { at: 10, scope: '[data-tool-ticker]', text: '4 results' },
+  liveRowCount: { at: 10, scope: "[data-tool-count='2']", text: '4 results' },
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
@@ -70,6 +70,8 @@ test.beforeAll(async () => {
   browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
   page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
   await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
+  // The settled turn's edit, command and search sit in its "Worked for" fold (532a8133ae01).
+  await page.locator("[data-slot='aui_turn-work-summary'] button[aria-expanded='false']").click()
   // A terminal row opens on demand; its command and exit badge paint only then.
   await page.locator("[data-slot='aui_thread-content'] button[aria-expanded='false']", { hasText: 'tail build.log' }).click()
 
@@ -115,10 +117,11 @@ test.describe('the redesigned transcript at every chat text size', () => {
     await expectScales('roomContinued')
   })
 
-  test("a single call's count and duration, and a live run's ticker count, grow with the chat text", async () => {
+  // A live run is one row per call now, not a summary over a one-line ticker (532a8133ae01).
+  test("a single call's count and duration, and a live run's row count, grow with the chat text", async () => {
     await expectScales('toolCount')
     await expectScales('toolDuration')
-    await expectScales('tickerCount')
+    await expectScales('liveRowCount')
   })
 
   test('a /usage plan gauge grows with the chat text', async () => {

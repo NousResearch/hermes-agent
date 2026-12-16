@@ -88,6 +88,9 @@ class GatewayGoalManager(_Remote):
     from hermes_cli.goals import GoalManager as _Local
     is_active = _Local.is_active
     has_goal = _Local.has_goal
+    awaiting_user = _Local.awaiting_user
+    judges_after_turn = _Local.judges_after_turn
+    blocker_check_due = _Local.blocker_check_due
     has_contract = _Local.has_contract
     status_line = _Local.status_line
     render_subgoals = _Local.render_subgoals
@@ -105,8 +108,9 @@ class GatewayGoalManager(_Remote):
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
 
-    def resume(self, *, reset_budget=True):
-        return self._rpc("resume", reset_budget=reset_budget)
+    def resume(self, *, reset_budget=True, max_turns=None):
+        kwargs = {"max_turns": max_turns} if max_turns is not None else {}
+        return self._rpc("resume", reset_budget=reset_budget, **kwargs)
 
     def clear(self):
         self._rpc("clear")
@@ -123,8 +127,9 @@ class GatewayGoalManager(_Remote):
     def clear_subgoals(self):
         return self._rpc("clear_subgoals")
 
-    def add_gate(self, command, *, timeout_seconds=None, max_retries=None):
-        kwargs = {k: v for k, v in (("timeout_seconds", timeout_seconds), ("max_retries", max_retries)) if v}
+    def add_gate(self, command, *, timeout_seconds=None, max_retries=None, freeze=None):
+        kwargs = {k: v for k, v in (("timeout_seconds", timeout_seconds), ("max_retries", max_retries),
+                                    ("freeze", list(freeze or ()))) if v}
         return self._rpc("add_gate", command, **kwargs)
 
     def remove_gate(self, index_1based):
@@ -145,6 +150,14 @@ class GatewayGoalManager(_Remote):
     def stop_waiting(self):
         return bool(self._rpc("stop_waiting"))
 
+    def start_blocker_verify(self):
+        decision = self._rpc("start_blocker_verify")
+        return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
+
+    def abandon_blocker_verify(self):
+        decision = self._rpc("abandon_blocker_verify")
+        return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
+
     def is_waiting(self):
         """Barrier check (and lazy clear) where the barrier lives: the pid / process session is the
         gateway's. A state with no barrier answers locally, so the idle poll costs no round trip."""
@@ -162,10 +175,10 @@ class GatewayGoalManager(_Remote):
         return GoalCommandResult(**{k: v for k, v in result.items() if k in GoalCommandResult.__dataclass_fields__})
 
     def evaluate_after_turn(self, last_response, *, user_initiated=True, background_processes=None,
-                            active_delegations=0):
+                            active_delegations=0, count_reply_misses=True):
         """The judge runs in the gateway (``auxiliary.goal_judge``), with the gateway's background
         processes and delegations; the decision dict is main's."""
-        decision = self._rpc("evaluate_after_turn", last_response or "")
+        decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses)
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}

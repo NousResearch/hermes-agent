@@ -255,7 +255,7 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
     expect(filesBgImage).not.toBe(topPane.groupBgImage)
     expect(filesBgImage).not.toContain('portal-noise')
 
-    // 3. Portal composer editor and placeholder scale with Chat Text Size (Default 110% -> Large 125%).
+    // 3. Portal composer editor and placeholder scale with Chat Text Size (110% -> 125%).
     const defaultMetrics = await readPortalComposerMetrics(page)
 
     expect(defaultMetrics).not.toBeNull()
@@ -270,7 +270,7 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
 
     const scaleRow = page.locator('#setting-field-appearance\\.chat-text-scale')
     await expect(scaleRow).toBeVisible({ timeout: 30_000 })
-    await scaleRow.getByRole('button', { name: 'Large', exact: true }).click()
+    await scaleRow.getByRole('button', { name: '125%', exact: true }).click()
 
     await expect
       .poll(() =>
@@ -298,7 +298,7 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
     expect(largeMetrics!.placeholderFontSize).toBeCloseTo((15 * 125) / 110, 1)
     expect(largeMetrics!.placeholderHeight).toBeCloseTo((22 * 125) / 110, 1)
 
-    // Touch Webapp keeps the 16px zoom floor at Default (110%) and scales the editor to ~17px at Large (125%).
+    // Touch Webapp keeps the 16px zoom floor at 110% and scales the editor to ~17px at 125%.
     const touchContext = await browser.newContext({
       colorScheme: 'light',
       hasTouch: true,
@@ -318,7 +318,7 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
       const touchMedia = await touchPage.evaluate(() => window.matchMedia('(hover: none), (pointer: coarse)').matches)
       expect(touchMedia).toBe(true)
 
-      // Hydrated preference is currently Large (125%): touch editor must scale above the 16px floor.
+      // Hydrated preference is currently 125%: touch editor must scale above the 16px floor.
       await expect
         .poll(() =>
           touchPage.evaluate(() =>
@@ -331,13 +331,13 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
       expect(touchLarge!.inputFontSize).toBeCloseTo((15 * 125) / 110, 1)
       expect(touchLarge!.placeholderFontSize).toBeCloseTo((15 * 125) / 110, 1)
 
-      // Switching back to Default (110%) via Settings keeps the 16px iOS-zoom floor on touch.
+      // Switching back to 110% via Settings keeps the 16px iOS-zoom floor on touch.
       await touchPage.evaluate(() => {
         window.location.hash = '#/settings?tab=config:appearance'
       })
       const touchScaleRow = touchPage.locator('#setting-field-appearance\\.chat-text-scale')
       await expect(touchScaleRow).toBeVisible({ timeout: 30_000 })
-      await touchScaleRow.getByRole('button', { name: 'Default', exact: true }).click()
+      await touchScaleRow.getByRole('button', { name: '110%', exact: true }).click()
       await expect
         .poll(() =>
           touchPage.evaluate(() =>

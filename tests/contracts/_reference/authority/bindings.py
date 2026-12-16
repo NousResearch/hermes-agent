@@ -11,7 +11,7 @@ import copy
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional
 
@@ -28,7 +28,7 @@ from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES, OwnerRule
 from persistence.conversation.sessions import SessionLineageKind
 from persistence.core.canonical import canonical_json
 from persistence.core.identity import JsonValue
-from session_rules.legacy_local import binding_names, client_history_row, legacy_history_row, not_client_labels, same_owner, validate_legacy_row
+from session_rules.legacy_local import binding_names, client_history_row, legacy_history_row, login_owned_by, not_client_labels, validate_legacy_row
 
 from .._authority import AuthorityState, authority_state
 from .._lease_fence import refuse_live_leases
@@ -148,10 +148,10 @@ def _row_project_id(policy: Mapping[str, Any]) -> Any:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def legacy_account_label(row: Mapping[str, Any]) -> bool:
-    """Whether the row's user is the Desktop Nous-account stamp, a label and not an owner."""
+def legacy_account_label(row: Mapping[str, Any], rule: Optional[OwnerRule] = None) -> bool:
+    """Whether the row's user is a Desktop/client-app Nous-account stamp, a label and not an owner."""
     user_id = row.get("user_id")
-    return row["source"] == "desktop" and isinstance(user_id, str) and user_id.startswith("nous:")
+    return (row.get("source") == "desktop" or client_history_row(legacy_row(row), rule)) and isinstance(user_id, str) and user_id.startswith("nous:")
 
 
 def legacy_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -224,9 +224,9 @@ def _reserved_row(handle: Any, binding: NewSessionBinding, receipt: dict[str, An
     return row
 
 
-def _owner_user(row: Mapping[str, Any]) -> Any:
-    """The row's owner identity; the Desktop Nous-account label is none."""
-    return None if legacy_account_label(row) else row.get("user_id")
+def _owner_user(row: Mapping[str, Any], owner: Optional[OwnerRule] = None) -> Any:
+    """The row's owner identity; a Desktop/client-app Nous-account label is none."""
+    return None if legacy_account_label(row, owner) else row.get("user_id")
 
 
 def _routed(row: Mapping[str, Any]) -> bool:
@@ -383,6 +383,9 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         saved = self._committed()[0].get(HISTORY_PREFIX + str(session_id))
         return None if saved is None else json.dumps(saved, separators=(",", ":"))
 
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        return {sid: self.history_binding(sid) for sid in session_ids}
+
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:
         meta, sessions = self._committed()
         owner = local_lineage_owner(meta, sessions, str(session_id))
@@ -441,7 +444,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return True
         if not history_row(row, owner):
             return False
-        if _owner_user(row) and not same_owner(row["user_id"], subject, owner):
+        if _owner_user(row, owner) and not login_owned_by(row, subject, owner):
             raise ProofRejected("session", sid)
         if not may_create:
             raise ProofRejected("session", sid)
@@ -453,7 +456,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if row is None or _routed(row) or HISTORY_PREFIX + sid in meta:
             return
         own_profile = row.get("profile_name") in (None, "", self._backend.owner_profile or "default")
-        if own_profile and _owner_user(row) and same_owner(row["user_id"], subject, owner):
+        if own_profile and _owner_user(row, owner) and login_owned_by(row, subject, owner):
             return
         if not native_transport:
             raise ProofRejected("session", sid)

@@ -13,10 +13,15 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
+  getSessionOwnerHints,
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+// Cycle (session-states imports this module): $sessionTiles is read only inside functions.
+import { $sessionTiles } from './session-states'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -29,7 +34,7 @@ import { isBrowserWindow, isSecondaryWindow } from './windows'
  * session-id rotation — same durable-id rule as `$sessionColorOverrides`:
  *
  *  1. SEEN WATERMARKS — the message_count last acknowledged for a session
- *     (set when the user opens it, kept current while it stays selected, and
+ *     (set when the user opens it, kept current while it stays on screen, and
  *     seeded on FIRST SIGHT of an unknown session so a fresh install doesn't
  *     paint every row green). A row whose live `message_count` exceeds its
  *     watermark is unread — this is what reconstructs the green dot for a
@@ -157,6 +162,29 @@ const rowsFor = (lists: readonly SessionInfo[][]): SessionInfo[] => lists.flat()
 const isSelected = (row: SessionInfo, selected: null | string): boolean =>
   Boolean(selected && sessionMatchesStoredId(row, selected))
 
+/** The sessions on screen: the primary selection plus the focused tab. A tab is never the
+ *  selection, so keying on the selection alone let a focused tab's own new messages paint
+ *  it unread on every list refresh (the live busy-to-idle edge already keys on focus). */
+const onScreenIds = (): string[] =>
+  [...new Set([$selectedStoredSessionId.get(), $focusedStoredSessionId.get()])].filter((id): id is string =>
+    Boolean(id)
+  )
+
+const isOnScreen = (row: SessionInfo, ids: readonly string[]): boolean => ids.some(id => isSelected(row, id))
+
+/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
+ *  session in another profile must not be acked in its place. */
+function focusedTileOwner(id: string): null | string {
+  if (!$focusedSessionIsTile.get() || $focusedStoredSessionId.get() !== id) {
+    return null
+  }
+
+  const tile = $sessionTiles.get().find(t => t.storedSessionId === id)
+  const owner = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
+
+  return owner ? normalizeProfileKey(owner) : null
+}
+
 /** The persistence bucket a row belongs to — its OWN profile, never the live
  *  gateway's (the lists are routinely cross-profile). */
 const profileKeyForRow = (row: SessionInfo): string => normalizeProfileKey(row.profile)
@@ -187,11 +215,56 @@ function resolveLoadedRow(storedSessionId: string): SessionInfo | undefined {
 const unlistedProfile = (hint?: null | string): string =>
   normalizeProfileKey((hint ?? '').trim() || $activeGatewayProfile.get())
 
-/** Bucket for a bare stored id: its row's profile, else the live gateway's. */
-const resolveProfile = (storedSessionId: string): string => {
-  const row = resolveLoadedRow(storedSessionId)
+/** Bucket for an unlisted stored id when acking without a loaded list row:
+ *  explicit hint wins; else an unambiguous `$unlistedSessionOwnerRows` entry
+ *  (e.g. a hidden Bot Chat restored on reload); else the live gateway's. */
+function unlistedOwnerProfile(storedSessionId: string, hint?: null | string): string {
+  const explicit = (hint ?? '').trim()
 
-  return row ? profileKeyForRow(row) : unlistedProfile()
+  if (explicit) {
+    return normalizeProfileKey(explicit)
+  }
+
+  const matches = $unlistedSessionOwnerRows.get().filter(row => sessionMatchesStoredId(row, storedSessionId))
+
+  if (matches.length === 1 && matches[0].profile) {
+    return profileKeyForRow(matches[0])
+  }
+
+  return unlistedProfile()
+}
+
+/** Owning profile for a bare selected stored id during list refresh:
+ *  - a single recorded owner hint wins (e.g. beta's hidden Bot Chat colliding
+ *    with alpha's loaded row);
+ *  - multiple owner hints (or unlisted + loaded rows in distinct profiles)
+ *    fail closed with `null` so refresh never guesses and erases alpha's gap;
+ *  - zero hints falls back to the loaded row's profile, else the live gateway. */
+function resolveSelectedOwnerProfile(storedSessionId: string): null | string {
+  const hints = getSessionOwnerHints(storedSessionId)
+
+  if (hints.length > 1) {
+    return null
+  }
+
+  const hinted = (hints[0]?.targetProfile || hints[0]?.profile || '').trim()
+
+  if (hinted) {
+    return normalizeProfileKey(hinted)
+  }
+
+  const unlisted = $unlistedSessionOwnerRows.get().filter(row => sessionMatchesStoredId(row, storedSessionId))
+  const loaded = resolveLoadedRow(storedSessionId)
+
+  if (unlisted.length > 0 && loaded) {
+    const loadedProfile = profileKeyForRow(loaded)
+
+    if (unlisted.some(row => row.profile && profileKeyForRow(row) !== loadedProfile)) {
+      return null
+    }
+  }
+
+  return loaded ? profileKeyForRow(loaded) : unlistedProfile()
 }
 
 /** Write a profile's marker bucket, dropping the key when it empties so we
@@ -379,11 +452,12 @@ export function isMessagingCompletion(storedSessionId: string, profile?: string)
  *  no loaded row it lands in `profileHint`'s, falling back to the active
  *  gateway's — the only place a live edge can come from. */
 export function markSessionUnreadFinished(storedSessionId: string, profileHint?: null | string): void {
-  const row = resolveLoadedRow(storedSessionId)
+  const hint = (profileHint ?? '').trim() || undefined
+  const row = resolveOwnedRow(storedSessionId, hint)
 
   writeUnread(
     storedSessionId,
-    row ? profileKeyForRow(row) : unlistedProfile(profileHint),
+    row ? profileKeyForRow(row) : unlistedProfile(hint),
     row ? sessionPinId(row) : storedSessionId
   )
 }
@@ -429,7 +503,8 @@ export function ackStoredSessionId(storedSessionId: null | string, profileHint?:
     return
   }
 
-  const row = resolveLoadedRow(storedSessionId)
+  const hint = (profileHint ?? '').trim() || undefined
+  const row = resolveOwnedRow(storedSessionId, hint)
 
   if (row) {
     ackSessionRow(row)
@@ -437,27 +512,105 @@ export function ackStoredSessionId(storedSessionId: null | string, profileHint?:
     return
   }
 
-  const profile = unlistedProfile(profileHint)
+  const profile = unlistedOwnerProfile(storedSessionId, hint)
   const markers = $unreadFinishedMarkers.get()[profile]
 
-  if (!markers) {
-    return
+  if (markers) {
+    const next = markers.filter(id => id !== storedSessionId)
+
+    if (next.length !== markers.length) {
+      setMarkerBucket(profile, next)
+    }
   }
 
-  const next = markers.filter(id => id !== storedSessionId)
+  // Drop the transient dot for an unlisted (e.g. hidden Bot Chat) id once no
+  // profile still holds a marker for it — opening a compressed Bot Chat clears
+  // the live tip via markSessionRead, leaving its durable registry id stranded
+  // in $unreadFinishedSessionIds otherwise.
+  const stillMarked = Object.values($unreadFinishedMarkers.get()).some(ids => ids.includes(storedSessionId))
 
-  if (next.length !== markers.length) {
-    setMarkerBucket(profile, next)
+  if (!stillMarked) {
+    const current = $unreadFinishedSessionIds.get()
+
+    if (current.includes(storedSessionId)) {
+      $unreadFinishedSessionIds.set(current.filter(id => id !== storedSessionId))
+    }
   }
 }
 
+type OwnerHintTarget =
+  | null
+  | string
+  | undefined
+  | {
+      ownerProfile?: string
+      ownerRoute?: { profile?: string; targetProfile?: string }
+    }
+
+/** Ack from a selection/focus/tile listener: explicit owner wins, a single
+ *  recorded owner hint wins, and ambiguous multi-owner hints fail closed so an
+ *  unscoped listener never acknowledges another profile's loaded row. */
+export function ackSessionWithOwnerHints(storedSessionId: null | string, explicitOwner?: OwnerHintTarget): void {
+  if (!storedSessionId) {
+    return
+  }
+
+  const rawOwner =
+    typeof explicitOwner === 'string'
+      ? explicitOwner
+      : explicitOwner?.ownerRoute?.targetProfile || explicitOwner?.ownerRoute?.profile || explicitOwner?.ownerProfile
+  const owner = (rawOwner ?? '').trim()
+
+  if (owner) {
+    ackStoredSessionId(storedSessionId, owner)
+
+    return
+  }
+
+  const hints = getSessionOwnerHints(storedSessionId)
+
+  if (hints.length > 1) {
+    return
+  }
+
+  ackStoredSessionId(storedSessionId, hints[0]?.targetProfile || hints[0]?.profile)
+}
+
+export interface AckAllSessionsReadOptions {
+  /** When true (Portal shell, where the sidebar spans every profile), also
+   *  clear unlisted persisted markers in profiles with no loaded rows (e.g. a
+   *  hidden agent whose only conversation is its hidden Bot Chat). */
+  includeUnloadedProfiles?: boolean
+}
+
 /** Sidebar "Mark all as read" — ack every LOADED row (watermark := its current
- *  count, markers retired) so the persisted layer doesn't repaint the dots the
- *  user just dismissed on the next list refresh. Rows not loaded keep their
- *  state: an unseen session in a collapsed profile stays honestly unread. */
-export function ackAllSessionsRead(): void {
-  for (const row of rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])) {
+ *  count, markers retired) and retire hidden-session markers in loaded
+ *  profiles (plus the active gateway's) so the persisted layer doesn't repaint
+ *  dots the user just dismissed. Collapsed/unloaded profiles keep their state
+ *  unless `includeUnloadedProfiles` is set by a shell that spans all profiles. */
+export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSessionsReadOptions = {}): void {
+  const loaded = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
+  const loadedProfiles = new Set<string>([normalizeProfileKey($activeGatewayProfile.get())])
+
+  for (const row of loaded) {
+    loadedProfiles.add(profileKeyForRow(row))
     ackSessionRow(row)
+  }
+
+  const markers = $unreadFinishedMarkers.get()
+
+  if (includeUnloadedProfiles) {
+    if (Object.keys(markers).length) {
+      $unreadFinishedMarkers.set({})
+    }
+
+    return
+  }
+
+  for (const profile of loadedProfiles) {
+    if (markers[profile]?.length) {
+      setMarkerBucket(profile, [])
+    }
   }
 }
 
@@ -519,10 +672,9 @@ export function forgetSessionUnread(
  *  up green on first sight. Known, unselected rows are left alone — the gap
  *  between their watermark and live count IS the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
-  const selected = $selectedStoredSessionId.get()
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
-  const selectedProfile = selected ? resolveProfile(selected) : null
+  const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
   const seen = $sessionSeenCounts.get()
   let next: null | SeenCounts = null
 
@@ -540,7 +692,7 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     const durableId = sessionPinId(row)
     const bucket = next?.[profile] ?? seen[profile]
 
-    if (profile === selectedProfile && isSelected(row, selected)) {
+    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
       }
@@ -611,7 +763,7 @@ function pruneSeenCounts(seen: SeenCounts, rows: readonly SessionInfo[]): SeenCo
  *  brand-new session's first turn isn't flushed to the list until persisted —
  *  are preserved, not dropped. */
 function recomputeUnread(): void {
-  const selected = $selectedStoredSessionId.get()
+  const onScreen = onScreenIds()
   const markers = $unreadFinishedMarkers.get()
   const seen = $sessionSeenCounts.get()
   const unread: string[] = []
@@ -627,7 +779,7 @@ function recomputeUnread(): void {
   // by row id, so dotting a same-id row from another profile would just put a
   // dot on the session you have open.
   for (const row of rowsFor([$sessions.get(), $cronSessions.get()])) {
-    if (isSelected(row, selected)) {
+    if (isOnScreen(row, onScreen)) {
       continue
     }
 
@@ -644,7 +796,7 @@ function recomputeUnread(): void {
 
   // Messaging rows: explicit (live-edge) markers only — see header comment.
   for (const row of $messagingSessions.get()) {
-    if (!isSelected(row, selected) && isMarked(row, sessionPinId(row))) {
+    if (!isOnScreen(row, onScreen) && isMarked(row, sessionPinId(row))) {
       unread.push(row.id)
     }
   }
@@ -653,7 +805,7 @@ function recomputeUnread(): void {
   const loadedRows = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
 
   for (const id of $unreadFinishedSessionIds.get()) {
-    if (id !== selected && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
+    if (!onScreen.includes(id) && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
       unread.push(id)
     }
   }
@@ -733,5 +885,5 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
   // synchronously by setSelectedStoredSessionId — this is the persisted half).
   // Unary on purpose: nanostores hands a listener (value, oldValue), and the
   // old selection would otherwise arrive as the profile hint.
-  $selectedStoredSessionId.listen(id => ackStoredSessionId(id))
+  $selectedStoredSessionId.listen(id => ackSessionWithOwnerHints(id))
 }

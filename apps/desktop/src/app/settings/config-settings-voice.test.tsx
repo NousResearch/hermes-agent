@@ -1,0 +1,303 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
+import { createRef } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as ConfigApi from '@/api/config'
+
+import type { ConfigSettings as ConfigSettingsType } from './config-settings'
+
+// Settings > Voice provider pickers: the TTS options from the backend schema and the STT picker
+// built from the backend's Speech-to-Text rows. Kept apart from the autosave suite so their provider
+// mocks and Radix patches stay here.
+
+const getHermesConfigRecord = vi.fn()
+const getHermesConfigSchema = vi.fn()
+const saveHermesConfig = vi.fn()
+const getToolsetConfig = vi.fn()
+const selectToolsetProvider = vi.fn()
+
+vi.mock('@/hermes', async () => ({
+  ...(await vi.importActual<typeof ConfigApi>('@/api/config')),
+  profileScopeKey: (scope?: unknown) => (typeof scope === 'string' && scope.trim()) || 'default',
+  getHermesConfigRecord: (profile?: string) => getHermesConfigRecord(profile),
+  getHermesConfigSchema: () => getHermesConfigSchema(),
+  saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
+  getElevenLabsVoices: () => Promise.resolve({ available: false }),
+  getTerminalBackends: () => Promise.resolve({ backends: [] }),
+  getStatus: () => Promise.resolve({ config_unset: [] }),
+  getToolsetConfig: (name: string, scope?: unknown) => getToolsetConfig(name, scope),
+  selectToolsetProvider: (name: string, provider: string, model?: string, scope?: unknown) =>
+    selectToolsetProvider(name, provider, model, scope),
+  setApiRequestProfile: () => {}
+}))
+
+vi.mock('../hooks/use-on-profile-switch', () => ({ useOnProfileSwitch: () => {} }))
+
+vi.mock('@/store/settings-scope', () => ({
+  $settingsRequestProfile: atom<string | undefined>('default'),
+  $settingsScopeEditsNonDefault: atom(false),
+  $settingsScopeOverride: atom<null | string>(null),
+  $settingsScopeProfile: atom<string>('default')
+}))
+
+vi.mock('@/store/projects', () => ({
+  $worktreeRefreshToken: atom(0),
+  repoDiscoveryPolicyFromConfig: (config: { checkpoints?: unknown }) => ({ checkpoints: config.checkpoints }),
+  repoDiscoveryPolicySignature: (policy: unknown) => JSON.stringify(policy),
+  scanAndRecordRepos: vi.fn().mockResolvedValue(undefined)
+}))
+
+let ConfigSettings: typeof ConfigSettingsType
+
+beforeAll(async () => {
+  ;({ ConfigSettings } = await import('./config-settings'))
+}, 60_000)
+
+beforeEach(() => {
+  getHermesConfigSchema.mockResolvedValue({ fields: {} })
+  saveHermesConfig.mockResolvedValue({ ok: true })
+  getToolsetConfig.mockRejectedValue(new Error('no toolset config'))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+function renderVoiceSettings() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+}
+
+describe('ConfigSettings voice providers', () => {
+  // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
+  beforeAll(() => {
+    for (const [name, value] of [
+      ['scrollIntoView', vi.fn()],
+      ['hasPointerCapture', vi.fn(() => false)],
+      ['releasePointerCapture', vi.fn()]
+    ] as const) {
+      Object.defineProperty(Element.prototype, name, { configurable: true, value })
+    }
+  })
+
+  it('offers a plugin-registered TTS provider from the backend schema (#136485)', async () => {
+    getHermesConfigRecord.mockResolvedValue({ tts: { provider: 'edge' } })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'tts.provider': { type: 'select', options: ['edge', 'openai', 'fish-audio'] } }
+    })
+
+    renderVoiceSettings()
+
+    fireEvent.pointerDown(await fieldCombobox('tts.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+
+    expect(await screen.findByRole('option', { name: 'Fish-Audio' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Edge' })).toBeTruthy()
+  })
+
+  it('picks speech-to-text from the backend rows with their readiness, before any provider is set', async () => {
+    const row = (name: string, sttProvider: string, status: string, envVars: unknown[] = []) => ({
+      name,
+      stt_provider: sttProvider,
+      status,
+      env_vars: envVars,
+      post_setup: null,
+      is_active: false,
+      tag: ''
+    })
+
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [
+        row('Local Whisper', 'local', 'ready'),
+        row('Groq', 'groq', 'needs_keys', [{ key: 'GROQ_API_KEY', prompt: 'Groq API key', is_set: false }]),
+        row('Probe ASR (plugin)', 'probe-asr', 'ready')
+      ]
+    })
+    selectToolsetProvider.mockResolvedValue({ ok: true })
+
+    renderVoiceSettings()
+
+    // Unset stt.provider is Local Whisper (autodetect), and the page still draws its picker.
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toContain('Local Whisper'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+
+    expect(await screen.findByRole('option', { name: 'Probe ASR (plugin)' })).toBeTruthy()
+    const groq = screen.getByRole('option', { name: /Groq/ })
+    expect(groq.textContent).toContain('Needs keys')
+
+    fireEvent.click(groq)
+
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalledWith('stt', 'Groq', undefined, 'default'))
+    // The pick still needs its key: the field to add it opens right below the picker.
+    expect(await screen.findByText('GROQ_API_KEY')).toBeTruthy()
+    // The backend wrote stt.provider; the page never re-saves it as a draft edit.
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+  it('keeps the schema-driven select against a backend whose rows carry no stt_provider', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'groq' } })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'stt.provider': { type: 'select', options: ['local', 'groq', 'openai'] } }
+    })
+    // An older backend: the managed row still carries managed_nous_feature, nothing names stt_provider.
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [
+        { name: 'Nous Subscription', managed_nous_feature: 'openai_audio', env_vars: [], status: 'needs_auth' },
+        { name: 'Groq', env_vars: [], status: 'ready' }
+      ]
+    })
+
+    renderVoiceSettings()
+
+    await waitFor(() => expect(getToolsetConfig).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 50))
+    fireEvent.pointerDown(await fieldCombobox('stt.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+
+    expect(await screen.findByRole('option', { name: 'Local' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Openai' })).toBeTruthy()
+  })
+  const sttRow = (name: string, sttProvider: string, status: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    stt_provider: sttProvider,
+    status,
+    env_vars: [],
+    post_setup: null,
+    is_active: false,
+    tag: '',
+    ...extra
+  })
+
+  it('names what autodetect runs for an unset provider and warns only when nothing can run', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'groq',
+      providers: [
+        sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' }),
+        sttRow('Groq', 'groq', 'ready')
+      ]
+    })
+
+    const { unmount } = renderVoiceSettings()
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toBe('Automatic: Groq'))
+    expect(screen.queryByText(/isn’t ready|can run for this agent/)).toBeNull()
+    unmount()
+
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'none',
+      providers: [sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' })]
+    })
+    renderVoiceSettings()
+    const none = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(none.textContent).toBe('Automatic: nothing ready'))
+    expect(await screen.findByText(/No speech-to-text provider can run for this agent yet/)).toBeTruthy()
+  })
+
+  it('names the credential autodetect bills, an off state when STT is disabled, and an unentitled plan', async () => {
+    const rows = [
+      sttRow('Nous Subscription', 'openai', 'ready', { managed_nous_feature: 'stt' }),
+      sttRow('OpenAI', 'openai', 'ready')
+    ]
+
+    const show = async (config: Record<string, unknown>, auto: string, providers = rows) => {
+      getHermesConfigRecord.mockResolvedValue({ stt: config })
+      getToolsetConfig.mockResolvedValue({ name: 'stt', has_category: true, stt_auto_provider: auto, providers })
+      const view = renderVoiceSettings()
+      const picker = await fieldCombobox('stt.provider')
+
+      return { picker, view }
+    }
+
+    // The backend says which credential the unset provider resolves to; no tie-break here.
+    let { picker, view } = await show({ enabled: true }, 'openai')
+    await waitFor(() => expect(picker.textContent).toBe('Automatic: OpenAI'))
+    view.unmount()
+    ;({ picker, view } = await show({ enabled: true }, 'nous'))
+    await waitFor(() => expect(picker.textContent).toBe('Automatic: Nous Subscription'))
+    view.unmount()
+
+    // Speech-to-text off: an off state, no "nothing ready" warning or setup.
+    ;({ picker, view } = await show({ enabled: false }, 'disabled', [
+      sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' })
+    ]))
+    await waitFor(() => expect(picker.textContent).toBe('Automatic (speech-to-text is off)'))
+    expect(screen.queryByText(/No speech-to-text provider can run/)).toBeNull()
+    view.unmount()
+
+    // A signed-in user whose plan lacks it: the dropdown tag says so, not "Needs sign-in".
+    ;({ picker } = await show({ enabled: true, provider: 'groq' }, '', [
+      sttRow('Nous Subscription', 'openai', 'needs_auth', { managed_nous_feature: 'stt', auth_detail: 'not_entitled' }),
+      sttRow('Groq', 'groq', 'ready')
+    ]))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const option = await screen.findByRole('option', { name: /Nous Subscription/ })
+    expect(option.textContent).toContain('Not in your plan')
+    expect(option.textContent).not.toContain('sign-in')
+  })
+
+  it('offers plans, not sign-in, to a signed-in Nous user whose plan lacks it; xAI also takes a key', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'nous' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: null,
+      providers: [
+        sttRow('Nous Subscription', 'openai', 'needs_auth', {
+          managed_nous_feature: 'stt',
+          auth_detail: 'not_entitled'
+        })
+      ]
+    })
+
+    const { unmount } = renderVoiceSettings()
+    expect(await screen.findByRole('button', { name: 'View plans' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+    unmount()
+
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'xai' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: null,
+      providers: [
+        sttRow('xAI', 'xai', 'needs_auth', {
+          post_setup: 'xai_grok',
+          alt_env_vars: [{ key: 'XAI_API_KEY', prompt: 'xAI API key', is_set: false }]
+        })
+      ]
+    })
+    renderVoiceSettings()
+    expect(await screen.findByText('XAI_API_KEY')).toBeTruthy()
+  })
+})
+
+async function fieldCombobox(key: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const box = screen.queryAllByRole('combobox').find(el => el.closest(`[id="setting-field-${key}"]`))
+
+    if (!box) {
+      throw new Error(`no ${key} picker yet`)
+    }
+
+    return box
+  })
+}

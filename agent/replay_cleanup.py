@@ -15,8 +15,11 @@ from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
-from agent.message_metadata import mark_redacted
-from session_rules.turns import drop_stale_api_content, drop_typed_ask, is_compaction_summary_message
+from agent.message_metadata import mark_redacted, typed_ask_text
+from session_rules.turns import (
+    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, _content_text_for_contains,
+    _part_text, _with_part_text, drop_stale_api_content, drop_typed_ask, is_compaction_summary_message,
+)
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -218,14 +221,98 @@ def _is_expired(ts: Any, now: float, expiry_seconds: float) -> bool:
     return not 0 <= age <= expiry_seconds
 
 
-def _expired_copy(msg: dict[str, Any], content: str) -> dict[str, Any]:
+def _expired_copy(msg: dict[str, Any], content: Any, *, drop_ask: bool = True) -> dict[str, Any]:
     redacted = dict(msg)
     redacted["content"] = content
     # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
     drop_stale_api_content(redacted)
-    drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+    if drop_ask:
+        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
     mark_redacted(redacted)  # a summary prepared from the confirmation must not splice it back
     return redacted
+
+
+def _carrier_chunks(content: Any) -> list[Optional[list[list[str]]]]:
+    """Per content part, ``[kind, text]`` chunks (kind: ``handoff``/``live``/``marker``), None for non-text parts.
+
+    A merged carrier is ``[header] live tail, delimiter, handoff, end marker[, restated live ask]``; a
+    user-leading one is ``handoff, end marker, live ask``. The handoff runs to the LAST end marker."""
+    parts = content if isinstance(content, list) else [content]
+    texts = [_part_text(p) for p in parts]
+    last = max((i for i, t in enumerate(texts) if isinstance(t, str) and _SUMMARY_END_MARKER in t), default=None)
+    # The delimiter, not the summary prefix, marks a merge: a flagged carrier may hold a legacy prefix.
+    state = "prior" if _MERGED_SUMMARY_DELIMITER in _content_text_for_contains(content) else "handoff"
+    out: list[Optional[list[list[str]]]] = []
+    for i, text in enumerate(texts):
+        if not isinstance(text, str):
+            out.append(None)
+            continue
+        chunks: list[list[str]] = []
+        if state == "prior":
+            before, sep, text = text.partition(_MERGED_SUMMARY_DELIMITER)
+            chunks.append(["live", before])
+            if sep:
+                chunks.append(["marker", sep])
+                state = "handoff"
+        if state == "handoff" and text:
+            if i == last:
+                handoff, sep, rest = text.rpartition(_SUMMARY_END_MARKER)
+                chunks += [["handoff", handoff], ["marker", sep], ["live", rest]]
+                state = "after"
+            else:
+                chunks.append(["handoff", text])
+        elif state == "after" and text:
+            chunks.append(["live", text])
+        out.append(chunks)
+    return out
+
+
+def _live_body(chunk: str) -> tuple[str, str, str]:
+    """Split a live chunk into (structural prefix, human text, trailing whitespace)."""
+    stripped = chunk.lstrip()
+    lead = chunk[: len(chunk) - len(stripped)]
+    if stripped.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
+        rest = stripped[len(_MERGED_PRIOR_CONTEXT_HEADER):]
+        body = rest.lstrip()
+        lead += _MERGED_PRIOR_CONTEXT_HEADER + rest[: len(rest) - len(body)]
+        stripped = body
+    body = stripped.rstrip()
+    return lead, body, stripped[len(body):]
+
+
+def _expire_summary_carrier(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Expire confirmations in a stale summary carrier's handoff only; None when nothing changes.
+
+    The handoff quotes older turns, so only the phrase is replaced. The carried live text keeps ordinary
+    handling: a user's own stale confirmation there becomes the expiry sentinel; assistant text and an
+    unrelated user ask (and its ``typed_ask`` stamp) stay as they are."""
+    content = msg.get("content")
+    chunked = _carrier_chunks(content)
+    live_text = " ".join(_live_body(c[1])[1] for chunks in chunked if chunks for c in chunks if c[0] == "live")
+    expire_live = msg.get("role") == "user" and is_dangerous_confirmation(live_text)
+    sentinel_left = expire_live
+    for chunks in chunked:
+        for chunk in chunks or ():
+            if chunk[0] == "handoff":
+                chunk[1] = _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, chunk[1])
+            elif chunk[0] == "live" and expire_live:
+                lead, body, tail = _live_body(chunk[1])
+                if body:
+                    chunk[1] = lead + (_EXPIRED_CONFIRMATION_SENTINEL if sentinel_left else "") + tail
+                    sentinel_left = False
+    if isinstance(content, list):
+        new_content = [
+            part if chunks is None else _with_part_text(part, "".join(c[1] for c in chunks))
+            for part, chunks in zip(content, chunked)
+        ]
+        # A live text part emptied by the sentinel goes away: providers reject empty text blocks.
+        new_content = [p for p, old in zip(new_content, content) if _part_text(p) != "" or _part_text(old) == ""]
+    else:
+        new_content = "".join(c[1] for c in chunked[0] or ())
+    if new_content == content:
+        return None
+    logger.debug("Redacting stale dangerous-confirmation text in a compaction summary carrier")
+    return _expired_copy(msg, new_content, drop_ask=expire_live or is_dangerous_confirmation(typed_ask_text(msg)))
 
 
 def strip_stale_dangerous_confirmations(
@@ -249,14 +336,15 @@ def strip_stale_dangerous_confirmations(
     for msg in agent_history:
         ts = msg.get("timestamp") if isinstance(msg, dict) else None
         content = msg.get("content") if isinstance(msg, dict) else None
-        if ts is None or not is_dangerous_confirmation(content) or not _is_expired(ts, now, expiry_seconds):
+        text = _content_text_for_contains(content) if isinstance(content, (str, list)) else None
+        if ts is None or not is_dangerous_confirmation(text) or not _is_expired(ts, now, expiry_seconds):
             cleaned.append(msg)
         elif is_compaction_summary_message(msg):
-            # A summary is stamped with the newest row it covers, so every confirmation it quotes is at
-            # least as old as the summary. Replace only the quoted phrase; keep the rest of the handoff.
-            logger.debug("Redacting stale dangerous-confirmation text quoted in a compaction summary")
-            cleaned.append(_expired_copy(msg, _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, content)))
-        elif msg.get("role") == "user":
+            # A summary is stamped with the newest row it covers (a carrier with its own, newer stamp), so
+            # every confirmation it quotes is at least as old. Only the handoff and a user's own carried
+            # confirmation expire; the rest of the carrier is untouched.
+            cleaned.append(_expire_summary_carrier(msg) or msg)
+        elif msg.get("role") == "user" and isinstance(content, str):
             logger.debug("Redacting stale dangerous-confirmation text in user message: %r", str(content)[:80])
             cleaned.append(_expired_copy(msg, _EXPIRED_CONFIRMATION_SENTINEL))
         else:

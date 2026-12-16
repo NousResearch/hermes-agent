@@ -1264,10 +1264,10 @@ def _build_gateway_agent_history(
             observed_group_context.append(str(content).strip())
             continue
 
-        # Rich tool_calls/tool-result rows pass through intact so the API sees valid assistant→tool sequences.
+        # Rich tool_calls/tool-result rows pass through intact (valid assistant→tool sequences); a summary carrier keeps its stamp.
         if "tool_calls" in msg or "tool_call_id" in msg or role == "tool":
-            clean_msg = {k: v for k, v in msg.items() if k not in {"timestamp", "observed"}}
-            agent_history.append(clean_msg)
+            dropped = {"observed"} if role == "assistant" and is_compaction_scaffolding(msg) else {"timestamp", "observed"}
+            agent_history.append({k: v for k, v in msg.items() if k not in dropped})
         elif content or _has_replayable_sidecar(role, content, msg):
             replay_timestamp = msg.get("timestamp")
             # Clean before rendering: a timestamp prefix hides recovery notes

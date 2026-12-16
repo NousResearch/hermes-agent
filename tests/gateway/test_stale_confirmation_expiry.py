@@ -165,3 +165,51 @@ def test_committed_summary_quoting_stale_confirmation_keeps_its_other_context(su
 
     fresh = {**stale, "timestamp": now - 5}
     assert _strip_stale_dangerous_confirmations([fresh], now=now)[0] is fresh
+
+
+def _merged_carrier(role: str, live, summary: str, *, user_leading: bool = False) -> dict:
+    from agent.context_compressor import ContextCompressor
+
+    compressor = object.__new__(ContextCompressor)
+    compressor._summary_has_user_turn = True
+    carrier = {"role": role, "content": live, "display_metadata": {"typed_ask": "the vpn config is in vault/net-7"}}
+    compressor._merge_summary_into_tail_row(carrier, summary, role, user_leading)
+    return carrier
+
+
+def test_stale_carrier_expires_only_its_handoff_and_keeps_the_carried_turn():
+    """A summary merged into a carried row (tool-calling assistant, multimodal user ask) expires the quoted
+    confirmation in the handoff only. The carried turn's text and its unrelated typed_ask stay; a user's own
+    carried confirmation still gets the ordinary expiry sentinel."""
+    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    now, old = time.time(), time.time() - 3600
+    summary = f"{SUMMARY_PREFIX}\n- The user replied \"Confirm Forced Restart\".\n- Staging bucket is s3://example-staging-42."
+    ask = "To continue, type 'confirm forced restart'"
+    call = [{"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]
+    tool_carrier = {**_merged_carrier("assistant", ask, summary), "tool_calls": call, "timestamp": old}
+    image_ask = [{"type": "text", "text": "the vpn config is in vault/net-7"}, {"type": "image_url", "image_url": {"url": "x"}}]
+    image_carrier = {**_merged_carrier("user", image_ask, summary, user_leading=True), "timestamp": old}
+    own_confirmation = {**_merged_carrier("user", "confirm forced restart", summary), "timestamp": old}
+
+    history, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "hi", "timestamp": old - 9}, tool_carrier,
+        {"role": "tool", "tool_call_id": "c1", "content": "ok", "timestamp": old}])
+    replayed_tool_carrier = history[1]
+    replayed_image, _, replayed_own = canonicalize_replay_history(
+        [image_carrier, {"role": "assistant", "content": "ok", "timestamp": old}, own_confirmation], now=now)
+
+    def text(content):
+        return content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
+
+    for row in (replayed_tool_carrier, replayed_image, replayed_own):
+        handoff = text(row["content"]).split("COMPACTION SUMMARY BELOW]")[-1].split("--- END OF CONTEXT SUMMARY")[0]
+        assert "confirm forced restart" not in handoff.lower() and "expired high-risk confirmation" in handoff
+        assert "s3://example-staging-42" in handoff
+    assert ask in replayed_tool_carrier["content"]  # ordinary assistant text in the carried row stays verbatim
+    assert replayed_image["content"][-2:] == image_ask  # the live ask and its image are untouched
+    assert replayed_image["display_metadata"]["typed_ask"] == "the vpn config is in vault/net-7"
+    assert "has EXPIRED and must not be acted on" in replayed_own["content"]
+    assert "typed_ask" not in replayed_own.get("display_metadata", {})
+    assert tool_carrier["content"].count("Confirm Forced Restart") == 1  # the caller's (stored) row is untouched

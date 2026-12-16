@@ -592,6 +592,21 @@ type MembershipWriteOutcome = 'landed' | 'refused' | 'unknown'
 
 const busyBeforeMove = new Error('Chat started a turn before the move')
 
+function membershipWriteOptions(identity?: MembershipWriteIdentity, busy?: () => boolean) {
+  if (!busy) {
+    return identity ? [{ identity }] : []
+  }
+
+  return [{
+    identity,
+    beforeSend: () => {
+      if (busy()) {
+        throw busyBeforeMove
+      }
+    }
+  }]
+}
+
 async function writePortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
@@ -614,20 +629,13 @@ async function writePortalSessionMembership(
   }
 
   const carrySource = capturePortalMembershipSource(owner, sessionId)
-  const beforeSend = busy
-    ? () => {
-        if (busy()) {
-          throw busyBeforeMove
-        }
-      }
-    : undefined
 
   try {
     const res = await setSessionProjectMembershipRemote(
       sessionId,
       membership,
       scopeForPortalOwner(owner),
-      ...(identity || busy ? [{ identity, beforeSend }] : [])
+      ...membershipWriteOptions(identity, busy)
     )
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic

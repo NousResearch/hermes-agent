@@ -14,6 +14,7 @@ from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
+from pm.user_facing import git_path_for_children
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
@@ -145,6 +146,8 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
     child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    if "PATH" in child_env:
+        child_env["PATH"] = git_path_for_children(child_env["PATH"])
     # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
     mark_turn_child_env(child_env)
     child_env["HERMES_RPC_SOCKET"] = rpc_endpoint

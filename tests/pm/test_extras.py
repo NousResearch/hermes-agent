@@ -115,6 +115,23 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     assert supported == {"win32-arm64": False, "darwin-x64": False, "linux-x64": True}
 
 
+def test_unreadable_pyproject_does_not_ungate_extras_for_the_process(monkeypatch, tmp_path):
+    """A failed gate-table read must not stick: later callers with a readable repo still see gates."""
+    import pm.paths
+
+    real_root = pm.paths.repo_root
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    win_arm = {"sys_platform": "win32", "platform_system": "Windows",
+               "platform_machine": "ARM64", "os_name": "nt"}
+    with monkeypatch.context() as patched:
+        patched.setattr(pm.paths, "repo_root", lambda: tmp_path)
+        assert extras.extra_supported("wake-openwakeword", environment=win_arm,
+                                      importable=lambda _: False)
+    assert not extras.extra_supported("wake-openwakeword", environment=win_arm,
+                                      importable=lambda _: False)
+    assert pm.paths.repo_root is real_root
+
+
 def test_faster_whisper_carriers_pin_av_below_pyav19():
     """faster-whisper 1.2.1 passes ``metadata_errors`` to ``av.open()``, a kwarg
     PyAV 19 removed, so the pair fails every local transcription with a TypeError

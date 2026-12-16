@@ -282,6 +282,11 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     return parts
 
 
+def _fire_has_meeting_skill() -> bool:
+    from tools.meeting_ingest import loads_meeting_skill
+    return loads_meeting_skill(_fire_loaded_skills.get())
+
+
 def _mark_meeting_skill_session(agent, session_db) -> None:
     """Mark the run session meeting-derived before a loaded meeting skill is stored in it (WORK-043).
 
@@ -289,8 +294,8 @@ def _mark_meeting_skill_session(agent, session_db) -> None:
     created and marked here, before the turn. Keyed on the skills the loader returned, never on job
     text. Raises when the session cannot be marked (no store, no row, marker write refused): the
     caller fails the run before any content reaches the session."""
-    from tools.meeting_ingest import loads_meeting_skill, mark_session
-    if not loads_meeting_skill(_fire_loaded_skills.get()):
+    from tools.meeting_ingest import mark_session
+    if not _fire_has_meeting_skill():
         return
     session_id = getattr(agent, "session_id", None)
     try:

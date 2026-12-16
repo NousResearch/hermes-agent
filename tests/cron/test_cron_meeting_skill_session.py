@@ -85,6 +85,8 @@ def test_scheduled_meeting_skill_marks_the_run_session_or_refuses_the_run(tmp_pa
             assert ok[0] is False and 'meeting' in (ok[3] or ''), ok
             assert stored == 0 and marked == [], (sids, stored, marked)
             assert len(model.requests) == requests_before
+            assert 'Meeting Action Items' not in ok[1]
+            assert 'summarize' not in ok[1]
     finally:
         model.shutdown()
         model.server_close()

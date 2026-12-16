@@ -2449,7 +2449,11 @@ def run_job(
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
             return early
+        # Failed-run documents have no session recall boundary. The job name may
+        # also have been generated from the prompt, so omit both from diagnostics.
         prompt_text = prompt or ""
+        if _fire_has_meeting_skill():
+            job_name, prompt_text = "Meeting job", "[meeting prompt withheld]"
         from run_agent import AIAgent
 
         logger.info("Running job '%s' (ID: %s)", job_name, job_id)
@@ -2526,7 +2530,7 @@ def run_job(
             _audit.write(result, error_msg)
         from cron.scheduler_diagnostics import format_run_error
         output = (
-            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt)
+            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt_text)
             + format_run_error(e)
         )
         return False, output, "", error_msg
@@ -4231,7 +4235,7 @@ from cron.scheduler_script import (
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
-    _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _fire_loaded_skills,
+    _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _fire_has_meeting_skill, _fire_loaded_skills,
     _guard_job_credential_exfil, _job_doc_header, _mark_meeting_skill_session, _parse_wake_gate,
 )
 from cron.scheduler_preflight import (

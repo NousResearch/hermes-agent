@@ -1012,9 +1012,9 @@ class WebhookAdapter(BasePlatformAdapter):
         receipt.event_type = event_type if isinstance(event_type, str) else "unknown"
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
-            logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
+            logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", receipt.event_type, route_name,
                          allowed_events)
-            return web.json_response({"status": "ignored", "event": event_type})
+            return web.json_response({"status": "ignored", "event": receipt.event_type})
         if not self._route_processor.route_filters_match(route_config, payload, event_type, request.headers):
             logger.info("[webhook] filtered event=%s route=%s", event_type, route_name)
             return web.json_response({"status": "ignored", "reason": "filter", "route": route_name})

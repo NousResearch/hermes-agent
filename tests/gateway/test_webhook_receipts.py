@@ -69,6 +69,19 @@ async def test_structured_event_metadata_does_not_break_delivery_or_leak_into_hi
     assert [row["event_type"] for row in read_history(receipts_path(get_hermes_home()))] == ["unknown", "unknown"]
 
 
+@pytest.mark.asyncio
+async def test_ignored_event_reason_does_not_record_structured_payload():
+    adapter = _gateway([], routes={"alerts": {**ROUTES["alerts"], "events": ["push"]}})
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/webhooks/alerts", json={"type": {"nested": "private"}})
+        assert (await response.json())["status"] == "ignored"
+    row, = read_history(receipts_path(get_hermes_home()))
+    assert row["event_type"] == "unknown"
+    assert "private" not in row["reason"]
+
+
 def _history(**kw):
     return [(r["outcome"], r["delivery_id"], r["reason"]) for r in
             read_history(receipts_path(get_hermes_home()), **kw)]

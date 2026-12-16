@@ -870,9 +870,14 @@ def skill_view(
                 e["path"] == skill_md and e["load_name"] == rel for e in _skill_catalog(skip_disabled=True, include_hidden=True))):
             return _fail(f"Skill '{resolved_name}' is disabled. Enable it with `hermes skills` or inspect the files directly on disk.")
         if file_path and skill_dir:
-            return _serve_skill_file(
+            served = _serve_skill_file(
                 skill_dir, file_path, name, list_available=True, mark_read=True,
                 hint="Use a relative path within the skill directory")
+            # A linked file (or SKILL.md by path) is drawn from the same sources as the skill.
+            file_result = json.loads(served)
+            if file_result.get("success"):
+                _add_source_note(file_result, resolved_name, skill_dir)
+            return _json(file_result) if "source_note" in file_result else served
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
         hermes_meta = (metadata.get("hermes", {}) or {}) if isinstance(metadata, dict) else {}

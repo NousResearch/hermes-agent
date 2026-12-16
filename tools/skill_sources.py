@@ -30,7 +30,8 @@ every alert the skill carries.) The cost of that choice: a same-day refresh, whe
 does not move, keeps showing ``changed``. That direction is deliberate — a stale skill silently
 reading as fresh is the failure this exists to prevent.
 
-Only local, non-bundled, non-hub, non-protected skills are in scope, and every fetch goes
+Only skills this profile writes (its skills dir and ``skills.create_dir``; see
+``owns_skill_sources``) that are non-bundled, non-hub and non-protected are in scope, and every fetch goes
 through the existing URL safety and website policy code. Nothing here calls a model, and
 nothing writes to a skill.
 """
@@ -50,7 +51,13 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 from urllib.parse import urlparse
 
-from agent.skill_utils import get_skills_dir, iter_skill_index_files, parse_frontmatter
+from agent.skill_utils import (
+    get_skill_create_dir,
+    get_skills_dir,
+    is_external_skill_path,
+    iter_skill_index_files,
+    parse_frontmatter,
+)
 from tools import skill_usage, website_policy
 from utils import atomic_write_text, url_safety
 
@@ -170,27 +177,54 @@ def _skill_name(skill_md: Path) -> str:
     return _as_text(frontmatter.get("name")) or skill_md.parent.name
 
 
-def iter_skill_sources(name: Optional[str] = None) -> Iterator[tuple[str, Path, list[dict[str, Any]]]]:
-    """Yield ``(skill_name, skill_dir, entries)`` for in-scope skills that declare sources.
+def _real(path: Path) -> Path:
+    return Path(os.path.realpath(os.path.expanduser(path)))
 
-    In scope: skills under the profile's own skills directory that are neither
-    hub-installed (already covered), bundled/protected (never editable by the agent, so
-    a "refresh it with /learn" hint would be wrong) nor external (owned elsewhere).
+
+def _owned_roots() -> list[Path]:
+    """The profile skills dir, then ``skills.create_dir``: the roots the agent writes skills into."""
+    create_dir = get_skill_create_dir()
+    return [get_skills_dir()] + ([create_dir] if create_dir is not None else [])
+
+
+def owns_skill_sources(skill_name: str, skill_dir: Path) -> bool:
+    """The one scope rule the check (``check_sources``) and the warning (``source_note``) share.
+
+    Owned: a skill under the profile skills dir or ``skills.create_dir`` (both are where this
+    agent writes skills) that is neither hub-installed (the hub lock covers it), bundled or
+    protected (never refreshed by the agent, so a "/learn" hint would be wrong) nor external —
+    ``skills.external_dirs`` and trusted project skills are owned elsewhere, including a local
+    ``SKILL.md`` that is a symlink into one. ``create_dir`` wins over an external root it sits in:
+    it is this profile's own write target.
     """
-    root = get_skills_dir()
-    if not root.is_dir():
-        return
-    for skill_md in iter_skill_index_files(root, "SKILL.md"):
-        skill_dir = skill_md.parent
-        skill_name = _skill_name(skill_md)
-        if name and name not in (skill_name, skill_dir.name):
+    if skill_usage.is_hub_installed(skill_name) or skill_usage.is_bundled(skill_name) \
+            or skill_usage.is_protected_builtin(skill_name):
+        return False
+    real_dir = _real(skill_dir)
+    local, *create_dir = _owned_roots()
+    if any(real_dir.is_relative_to(_real(root)) for root in create_dir):
+        return True
+    return real_dir.is_relative_to(_real(local)) and not is_external_skill_path(Path(skill_dir) / "SKILL.md")
+
+
+def iter_skill_sources(name: Optional[str] = None) -> Iterator[tuple[str, Path, list[dict[str, Any]]]]:
+    """Yield ``(skill_name, skill_dir, entries)`` for owned skills (``owns_skill_sources``) that
+    declare sources. A name present in both roots resolves to the profile copy, as skill_view does."""
+    seen: set[str] = set()
+    for root in _owned_roots():
+        if not root.is_dir():
             continue
-        if skill_usage.is_hub_installed(skill_name) or skill_usage.is_bundled(skill_name) \
-                or skill_usage.is_protected_builtin(skill_name):
-            continue
-        entries = read_sources(skill_dir)
-        if entries:
-            yield skill_name, skill_dir, entries
+        for skill_md in iter_skill_index_files(root, "SKILL.md"):
+            skill_dir = skill_md.parent
+            skill_name = _skill_name(skill_md)
+            if (name and name not in (skill_name, skill_dir.name)) or skill_name in seen:
+                continue
+            seen.add(skill_name)
+            if not owns_skill_sources(skill_name, skill_dir):
+                continue
+            entries = read_sources(skill_dir)
+            if entries:
+                yield skill_name, skill_dir, entries
 
 
 # ── Baseline sidecar ────────────────────────────────────────────────────────
@@ -574,8 +608,7 @@ def source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
     so a source the user can no longer reach is reported, never re-read.
     """
     entries = read_sources(skill_dir)
-    if not entries or skill_usage.is_hub_installed(skill_name) or skill_usage.is_bundled(skill_name) \
-            or skill_usage.is_protected_builtin(skill_name):
+    if not entries or not owns_skill_sources(skill_name, skill_dir):
         return None
     recorded = load_state()["sources"].get(skill_name)
     recorded = recorded if isinstance(recorded, dict) else {}

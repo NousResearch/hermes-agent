@@ -22,6 +22,7 @@ __all__ = ["is_table_divider", "looks_like_table_row", "realign_markdown_tables"
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
 _MIN_COL_WIDTH = 3  # matches the divider's minimum dash run.
+_SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
 
 
 def _disp_width(s: str) -> int:
@@ -92,8 +93,9 @@ def split_table_row(row: str) -> list[str]:
         next_run[width] = end
 
     # A span may hold a spaced pipe (`` `ls | grep x` ``), but backticks used
-    # as apostrophes in two cells (``don`t | it`s``) never pair across one.
-    cell_edges = [m.start() + 1 for m in re.finditer(r" \| ", row)]
+    # as apostrophes in two cells (``don`t | it`s``) never pair across one. Any whitespace
+    # counts (tab, NBSP, ideographic space), and adjacent delimiters (`` | | ``) each count.
+    cell_edges = [m.start() for m in _SPACED_PIPE_RE.finditer(row)]
     separators: list[int] = []
     i = 0
     while i < len(row):

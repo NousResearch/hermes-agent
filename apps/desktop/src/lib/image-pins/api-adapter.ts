@@ -1,19 +1,23 @@
 import { ambientOwnerConnectionId, capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import { filePathFromMediaPath, resolveMediaDisplaySrc } from '@/lib/media'
+import { pngToBase64, resolveRemovalMaskSupport } from '@/lib/removal-mask/capability'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 
 import type {
   ImagePinEditAdapter,
   ImagePinEditCapability,
   ImagePinEditResult,
+  ImagePinRemovalBatch,
+  ImagePinRemovalMask,
   ImagePinRoute,
   ImagePinSourceRef,
   ImagePinTarget
 } from './adapter'
 
 /**
- * Production adapter: `GET /api/image-pins/target` and `POST /api/image-pins/edit` on the
+ * Production adapter: `GET /api/image-pins/target`, `POST /api/image-pins/edit` and
+ * `POST /api/image-pins/remove` on the
  * gateway that owns the chat the image came from (contract: hermes_cli/web_routers/image_pins.py).
  *
  * - The profile is the chat's AUTHORITATIVE owner (`resolveSessionOwner`, the same ladder every
@@ -28,13 +32,29 @@ import type {
 interface TargetResponse {
   notice?: string
   reason?: null | string
+  /** Explicit removal-brush support: null/absent = none. */
+  removal_mask?: unknown
   supports_edit?: boolean
   target?: ImagePinTarget
 }
 
+/** Same `image`/`target` keys for `/edit` and `/remove`. */
 interface EditResponse {
   image?: unknown
   notice?: string
+  target?: unknown
+}
+
+/** `POST /api/image-pins/remove` body (hermes_cli/web_routers/image_pins.py). */
+export interface ImagePinRemovalRequest {
+  confirmed: true
+  height: number
+  mask_format: 'alpha-transparent'
+  mask_png_base64: string
+  source: { path: string; sha256: string }
+  space: 'original'
+  target: ImagePinTarget
+  width: number
 }
 
 /** Absolute local path for a tool-named image, or null when the backend could not read it as a file. */
@@ -59,8 +79,9 @@ const servingMachine = () => ambientOwnerConnectionId() ?? ''
  * active when it resolved: a registry tag is pinned explicitly; the local pool stays untagged
  * (an explicit 'local' would bypass legacy per-profile overrides) and records `servedBy` so a
  * later machine switch refuses instead of silently landing on another gateway's same-name profile.
+ * The draft identity (`resolveImagePinDraftOwner`) reads this same guarded answer.
  */
-async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
+export async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
   // A profile-only answer belongs to the machine that began this lookup.
   const startedOn = servingMachine()
   const ambient = getApiRequestConnection()
@@ -149,7 +170,57 @@ export function readImagePinFailure(error: unknown): {
   return { detail, message, status: typeof own === 'number' ? own : statusMatch ? Number(statusMatch[1]) : NaN }
 }
 
-const REASONS: Record<string, 'provider-cannot-edit' | 'provider-not-registered'> = {
+function removalMaskFrom(state: TargetResponse): ImagePinRemovalMask | null {
+  const support = resolveRemovalMaskSupport(state.removal_mask)
+
+  return support.enabled ? { format: support.format, maxPixels: support.maxPixels } : null
+}
+
+async function post(route: ImagePinRoute, path: string, body: unknown): Promise<ImagePinEditResult> {
+  try {
+    const result = await request<EditResponse>(route, path, { body, method: 'POST', timeoutMs: 300_000 })
+
+    if (typeof result.image !== 'string' || !result.image) {
+      return { code: 'not_an_edit', error: 'no edited image returned', ok: false }
+    }
+
+    return { image: result.image, notice: result.notice, ok: true, route }
+  } catch (error) {
+    if (error instanceof ImagePinRouteChanged) {
+      return { code: 'stale_target', error: error.message, ok: false }
+    }
+
+    const { detail, message } = readImagePinFailure(error)
+    const code = typeof detail.code === 'string' ? detail.code : undefined
+    const text = [detail.message, detail.error].find(value => typeof value === 'string' && value) as string | undefined
+
+    return { code, error: text ?? code ?? message, ok: false }
+  }
+}
+
+/** The typed `/remove` body; null when the mask does not match the confirmed contract. */
+export function buildImagePinRemovalRequest(batch: ImagePinRemovalBatch): ImagePinRemovalRequest | null {
+  const { removalMask, sourcePath, target } = batch.confirmed
+  const { mask } = batch
+
+  if (!sourcePath || !target || !removalMask || mask.format !== removalMask.format || mask.space !== 'original') {
+    return null
+  }
+
+  return {
+    confirmed: true,
+    height: mask.height,
+    mask_format: mask.format,
+    mask_png_base64: pngToBase64(mask.png),
+    source: { path: sourcePath, sha256: batch.sourceSha256 },
+    space: 'original',
+    target,
+    width: mask.width
+  }
+}
+
+const REASONS: Record<string, 'provider-cannot-edit' | 'provider-not-registered' | 'recipient-unsupported'> = {
+  recipient_unsupported: 'recipient-unsupported',
   edit_unsupported: 'provider-cannot-edit',
   provider_not_registered: 'provider-not-registered'
 }
@@ -188,7 +259,8 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
       kind: 'supported',
       model: target.model,
       notice: state.notice,
-      provider: target.provider,
+      provider: target.recipient ? `${target.provider} · ${target.recipient.origin}` : target.provider,
+      removalMask: removalMaskFrom(state),
       route,
       sourcePath,
       target
@@ -202,35 +274,22 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
       return { error: 'missing confirmed target', ok: false }
     }
 
-    try {
-      const result = await request<EditResponse>(route, '/api/image-pins/edit', {
-        body: {
-          confirmed: true,
-          pins: batch.pins.map(pin => ({ note: pin.note, x: pin.x, y: pin.y })),
-          source: { path: sourcePath, sha256: batch.sourceSha256 },
-          target
-        },
-        method: 'POST',
-        timeoutMs: 300_000
-      })
+    return post(route, '/api/image-pins/edit', {
+      confirmed: true,
+      pins: batch.pins.map(pin => ({ note: pin.note, x: pin.x, y: pin.y })),
+      source: { path: sourcePath, sha256: batch.sourceSha256 },
+      target
+    })
+  },
 
-      if (typeof result.image !== 'string' || !result.image) {
-        return { code: 'not_an_edit', error: 'no edited image returned', ok: false }
-      }
+  submitRemoval: async (batch): Promise<ImagePinEditResult> => {
+    const route = batch.confirmed.route
+    const body = buildImagePinRemovalRequest(batch)
 
-      return { image: result.image, notice: result.notice, ok: true, route }
-    } catch (error) {
-      if (error instanceof ImagePinRouteChanged) {
-        return { code: 'stale_target', error: error.message, ok: false }
-      }
-
-      const { detail, message } = readImagePinFailure(error)
-      const code = typeof detail.code === 'string' ? detail.code : undefined
-      const text = [detail.message, detail.error].find(value => typeof value === 'string' && value) as
-        | string
-        | undefined
-
-      return { code, error: text ?? code ?? message, ok: false }
+    if (!route || !body) {
+      return { error: 'missing confirmed removal target', ok: false }
     }
+
+    return post(route, '/api/image-pins/remove', body)
   }
 }

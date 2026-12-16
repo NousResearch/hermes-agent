@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { MaskExport, MaskFormat } from '../removal-mask/capability'
+
 import type { ImagePin, ImagePinSession } from './pins'
 
 /**
@@ -27,6 +29,7 @@ export interface ImagePinTarget {
   model: string
   provider: string
   provider_id: string
+  recipient?: { binding: string; origin: string } | null
 }
 
 /** The (connection, profile) the edit is routed to, resolved once from the session owner. */
@@ -40,9 +43,17 @@ export interface ImagePinRoute {
 export type ImagePinUnsupportedReason =
   | 'no-backend'
   | 'no-profile'
+  | 'recipient-unsupported'
   | 'provider-cannot-edit'
   | 'provider-not-registered'
   | 'source-not-local'
+
+/** The target's explicit `removal_mask` declaration; absent/null = no removal brush. */
+export interface ImagePinRemovalMask {
+  format: MaskFormat
+  /** Largest stored image (width x height) the backend accepts a mask for; null = no limit declared. */
+  maxPixels: null | number
+}
 
 export type ImagePinEditCapability =
   | {
@@ -50,6 +61,8 @@ export type ImagePinEditCapability =
       model: string
       notice?: string
       provider: string
+      /** Set only when the backend declared `removal_mask` AND the adapter can submit one. */
+      removalMask?: ImagePinRemovalMask | null
       route?: ImagePinRoute
       sourcePath?: string
       target?: ImagePinTarget
@@ -94,11 +107,20 @@ export interface ImagePinDraftOwner {
   sourcePath: string
 }
 
+/** One confirmed removal: the original-space mask painted on the bytes hashed as `sourceSha256`. */
+export interface ImagePinRemovalBatch {
+  confirmed: Extract<ImagePinEditCapability, { kind: 'supported' }>
+  mask: MaskExport
+  sourceSha256: string
+}
+
 export interface ImagePinEditAdapter {
   capability: (source: ImagePinSourceRef) => Promise<ImagePinEditCapability>
   /** Draft identity for a source; null when it has no owner or no editable file. Defaults to the session owner. */
   draftOwner?: (source: ImagePinSourceRef) => Promise<ImagePinDraftOwner | null>
   submit: (batch: ImagePinConfirmedBatch) => Promise<ImagePinEditResult>
+  /** Masked removal; an adapter without it never offers the brush. */
+  submitRemoval?: (batch: ImagePinRemovalBatch) => Promise<ImagePinEditResult>
 }
 
 export const $imagePinEditAdapter = atom<ImagePinEditAdapter | null>(null)

@@ -20,6 +20,12 @@ import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ImagePinMarkers, ImagePinPanel, useImagePinEditor } from './image-pin-editor'
+import {
+  ImageEditToolSwitch,
+  ImageRemovalBrushOverlay,
+  ImageRemovalPanel,
+  useImageRemovalBrush
+} from './image-removal-brush'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
   /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
@@ -160,6 +166,13 @@ function lightboxLayout(editing: boolean, panning: boolean, scale: number) {
   }
 }
 
+// After an owner re-read, Save must use the displayed bytes, not the cached transcript image.
+function useDisplayedImageDownload(src: string, displaySrc: string, download: () => void, saving: boolean) {
+  const reread = displaySrc !== src
+  const current = useImageDownload(reread ? displaySrc : undefined)
+  return reread ? current : { download, saving }
+}
+
 export function ImageLightbox({
   alt,
   copy,
@@ -196,6 +209,17 @@ export function ImageLightbox({
   const [marking, setMarking] = useState(false)
   const editing = pinEditing && open && marking
   const pins = useImagePinEditor({ editing, pinSource, src })
+  // Offered only when the image's backend declared `removal_mask`; never a fallback edit.
+  const brush = useImageRemovalBrush({
+    adapter: pins.adapter,
+    capability: pins.capability,
+    draftKey: pins.draftKey,
+    editing,
+    imgRef,
+    ownerIsCurrent: pins.ownerIsCurrent,
+    src
+  })
+  const { download: save, saving: busy } = useDisplayedImageDownload(src, brush.displaySrc, onClick, saving)
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {
@@ -233,7 +257,9 @@ export function ImageLightbox({
     }
 
     if (editing) {
-      pins.place(event.clientX, event.clientY, imgRef.current)
+      if (!brush.active) {
+        pins.place(event.clientX, event.clientY, imgRef.current)
+      }
 
       return
     }
@@ -305,9 +331,14 @@ export function ImageLightbox({
                 editing && 'max-h-[100cqh] max-w-[100cqw] sm:max-h-[100cqh] sm:max-w-[100cqw]',
                 panning && 'cursor-grabbing'
               )}
-              onLoad={pins.rehash}
+              onError={brush.onImageSettled}
+              onLoad={() => {
+                brush.onImageSettled()
+                pins.rehash()
+              }}
               ref={imgRef}
-              src={src}
+              // After a `source_changed` refusal, the owner's re-read file replaces a stale cached source.
+              src={brush.displaySrc}
               style={style}
             />
             {/* A box carrying the image's own transform, so the Save button rides
@@ -317,11 +348,16 @@ export function ImageLightbox({
               <ImageActionButton
                 className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
                 copy={copy}
-                onClick={onClick}
-                saving={saving}
+                onClick={save}
+                saving={busy}
                 style={{ transform: `scale(${1 / scale})` }}
               />
-              {editing && <ImagePinMarkers editor={pins} scale={scale} />}
+              {editing &&
+                (brush.active ? (
+                  <ImageRemovalBrushOverlay brush={brush} />
+                ) : (
+                  <ImagePinMarkers editor={pins} scale={scale} />
+                ))}
             </div>
           </div>
         </div>
@@ -380,7 +416,17 @@ export function ImageLightbox({
             </ToolbarButton>
           )}
         </div>
-        {editing && <ImagePinPanel editor={pins} src={src} />}
+        {editing && (
+          <ImagePinPanel
+            editor={pins}
+            override={
+              brush.active ? (
+                <ImageRemovalPanel adapter={pins.adapter} brush={brush} onRecheck={pins.recheck} />
+              ) : undefined
+            }
+            tools={<ImageEditToolSwitch brush={brush} />}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

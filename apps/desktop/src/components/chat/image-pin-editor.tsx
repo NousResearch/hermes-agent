@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, useCallback, useEffect, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
@@ -12,6 +12,8 @@ import { Send, Trash2 } from '@/lib/icons'
 import {
   $imagePinEditAdapter,
   buildImagePinEditBatch,
+  type ImagePinDraftOwner,
+  type ImagePinEditAdapter,
   type ImagePinEditCapability,
   type ImagePinRoute,
   type ImagePinSourceRef,
@@ -65,6 +67,30 @@ interface CapabilityAnswer {
   key: null | string
 }
 
+const OWNER_MOVED: ImagePinEditCapability = { detail: 'owner changed during lookup', kind: 'error' }
+
+async function draftKeyFor(adapter: ImagePinEditAdapter, source: ImagePinSourceRef | null): Promise<null | string> {
+  const owner = source ? await imagePinDraftOwner(adapter, source).catch(() => null) : null
+
+  return owner ? imagePinDraftKey(owner) : null
+}
+
+/** A confirmed route must name the draft's owner: a route resolved for another owner never edits this draft. */
+function capabilityNamesOwner(capability: ImagePinEditCapability, owner: ImagePinDraftOwner): boolean {
+  if (capability.kind !== 'supported' || !capability.route) {
+    return true
+  }
+
+  const { route, sourcePath } = capability
+  const connectionId = route.connectionId ?? `untagged:${route.servedBy ?? ''}`
+
+  return (
+    connectionId === owner.connectionId &&
+    route.profile === owner.profile &&
+    (!sourcePath || sourcePath === owner.sourcePath)
+  )
+}
+
 /**
  * Pin editing state for one lightbox source: the owner-scoped draft (pins, hash
  * binding, pending send), and the backend capability. `rehash()` runs on every
@@ -95,7 +121,28 @@ export function useImagePinEditor({
   const key = editing && owned?.for === request ? owned.key : null
   const draft = key ? (drafts[key] ?? emptyImagePinDraft()) : emptyImagePinDraft()
   const capability = answer && answer.key === key ? answer.capability : null
+  // After a `source_changed` removal refusal the lightbox shows the owner's re-read file,
+  // not the transcript's cached `src`: pins hash and send exactly those displayed bytes.
+  // While that re-read is pending (`refused`), nothing is bound, so nothing can be sent.
+  const refreshing = Boolean(draft.removal?.refused)
+  const shown = draft.removal?.shown ?? null
+  const displaySrc = shown?.src ?? src
+  // The hash this mount verified for the displayed source. A remount starts unverified, so a
+  // `ready` digest left in the store from other bytes never builds a batch on its own.
+  const [verified, setVerified] = useState<{ key: string; sha256: string; src: string } | null>(null)
+  const bound = Boolean(
+    key &&
+      !refreshing &&
+      verified?.key === key &&
+      verified.src === displaySrc &&
+      draft.session.source.kind === 'ready' &&
+      draft.session.source.sha256 === verified.sha256
+  )
 
+  // Owner and capability resolve as ONE answer: the owner is read before and after the
+  // capability lookup, and the capability is kept only when both reads name the same draft
+  // and its route names that owner. A recheck (e.g. after `stale_target`) re-reads the owner
+  // too, so a route resolved for owner B never sends or refreshes owner A's draft.
   useEffect(() => {
     if (!editing) {
       return
@@ -103,59 +150,90 @@ export function useImagePinEditor({
 
     let live = true
     const source = sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
-    void (source ? imagePinDraftOwner(adapter, source) : Promise.resolve(null)).then(
-      owner => live && setOwned({ for: request, key: owner ? imagePinDraftKey(owner) : null }),
-      () => live && setOwned({ for: request, key: null })
-    )
+
+    void (async () => {
+      const owner = source ? await imagePinDraftOwner(adapter, source).catch(() => null) : null
+      const asked = owner ? imagePinDraftKey(owner) : null
+
+      if (!live) {
+        return
+      }
+
+      setOwned({ for: request, key: asked })
+      const capability = await resolveImagePinEditCapability(adapter, source)
+      const now = await draftKeyFor(adapter, source)
+
+      if (!live) {
+        return
+      }
+
+      if (now !== asked) {
+        // The owner moved during the lookup: neither draft gets this answer; ask again.
+        setOwned({ for: request, key: now })
+        setCapabilityTick(tick => tick + 1)
+
+        return
+      }
+
+      setAnswer({ capability: !owner || capabilityNamesOwner(capability, owner) ? capability : OWNER_MOVED, key: asked })
+    })()
 
     return () => {
       live = false
     }
-  }, [adapter, editing, request, sourcePath, sourceSession])
+  }, [adapter, capabilityTick, editing, request, sourcePath, sourceSession])
+
+  /** Re-read the owner now: true only while `draftKey` still names this source's owner. */
+  const ownerIsCurrent = useCallback(
+    async (draftKey: string) =>
+      (await draftKeyFor(adapter, sourcePath ? { path: sourcePath, sessionId: sourceSession } : null)) === draftKey,
+    [adapter, sourcePath, sourceSession]
+  )
 
   const rehash = useCallback(() => {
-    if (!key || !src) {
+    if (!key || !displaySrc) {
       return
     }
 
     // The hash lands on the draft it was started for, and only if no newer hash started there.
     const ticket = nextImagePinHashTicket(key)
+
+    if (refreshing) {
+      // The new ticket also voids any hash still in flight for the stale bytes.
+      return
+    }
+
     updateImagePinSession(key, current =>
       current.source.kind === 'ready' ? current : { ...current, source: { kind: 'hashing' } }
     )
-    hashImageSource(src, readBytes).then(
-      sha256 =>
-        isCurrentImagePinHashTicket(key, ticket) &&
-        updateImagePinSession(key, current => applySourceHash(current, sha256)),
+    hashImageSource(displaySrc, readBytes).then(
+      sha256 => {
+        if (!isCurrentImagePinHashTicket(key, ticket)) {
+          return
+        }
+
+        if (shown && shown.sha256 !== sha256) {
+          // The displayed source no longer reads as the verified owner bytes.
+          updateImagePinSession(key, applySourceHashError)
+
+          return
+        }
+
+        updateImagePinSession(key, current => applySourceHash(current, sha256))
+        setVerified({ key, sha256, src: displaySrc })
+      },
       () => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, applySourceHashError)
     )
-  }, [key, readBytes, src])
+  }, [displaySrc, key, readBytes, refreshing, shown])
 
   useEffect(() => {
     rehash()
   }, [rehash])
 
-  useEffect(() => {
-    if (!editing || owned?.for !== request) {
-      return
-    }
-
-    let live = true
-    const asked = owned.key
-    void resolveImagePinEditCapability(
-      adapter,
-      sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
-    ).then(capability => live && setAnswer({ capability, key: asked }))
-
-    return () => {
-      live = false
-    }
-  }, [adapter, capabilityTick, editing, owned, request, sourcePath, sourceSession])
-
   const update = (fn: (session: ImagePinSession) => ImagePinSession) => key && updateImagePinSession(key, fn)
 
   const place = (clientX: number, clientY: number, img: HTMLElement | null) => {
-    const point = img ? normalizePoint(clientX, clientY, img.getBoundingClientRect()) : null
+    const point = bound && img ? normalizePoint(clientX, clientY, img.getBoundingClientRect()) : null
 
     if (point) {
       update(current => addImagePin(current, point))
@@ -164,12 +242,20 @@ export function useImagePinEditor({
 
   return {
     adapter,
+    /** True only while the pins' digest was verified on the bytes the lightbox shows now. */
+    bound,
     capability,
+    /** The source the lightbox shows and the pins are bound to (the owner re-read after a refresh). */
+    displaySrc,
     /** Draft key, or null while the owner resolves or when the source has none. */
     draftKey: key,
-    /** Ask the backend again, e.g. after it refused a stale target. */
-    recheck: () => setCapabilityTick(tick => tick + 1),
-    placeAtCenter: () => update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
+    /** Re-resolve owner AND backend, e.g. after a stale target; nothing is sendable meanwhile. */
+    recheck: () => {
+      setAnswer(null)
+      setCapabilityTick(tick => tick + 1)
+    },
+    ownerIsCurrent,
+    placeAtCenter: () => bound && update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
     place,
     rehash,
     send: draft.send,
@@ -241,6 +327,8 @@ function capabilityMessage(copy: ImagePinsCopy, capability: ImagePinEditCapabili
 
   if (capability.kind === 'unsupported') {
     switch (capability.reason) {
+      case 'recipient-unsupported':
+        return copy.recipientUnsupported
       case 'provider-cannot-edit':
         return capability.provider ? copy.providerCannotEdit(capability.provider) : copy.noBackend
       case 'provider-not-registered':
@@ -257,8 +345,10 @@ function capabilityMessage(copy: ImagePinsCopy, capability: ImagePinEditCapabili
   return null
 }
 
-function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | null {
-  if (session.source.kind === 'hashing') {
+function sourceMessage(copy: ImagePinsCopy, editor: ImagePinEditor): string | null {
+  const { session } = editor
+
+  if (session.source.kind === 'hashing' || (editor.draftKey && session.source.kind === 'ready' && !editor.bound)) {
     return copy.hashing
   }
 
@@ -270,11 +360,11 @@ function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | 
 }
 
 function canAddPin(editor: ImagePinEditor) {
-  return Boolean(editor.draftKey && canPlacePins(editor.session) && editor.session.pins.length < MAX_IMAGE_PINS)
+  return Boolean(editor.bound && canPlacePins(editor.session) && editor.session.pins.length < MAX_IMAGE_PINS)
 }
 
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
-function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
+export function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
   const [display, setDisplay] = useState('')
   const [preview, setPreview] = useState(false)
   const { download, saving } = useImageDownload(display || undefined)
@@ -317,7 +407,7 @@ function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: st
           </Dialog>
         </>
       )}
-      <span className="min-w-0 flex-1 truncate text-xs" title={image}>
+      <span className="min-w-0 flex-1 text-xs [overflow-wrap:anywhere]" title={image}>
         {copy.resultReady}
       </span>
       <button
@@ -332,16 +422,33 @@ function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: st
   )
 }
 
-/** Notes for every pin plus the single, confirmed Send for the whole batch. */
-export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: string }) {
+/** Bind the batch to the digest verified on the displayed bytes, never the original thumbnail. */
+function verifiedPinBatch(editor: ImagePinEditor) {
+  return editor.bound ? buildImagePinEditBatch(editor.session, editor.displaySrc) : null
+}
+
+/**
+ * Notes for every pin plus the single, confirmed Send for the whole batch. `tools` (the
+ * Pins | Remove area switch) renders first; `override` (the removal brush panel) replaces
+ * the pin controls while that tool is active.
+ */
+export function ImagePinPanel({
+  editor,
+  override,
+  tools
+}: {
+  editor: ImagePinEditor
+  override?: ReactNode
+  tools?: ReactNode
+}) {
   const { t } = useI18n()
   const copy = t.imagePins
   const { capability, session } = editor
   const { draftKey, send } = editor
   const setSend = (next: ImagePinSendState) => draftKey && setImagePinSend(draftKey, next)
-  const batch = buildImagePinEditBatch(session, src)
+  const batch = verifiedPinBatch(editor)
   const supported = capability?.kind === 'supported' ? capability : null
-  const status = sourceMessage(copy, session)
+  const status = sourceMessage(copy, editor)
   const unsupported = capabilityMessage(copy, capability)
 
   const confirm = async () => {
@@ -350,7 +457,10 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
     // closed, re-opened or moved to another image while the request was pending.
     const key = draftKey
 
-    if (!batch || !supported || !adapter || !key || imagePinDraft(key).send.kind === 'sending') {
+    const current = key ? imagePinDraft(key) : null
+
+    // Re-read at click time: a refusal may have started a refresh since this render.
+    if (!batch || !supported || !adapter || !key || !current || current.send.kind === 'sending' || current.removal?.refused) {
       return
     }
 
@@ -358,6 +468,15 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
     settle({ kind: 'sending' })
 
     try {
+      // The owner may have moved since this capability was answered: never send this
+      // draft's pins on a route resolved for, or now reaching, another owner.
+      if (!(await editor.ownerIsCurrent(key))) {
+        editor.recheck()
+        settle({ kind: 'failed', message: copy.staleTarget })
+
+        return
+      }
+
       const result = await adapter.submit({ ...batch, confirmed: supported })
 
       if (result.ok) {
@@ -390,115 +509,122 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
       onPointerDown={event => event.stopPropagation()}
       role="region"
     >
-      <p aria-live="polite" className="text-xs text-muted-foreground" role="status">
-        {status ?? copy.placeHint}
-      </p>
-      <button
-        className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-        disabled={!canAddPin(editor)}
-        onClick={editor.placeAtCenter}
-        type="button"
-      >
-        {copy.addPinAtCenter}
-      </button>
-      {session.pins.length > 0 && (
-        <ol className="flex shrink-0 flex-col gap-2">
-          {session.pins.map(pin => (
-            <li className="flex items-start gap-2" key={pin.id}>
-              <span
-                aria-hidden
-                className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground"
-              >
-                {pin.number}
+      {tools}
+      {override ?? (
+        <>
+          <p aria-live="polite" className="text-xs text-muted-foreground" role="status">
+            {status ?? copy.placeHint}
+          </p>
+          <button
+            className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+            disabled={!canAddPin(editor)}
+            onClick={editor.placeAtCenter}
+            type="button"
+          >
+            {copy.addPinAtCenter}
+          </button>
+          {session.pins.length > 0 && (
+            <ol className="flex shrink-0 flex-col gap-2">
+              {session.pins.map(pin => (
+                <li className="flex items-start gap-2" key={pin.id}>
+                  <span
+                    aria-hidden
+                    className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground"
+                  >
+                    {pin.number}
+                  </span>
+                  <Textarea
+                    aria-label={copy.pinNoteLabel(pin.number)}
+                    className="min-h-9 flex-1 resize-none text-sm"
+                    onChange={event =>
+                      editor.update(current => updateImagePinNote(current, pin.id, event.target.value))
+                    }
+                    placeholder={copy.pinNotePlaceholder}
+                    rows={1}
+                    value={pin.note}
+                  />
+                  {noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS && (
+                    <span className="sr-only" role="status">
+                      {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+                    </span>
+                  )}
+                  <button
+                    aria-label={copy.removePin(pin.number)}
+                    className="mt-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={() => editor.update(current => removeImagePin(current, pin.id))}
+                    type="button"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {atPinLimit && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-limit" role="status">
+              {copy.pinLimit(MAX_IMAGE_PINS)}
+            </p>
+          )}
+          {session.pins.some(pin => noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS) && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-note-limit">
+              {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">{copy.approximate}</p>
+          {unsupported && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-unavailable">
+              {unsupported}
+            </p>
+          )}
+          {send.kind === 'sent' && (
+            <>
+              <p role="status">{copy.sent}</p>
+              <ImagePinResult copy={copy} image={send.image} route={send.route} />
+            </>
+          )}
+          {send.kind === 'failed' && (
+            <p className="text-destructive" role="alert">
+              {copy.sendFailed(send.message)}
+            </p>
+          )}
+          {send.kind === 'confirm' && supported && batch ? (
+            <div aria-live="polite" className="flex items-center gap-2" role="group">
+              <span className="flex-1 font-medium">
+                {copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}
               </span>
-              <Textarea
-                aria-label={copy.pinNoteLabel(pin.number)}
-                className="min-h-9 flex-1 resize-none text-sm"
-                onChange={event => editor.update(current => updateImagePinNote(current, pin.id, event.target.value))}
-                placeholder={copy.pinNotePlaceholder}
-                rows={1}
-                value={pin.note}
-              />
-              {noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS && (
-                <span className="sr-only" role="status">
-                  {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
-                </span>
-              )}
               <button
-                aria-label={copy.removePin(pin.number)}
-                className="mt-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-                onClick={() => editor.update(current => removeImagePin(current, pin.id))}
+                className="rounded-md px-2 py-1 text-xs hover:bg-accent"
+                onClick={() => setSend({ kind: 'idle' })}
                 type="button"
               >
-                <Trash2 className="size-3.5" />
+                {copy.cancel}
               </button>
-            </li>
-          ))}
-        </ol>
-      )}
-      {atPinLimit && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-limit" role="status">
-          {copy.pinLimit(MAX_IMAGE_PINS)}
-        </p>
-      )}
-      {session.pins.some(pin => noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS) && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-note-limit">
-          {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
-        </p>
-      )}
-      <p className="text-xs text-muted-foreground">{copy.approximate}</p>
-      {unsupported && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-unavailable">
-          {unsupported}
-        </p>
-      )}
-      {send.kind === 'sent' && (
-        <>
-          <p role="status">{copy.sent}</p>
-          <ImagePinResult copy={copy} image={send.image} route={send.route} />
-        </>
-      )}
-      {send.kind === 'failed' && (
-        <p className="text-destructive" role="alert">
-          {copy.sendFailed(send.message)}
-        </p>
-      )}
-      {send.kind === 'confirm' && supported && batch ? (
-        <div aria-live="polite" className="flex items-center gap-2" role="group">
-          <span className="flex-1 font-medium">
-            {copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}
-          </span>
-          <button
-            className="rounded-md px-2 py-1 text-xs hover:bg-accent"
-            onClick={() => setSend({ kind: 'idle' })}
-            type="button"
-          >
-            {copy.cancel}
-          </button>
-          <button
-            autoFocus
-            className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
-            onClick={() => void confirm()}
-            type="button"
-          >
-            {copy.confirmSend}
-          </button>
-        </div>
-      ) : (
-        <button
-          className={cn(
-            'inline-flex items-center gap-1.5 self-end rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50'
+              <button
+                autoFocus
+                className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
+                onClick={() => void confirm()}
+                type="button"
+              >
+                {copy.confirmSend}
+              </button>
+            </div>
+          ) : (
+            <button
+              className={cn(
+                'inline-flex items-center gap-1.5 self-end rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50'
+              )}
+              disabled={!supported || !batch || send.kind === 'sending'}
+              onClick={() => setSend({ kind: 'confirm' })}
+              type="button"
+            >
+              <Send className="size-3.5" />
+              {send.kind === 'sending' ? copy.sending : copy.send(batch?.pins.length ?? 0)}
+            </button>
           )}
-          disabled={!supported || !batch || send.kind === 'sending'}
-          onClick={() => setSend({ kind: 'confirm' })}
-          type="button"
-        >
-          <Send className="size-3.5" />
-          {send.kind === 'sending' ? copy.sending : copy.send(batch?.pins.length ?? 0)}
-        </button>
-      )}
-      {supported && !batch && session.pins.length > 0 && (
-        <p className="text-xs text-muted-foreground">{copy.needNote}</p>
+          {supported && !batch && session.pins.length > 0 && (
+            <p className="text-xs text-muted-foreground">{copy.needNote}</p>
+          )}
+        </>
       )}
     </div>
   )

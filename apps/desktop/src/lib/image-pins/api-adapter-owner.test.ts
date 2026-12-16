@@ -13,6 +13,7 @@ vi.mock('@/app/session/hooks/use-session-actions/utils', async importOriginal =>
 }))
 
 const { imagePinApiAdapter, imagePinResultSrc } = await import('./api-adapter')
+const { resolveImagePinDraftOwner } = await import('./draft-owner')
 
 const TARGET = { model: 'edit-1', provider: 'W30 edit fixture', provider_id: 'w30fixture' }
 const SOURCE = '/home/u/.hermes/cache/images/a.png'
@@ -69,12 +70,14 @@ describe('image pin owner stability across a machine switch', () => {
     setApiRequestLocalMode(false)
   })
 
-  it('refuses a bare owner when the machine changes during owner lookup', async () => {
+  it('refuses a bare owner for the edit route and the draft when the machine changes during owner lookup', async () => {
     machine('box-1')
     resolveSessionOwner.mockResolvedValue('default')
     const pending = imagePinApiAdapter.capability({ path: SOURCE, sessionId: 'bare' })
+    const pendingDraft = resolveImagePinDraftOwner({ path: SOURCE, sessionId: 'bare' })
     machine('box-2')
     expect(await pending).toMatchObject({ kind: 'unsupported' })
+    expect(await pendingDraft).toBeNull()
     expect(sent).toEqual([])
   })
 

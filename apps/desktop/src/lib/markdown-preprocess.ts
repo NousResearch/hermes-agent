@@ -886,7 +886,7 @@ function encodeEscapedOpenBrackets(text: string): string {
  * prose rewrites cannot match. `restore` puts each back shielded: inline
  * markdown backslash-escaped so the parser yields it as plain text.
  */
-function liftDirectives(text: string): { text: string; restore: (rewritten: string) => string } {
+function liftDirectives(text: string, escapeMarkdown = true): { text: string; restore: (rewritten: string) => string } {
   const lifted: string[] = []
 
   if (text.includes('::') && !text.includes('\uE000')) {
@@ -904,7 +904,7 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
       lifted.length === 0
         ? rewritten
         : rewritten.replace(DIRECTIVE_SLOT_RE, (_slot, index: string) =>
-            lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&')
+            escapeMarkdown ? lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&') : lifted[Number(index)]
           )
   }
 }
@@ -1737,7 +1737,7 @@ function preprocessProseSegment(
   }
 
   const { text: prose, restore } = liftDirectives(part)
-  const normalized = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
+  const normalized = normalizeVisibleProse(stripPreviewTargets(prose), sources, linksParked)
   const visible = normalized.includes('<') ? clampHtmlNestingDepth(normalized) : normalized
   const result = restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
 
@@ -1790,13 +1790,23 @@ export function replyCitationSources(text: string): Map<string, CitationSource |
 }
 
 export function preprocessMarkdown(text: string): string {
-  const { segments, text: strippedEmptyFences } = normalizedReplySegments(text)
+  const { segments: replySegments, text: strippedEmptyFences } = normalizedReplySegments(text)
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
-  const parked = parkAuthoredLinkMarkers(strippedEmptyFences, sources)
-  const linksParked = parked !== strippedEmptyFences
+  // Parse links on the same math-normalized prose the renderer sees. Otherwise
+  // two prices can hide a whole link inside a spurious inline math span.
+  const segments = replySegments.map(segment => {
+    if (segment.code || !/[\\$]/.test(segment.text)) {
+      return segment
+    }
+    const { text: prose, restore } = liftDirectives(segment.text, false)
+    return { ...segment, text: restore(normalizeProseMath(prose)) }
+  })
+  const normalized = segments.map(segment => segment.text).join('')
+  const parked = parkAuthoredLinkMarkers(normalized, sources)
+  const linksParked = parked !== normalized
 
   const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
   // Keyed by its text, a settled prose segment's rewrite also reads the reply's

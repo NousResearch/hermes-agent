@@ -210,6 +210,8 @@ def test_text_added_after_context_keeps_the_contexts_own_ending(tmp_path, mode, 
     (b"A\r\nX\r\n\r\nB\r\n", " A\n-X\n ", b"A\r\n\r\nB\r\n"),
     (b"A  \nX", " A\n-X", b"A  "),
     (b"prefixX\r\nB\n", "-X", b"prefix\r\nB\n"),
+    (b"prefixA\nX\r\nB\n", " A\n-X", b"prefixA\nB\n"),
+    (b"prefixA\r\nX\nB\n", "-A\n-X", b"prefix\r\nB\n"),
     (b"A\n    X\nB\n", "-X", b"A\nB\n"),
 ])
 def test_v4a_context_line_keeps_its_bytes_beside_an_identical_removed_line(

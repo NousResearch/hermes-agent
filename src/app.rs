@@ -882,7 +882,7 @@ impl JobExecutor for AgentJobExecutor {
         let store = Arc::clone(&self.store);
         let config = self.config.clone();
         Box::pin(async move {
-            let session_id = SessionId(job.target.clone().unwrap_or_else(|| job.id.clone()));
+            let session_id = SessionId(format!("cron-run-{}", job.id));
             let workspace_root = agent.agent_config().workspace_root.clone();
             let session = ensure_session(
                 &agent,

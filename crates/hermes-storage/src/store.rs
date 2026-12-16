@@ -7,11 +7,12 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use hermes_core::{
-    HermesError, HermesResult, Message, Role, SessionId, SessionMetadata, TokenUsage,
+    HermesError, HermesResult, MemoryConfig, Message, Role, SessionId, SessionMetadata, TokenUsage,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -130,6 +131,8 @@ impl<T> StorageResultExt<T> for rusqlite::Result<T> {
 /// A thread-safe SQLite state store shared by the agent runtime and scheduler.
 pub struct StateStore {
     connection: Mutex<Connection>,
+    memory_enabled: AtomicBool,
+    memory_max_entries: AtomicUsize,
 }
 
 impl std::fmt::Debug for StateStore {
@@ -174,6 +177,8 @@ impl StateStore {
         debug!(path = %path.display(), "opened Hermes state store");
         Ok(Self {
             connection: Mutex::new(connection),
+            memory_enabled: AtomicBool::new(true),
+            memory_max_entries: AtomicUsize::new(MemoryConfig::default().max_entries),
         })
     }
 
@@ -184,7 +189,28 @@ impl StateStore {
         debug!("opened in-memory Hermes state store");
         Ok(Self {
             connection: Mutex::new(connection),
+            memory_enabled: AtomicBool::new(true),
+            memory_max_entries: AtomicUsize::new(MemoryConfig::default().max_entries),
         })
+    }
+
+    /// Apply the memory tool policy inherited from the agent configuration.
+    pub fn set_memory_policy(&self, enabled: bool, max_entries: usize) {
+        self.memory_enabled.store(enabled, Ordering::Release);
+        self.memory_max_entries
+            .store(max_entries, Ordering::Release);
+    }
+
+    /// Return whether memory tool operations are enabled.
+    #[must_use]
+    pub fn memory_enabled(&self) -> bool {
+        self.memory_enabled.load(Ordering::Acquire)
+    }
+
+    /// Return the maximum number of memory entries accepted by the tool.
+    #[must_use]
+    pub fn memory_max_entries(&self) -> usize {
+        self.memory_max_entries.load(Ordering::Acquire)
     }
 
     /// Verify that SQLite can execute a read query on the live connection.
@@ -950,11 +976,35 @@ impl StateStore {
     /// a malformed MATCH expression. If no tokens remain, a literal LIKE lookup
     /// is used instead.
     pub fn search_sessions(&self, query: &str, limit: usize) -> HermesResult<Vec<SearchHit>> {
+        self.search_sessions_inner(None, query, limit)
+    }
+
+    /// Search a single session's transcript using SQLite FTS5, falling back to a
+    /// literal LIKE lookup when no searchable tokens remain.
+    ///
+    /// Filtering occurs inside SQL prior to `LIMIT` so matches in other sessions
+    /// are neither exposed nor able to crowd out the caller's own results.
+    pub fn search_session(
+        &self,
+        session_id: &SessionId,
+        query: &str,
+        limit: usize,
+    ) -> HermesResult<Vec<SearchHit>> {
+        self.search_sessions_inner(Some(session_id), query, limit)
+    }
+
+    fn search_sessions_inner(
+        &self,
+        session_filter: Option<&SessionId>,
+        query: &str,
+        limit: usize,
+    ) -> HermesResult<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let limit = usize_to_i64(limit)?;
+        let scoped_id = session_filter.map(SessionId::as_str);
         if let Some(fts_query) = sanitize_fts_query(query) {
             let connection = self.lock()?;
             let mut statement = connection
@@ -966,13 +1016,13 @@ impl StateStore {
                      JOIN messages m ON m.id = messages_fts.rowid
                      JOIN sessions s ON s.id = m.session_id
                      WHERE messages_fts MATCH ?1
-                       AND s.parent_session_id IS NULL
+                       AND ((?2 IS NULL AND s.parent_session_id IS NULL) OR m.session_id = ?2)
                      ORDER BY bm25(messages_fts), m.id
-                     LIMIT ?2",
+                     LIMIT ?3",
                 )
                 .storage()?;
             let rows = statement
-                .query_map(params![fts_query, limit], search_hit_from_row)
+                .query_map(params![fts_query, scoped_id, limit], search_hit_from_row)
                 .storage()?;
             return rows.collect::<rusqlite::Result<Vec<_>>>().storage();
         }
@@ -990,13 +1040,13 @@ impl StateStore {
                  FROM messages m
                  JOIN sessions s ON s.id = m.session_id
                  WHERE m.content LIKE ?1 ESCAPE '\\'
-                   AND s.parent_session_id IS NULL
+                   AND ((?2 IS NULL AND s.parent_session_id IS NULL) OR m.session_id = ?2)
                  ORDER BY m.id DESC
-                 LIMIT ?2",
+                 LIMIT ?3",
             )
             .storage()?;
         let rows = statement
-            .query_map(params![pattern, limit], search_hit_from_row)
+            .query_map(params![pattern, scoped_id, limit], search_hit_from_row)
             .storage()?;
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
     }
@@ -1009,10 +1059,57 @@ impl StateStore {
         content: &str,
         tags: &[String],
     ) -> HermesResult<MemoryEntry> {
+        self.upsert_memory_inner(scope, key, content, tags, None)
+    }
+
+    /// Insert or update a memory entry while enforcing `max_entries` atomically
+    /// inside an `IMMEDIATE` transaction for brand-new `(scope, key)` pairs.
+    ///
+    /// Updating an already-stored `(scope, key)` remains permitted even when the
+    /// table is at capacity.
+    pub fn upsert_memory_bounded(
+        &self,
+        scope: MemoryScope,
+        key: &str,
+        content: &str,
+        tags: &[String],
+        max_entries: usize,
+    ) -> HermesResult<MemoryEntry> {
+        self.upsert_memory_inner(scope, key, content, tags, Some(max_entries))
+    }
+
+    fn upsert_memory_inner(
+        &self,
+        scope: MemoryScope,
+        key: &str,
+        content: &str,
+        tags: &[String],
+        max_entries: Option<usize>,
+    ) -> HermesResult<MemoryEntry> {
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .storage()?;
+        if let Some(limit) = max_entries {
+            let exists: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memories WHERE scope = ?1 AND key = ?2)",
+                    params![scope.as_str(), key],
+                    |row| row.get(0),
+                )
+                .storage()?;
+            if !exists {
+                let count: i64 = transaction
+                    .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+                    .storage()?;
+                let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+                if count >= limit_i64 {
+                    return Err(HermesError::Validation(format!(
+                        "memory entry limit of {limit} reached"
+                    )));
+                }
+            }
+        }
         let now = encode_time(Utc::now());
         let tags_json = serde_json::to_string(tags)?;
         let id = Uuid::new_v4().to_string();
@@ -1088,7 +1185,7 @@ impl StateStore {
 
     /// Render up to `max_entries` memory entries as a deterministic markdown block.
     pub fn render_memory_block(&self, max_entries: usize) -> HermesResult<String> {
-        if max_entries == 0 {
+        if !self.memory_enabled() || max_entries == 0 {
             return Ok(String::new());
         }
         let entries = self.list_memory(None)?;

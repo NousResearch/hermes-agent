@@ -200,6 +200,10 @@ impl AIAgent {
             .then(|| TrajectoryWriter::new(config.home.trajectories_dir()));
         let model = config.config.model.clone();
         let (events, _receiver) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        store.set_memory_policy(
+            config.config.memory.enabled,
+            config.config.memory.max_entries,
+        );
 
         Ok(Self {
             inner: Arc::new(AgentInner {
@@ -1476,8 +1480,7 @@ impl AIAgent {
     ) -> HermesResult<ToolResult> {
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let requires_per_call_approval = is_mcp_tool
-            || call.name == "terminal"
-            || call.name == "code_execution"
+            || tool_name_requires_per_call_approval(&call.name)
             || (call.name == "browser"
                 && call
                     .arguments
@@ -1552,10 +1555,15 @@ impl AIAgent {
                         .await
                     }
                     Ok(ApprovalChoice::ApproveSession) => {
-                        if is_mcp_tool {
+                        if is_mcp_tool
+                            || matches!(
+                                call.name.as_str(),
+                                "cronjob" | "memory" | "skills" | "delegate_task"
+                            )
+                        {
                             tracing::info!(
                                 tool = %call.name,
-                                "downgraded MCP session approval to one-shot; per-call approval is enforced"
+                                "downgraded session approval to one-shot; per-call approval is enforced"
                             );
                         } else {
                             let pattern = approval_pattern_for_call(call);
@@ -1745,6 +1753,14 @@ impl TerminalBackend for NullTerminal {
             duration_ms: 0,
         })
     }
+}
+
+/// Whether blanket session approval must never bypass a fresh policy evaluation.
+fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "terminal" | "code_execution" | "cronjob" | "memory" | "skills" | "delegate_task"
+    )
 }
 
 /// Build a session approval regex for a call.

@@ -1214,7 +1214,8 @@ mod tests {
     #[tokio::test]
     async fn session_search_uses_fts5_hits() {
         let directory = TempDir::new().unwrap();
-        let ctx = context(directory.path());
+        let mut ctx = context(directory.path());
+        ctx.session_id = SessionId("search-me".to_owned());
         let now = Utc::now();
         let session = SessionMetadata {
             id: SessionId("search-me".to_owned()),
@@ -1374,21 +1375,271 @@ mod tests {
         let tool = CronTool::new();
         let created = decoded(
             tool.execute(
-                json!({"action": "create", "id": "job-1", "name": "Brief", "schedule": "0 8 * * *", "prompt": "Summarize"}),
+                json!({"action": "create", "name": "Brief", "schedule": "0 8 * * *", "prompt": "Summarize"}),
                 &ctx,
             )
             .await,
         );
+        let job_id = created["job"]["id"].as_str().unwrap().to_owned();
+        assert!(job_id.starts_with("cron-"), "unexpected job id: {job_id}");
+        assert_eq!(created["job"]["target"], ctx.session_id.as_str());
         assert!(created["job"]["next_run_at"].is_string());
         let listed = decoded(tool.execute(json!({"action": "list"}), &ctx).await);
         assert_eq!(listed["count"], 1);
-        assert_eq!(listed["jobs"][0]["id"], "job-1");
+        assert_eq!(listed["jobs"][0]["id"], job_id);
         assert!(listed["jobs"][0]["next_run_at"].is_string());
         let deleted = decoded(
-            tool.execute(json!({"action": "delete", "id": "job-1"}), &ctx)
+            tool.execute(json!({"action": "delete", "id": job_id}), &ctx)
                 .await,
         );
         assert_eq!(deleted["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn cron_tool_rejects_id_foreign_target_backdated_schedule_and_isolates_sessions() {
+        let directory = TempDir::new().unwrap();
+        let mut session_a = context(directory.path());
+        session_a.session_id = SessionId("sess-a".to_owned());
+        let mut session_b = context(directory.path());
+        session_b.store = Arc::clone(&session_a.store);
+        session_b.session_id = SessionId("sess-b".to_owned());
+        let tool = CronTool::new();
+
+        // Reject caller-supplied id (including empty string), foreign/non-string target,
+        // and backdated/non-string next_run_at.
+        for bad in [
+            json!({"action": "create", "id": "operator-job", "name": "x", "schedule": "* * * * *", "prompt": "p"}),
+            json!({"action": "create", "id": "", "name": "x", "schedule": "* * * * *", "prompt": "p"}),
+            json!({"action": "create", "name": "x", "schedule": "* * * * *", "prompt": "p", "target": "sess-b"}),
+            json!({"action": "create", "name": "x", "schedule": "* * * * *", "prompt": "p", "target": 123}),
+            json!({"action": "create", "name": "x", "schedule": "* * * * *", "prompt": "p", "next_run_at": "1970-01-01T00:00:00Z"}),
+            json!({"action": "create", "name": "x", "schedule": "* * * * *", "prompt": "p", "next_run_at": 42}),
+        ] {
+            let err = tool.execute(bad.clone(), &session_a).await.unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "expected Validation for {bad}, got {err:?}"
+            );
+        }
+
+        // Seed an operator-owned job (target = None) and a session-a job.
+        let now = Utc::now();
+        session_a
+            .store
+            .upsert_cron_job(&hermes_storage::CronJobRecord {
+                id: "operator-job".to_owned(),
+                name: "op".to_owned(),
+                schedule: "0 9 * * *".to_owned(),
+                prompt: "op-prompt".to_owned(),
+                platform: "cli".to_owned(),
+                target: None,
+                enabled: true,
+                next_run_at: Some(now + chrono::Duration::hours(1)),
+                last_run_at: None,
+                last_status: None,
+                created_at: now,
+            })
+            .unwrap();
+        let created_a = decoded(
+            tool.execute(
+                json!({"action": "create", "name": "a-job", "schedule": "0 8 * * *", "prompt": "hi", "target": "sess-a"}),
+                &session_a,
+            )
+            .await,
+        );
+        let id_a = created_a["job"]["id"].as_str().unwrap().to_owned();
+
+        // session-a sees only its own job; session-b sees none.
+        let list_a = decoded(tool.execute(json!({"action": "list"}), &session_a).await);
+        assert_eq!(list_a["count"], 1);
+        assert_eq!(list_a["jobs"][0]["id"], id_a);
+        let list_b = decoded(tool.execute(json!({"action": "list"}), &session_b).await);
+        assert_eq!(list_b["count"], 0);
+
+        // Neither session can delete the other's or the operator's job.
+        for (ctx, id) in [
+            (&session_b, id_a.as_str()),
+            (&session_a, "operator-job"),
+            (&session_b, "operator-job"),
+        ] {
+            let err = tool
+                .execute(json!({"action": "delete", "id": id}), ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::NotFound(_)), "got {err:?}");
+        }
+        assert!(session_a.store.get_cron_job(&id_a).unwrap().is_some());
+        assert!(
+            session_a
+                .store
+                .get_cron_job("operator-job")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_tool_enforces_enabled_max_entries_and_input_validation() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let tool = MemoryTool::new();
+
+        // Disabled memory rejects every action and renders an empty block even
+        // when pre-existing rows are stored.
+        ctx.store
+            .upsert_memory(MemoryScope::Agent, "preexisting", "secret", &[])
+            .unwrap();
+        ctx.store.set_memory_policy(false, 10);
+        assert_eq!(ctx.store.render_memory_block(10).unwrap(), "");
+        for args in [
+            json!({"action": "list"}),
+            json!({"action": "upsert", "key": "k", "content": "v"}),
+            json!({"action": "delete", "key": "k"}),
+            json!({"action": "search", "query": "k"}),
+        ] {
+            assert!(tool.execute(args.clone(), &ctx).await.is_err(), "{args}");
+        }
+        ctx.store
+            .delete_memory(MemoryScope::Agent, "preexisting")
+            .unwrap();
+
+        // Re-enable with max_entries = 2.
+        ctx.store.set_memory_policy(true, 2);
+        let long_key = "k".repeat(129);
+        let long_content = "c".repeat(4_097);
+        let long_tag = "t".repeat(49);
+        let many_tags: Vec<String> = (0..17).map(|i| format!("t{i}")).collect();
+        for bad in [
+            json!({"action": "upsert", "key": "", "content": "ok"}),
+            json!({"action": "upsert", "key": "   ", "content": "ok"}),
+            json!({"action": "upsert", "key": long_key, "content": "ok"}),
+            json!({"action": "upsert", "key": "a\nb", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\n", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\rb", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\0b", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\u{2028}b", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\u{202e}b", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\u{200b}b", "content": "ok"}),
+            json!({"action": "upsert", "key": "a\u{e0001}b", "content": "ok"}),
+            json!({"action": "upsert", "key": "ok", "content": long_content}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\0val"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\rval"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\r"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\u{2028}val"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\u{202e}val"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\u{200b}val"}),
+            json!({"action": "upsert", "key": "ok", "content": "bad\u{e0001}val"}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": many_tags}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": [long_tag]}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": ["bad\ntag"]}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": ["bad\n"]}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": ["bad\0"]}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": ["bad\u{200b}"]}),
+            json!({"action": "upsert", "key": "ok", "content": "ok", "tags": ["bad\u{e0001}"]}),
+        ] {
+            let err = tool.execute(bad.clone(), &ctx).await.unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "expected Validation for {bad}, got {err:?}"
+            );
+        }
+
+        // Valid multiline/tab content succeeds; max_entries blocks 3rd new key but allows updates.
+        tool.execute(
+            json!({"action": "upsert", "key": "k1", "content": "line1\n\tline2", "tags": ["ok"]}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        tool.execute(
+            json!({"action": "upsert", "key": "k2", "content": "two"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let cap_err = tool
+            .execute(
+                json!({"action": "upsert", "key": "k3", "content": "three"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(cap_err, HermesError::Validation(_)));
+        tool.execute(
+            json!({"action": "upsert", "key": "k1", "content": "updated"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_search_isolates_hits_to_current_session_without_crowding() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx_a = context(directory.path());
+        ctx_a.session_id = SessionId("session-a".to_owned());
+        let now = Utc::now();
+        for id in ["session-a", "session-b"] {
+            ctx_a
+                .store
+                .create_session(&SessionMetadata {
+                    id: SessionId(id.to_owned()),
+                    title: id.to_owned(),
+                    platform: "cli".to_owned(),
+                    provider: "test".to_owned(),
+                    model: "test".to_owned(),
+                    cwd: directory.path().display().to_string(),
+                    parent_session_id: None,
+                    usage: TokenUsage::default(),
+                    message_count: 0,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+        for i in 0..5 {
+            ctx_a
+                .store
+                .append_message(
+                    &SessionId("session-b".to_owned()),
+                    &Message::user(format!("quartzsecret quartzsecret item {i}")),
+                )
+                .unwrap();
+        }
+        ctx_a
+            .store
+            .append_message(
+                &SessionId("session-a".to_owned()),
+                &Message::user("private quartzsecret entry for a"),
+            )
+            .unwrap();
+
+        let result = decoded(
+            SessionSearchTool::new()
+                .execute(json!({"query": "quartzsecret", "limit": 2}), &ctx_a)
+                .await,
+        );
+        assert_eq!(result["count"], 1);
+        assert_eq!(result["hits"][0]["session_id"], "session-a");
+    }
+
+    #[tokio::test]
+    async fn skills_tool_blocks_mutations_from_delegated_subagents() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        ctx.delegation_depth = 1;
+        let tool = SkillsTool::new();
+        for args in [
+            json!({"action": "create", "name": "s", "description": "d", "body": "b"}),
+            json!({"action": "patch", "name": "s", "old_text": "a", "new_text": "b"}),
+            json!({"action": "remove", "name": "s"}),
+            json!({"action": "install", "name": "s"}),
+        ] {
+            let err = tool.execute(args.clone(), &ctx).await.unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{args}: {err:?}");
+        }
+        let listed = decoded(tool.execute(json!({"action": "list"}), &ctx).await);
+        assert_eq!(listed["count"], 0);
     }
 
     #[tokio::test]

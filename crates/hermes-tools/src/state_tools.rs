@@ -16,6 +16,10 @@ use crate::trait_def::{Tool, ToolContext, ToolResult};
 
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
+const MAX_MEMORY_KEY_BYTES: usize = 128;
+const MAX_MEMORY_CONTENT_BYTES: usize = 4_096;
+const MAX_MEMORY_TAGS: usize = 16;
+const MAX_MEMORY_TAG_BYTES: usize = 48;
 
 /// One item in the in-memory planning checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +187,11 @@ impl Tool for MemoryTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        if !ctx.store.memory_enabled() {
+            return Err(HermesError::Tool(
+                "persistent memory is disabled by configuration".to_owned(),
+            ));
+        }
         match action(&args)? {
             "list" => {
                 let scope = optional_scope(&args)?;
@@ -191,15 +200,27 @@ impl Tool for MemoryTool {
             }
             "upsert" => {
                 let scope = optional_scope(&args)?.unwrap_or(MemoryScope::Agent);
-                let key = required_string(&args, "key")?;
-                let content = required_string(&args, "content")?;
-                let tags = string_array(args.get("tags"))?;
-                let entry = ctx.store.upsert_memory(scope, key, content, &tags)?;
+                let raw_key = raw_required_string(&args, "key")?;
+                validate_memory_key(raw_key)?;
+                let key = raw_key.trim();
+                let raw_content = raw_required_string(&args, "content")?;
+                validate_memory_content(raw_content)?;
+                let content = raw_content.trim();
+                let tags = validated_memory_tags(args.get("tags"))?;
+                let entry = ctx.store.upsert_memory_bounded(
+                    scope,
+                    key,
+                    content,
+                    &tags,
+                    ctx.store.memory_max_entries(),
+                )?;
                 json_output(json!({"action": "upsert", "entry": entry}))
             }
             "delete" => {
                 let scope = optional_scope(&args)?.unwrap_or(MemoryScope::Agent);
-                let key = required_string(&args, "key")?;
+                let raw_key = raw_required_string(&args, "key")?;
+                validate_memory_key(raw_key)?;
+                let key = raw_key.trim();
                 let deleted = ctx.store.delete_memory(scope, key)?;
                 json_output(
                     json!({"action": "delete", "scope": scope, "key": key, "deleted": deleted}),
@@ -237,7 +258,7 @@ impl Tool for SessionSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search prior session transcripts with SQLite FTS5 and return ranked excerpts."
+        "Search the current session transcript with SQLite FTS5 and return ranked excerpts."
     }
 
     fn toolset(&self) -> &str {
@@ -259,7 +280,7 @@ impl Tool for SessionSearchTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let query = required_string(&args, "query")?;
         let limit = search_limit(&args)?;
-        let hits = ctx.store.search_sessions(query, limit)?;
+        let hits = ctx.store.search_session(&ctx.session_id, query, limit)?;
         json_output(json!({"query": query, "hits": hits, "count": hits.len()}))
     }
 }
@@ -311,7 +332,13 @@ impl Tool for SkillsTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        match action(&args)? {
+        let action = action(&args)?;
+        if ctx.delegation_depth > 0 && matches!(action, "create" | "patch" | "remove" | "install") {
+            return Err(HermesError::Security(format!(
+                "subagents cannot modify global skills with '{action}'"
+            )));
+        }
+        match action {
             "list" => {
                 let skills = ctx.skills.discover()?;
                 json_output(json!({"action": "list", "skills": skills, "count": skills.len()}))
@@ -472,18 +499,50 @@ impl Tool for CronTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         match action(&args)? {
             "list" => {
-                let jobs = ctx.store.list_cron_jobs()?;
+                let jobs = ctx
+                    .store
+                    .list_cron_jobs()?
+                    .into_iter()
+                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+                    .collect::<Vec<_>>();
                 json_output(json!({"action": "list", "jobs": jobs, "count": jobs.len()}))
             }
             "create" => {
+                if args.get("id").is_some_and(|value| !value.is_null()) {
+                    return Err(HermesError::Validation(
+                        "'id' is assigned by the server and cannot be supplied".to_owned(),
+                    ));
+                }
+                if args
+                    .get("target")
+                    .is_some_and(|value| !value.is_null() && !value.is_string())
+                {
+                    return Err(HermesError::Validation(
+                        "'target' must be a string matching the current session".to_owned(),
+                    ));
+                }
+                if args
+                    .get("next_run_at")
+                    .is_some_and(|value| !value.is_null() && !value.is_string())
+                {
+                    return Err(HermesError::Validation(
+                        "'next_run_at' must be an RFC 3339 string".to_owned(),
+                    ));
+                }
+                if optional_string(&args, "target")
+                    .is_some_and(|target| target != ctx.session_id.as_str())
+                {
+                    return Err(HermesError::Validation(
+                        "'target' must match the current session".to_owned(),
+                    ));
+                }
                 let name = required_string(&args, "name")?;
                 let schedule =
                     hermes_cron::parse_schedule_input(required_string(&args, "schedule")?)?;
                 let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
                 let now = Utc::now();
                 let prompt = required_string(&args, "prompt")?;
-                let id = optional_string(&args, "id")
-                    .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+                let id = format!("cron-{}", Uuid::new_v4());
                 let platform = optional_string(&args, "platform").unwrap_or("cli");
                 let next_run_at = optional_string(&args, "next_run_at")
                     .map(|raw| {
@@ -497,13 +556,18 @@ impl Tool for CronTool {
                     })
                     .transpose()?
                     .or_else(|| parsed_expr.next_after(now));
+                if next_run_at.is_some_and(|run_at| run_at < now) {
+                    return Err(HermesError::Validation(
+                        "'next_run_at' must not be in the past".to_owned(),
+                    ));
+                }
                 let job = CronJobRecord {
                     id,
                     name: name.to_owned(),
                     schedule,
                     prompt: prompt.to_owned(),
                     platform: platform.to_owned(),
-                    target: optional_string(&args, "target").map(str::to_owned),
+                    target: Some(ctx.session_id.as_str().to_owned()),
                     enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                     next_run_at,
                     last_run_at: None,
@@ -515,6 +579,10 @@ impl Tool for CronTool {
             }
             "delete" => {
                 let id = required_string(&args, "id")?;
+                ctx.store
+                    .get_cron_job(id)?
+                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+                    .ok_or_else(|| HermesError::NotFound(format!("cron job {id}")))?;
                 let deleted = ctx.store.delete_cron_job(id)?;
                 json_output(json!({"action": "delete", "id": id, "deleted": deleted}))
             }
@@ -654,6 +722,13 @@ fn action(args: &Value) -> HermesResult<&str> {
     required_string(args, "action")
 }
 
+fn raw_required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a non-empty string")))
+}
+
 fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -678,6 +753,94 @@ fn optional_string<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
+}
+
+fn validate_memory_key(key: &str) -> HermesResult<()> {
+    validate_memory_inline_text("key", key, MAX_MEMORY_KEY_BYTES)
+}
+
+fn validate_memory_content(content: &str) -> HermesResult<()> {
+    if content.len() > MAX_MEMORY_CONTENT_BYTES {
+        return Err(HermesError::Validation(format!(
+            "memory content must not exceed {MAX_MEMORY_CONTENT_BYTES} bytes"
+        )));
+    }
+    if content.chars().any(|character| {
+        (character.is_control() && character != '\n' && character != '\t')
+            || is_unicode_line_break(character)
+            || is_dangerous_invisible(character)
+    }) {
+        return Err(HermesError::Validation(
+            "memory content contains a forbidden control or line-break character".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validated_memory_tags(value: Option<&Value>) -> HermesResult<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let values = value.as_array().ok_or_else(|| {
+        HermesError::Validation("expected an array of non-empty strings".to_owned())
+    })?;
+    if values.len() > MAX_MEMORY_TAGS {
+        return Err(HermesError::Validation(format!(
+            "memory tags must not contain more than {MAX_MEMORY_TAGS} entries"
+        )));
+    }
+    let mut tags = Vec::with_capacity(values.len());
+    for item in values {
+        let raw = item.as_str().ok_or_else(|| {
+            HermesError::Validation("expected every array item to be a non-empty string".to_owned())
+        })?;
+        validate_memory_inline_text("tag", raw, MAX_MEMORY_TAG_BYTES)?;
+        tags.push(raw.trim().to_owned());
+    }
+    Ok(tags)
+}
+
+fn validate_memory_inline_text(field: &str, value: &str, max_bytes: usize) -> HermesResult<()> {
+    if value.trim().is_empty() {
+        return Err(HermesError::Validation(format!(
+            "memory {field} must not be empty"
+        )));
+    }
+    if value.len() > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "memory {field} must not exceed {max_bytes} bytes"
+        )));
+    }
+    if value.chars().any(|character| {
+        character.is_control()
+            || is_unicode_line_break(character)
+            || is_dangerous_invisible(character)
+    }) {
+        return Err(HermesError::Validation(format!(
+            "memory {field} contains a forbidden control or line-break character"
+        )));
+    }
+    Ok(())
+}
+
+fn is_unicode_line_break(character: char) -> bool {
+    matches!(character, '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+fn is_dangerous_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn optional_scope(args: &Value) -> HermesResult<Option<MemoryScope>> {

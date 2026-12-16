@@ -67,12 +67,16 @@ pub fn build_system_prompt(
             String::new()
         }
     };
-    let memory_block = match store.render_memory_block(config.memory.max_entries) {
-        Ok(block) => block,
-        Err(error) => {
-            tracing::warn!(%error, "failed to render memory block for system prompt");
-            String::new()
+    let memory_block = if config.memory.enabled {
+        match store.render_memory_block(config.memory.max_entries) {
+            Ok(block) => block,
+            Err(error) => {
+                tracing::warn!(%error, "failed to render memory block for system prompt");
+                String::new()
+            }
         }
+    } else {
+        String::new()
     };
     Ok(render_system_prompt(
         config,

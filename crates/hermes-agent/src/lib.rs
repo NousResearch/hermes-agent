@@ -908,6 +908,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approve_session_is_one_shot_for_stateful_and_delegation_tools() {
+        for (tool_name, first, second) in [
+            (
+                "cronjob",
+                serde_json::json!({"action": "list"}),
+                serde_json::json!({"action": "list"}),
+            ),
+            (
+                "memory",
+                serde_json::json!({"action": "list"}),
+                serde_json::json!({"action": "list"}),
+            ),
+            (
+                "skills",
+                serde_json::json!({"action": "list"}),
+                serde_json::json!({"action": "list"}),
+            ),
+            (
+                "delegate_task",
+                serde_json::json!({"task": "one"}),
+                serde_json::json!({"task": "two"}),
+            ),
+        ] {
+            assert_dynamic_execution_needs_approval_for_every_payload(tool_name, first, second)
+                .await;
+        }
+    }
+
+    #[tokio::test]
     async fn tool_errors_become_recoverable_tool_results() {
         let (tool, calls) = counting_tool("read_file", "filesystem", true);
         let harness = TestHarness::new(

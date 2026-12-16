@@ -174,15 +174,22 @@ def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_pro
     import hermes_cli.main_tui_launch as tui_launch
     import hermes_cli.web_server_profiles as web_profiles
     from hermes_cli.web_server_chat import _resolve_chat_argv
+    from hermes_constants import get_scratch_dir
     from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     a, b = mux_homes
     monkeypatch.setattr(tui_launch, "_make_tui_argv", lambda *_a, **_k: (["node"], str(a)))
     monkeypatch.setattr(web_profiles, "_resolve_profile_dir", lambda _name: b)
     with (a / ".env").open("a", encoding="utf-8") as f:
-        f.write("MY_PRIVATE=a-private\n")
+        f.write("MY_PRIVATE=a-private\nTERMINAL_CUSTOM_SECRET=a-terminal\n")
     monkeypatch.setenv("MY_PRIVATE", "a-private")
+    monkeypatch.setenv("TERMINAL_CUSTOM_SECRET", "a-terminal")
     monkeypatch.setenv("TERMINAL_SSH_USER", "operator-user")
+    launch_scratch = str(get_scratch_dir(a))
+    for name in ("TMPDIR", "HERMES_SCRATCH_DIR"):  # what Hermes exports for the launch home
+        monkeypatch.setenv(name, launch_scratch)
+    for name in ("TMP", "TEMP"):
+        monkeypatch.delenv(name, raising=False)
     register_env_passthrough(["THIRD_PARTY_CUSTOM"])
     try:
         _argv, _cwd, env = _resolve_chat_argv(profile="b")
@@ -190,7 +197,9 @@ def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_pro
         clear_env_passthrough()
 
     assert env["HERMES_HOME"] == str(b) and env.get("TERMINAL_SSH_USER") == "operator-user"
-    assert [env.get(n) for n in ("FIRECRAWL_API_KEY", "MY_PRIVATE", "A_MARKER", "HERMES_MODEL")] == [None] * 4
+    assert [env.get(n) for n in ("FIRECRAWL_API_KEY", "MY_PRIVATE", "A_MARKER", "HERMES_MODEL",
+                                 "TERMINAL_CUSTOM_SECRET")] == [None] * 5
+    assert env["TMPDIR"] == str(get_scratch_dir(b)) != launch_scratch
 
 
 @pytest.mark.parametrize("bound", [False, True])

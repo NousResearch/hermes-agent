@@ -24,12 +24,13 @@ from pathlib import Path
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
 from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
+from tools import results as _results
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
-    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
-    _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
+    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
+    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -732,20 +733,32 @@ class ShellFileOperations(FileOperations):
         return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
     def _add_line_numbers(self, content: str, start_line: int = 1) -> str:
+        return ShellFileOperations._numbered_page(content, start_line)[0]
+
+    @staticmethod
+    def _numbered_page(content: str, start_line: int) -> tuple[str, bool]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
         # gutter line on every newline-terminated file (`cat -n` semantics).
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
-        content = content.removesuffix('\n')
-        return '\n'.join(
-            f"{i}|{line if len(line) <= max_line_length else line[:max_line_length] + '... [truncated]'}"
-            for i, line in enumerate(content.split('\n'), start=start_line))
+        lines = content.removesuffix('\n').split('\n')
+        return ShellFileOperations._number_lines(lines, start_line)
+
+    @staticmethod
+    def _number_lines(lines: list[str], start_line: int) -> tuple[str, bool]:
+        """Number a private page list in place, retaining even the last selected blank row."""
+        max_line_length = _results.get_max_line_length()
+        truncated = False
+        for index, line in enumerate(lines):
+            if len(line) > max_line_length:
+                line = line[:max_line_length] + '... [truncated]'
+                truncated = True
+            lines[index] = f"{index + start_line}|{line}"
+        return '\n'.join(lines), truncated
 
     def _expand_path(self, path: str) -> str:
         return self.shell.expand_path(path)
@@ -966,10 +979,11 @@ class ShellFileOperations(FileOperations):
             "        text = text[1:]\n"
             "    text = text.replace('\\r\\n', '\\n')\n"
             "    lines = text.split('\\n')\n"
+            "    if len(lines) > 1 and lines[-1] == '':\n"
+            "        lines.pop()  # a final newline terminates the last line, it is not one\n"
             "    total = len(lines)\n"
             "    sel = lines[offset - 1: offset - 1 + limit]\n"
-            "    out = {'total_lines': total, 'encoding': enc,\n"
-            "           'content': '\\n'.join(sel)}\n"
+            "    out = {'total_lines': total, 'encoding': enc, 'lines': sel}\n"
             "    print('HERMES_UTF16:OK')\n"
             "    print(json.dumps(out, ensure_ascii=True))\n"
             "except Exception:\n"
@@ -987,7 +1001,7 @@ class ShellFileOperations(FileOperations):
         payload = stdout[marker + len("HERMES_UTF16:OK"):].strip()
         try:
             data = json.loads(payload.split("\n", 1)[0] if "\n" in payload else payload)
-            content = data["content"]
+            page_lines = [str(line) for line in data["lines"]]
             total_lines = int(data["total_lines"])
             encoding = str(data.get("encoding", "utf-16"))
         except (ValueError, KeyError, TypeError):
@@ -1000,11 +1014,9 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
+        numbered, truncated_lines = self._number_lines(page_lines, offset)
         return ReadResult(
-            content=self._add_line_numbers(content, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
             truncated_lines=True if truncated_lines else None)
 
@@ -1157,16 +1169,15 @@ class ShellFileOperations(FileOperations):
                         break
                     digest.update(chunk)
                     last_byte = chunk[-1:]
-                    if lineno > end_line:
-                        # Past the window: only the line count and trailing byte
-                        # are needed, so let memchr do it instead of per-line work.
-                        total_lines += chunk.count(b"\n")
-                        have_partial = chunk[-1:] != b"\n"
-                        continue
                     pos, n = 0, len(chunk)
                     while pos < n:
+                        if lineno > end_line:
+                            # Count the unread suffix in bulk, including the chunk
+                            # where the page ends. The digest still covers every byte.
+                            total_lines += chunk.count(b"\n", pos)
+                            break
                         nl = chunk.find(b"\n", pos)
-                        in_page = offset <= lineno <= end_line
+                        in_page = offset <= lineno
                         if nl < 0:
                             if in_page and len(kept) < clamp:
                                 kept += chunk[pos:pos + (clamp - len(kept))]
@@ -1347,11 +1358,9 @@ class ShellFileOperations(FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
+        numbered, truncated_lines = self._numbered_page(read_output, offset)
         return ReadResult(
-            content=self._add_line_numbers(read_output, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
 
@@ -1698,7 +1707,8 @@ class ShellFileOperations(FileOperations):
         preservation → atomic write (content rides stdin: no ARG_MAX limit) →
         sha256 verification → lint delta → LSP check when syntax is clean
         (non-blocking; the pre-edit content is its baseline, see ``_maybe_lsp_diagnostics``). ``pre_content``: pre-edit content the
-        caller already has (skips the read); BOM detection always probes disk.
+        caller already has (skips the read; the caller has already given its edit the
+        file's line endings, so ``content`` is written as is); BOM detection always probes disk.
         """
         started = time.monotonic()
         path = self._expand_path(path)
@@ -1716,6 +1726,7 @@ class ShellFileOperations(FileOperations):
         # Pre-content is read only for extensions in the UNION of in-process lint and
         # LSP coverage (keeps the hot path fast for binaries).
         want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
+        edited_from = pre_content
         has_bom, pre_content, original_ending = self._probe_write_target(path, pre_content, want_pre)
         if ext == ".json":
             refused = _refuse_introduced_json_constant(path, content, pre_content)
@@ -1723,7 +1734,9 @@ class ShellFileOperations(FileOperations):
                 return refused
         # read_file strips the BOM and models send bare-LF text, so a round-trip would
         # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
-        if original_ending == "\r\n":
+        # The patch modes (which pass pre_content) splice each replacement with the
+        # endings of the lines it replaces, so their text is written as is.
+        if edited_from is None and original_ending == "\r\n":
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
@@ -1819,14 +1832,12 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes)
+            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)
-        # Models send bare-LF old/new strings; normalize the substituted region to
-        # the file's ending so CRLF files stay consistent.
-        file_ending = _detect_line_ending(content)
-        if file_ending:
-            new_content = _normalize_line_endings(new_content, file_ending)
+        # Models send bare-LF old/new strings; the splice gave each replacement the
+        # endings of the lines it replaced and left every other byte as it was.
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")

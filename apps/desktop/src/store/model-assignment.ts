@@ -39,7 +39,17 @@ function confirmModelWarning(message: string): Promise<boolean> {
   })
 }
 
-export async function setMainModelAssignment(
+/**
+ * POST a model assignment and drive the backend's selection-guard handshake: a
+ * model that trips a guard (expensive / data-training tiers like *-contributor)
+ * comes back `confirm_required` with nothing persisted, so prompt and resend
+ * with `confirm_expensive_model: true`. Any other refusal throws the backend's
+ * message: returning an un-applied `ok: false` result lets the caller refresh
+ * over it and the action reads as a dead button — auxiliary Set-to-main and
+ * Reset used to do exactly that, because they called the endpoint raw.
+ */
+async function assignModelWithConfirm(
+  scope: ModelAssignmentRequest['scope'],
   request: Omit<ModelAssignmentRequest, 'scope'>,
   scopeProfile?: ProfileScope,
   options?: { skipConfirmPrompt?: boolean }
@@ -48,8 +58,8 @@ export async function setMainModelAssignment(
   // keep the exact legacy call shape.
   const assign = (body: Omit<ModelAssignmentRequest, 'scope'>) =>
     scopeProfile == null
-      ? setModelAssignment({ ...body, scope: 'main' })
-      : setModelAssignment({ ...body, scope: 'main' }, scopeProfile)
+      ? setModelAssignment({ ...body, scope })
+      : setModelAssignment({ ...body, scope }, scopeProfile)
 
   let result = await assign(request)
 
@@ -80,4 +90,19 @@ export async function setMainModelAssignment(
   }
 
   return result
+}
+
+export function setMainModelAssignment(
+  request: Omit<ModelAssignmentRequest, 'scope'>,
+  scopeProfile?: ProfileScope,
+  options?: { skipConfirmPrompt?: boolean }
+): Promise<ModelAssignmentResponse> {
+  return assignModelWithConfirm('main', request, scopeProfile, options)
+}
+
+export function setAuxiliaryModelAssignment(
+  request: Omit<ModelAssignmentRequest, 'scope'>,
+  scopeProfile?: ProfileScope
+): Promise<ModelAssignmentResponse> {
+  return assignModelWithConfirm('auxiliary', request, scopeProfile)
 }

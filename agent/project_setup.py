@@ -11,9 +11,10 @@ the result is never ``ready``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -198,6 +199,17 @@ def lane_tasks(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) -> l
     return [t for t in configured_tasks(cfg) if t.phase == LANE_PHASE and t.project in (None, lane_root, repo)]
 
 
+def lane_plan_id(tasks: list[SetupTask], repo_root: str) -> str:
+    """Bind the ordered task selection, including duplicates, to this profile and checkout.
+
+    The new lane does not exist at preview time. Recompute with its actual bindings before
+    running anything. Script consent is independently checked at execution, not granted here.
+    """
+    from hermes_constants import get_hermes_home
+    identity = [str(get_hermes_home().resolve()), _resolve_dir(repo_root), [asdict(t) for t in tasks]]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
 def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) -> Optional[dict[str, Any]]:
     """Run the user's ``phase: worktree`` setup tasks in a freshly created lane; None when none apply.
 
@@ -208,6 +220,11 @@ def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) 
     """
     lane_root = _resolve_dir(lane)
     tasks = lane_tasks(cfg, lane=lane, repo_root=repo_root)
+    return run_lane_tasks(cfg, tasks, lane_root)
+
+
+def run_lane_tasks(cfg: Optional[dict[str, Any]], tasks: list[SetupTask], lane_root: str) -> Optional[dict[str, Any]]:
+    """Execute exactly the selected tasks without reading the configuration or selecting again."""
     if not tasks:
         return None
     accept = shell_hooks._resolve_effective_accept(cfg or {}, False)

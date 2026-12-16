@@ -181,7 +181,8 @@ def test_desktop_lane_setup_plans_without_running_and_runs_only_on_opt_in(client
     script.write_text('#!/bin/sh\ncase "$PWD" in *bad) exit 4;; esac\ntouch deps-installed\n')
     script.chmod(0o755)
     setup = lambda lane, run: client.post(
-        "/api/git/worktree/setup", json={"path": str(repo), "lane": lane, "run": run}).json()["setup"]
+        "/api/git/worktree/setup", json={"path": str(repo), "lane": lane, "run": run,
+                                         "plan_id": plan["plan_id"] if run else None}).json()["setup"]
     lane = lambda name: client.post("/api/git/worktree/add", json={"path": str(repo), "name": name}).json()["path"]
     assert setup(str(repo), False) is None  # nothing configured -> the dialog offers nothing
 
@@ -195,7 +196,8 @@ def test_desktop_lane_setup_plans_without_running_and_runs_only_on_opt_in(client
 
     shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
     for wrong in (repo, tmp_path):
-        refused = client.post("/api/git/worktree/setup", json={"path": str(repo), "lane": str(wrong), "run": True})
+        refused = client.post("/api/git/worktree/setup", json={"path": str(repo), "lane": str(wrong),
+                                                               "run": True, "plan_id": plan["plan_id"]})
         assert refused.status_code == 400 and not (wrong / "deps-installed").exists()
     assert setup(good, True)["status"] == "ready" and (Path(good) / "deps-installed").is_file()
     failed = setup(bad, True)
@@ -205,6 +207,30 @@ def test_desktop_lane_setup_plans_without_running_and_runs_only_on_opt_in(client
     script.write_text(script.read_text() + "echo edited\n")
     assert setup(good, False)["tasks"][0]["consent"] == "changed"
     assert setup(lane("edited"), True)["tasks"][0]["status"] == "changed"
+
+
+@pytest.mark.platforms("posix")
+def test_worktree_run_refuses_extra_lane_tasks_before_any_command(client, repo):
+    import json
+    from agent import shell_hooks
+    from hermes_constants import get_hermes_home
+
+    lane = repo / ".worktrees" / "extra"
+    task = {"phase": "worktree", "command": "touch prepared"}
+    cfg = {"hooks": {"project_setup": [task, {**task, "project": str(lane)}]}}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    shell_hooks.reset_for_tests()
+    shell_hooks._prompt_and_record("project_setup", task["command"], accept_hooks=True)
+    endpoint = "/api/git/worktree/setup"
+    plan = client.post(endpoint, json={"path": str(repo), "lane": str(repo)}).json()["setup"]
+    assert len(plan["tasks"]) == 1
+    _git(repo, "worktree", "add", "--detach", str(lane))
+    body = {"path": str(repo), "lane": str(lane), "run": True}
+    refused = client.post(endpoint, json={**body, "plan_id": plan.get("plan_id")})
+    assert not (lane / "prepared").exists()
+    assert refused.status_code == 400 and "changed" in refused.json()["detail"]
+    assert client.post(endpoint, json=body).status_code == 400
+    assert not (lane / "prepared").exists()
 
 
 def test_worktree_add_initializes_plain_folder(client, tmp_path):

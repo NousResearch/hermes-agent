@@ -168,7 +168,7 @@ async def git_worktrees_route(path: str):
     return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path))}
 
 
-def _lane_setup(repo: str, lane: str, run: bool) -> Optional[dict]:
+def _lane_setup(repo: str, lane: str, run: bool, plan_id: Optional[str] = None) -> Optional[dict]:
     """Plan (``run=False``) or run the user's ``phase: worktree`` setup tasks in a lane the user
     just created. Only the Desktop's explicit opt-in sends ``run=True``; nothing here prompts, an
     unapproved or edited script is reported, and the lane is never removed on failure."""
@@ -188,15 +188,20 @@ def _lane_setup(repo: str, lane: str, run: bool) -> Optional[dict]:
     else:
         lane = repo
     cfg = load_config()
+    tasks = project_setup.lane_tasks(cfg, lane=lane, repo_root=repo)
+    current = project_setup.lane_plan_id(tasks, repo)
     if not run:
-        tasks = project_setup.lane_tasks(cfg, lane=lane, repo_root=repo)
-        return project_setup.plan(tasks, root=lane, phase=project_setup.LANE_PHASE) if tasks else None
-    return project_setup.bootstrap_lane(cfg, lane=lane, repo_root=repo)
+        if not tasks:
+            return None
+        return {**project_setup.plan(tasks, root=lane, phase=project_setup.LANE_PHASE), "plan_id": current}
+    if not tasks or plan_id != current:
+        raise RuntimeError("Worktree setup changed. Review the tasks again before running setup.")
+    return project_setup.run_lane_tasks(cfg, tasks, lane)
 
 
 @router.post("/api/git/worktree/setup")
 async def git_worktree_setup_route(body: GitLaneSetupBody):
-    return {"setup": await _git_op(_lane_setup, _git_path(body.path), _git_path(body.lane), body.run)}
+    return {"setup": await _git_op(_lane_setup, _git_path(body.path), _git_path(body.lane), body.run, body.plan_id)}
 
 
 @router.get("/api/git/branches")

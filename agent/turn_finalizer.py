@@ -570,6 +570,13 @@ def apply_llm_output_transform(
                         if isinstance(r, str) and r), None)
     if rewrite:
         pre_transform, final_response, transformed = final_response, rewrite, True
+    # A /learn --propose|--revise answer is staged here, at the one seam every exit passes before the
+    # first durable write, so the user, the stored row and the replay all get the rendered proposal.
+    from agent.learn_review_turn import render_review
+    reviewed = render_review(agent, final_response)
+    if reviewed is not final_response:
+        pre_transform = pre_transform if transformed else final_response
+        final_response, transformed = reviewed, True
     agent._llm_output_transform = (turn_id, transformed, pre_transform)
     return final_response, transformed, pre_transform
 
@@ -800,8 +807,6 @@ def finalize_turn(
         if final_response and not interrupted:
             _raw = final_response
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
-            from agent.learn_review_turn import render_review
-            final_response = render_review(agent, original_user_message, final_response)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:

@@ -26,15 +26,16 @@ from __future__ import annotations
 
 import contextvars
 import json
-import os
+import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
 
 from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
-from gateway.session_context import get_session_env
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 PROPOSE = "propose"
 REVISE = "revise"
@@ -125,8 +126,11 @@ def _store() -> ProposalStore:
 
 
 def _project_root() -> str:
-    cwd = Path(get_session_env("TERMINAL_CWD") or os.getcwd()).resolve()
-    return str(next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd))
+    """The session's project, through the same cwd ladder the file tools and context files read (a
+    gateway's process cwd and env are not the session's workspace)."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from agent.skill_utils import find_project_root
+    return str(find_project_root() or resolve_agent_cwd().resolve())
 
 
 def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
@@ -168,7 +172,7 @@ def _format_view(view: ProposalView) -> str:
     return "\n".join(rows)
 
 
-def render_review(agent: Any, user_message: Any, answer: Any) -> Any:
+def render_review(agent: Any, answer: Any) -> Any:
     """Stage a review turn's JSON answer as the pending proposal and show its exact diffs.
 
     Any revision, even an invalid one, withdraws the previous proposal so it can no longer be saved."""
@@ -179,6 +183,7 @@ def render_review(agent: Any, user_message: Any, answer: Any) -> Any:
     try:
         view = _store().stage(scope, json.loads(text), _reader(scope))
     except ValueError as exc:  # JSONDecodeError and ProposalError
+        logger.info("learn proposal not staged (session=%s): %s", scope.session_id, exc)
         _store().discard(scope)
         return f"{answer}\n\nProposal not staged: {exc}. Nothing was written and no earlier proposal can be saved."
     return _format_view(view)

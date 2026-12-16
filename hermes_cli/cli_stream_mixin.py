@@ -474,8 +474,8 @@ class CLIStreamMixin:
     def _emit_stream_text(self, text: str) -> None:
         """Emit filtered text to the streaming display."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import (
-            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, _strip_markdown_syntax, datetime)
+        from cli import HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, datetime
+        from hermes_cli.cli_render import strip_markdown_line
         if not text:
             return
         # Close a still-open reasoning box on the first content token so the answer streams
@@ -532,7 +532,7 @@ class CLIStreamMixin:
                 continue
             source = line
             if self.final_response_markdown == "strip":
-                line = _strip_markdown_syntax(line)
+                line, self._stream_in_fence = strip_markdown_line(line, getattr(self, "_stream_in_fence", False))
             self._emit_stream_line(line, source_row=source)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
@@ -557,7 +557,8 @@ class CLIStreamMixin:
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+        from cli import _ACCENT, _RST, _cprint
+        from hermes_cli.cli_render import strip_markdown_line
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
         # mentioned a tag in prose and never closed it): recover the buffer as regular text.
         if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -577,7 +578,9 @@ class CLIStreamMixin:
             self._flush_stream_table_buf()
         if self._stream_buf:
             source = self._stream_buf
-            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
+            line = source
+            if self.final_response_markdown == "strip":
+                line, _ = strip_markdown_line(source, getattr(self, "_stream_in_fence", False))
             self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
@@ -593,6 +596,7 @@ class CLIStreamMixin:
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
         self._stream_buf = ""
+        self._stream_in_fence = False
         self._stream_started = False
         self._stream_box_opened = False
         self._stream_text_ansi = ""

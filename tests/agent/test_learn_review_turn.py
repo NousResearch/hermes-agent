@@ -144,16 +144,20 @@ def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_
     rules.write_text("# Rules\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TERMINAL_CWD", str(repo))
-    agent = SimpleNamespace(session_id="s1", _learn_review_mode=None)
+    agent = SimpleNamespace(session_id="s1", _learn_review_mode=None, model="m", platform="cli")
+    from agent.turn_finalizer import apply_llm_output_transform
 
     def review(marker, after):
         answer = json.dumps({"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "user said so",
                                           "reason": "repo convention", "before": "# Rules\n", "after": after}]})
         token = learn_review_turn.begin_turn(agent, f"[/learn:{marker}] ...")
         try:
-            shown = learn_review_turn.render_review(agent, "m", answer)
+            # The seam every exit passes before the first durable write: the user and the stored
+            # row get the rendered proposal, never the raw JSON.
+            shown, transformed, raw = apply_llm_output_transform(agent, answer, turn_id=marker)
         finally:
             learn_review_turn.end_turn(agent, token)
+        assert transformed and raw == answer and shown.startswith("Proposal v"), shown
         version, digest = shown.split("/learn --approve ")[1].split()[:2]
         return version, digest
 

@@ -242,6 +242,46 @@ def test_nous_stored_trusted_portal_works_without_an_override(monkeypatch):
     assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
 
 
+def _resolving_fails(monkeypatch):
+    from hermes_cli import auth
+
+    def resolve(**_):
+        raise AssertionError("credentials resolved before the transport was checked")
+
+    monkeypatch.setattr(auth, "resolve_nous_access_token", resolve)
+
+
+def test_nous_plaintext_override_off_loopback_is_refused_before_resolving(monkeypatch, recorded_sends):
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", "http://portal.example.test")
+    _nous_sign_in()
+    _resolving_fails(monkeypatch)
+    with pytest.raises(PermissionError, match="https://"):
+        _plugin(declares=True, provider="nous").mint("http://portal.example.test/api/home-servers")
+    assert recorded_sends == []
+
+
+def test_nous_userinfo_url_is_refused_before_resolving(portal, monkeypatch):
+    issuer, _ = portal
+    _nous_sign_in()
+    _resolving_fails(monkeypatch)
+    port = issuer.server.server_address[1]
+    with pytest.raises(PermissionError, match="userinfo"):
+        _plugin(declares=True, provider="nous").mint(f"http://user:pw@127.0.0.1:{port}/api/home-servers")
+    assert issuer.seen == []
+
+
+def test_nous_https_staging_override_still_carries_the_token(monkeypatch, recorded_sends):
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", "https://portal.staging-nousresearch.com")
+    _nous_sign_in("https://portal.staging-nousresearch.com")
+    result = _plugin(declares=True, provider="nous").mint("https://portal.staging-nousresearch.com/api/home-servers")
+    assert result.status == 200
+    assert [str(r.url) for r in recorded_sends] == ["https://portal.staging-nousresearch.com/api/home-servers"]
+    assert recorded_sends[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
 def test_nous_requires_declaration_and_sign_in(portal):
     issuer, _ = portal
     with pytest.raises(ppr.ProviderNotSignedIn, match="hermes portal"):

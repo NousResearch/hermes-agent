@@ -674,7 +674,9 @@ The rules:
 - **Provider origins only.** For `openai-codex` the token is sent only to
   `https://chatgpt.com` and `https://api.openai.com`; for `nous`, only to the
   Portal the sign-in belongs to (see below). Any other URL raises
-  `PermissionError` before a request is made. An agent whose Codex credential
+  `PermissionError` before a request is made, as does a plaintext `http://` URL
+  to anything but localhost and a URL carrying `user:password@` userinfo, so
+  an HTTPS staging override works but a plaintext one does not. An agent whose Codex credential
   routes to a custom gateway is refused too, because that key belongs to the
   gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so

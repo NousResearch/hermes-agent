@@ -88,6 +88,26 @@ export const deMeet = {
     },
     dismissWarning: 'Schließen der Besprechungsnotizen verwirft diese Aufnahme. Nichts wird gespeichert.',
     discardedNotice: 'Die Aufnahme wurde beim Schließen der Besprechungsnotizen verworfen. Nichts wurde gespeichert oder gesendet.',
-    ownerLocked: (profile: string) => `Wechsle zum Profil ${profile} auf der ursprünglichen Verbindung zurück, um diese Aufnahme anzusehen.`
+    ownerLocked: (profile: string) => `Wechsle zum Profil ${profile} auf der ursprünglichen Verbindung zurück, um diese Aufnahme anzusehen.`,
+    quiet: {
+      toggle: 'Warnen und dann die Aufnahme beenden, wenn mein Mikrofon still bleibt',
+      stopAfterLabel: 'Beenden nach',
+      minutes: minutes => `${minutes} Min.`,
+      explain: 'Aus, solange du es nicht einschaltest. Hermes prüft nur, wie laut der Ton an diesem Mikrofon in dieser Aufnahme ist. Ob andere sprechen, kann es nicht erkennen. Vor dem Beenden gibt es 1 Minute Vorwarnung, und Pausieren hält den Stille-Timer an.',
+      active: minutes => `Stille-Stopp an: warnt nach ${minutes - 1} Min. Stille an diesem Mikrofon, beendet nach ${minutes} Min.`,
+      warning: stopIn => `Dieses Mikrofon ist schon eine Weile still. Die Aufnahme endet in ${stopIn}, wenn du nicht weiter aufnimmst.`,
+      keepRecording: 'Weiter aufnehmen',
+      unavailable: 'Stille-Stopp ist für diese Aufnahme aus: Der Mikrofonpegel ließ sich nicht messen.',
+      stopped: minutes => `Nach ${minutes} Min. Stille an diesem Mikrofon beendet, wie vor dem Start gewählt.`
+    }
+  },
+  reminder: {
+    optIn: 'Erinnere mich, wenn ein Anruf beginnt',
+    optInDetail: 'Wenn ein Besprechungs- oder Kalender-Plugin dieses Agenten meldet, dass ein Anruf beginnt, erscheint ein Hinweis zum Öffnen der Besprechungsnotizen. Nichts wird aufgenommen, niemand tritt dem Anruf bei.',
+    titled: (title: string) => `${title} beginnt`,
+    untitled: 'Ein Anruf beginnt',
+    detail: (source: string) => `Gemeldet von ${source}. Besprechungsnotizen öffnen?`,
+    openNotes: 'Notizen öffnen',
+    decline: 'Nicht jetzt'
   }
 } satisfies MeetCopy

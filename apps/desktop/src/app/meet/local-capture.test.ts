@@ -320,3 +320,124 @@ describe('local capture controller', () => {
     expect(h.unsubscribeHidden).toHaveBeenCalled()
   })
 })
+
+describe('opt-in quiet watch', () => {
+  const quiet = { warnAfterMs: 4_000, stopAfterMs: 6_000, threshold: 0.01 }
+
+  function quietHarness() {
+    const meter = { level: 0 as number | null, read: vi.fn((): number | null => meter.level), close: vi.fn() }
+    const meters: MediaStream[] = []
+    const h = harness()
+    // Reuse the harness media and add the level meter seam.
+    const base = h
+    const controller = createLocalCaptureController({
+      lifecycle: { onHidden: () => () => undefined },
+      tickMs: 100,
+      media: {
+        getUserMedia: base.getUserMedia,
+        createRecorder: () => {
+          const recorder = syntheticRecorder()
+          base.recorders.push(recorder)
+
+          return recorder
+        },
+        createObjectURL: () => 'blob:local/q',
+        revokeObjectURL: () => undefined,
+        createLevelMeter: stream => (meters.push(stream), meter)
+      }
+    })
+
+    const start = async (config: typeof quiet | null = quiet) => {
+      const pending = controller.start({ readiness: ready, consent: true, quiet: config })
+      base.grant()
+      expect((await pending).ok).toBe(true)
+    }
+
+    return { ...base, controller, meter, meters, start }
+  }
+
+  it('is off by default: no meter, no quiet state, silence never stops the take', async () => {
+    const h = quietHarness()
+    await h.start(null)
+    vi.advanceTimersByTime(60_000)
+
+    expect(h.meters).toHaveLength(0)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: null })
+  })
+
+  it('meters the granted stream itself, warns, then stops only after the full warning window', async () => {
+    const h = quietHarness()
+    await h.start()
+
+    // One getUserMedia call: the meter reads the stream the recorder holds.
+    expect(h.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(h.meters).toEqual([h.stream])
+
+    vi.advanceTimersByTime(3_900)
+    expect(h.controller.getSnapshot().quiet).toMatchObject({ warning: false, stopInMs: null })
+    vi.advanceTimersByTime(200)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: { warning: true, stopInMs: 1_900 } })
+
+    vi.advanceTimersByTime(1_800)
+    expect(h.controller.getSnapshot().status).toBe('recording')
+    vi.advanceTimersByTime(200)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'stopping', stopReason: 'silence' })
+    expect(h.track.stop).toHaveBeenCalled()
+    expect(h.meter.close).toHaveBeenCalled()
+  })
+
+  it('a measured sound and Keep recording both reset the timer; unmeasured time never counts', async () => {
+    const h = quietHarness()
+    await h.start()
+
+    vi.advanceTimersByTime(3_000)
+    h.meter.level = 0.05
+    vi.advanceTimersByTime(100)
+    expect(h.controller.getSnapshot().quiet?.quietMs).toBe(0)
+
+    h.meter.level = 0
+    vi.advanceTimersByTime(4_500)
+    expect(h.controller.getSnapshot().quiet?.warning).toBe(true)
+    h.controller.keepRecording()
+    expect(h.controller.getSnapshot().quiet).toMatchObject({ quietMs: 0, warning: false })
+
+    // A suspended meter (null) holds the timer instead of counting quiet.
+    h.meter.level = null
+    vi.advanceTimersByTime(60_000)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: { quietMs: 0, warning: false } })
+  })
+
+  it('pause holds the quiet timer, counts no paused time and is never resumed by it', async () => {
+    const h = quietHarness()
+    await h.start()
+
+    vi.advanceTimersByTime(3_000)
+    h.controller.pause()
+    vi.advanceTimersByTime(60_000)
+    expect(h.controller.getSnapshot()).toMatchObject({ status: 'paused', quiet: { quietMs: 3_000, warning: false } })
+    expect(h.recorders.at(-1)!.resume).not.toHaveBeenCalled()
+
+    h.controller.resume()
+    vi.advanceTimersByTime(900)
+    expect(h.controller.getSnapshot().quiet).toMatchObject({ quietMs: 3_900, warning: false })
+  })
+
+  it('records without a quiet stop, and says so, when the level cannot be measured', async () => {
+    const h = quietHarness()
+    const controller = createLocalCaptureController({
+      lifecycle: null,
+      tickMs: 100,
+      media: {
+        getUserMedia: h.getUserMedia,
+        createRecorder: () => syntheticRecorder(),
+        createLevelMeter: () => null
+      }
+    })
+    const pending = controller.start({ readiness: ready, consent: true, quiet })
+    h.grant()
+    await pending
+    vi.advanceTimersByTime(60_000)
+
+    expect(controller.getSnapshot()).toMatchObject({ status: 'recording', quiet: { unavailable: true, quietMs: 0 } })
+  })
+})

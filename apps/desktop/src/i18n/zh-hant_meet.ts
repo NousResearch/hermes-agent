@@ -87,6 +87,26 @@ export const zhHantMeet = {
     },
     dismissWarning: '關閉會議筆記將捨棄此錄音，不會儲存任何內容。',
     discardedNotice: '關閉會議筆記時已捨棄錄音，未儲存或傳送任何內容。',
-    ownerLocked: (profile: string) => `若要查看這段錄音，請切換回原連線上的 ${profile} 設定檔。`
+    ownerLocked: (profile: string) => `若要查看這段錄音，請切換回原連線上的 ${profile} 設定檔。`,
+    quiet: {
+      toggle: '麥克風持續安靜時先提醒我，然後停止錄音',
+      stopAfterLabel: '停止時間',
+      minutes: minutes => `${minutes} 分鐘`,
+      explain: '除非你開啟，否則保持關閉。Hermes 只檢查本次錄音中傳到這個麥克風的聲音大小，無法判斷是否有其他人在說話。停止前 1 分鐘會提醒你，暫停時安靜計時也會暫停。',
+      active: minutes => `安靜停止已開啟：此麥克風安靜 ${minutes - 1} 分鐘後提醒，${minutes} 分鐘後停止。`,
+      warning: stopIn => `此麥克風已安靜一段時間。除非你繼續錄音，錄音將在 ${stopIn} 後停止。`,
+      keepRecording: '繼續錄音',
+      unavailable: '本次錄音的安靜停止已關閉：無法測量麥克風音量。',
+      stopped: minutes => `依你開始前的選擇，此麥克風安靜 ${minutes} 分鐘後已停止。`
+    }
+  },
+  reminder: {
+    optIn: '通話開始時提醒我',
+    optInDetail: '當此代理的會議或行事曆外掛回報通話開始時，提示開啟會議筆記。不會錄音，也不會加入通話。',
+    titled: (title: string) => `${title} 即將開始`,
+    untitled: '通話即將開始',
+    detail: (source: string) => `由 ${source} 回報。開啟會議筆記？`,
+    openNotes: '開啟筆記',
+    decline: '暫不'
   }
 } satisfies MeetCopy

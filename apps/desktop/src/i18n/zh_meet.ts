@@ -87,6 +87,26 @@ export const zhMeet = {
     },
     dismissWarning: '关闭会议笔记将丢弃此录音，不会保存任何内容。',
     discardedNotice: '关闭会议笔记时已丢弃录音，未保存或发送任何内容。',
-    ownerLocked: (profile: string) => `要查看这段录音，请切换回原连接上的 ${profile} 配置文件。`
+    ownerLocked: (profile: string) => `要查看这段录音，请切换回原连接上的 ${profile} 配置文件。`,
+    quiet: {
+      toggle: '麦克风持续安静时先提醒我，然后停止录音',
+      stopAfterLabel: '停止时间',
+      minutes: minutes => `${minutes} 分钟`,
+      explain: '除非你开启，否则保持关闭。Hermes 只检查本次录音中传到这个麦克风的声音大小，无法判断是否有其他人在说话。停止前 1 分钟会提醒你，暂停时安静计时也会暂停。',
+      active: minutes => `安静停止已开启：此麦克风安静 ${minutes - 1} 分钟后提醒，${minutes} 分钟后停止。`,
+      warning: stopIn => `此麦克风已安静一段时间。除非你继续录音，录音将在 ${stopIn} 后停止。`,
+      keepRecording: '继续录音',
+      unavailable: '本次录音的安静停止已关闭：无法测量麦克风音量。',
+      stopped: minutes => `按你开始前的选择，此麦克风安静 ${minutes} 分钟后已停止。`
+    }
+  },
+  reminder: {
+    optIn: '通话开始时提醒我',
+    optInDetail: '当此代理的会议或日历插件报告通话开始时，提示打开会议笔记。不会录音，也不会加入通话。',
+    titled: (title: string) => `${title} 即将开始`,
+    untitled: '通话即将开始',
+    detail: (source: string) => `由 ${source} 报告。打开会议笔记？`,
+    openNotes: '打开笔记',
+    decline: '暂不'
   }
 } satisfies MeetCopy

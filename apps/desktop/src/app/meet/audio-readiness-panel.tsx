@@ -16,6 +16,7 @@ import {
   type SystemAudioReport
 } from './audio-readiness'
 import type { AudioReadinessCopy } from './audio-readiness-copy'
+import { MeetQuietWatchControls } from './quiet-watch-controls'
 
 export interface MeetingAudioReadinessProps {
   /** Online call (needs remote audio) or in-person notes (mic-only allowed after confirmation). */
@@ -250,6 +251,9 @@ export function MeetingAudioReadinessPanel(props: MeetingAudioReadinessProps) {
           <span>{copy.confirmMicOnly}</span>
         </label>
       )}
+
+      {/* Opt-in quiet stop for the recording this check unlocks; chosen before Start only. */}
+      {mode === 'in-person' && readiness.canStart && <MeetQuietWatchControls />}
 
       <footer className="flex items-center justify-between gap-2">
         <span

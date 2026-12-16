@@ -83,5 +83,30 @@ export interface MeetCopy {
     dismissWarning: string
     discardedNotice: string
     ownerLocked: (profile: string) => string
+    /** Opt-in quiet warning + auto-stop (chosen before Start, off by default). */
+    quiet: {
+      /** Checkbox label; the stop time is picked next to it. */
+      toggle: string
+      stopAfterLabel: string
+      minutes: (minutes: number) => string
+      /** Only this microphone's level; never claims anything about other people or call audio. */
+      explain: string
+      /** Card line for a take started with it on. */
+      active: (stopMinutes: number) => string
+      warning: (stopIn: string) => string
+      keepRecording: string
+      unavailable: string
+      stopped: (stopMinutes: number) => string
+    }
+  }
+  /** Opt-in local reminder when a meeting/calendar plugin reports a call starting (WORK-039). */
+  reminder: {
+    optIn: string
+    optInDetail: string
+    titled: (title: string) => string
+    untitled: string
+    detail: (source: string) => string
+    openNotes: string
+    decline: string
   }
 }

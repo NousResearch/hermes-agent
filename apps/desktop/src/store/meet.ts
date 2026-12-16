@@ -1,7 +1,18 @@
 import { atom } from 'nanostores'
 
 import type { MeetingAudioReadiness } from '@/app/meet/audio-readiness'
-import { type CaptureStopReason, createLocalCaptureController, type LocalCaptureSnapshot } from '@/app/meet/local-capture'
+import {
+  type CaptureStopReason,
+  createLocalCaptureController,
+  type LocalCaptureSnapshot,
+  type QuietWatchSnapshot
+} from '@/app/meet/local-capture'
+import {
+  $meetQuietWatch,
+  quietWatchConfig,
+  type QuietWatchSettings,
+  resetMeetQuietWatch
+} from '@/app/meet/quiet-watch'
 import type { HermesConnection } from '@/global'
 import { hermesApi } from '@/hermes'
 import { isRemoteGateway } from '@/lib/media'
@@ -158,13 +169,17 @@ export interface MeetRecorderSnapshot {
   error: null | string
   /** Why the recorder ended the take on its own, if it did. */
   stopReason: MeetStopCause | null
+  /** Opt-in quiet watch chosen before Start; absent/`null` when off. */
+  quiet?: QuietWatchSnapshot | null
 }
 
 /** What the Meet card needs from a recorder. Every method is user-initiated. */
 export interface MeetRecorderController {
   /** Resolves false when the recorder refused (no consent/readiness, mic error). */
-  start(readiness: MeetingAudioReadiness): Promise<boolean>
+  start(readiness: MeetingAudioReadiness, quiet?: QuietWatchSettings | null): Promise<boolean>
   pause(): void
+  /** Restart the quiet timer; a no-op without a quiet watch. */
+  keepRecording?(): void
   resume(): void
   stop(): Promise<void>
   /** Stops if needed and drops every buffered byte. */
@@ -309,6 +324,9 @@ export async function startMeetRecording(owner: MeetOwner, readiness: MeetingAud
   }
 
   const controller = factory()
+  // The quiet choice belongs to this Start only; the next take starts off.
+  const quiet = $meetQuietWatch.get()
+  resetMeetQuietWatch()
 
   activeController = controller
   $meetNotice.set(null)
@@ -341,7 +359,7 @@ export async function startMeetRecording(owner: MeetOwner, readiness: MeetingAud
   let ok = false
 
   try {
-    ok = await controller.start(readiness)
+    ok = await controller.start(readiness, quiet.enabled ? quiet : null)
   } catch (error) {
     patchRecording({ snapshot: { ...controller.getSnapshot(), state: 'failed', error: String(error) } })
   }
@@ -371,6 +389,15 @@ export function resumeMeetRecording(): void {
   }
 }
 
+/** "Keep recording" on the quiet warning: restarts the quiet timer, never resumes a pause. */
+export function keepMeetRecording(): void {
+  const current = $meetRecording.get()
+
+  if (current && isLive(current.snapshot.state) && sameMeetOwner(current.owner, currentMeetOwner())) {
+    activeController?.keepRecording?.()
+  }
+}
+
 /** Drops the recording and every buffered byte. */
 export function discardMeetRecording(): void {
   teardown?.()
@@ -386,6 +413,8 @@ export function discardMeetRecording(): void {
  * saved or sent) and leaves a notice for the next open.
  */
 export function cleanupMeetOnDismiss(): void {
+  resetMeetQuietWatch()
+
   if ($meetRecording.get()) {
     discardMeetRecording()
     $meetNotice.set('recording-discarded')
@@ -436,7 +465,8 @@ function meetSnapshotFromCapture(snapshot: LocalCaptureSnapshot): MeetRecorderSn
     mimeType: snapshot.mimeType,
     playbackUrl: snapshot.status === 'stopped' ? snapshot.playbackUrl : null,
     error: snapshot.error,
-    stopReason: snapshot.stopReason ? CAPTURE_STOP_CAUSE[snapshot.stopReason] : null
+    stopReason: snapshot.stopReason ? CAPTURE_STOP_CAUSE[snapshot.stopReason] : null,
+    quiet: snapshot.quiet
   }
 }
 
@@ -450,8 +480,10 @@ export function localCaptureMeetRecorder(): MeetRecorderController {
   const capture = createLocalCaptureController()
 
   return {
-    start: async readiness => (await capture.start({ readiness, consent: true })).ok,
+    start: async (readiness, quiet) =>
+      (await capture.start({ readiness, consent: true, quiet: quietWatchConfig(quiet) })).ok,
     pause: () => capture.pause(),
+    keepRecording: () => capture.keepRecording(),
     resume: () => capture.resume(),
     stop: async () => capture.stop(),
     discard: () => capture.dispose(),

@@ -1,10 +1,12 @@
 import { useStore } from '@nanostores/react'
 
+import type { QuietWatchSnapshot } from '@/app/meet/local-capture'
 import { Button } from '@/components/ui/button'
 import type { MeetCopy } from '@/i18n/types_meet'
 import {
   $meetRecording,
   discardMeetRecording,
+  keepMeetRecording,
   type MeetOwner,
   type MeetStopCause,
   pauseMeetRecording,
@@ -63,6 +65,8 @@ export function MeetRecordingCard({ m, owner }: { m: MeetCopy; owner: MeetOwner 
 
   const { snapshot, stopCause } = recording
   const live = snapshot.state === 'recording' || snapshot.state === 'paused' || snapshot.state === 'starting'
+  const quiet = snapshot.quiet ?? null
+  const quietMinutes = quiet ? Math.round(quiet.stopAfterMs / 60_000) : 0
 
   return (
     <section
@@ -79,6 +83,9 @@ export function MeetRecordingCard({ m, owner }: { m: MeetCopy; owner: MeetOwner 
       <span className="text-muted-foreground text-xs" data-meet-recording-destination>
         {r.destination}
       </span>
+      {live && quiet ? (
+        <QuietStatus minutes={quietMinutes} quiet={quiet} r={r} recording={snapshot.state === 'recording'} />
+      ) : null}
       <div className="flex flex-wrap gap-2">
         {snapshot.state === 'recording' ? (
           <Button onClick={() => pauseMeetRecording()} size="sm" type="button" variant="outline">
@@ -107,10 +114,42 @@ export function MeetRecordingCard({ m, owner }: { m: MeetCopy; owner: MeetOwner 
           {snapshot.state === 'stopped'
             ? `${r.receipt(formatMeetDuration(snapshot.elapsedMs), formatMeetBytes(snapshot.bytes))} `
             : ''}
-          {stopCause ? r.stopCause[STOP_CAUSE_KEY[stopCause]] : ''}
+          {stopCause === 'silence' && quiet
+            ? r.quiet.stopped(quietMinutes)
+            : stopCause
+              ? r.stopCause[STOP_CAUSE_KEY[stopCause]]
+              : ''}
         </p>
       ) : null}
       <p className="text-muted-foreground text-xs">{r.dismissWarning}</p>
     </section>
+  )
+}
+
+function QuietStatus({
+  minutes,
+  quiet,
+  r,
+  recording
+}: {
+  minutes: number
+  quiet: QuietWatchSnapshot
+  r: MeetCopy['recording']
+  recording: boolean
+}) {
+  return (
+    <>
+      <span className="text-muted-foreground text-xs" data-meet-quiet={quiet.unavailable ? 'unavailable' : 'on'}>
+        {quiet.unavailable ? r.quiet.unavailable : r.quiet.active(minutes)}
+      </span>
+      {quiet.warning && quiet.stopInMs !== null && recording ? (
+        <div className="flex flex-wrap items-center gap-2" data-meet-quiet-warning role="alert">
+          <span className="text-xs">{r.quiet.warning(formatMeetDuration(quiet.stopInMs))}</span>
+          <Button onClick={() => keepMeetRecording()} size="sm" type="button">
+            {r.quiet.keepRecording}
+          </Button>
+        </div>
+      ) : null}
+    </>
   )
 }

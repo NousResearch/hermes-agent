@@ -88,6 +88,26 @@ export const esMeet = {
     },
     dismissWarning: 'Al cerrar Notas de reunión se descarta esta grabación. No se guarda nada.',
     discardedNotice: 'La grabación se descartó al cerrar Notas de reunión. No se guardó ni envió nada.',
-    ownerLocked: (profile: string) => `Para revisar la grabación, vuelve al perfil ${profile} en la conexión original.`
+    ownerLocked: (profile: string) => `Para revisar la grabación, vuelve al perfil ${profile} en la conexión original.`,
+    quiet: {
+      toggle: 'Avisarme y luego detener la grabación si mi micrófono se queda en silencio',
+      stopAfterLabel: 'Detener tras',
+      minutes: minutes => `${minutes} min`,
+      explain: 'Desactivado salvo que lo actives. Hermes solo comprueba el volumen del sonido que llega a este micrófono en esta grabación. No puede saber si otra persona está hablando. Recibes un aviso 1 minuto antes de detenerse, y pausar pausa el temporizador de silencio.',
+      active: minutes => `Parada por silencio activada: avisa tras ${minutes - 1} min de silencio en este micrófono y se detiene a los ${minutes} min.`,
+      warning: stopIn => `Este micrófono lleva un rato en silencio. La grabación se detendrá en ${stopIn} salvo que sigas grabando.`,
+      keepRecording: 'Seguir grabando',
+      unavailable: 'La parada por silencio está desactivada en esta grabación: no se pudo medir el nivel del micrófono.',
+      stopped: minutes => `Detenida tras ${minutes} min de silencio en este micrófono, como elegiste antes de empezar.`
+    }
+  },
+  reminder: {
+    optIn: 'Avisarme cuando empiece una llamada',
+    optInDetail: 'Cuando un plugin de reuniones o calendario de este agente informe que empieza una llamada, se mostrará un aviso para abrir las notas de reunión. No se graba nada ni se une a la llamada.',
+    titled: (title: string) => `${title} está empezando`,
+    untitled: 'Está empezando una llamada',
+    detail: (source: string) => `Informado por ${source}. ¿Abrir notas de reunión?`,
+    openNotes: 'Abrir notas',
+    decline: 'Ahora no'
   }
 } satisfies MeetCopy

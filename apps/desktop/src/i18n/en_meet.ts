@@ -88,6 +88,26 @@ export const enMeet: MeetCopy = {
     },
     dismissWarning: 'Closing Meeting notes discards this recording. Nothing is saved.',
     discardedNotice: 'The recording was discarded when Meeting notes closed. Nothing was saved or sent.',
-    ownerLocked: profile => `To review this recording, switch back to the ${profile} agent on the original connection.`
+    ownerLocked: profile => `To review this recording, switch back to the ${profile} agent on the original connection.`,
+    quiet: {
+      toggle: 'Warn me, then stop recording, if my microphone stays quiet',
+      stopAfterLabel: 'Stop after',
+      minutes: minutes => `${minutes} min`,
+      explain: 'Off unless you turn it on. Hermes only checks how loud the sound reaching this microphone is, in this recording. It cannot tell whether anyone else is talking. You get a 1-minute warning before it stops, and pausing pauses the quiet timer.',
+      active: minutes => `Quiet stop on: warns after ${minutes - 1} min of quiet on this microphone, stops after ${minutes} min.`,
+      warning: stopIn => `This microphone has been quiet for a while. Recording stops in ${stopIn} unless you keep recording.`,
+      keepRecording: 'Keep recording',
+      unavailable: 'Quiet stop is off for this recording: the microphone level could not be measured.',
+      stopped: minutes => `Stopped after ${minutes} min of quiet on this microphone, as you chose before starting.`
+    }
+  },
+  reminder: {
+    optIn: 'Remind me when a call starts',
+    optInDetail: 'When a meeting or calendar plugin for this agent reports a call starting, show a prompt to open Meeting notes. Nothing records or joins the call.',
+    titled: (title: string) => `${title} is starting`,
+    untitled: 'A call is starting',
+    detail: (source: string) => `Reported by ${source}. Open Meeting notes?`,
+    openNotes: 'Open notes',
+    decline: 'Not now'
   }
 }

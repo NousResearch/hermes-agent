@@ -796,6 +796,22 @@ def _batch_status(combined: dict[str, Any]) -> str:
     return "error" if child_results and all(r.get("status") != "completed" for r in child_results) else "completed"
 
 
+def _drop_unsubmitted(delegation_id: str) -> None:
+    """Undo a record inserted BEFORE its worker was submitted: release its capacity slot, then
+    retract the durable row. A failed persist (a full disk) may leave no row to retract, so a
+    retraction failure is not an error — the leaked slot it would otherwise pin is."""
+    with _records_lock:
+        _records.pop(delegation_id, None)
+    try:
+        if remote := worker_ledger():
+            remote.unscheduled(delegation_id)
+        else:
+            with _DB_LOCK, _ledger() as store:
+                store.coordination.delete_unscheduled_delegation(delegation_id=delegation_id)
+    except Exception:  # health: allow BLE001 -- best-effort retraction; the slot is already free
+        logger.debug("Async delegation %s: could not retract its unsubmitted ledger row", delegation_id, exc_info=True)
+
+
 def _dispatch(**kwargs) -> dict[str, Any]:
     from hermes_cli.backend_retirement import retirement
 
@@ -852,13 +868,20 @@ def _dispatch_admitted(
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
-    _persist_dispatch(record)
-    # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
-    # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
-    executor = _get_executor(max(max_async_children, live_units))
+    try:
+        _persist_dispatch(record)
+        # Units of one call share a slot, so units can exceed slots: size the pool by units or a
+        # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
+        executor = _get_executor(max(max_async_children, live_units))
 
-    from approval.notify_lease import acquire, run as run_with_notify_lease
-    lease = acquire(session_key)
+        from approval.notify_lease import acquire, run as run_with_notify_lease
+        lease = acquire(session_key)
+    except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection
+        # A full disk (or any storage failure) after the capacity insert must release the slot:
+        # a leaked slot permanently narrows the pool for every later delegation.
+        _drop_unsubmitted(delegation_id)
+        logger.warning("Async delegation%s %s could not be admitted: %s", label, delegation_id, exc)
+        return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     with _records_lock:
         record["_approval_lease"] = lease
 
@@ -899,13 +922,7 @@ def _dispatch_admitted(
     except Exception as exc:  # pragma: no cover — pool submit failure is rare
         retirement.release()
         lease.release()
-        with _records_lock:
-            _records.pop(delegation_id, None)
-        if remote := worker_ledger():
-            remote.unscheduled(delegation_id)
-        else:
-            with _DB_LOCK, _ledger() as store:
-                store.coordination.delete_unscheduled_delegation(delegation_id=delegation_id)
+        _drop_unsubmitted(delegation_id)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     if progress_fn is not None:
         _ensure_stale_monitor()

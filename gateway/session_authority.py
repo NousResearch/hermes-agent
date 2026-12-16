@@ -32,6 +32,7 @@ from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
+from storage_errors import is_disk_full_error
 
 # Capped backoff for a claim refused by transient storage (writer lock, full disk).
 _CLAIM_RETRY_MIN_S, _CLAIM_RETRY_MAX_S = 0.25, 5.0
@@ -1658,6 +1659,7 @@ class SessionAuthority:
         route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
         left queued)."""
         backoff, conflicted, refusing = 0.0, None, None
+        disk_backoff, disk_full_warned = 0.0, False
         while True:
             # The refusal handling's own reads and writes share the claim's storage retry, which finishes
             # that exact refusal first: once its cancellation commits, the claim no longer sees the row.
@@ -1703,13 +1705,30 @@ class SessionAuthority:
                 # keeping waiters: releasing them fails requests that would run a moment later.
                 if self._drain_stopping(ref, live):
                     return None
+                if is_disk_full_error(exc):
+                    # A full disk does not clear on its own: wait 2 s, then double to 30 s, and
+                    # warn once per outage (subsequent attempts log at DEBUG).
+                    from gateway.session_settlement_recovery import _FULL_DISK_RETRY_MAX_S, _next_disk_full_wait
+                    disk_backoff = _next_disk_full_wait(disk_backoff)
+                    import logging
+                    if disk_full_warned:
+                        logging.getLogger(__name__).debug(
+                            'Session %s still waiting on a full disk; retrying in %.1fs',
+                            ref.session_id, disk_backoff)
+                    else:
+                        disk_full_warned = True
+                        logging.getLogger(__name__).warning(
+                            'Session %s cannot start a turn: the state volume is full; retrying in %.1fs '
+                            '(backing off to %.0fs)', ref.session_id, disk_backoff, _FULL_DISK_RETRY_MAX_S)
+                    await asyncio.sleep(disk_backoff)
+                    continue
                 backoff = min(max(backoff * 2, _CLAIM_RETRY_MIN_S), _CLAIM_RETRY_MAX_S)
                 import logging
                 logging.getLogger(__name__).warning(
                     'Session %s claim deferred by storage (%r); retrying in %.1fs', ref.session_id, exc, backoff)
                 await asyncio.sleep(backoff)
                 continue
-            backoff = 0.0
+            backoff, disk_backoff, disk_full_warned = 0.0, 0.0, False
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).

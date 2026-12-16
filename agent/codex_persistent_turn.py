@@ -163,6 +163,8 @@ def _budget_update(state: PersistentTurnState, budget: Optional[dict], now: floa
             return None
         state.budget_instr_hash = state.budget_deadline_hash = None
         return BUDGET_REMOVAL_NOTICE
+    if state.turn_start is None:
+        state.turn_start = now
     refresh = budget.get("refresh_interval_seconds")
     start = state.renewal if (refresh and state.renewal is not None) else state.turn_start
     if refresh and now - start >= refresh:

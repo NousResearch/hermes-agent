@@ -402,11 +402,10 @@ def _set_reasoning(rid, params, key, value, session):
                 session["show_reasoning"] = show
             return _kv(rid, key, reported)
     parsed = parse_reasoning_effort(arg)
-    if parsed is None:
-        return _err(rid, 4002, f"unknown reasoning value: {value}")
     from hermes_cli.reasoning_persistent import persistent_rejection
-    if arg == "persistent" and (refusal := persistent_rejection(arg, *_reasoning_route(session))):
-        return _err(rid, 4002, refusal)
+    refusal = persistent_rejection(arg, *_reasoning_route(session)) if arg == "persistent" else None
+    if parsed is None or refusal:
+        return _err(rid, 4002, refusal or f"unknown reasoning value: {value}")
     if scope == "global" or session is None:
         _write_config_key("agent.reasoning_effort", arg)
         if session is not None:

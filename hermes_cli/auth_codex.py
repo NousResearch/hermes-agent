@@ -738,6 +738,10 @@ def resolve_codex_runtime_credentials(
                          "codex_auth_missing", relogin=True)
     tokens = dict(data["tokens"])
     access_token = _stripped(tokens.get("access_token"))
+    # Setup mirrors its login into the pool. Falling through after selection must not
+    # hand the caller the very bearer the quota check just rejected.
+    if not read_only and not force_refresh:
+        _check_codex_mirrored_probe(access_token)
     refresh_timeout_seconds = env_float("HERMES_CODEX_REFRESH_TIMEOUT_SECONDS", 20)
 
     def _should_refresh(token: str) -> bool:
@@ -954,7 +958,9 @@ def _refresh_expired_codex_probe_token(
     token, refresh = _stripped(access_token), _stripped(refresh_token)
     now = time.monotonic()
     key = _codex_quota_probe_cache_key(token)
-    rejected = _codex_probe_auth(token) is _ProbeAuth.REJECTED
+    with _codex_quota_probe_lock:
+        before = _codex_quota_probe_cache.get(key)
+    rejected = before is not None and before[1] is _ProbeAuth.REJECTED
     try:
         fresh = refresh_codex_oauth_pure(token, refresh)
     except Exception as exc:
@@ -965,11 +971,13 @@ def _refresh_expired_codex_probe_token(
         elif rejected and not (isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE):
             failure = _ProbeAuth.UNAVAILABLE
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[key] = (now, failure)
+            if _codex_quota_probe_cache.get(key) is before:
+                _codex_quota_probe_cache[key] = (now, failure)
         return None
     with _codex_quota_probe_lock:
         new_key = _codex_quota_probe_cache_key(fresh["access_token"])
-        if new_key == key or new_key not in _codex_quota_probe_cache:
+        # Don't replace a newer 429 recorded while the refresh POST was in flight.
+        if _codex_quota_probe_cache.get(new_key) is (before if new_key == key else None):
             _codex_quota_probe_cache[new_key] = (time.monotonic(), _ProbeAuth.RETRY)
     return fresh
 
@@ -1053,6 +1061,27 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
         if rotated:
             token = entry["access_token"] = rotated
             result = _probe_codex_quota_restored(token, base_url=base)
+    _raise_codex_probe_auth_error(token)
+    return result
+
+
+def _check_codex_mirrored_probe(token: str) -> None:
+    from hermes_cli.auth import _codex_quota_probe_cache
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    if not cached or time.monotonic() - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
+        return
+    if cached[1] is not False and not isinstance(cached[1], _ProbeAuth):
+        return
+    for row in _codex_pool_cooling_rows():
+        if row["access_token"] == token:
+            _raise_codex_probe_auth_error(token)
+            if cached[1] is False:
+                reset = row.get("reset_at")
+                raise _codex_quota_exhausted_error(int(reset - time.time()) if reset else None)
+
+
+def _raise_codex_probe_auth_error(token: str) -> None:
     auth = _codex_probe_auth(token)
     if auth is _ProbeAuth.UNAVAILABLE:
         raise AuthError("Could not refresh the Codex sign-in. Try again later.", provider="openai-codex",
@@ -1061,7 +1090,6 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
         raise _codex_err(
             f"Codex authentication failed (401). Sign in again with `{_codex_relogin_command()}`.",
             "codex_auth_failed", relogin=True)
-    return result
 
 
 def clear_codex_pool_quota_cooldowns(access_token: Optional[str] = None) -> int:

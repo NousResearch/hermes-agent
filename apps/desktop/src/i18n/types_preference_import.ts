@@ -33,6 +33,16 @@ export interface PreferenceImportTranslations {
     refused: string
   }
   savedAs: (entry: string) => string
+  /** Badge for a fact already awaiting approval (not saved yet). */
+  kindPending: string
+  /** The awaiting-approval write a pending duplicate matches. */
+  pendingAs: (entry: string) => string
+  /** Badge for a line that another line of the same paste contradicts (nothing saved is involved). */
+  kindInPaste: string
+  /** The other pasted line an in-paste conflict disagrees with. */
+  inPasteAs: (entry: string) => string
+  /** Under an in-paste conflict: tick at most one of the disagreeing lines, or none. */
+  inPasteHint: string
   actionHint: string
   refusedReason: {
     unsafe: string

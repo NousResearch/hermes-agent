@@ -1918,10 +1918,12 @@ export type PreferenceImportKind = 'action' | 'conflict' | 'duplicate' | 'new' |
 export interface PreferenceImportCandidate {
   text: string
   kind: PreferenceImportKind
-  /** The saved USER.md / MEMORY.md entry a duplicate or conflict points at. */
+  /** The saved USER.md / MEMORY.md entry a duplicate or conflict points at; for `pending` the write
+   *  awaiting approval, for `in_paste` another line of the same paste. */
   existing: null | string
-  /** Why a refused line can't be saved: `unsafe` (threat scan) or `too_long`. */
-  reason: '' | 'too_long' | 'unsafe'
+  /** Refused: `unsafe` (threat scan) or `too_long`. Duplicate: `pending` (already awaiting approval).
+   *  Conflict: `in_paste` (another pasted line gives the subject a different value; nothing saved). */
+  reason: '' | 'in_paste' | 'pending' | 'too_long' | 'unsafe'
   selected: boolean
 }
 

@@ -33,6 +33,12 @@ export const zhHantPreferenceImport: PreferenceImportTranslations = {
     refused: '無法匯入'
   },
   savedAs: entry => `已儲存：「${entry}」`,
+  kindPending: '等待核准',
+  pendingAs: entry => `等待核准：「${entry}」`,
+  kindInPaste: '與另一行不一致',
+  inPasteAs: entry => `此回答的另一行寫著「${entry}」`,
+  inPasteHint:
+    '你的回答為此給出了多個值。最多勾選其中一個，也可以都不選。',
   actionHint: '這是在要求做某件事，而不是描述你。它永遠不會被執行；只有想把它存成備註時才選取。',
   refusedReason: {
     unsafe: '這看起來像是在試圖操控助理，因此不能寫入記憶。',

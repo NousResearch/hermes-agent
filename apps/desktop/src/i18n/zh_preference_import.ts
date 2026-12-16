@@ -33,6 +33,12 @@ export const zhPreferenceImport: PreferenceImportTranslations = {
     refused: '无法导入'
   },
   savedAs: entry => `已保存：“${entry}”`,
+  kindPending: '等待批准',
+  pendingAs: entry => `等待批准：“${entry}”`,
+  kindInPaste: '与另一行不一致',
+  inPasteAs: entry => `此回答的另一行写着“${entry}”`,
+  inPasteHint:
+    '你的回答为此给出了多个值。最多勾选其中一个，也可以都不选。',
   actionHint: '这是在要求做某件事，而不是描述你。它永远不会被执行；只有想把它存为备注时才选择。',
   refusedReason: {
     unsafe: '这看起来像是在试图操控助手，因此不能写入记忆。',

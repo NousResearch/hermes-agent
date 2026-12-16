@@ -35,6 +35,12 @@ export const enPreferenceImport: PreferenceImportTranslations = {
     refused: 'Can’t import'
   },
   savedAs: entry => `Saved: “${entry}”`,
+  kindPending: 'Waiting for approval',
+  pendingAs: entry => `Waiting for approval: “${entry}”`,
+  kindInPaste: 'Disagrees with another line',
+  inPasteAs: entry => `Another line in this answer says “${entry}”`,
+  inPasteHint:
+    'Your answer gives this more than one value. Tick at most one of them, or none.',
   actionHint:
     'This asks for something to be done rather than describing you. It is never run; pick it only to save it as a note.',
   refusedReason: {

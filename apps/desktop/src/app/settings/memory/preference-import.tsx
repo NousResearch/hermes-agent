@@ -34,16 +34,54 @@ import type {
 import { ListRow } from '../primitives'
 import { settingsScopeLabel, settingsScopeProfile, useSettingsRequestScope } from '../profile-scope'
 
-/** Per line: a checkbox for new/action lines, keep/replace/both for a conflict. Duplicates and
- *  refused lines have no choice. */
+/** Per line: a checkbox for new/action lines and for a line another pasted line contradicts,
+ *  keep/replace/both for a conflict with a saved fact. Duplicates and refused lines have no choice. */
 export type PreferenceChoice = 'both' | 'keep' | 'off' | 'on' | 'replace'
 
+/** A conflict with another line of the same paste, not with anything saved: the server keeps at most
+ *  one value per subject, so these are picked one-or-none, never "keep saved" or "keep both". */
+const inPaste = (candidate: PreferenceImportCandidate) =>
+  candidate.kind === 'conflict' && candidate.reason === 'in_paste'
+
 export function defaultChoice(candidate: PreferenceImportCandidate): PreferenceChoice {
-  if (candidate.kind === 'conflict') {
+  if (candidate.kind === 'conflict' && !inPaste(candidate)) {
     return 'keep'
   }
 
   return candidate.selected ? 'on' : 'off'
+}
+
+/** For each line, the group of lines that give its subject different values (linked through the
+ *  in-paste conflicts' `existing`), or -1. Picking one line of a group drops the others' picks. */
+export function conflictGroups(candidates: readonly PreferenceImportCandidate[]): number[] {
+  const parent = candidates.map((_, index) => index)
+
+  const root = (index: number): number => {
+    while (parent[index] !== index) {
+      index = parent[index] = parent[parent[index]]
+    }
+
+    return index
+  }
+
+  const conflicts = new Map<string, number>()
+  candidates.forEach((candidate, index) => {
+    if (candidate.kind === 'conflict' && !conflicts.has(candidate.text)) {
+      conflicts.set(candidate.text, index)
+    }
+  })
+  candidates.forEach((candidate, index) => {
+    const other = inPaste(candidate) && candidate.existing !== null ? conflicts.get(candidate.existing) : undefined
+
+    if (other !== undefined) {
+      parent[root(index)] = root(other)
+    }
+  })
+
+  const sizes = new Map<number, number>()
+  candidates.forEach((_, index) => sizes.set(root(index), (sizes.get(root(index)) ?? 0) + 1))
+
+  return candidates.map((_, index) => ((sizes.get(root(index)) ?? 0) > 1 ? root(index) : -1))
 }
 
 const PICKED: Partial<Record<PreferenceChoice, PreferenceImportResolution>> = {
@@ -425,7 +463,25 @@ interface PickStepProps {
 
 function PickStep({ busy, choices, error, onBack, onChange, onSave, p, preview }: PickStepProps) {
   const count = importPicks(preview.candidates, choices).length
-  const set = (index: number, choice: PreferenceChoice) => onChange(choices.map((c, i) => (i === index ? choice : c)))
+  const groups = conflictGroups(preview.candidates)
+
+  // Picking a line drops the picks of the lines that give its subject a different value.
+  const set = (index: number, choice: PreferenceChoice) =>
+    onChange(
+      preview.candidates.map((candidate, i) => {
+        const current = choices[i] ?? defaultChoice(candidate)
+
+        if (i === index) {
+          return choice
+        }
+
+        if (PICKED[choice] && groups[index] !== -1 && groups[i] === groups[index] && PICKED[current]) {
+          return inPaste(candidate) ? 'off' : 'keep'
+        }
+
+        return current
+      })
+    )
 
   return (
     <div className="grid gap-3">
@@ -470,7 +526,9 @@ interface CandidateRowProps {
 }
 
 function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
-  const checkable = candidate.kind === 'new' || candidate.kind === 'action'
+  const pasteConflict = inPaste(candidate)
+  const pending = candidate.kind === 'duplicate' && candidate.reason === 'pending'
+  const checkable = candidate.kind === 'new' || candidate.kind === 'action' || pasteConflict
   const id = `preference-import-${candidate.kind}-${encodeURIComponent(candidate.text).slice(0, 40)}`
 
   return (
@@ -491,16 +549,25 @@ function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
           <span className="min-w-0 break-words text-sm" id={id}>
             {candidate.text}
           </span>
-          <Badge variant={KIND_VARIANT[candidate.kind]}>{p.kind[candidate.kind]}</Badge>
+          <Badge variant={KIND_VARIANT[candidate.kind]}>
+            {pasteConflict ? p.kindInPaste : pending ? p.kindPending : p.kind[candidate.kind]}
+          </Badge>
         </div>
         {candidate.existing && candidate.kind !== 'new' ? (
-          <span className="text-xs text-(--ui-text-tertiary)">{p.savedAs(candidate.existing)}</span>
+          <span className="text-xs text-(--ui-text-tertiary)">
+            {pasteConflict
+              ? p.inPasteAs(candidate.existing)
+              : pending
+                ? p.pendingAs(candidate.existing)
+                : p.savedAs(candidate.existing)}
+          </span>
         ) : null}
+        {pasteConflict ? <span className="text-xs text-(--ui-text-tertiary)">{p.inPasteHint}</span> : null}
         {candidate.kind === 'action' ? <span className="text-xs text-(--ui-text-tertiary)">{p.actionHint}</span> : null}
-        {candidate.kind === 'refused' && candidate.reason ? (
+        {candidate.kind === 'refused' && (candidate.reason === 'too_long' || candidate.reason === 'unsafe') ? (
           <span className="text-xs text-(--ui-text-tertiary)">{p.refusedReason[candidate.reason]}</span>
         ) : null}
-        {candidate.kind === 'conflict' ? (
+        {candidate.kind === 'conflict' && !pasteConflict ? (
           <SegmentedControl
             onChange={(id: PreferenceChoice) => onChoice(id)}
             options={[

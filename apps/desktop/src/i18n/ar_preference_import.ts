@@ -33,6 +33,12 @@ export const arPreferenceImport: PreferenceImportTranslations = {
     refused: 'لا يمكن استيراده'
   },
   savedAs: entry => `محفوظ: «${entry}»`,
+  kindPending: 'بانتظار الموافقة',
+  pendingAs: entry => `بانتظار الموافقة: «${entry}»`,
+  kindInPaste: 'يتعارض مع سطر آخر',
+  inPasteAs: entry => `سطر آخر في هذه الإجابة يقول «${entry}»`,
+  inPasteHint:
+    'تعطي إجابتك أكثر من قيمة لهذا. اختر قيمة واحدة على الأكثر، أو لا شيء.',
   actionHint: 'هذا يطلب تنفيذ شيء بدل أن يصفك. لا يُنفَّذ أبدًا؛ اختره فقط لحفظه كملاحظة.',
   refusedReason: {
     unsafe: 'يبدو محاولة لتوجيه المساعد، لذا لا يمكن إدخاله في الذاكرة.',

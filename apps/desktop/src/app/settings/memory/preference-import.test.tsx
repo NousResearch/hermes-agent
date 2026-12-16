@@ -307,4 +307,115 @@ describe('import from another assistant', () => {
     expect(errors).not.toHaveBeenCalled()
     errors.mockRestore()
   })
+
+  it('lets the user keep one or none of the pasted lines that disagree, never offering a saved fact or both', async () => {
+    $profiles.set([profile('default'), profile('worker')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue({
+      candidates: [
+        { ...candidate('Name: Joe', 'conflict', 'Name: Ken'), reason: 'in_paste' },
+        { ...candidate('Name: Ken', 'conflict', 'Name: Joe'), reason: 'in_paste' },
+        candidate('City: Oslo', 'conflict', 'City: Rome'),
+        { ...candidate('City: Bergen', 'conflict', 'City: Oslo'), reason: 'in_paste' }
+      ],
+      preview_token: 'tok-paste',
+      usage: { limit: 1375, used: 0 },
+      user_profile_enabled: true
+    })
+    vi.mocked(applyPreferenceImport).mockResolvedValue(saved)
+
+    openAndPaste('worker', '- Name: Joe\n- Name: Ken\n- City: Oslo\n- City: Bergen')
+    fireEvent.click(screen.getByText('Preview'))
+    await screen.findByText('Pick what worker should know')
+
+    const row = (text: string) => screen.getByText(text, { selector: 'span' }).closest('li') as HTMLElement
+    const box = (text: string) => within(row(text)).getByRole('checkbox')
+
+    // Two pasted lines: neither is saved, and keeping both is refused by the server.
+    for (const text of ['Name: Joe', 'Name: Ken']) {
+      expect(within(row(text)).queryByText(/^Saved:/)).toBeNull()
+      expect(within(row(text)).queryByText('Keep both')).toBeNull()
+      expect(within(row(text)).queryByText('Keep saved')).toBeNull()
+      expect(box(text).getAttribute('aria-checked')).toBe('false')
+    }
+
+    expect(within(row('Name: Joe')).getByText(/Another line in this answer says “Name: Ken”/)).toBeTruthy()
+
+    // A real saved conflict keeps its choices.
+    expect(within(row('City: Oslo')).getByText('Saved: “City: Rome”')).toBeTruthy()
+    expect(within(row('City: Oslo')).getByText('Keep both')).toBeTruthy()
+
+    // Picking one deselects the other line it disagrees with.
+    fireEvent.click(box('Name: Joe'))
+    fireEvent.click(box('Name: Ken'))
+    expect(box('Name: Joe').getAttribute('aria-checked')).toBe('false')
+    expect(box('Name: Ken').getAttribute('aria-checked')).toBe('true')
+
+    // …including a saved-conflict line in the same group.
+    fireEvent.click(within(row('City: Oslo')).getByText('Replace'))
+    fireEvent.click(box('City: Bergen'))
+    expect(screen.getByText('Save 2 facts')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Save 2 facts'))
+    await screen.findByText('Imported')
+    expect(applyPreferenceImport).toHaveBeenCalledWith(
+      { connectionId: null, profile: 'worker' },
+      { previewToken: 'tok-paste', text: '- Name: Joe\n- Name: Ken\n- City: Oslo\n- City: Bergen' },
+      [
+        { resolution: 'add', text: 'Name: Ken' },
+        { resolution: 'add', text: 'City: Bergen' }
+      ]
+    )
+  })
+
+  it('lets the user keep neither of two disagreeing pasted lines', async () => {
+    $profiles.set([profile('default'), profile('worker')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue({
+      candidates: [
+        { ...candidate('Name: Joe', 'conflict', 'Name: Ken'), reason: 'in_paste' },
+        { ...candidate('Name: Ken', 'conflict', 'Name: Joe'), reason: 'in_paste' }
+      ],
+      preview_token: 'tok-none',
+      usage: { limit: 1375, used: 0 },
+      user_profile_enabled: true
+    })
+
+    openAndPaste('worker', '- Name: Joe\n- Name: Ken')
+    fireEvent.click(screen.getByText('Preview'))
+    await screen.findByText('Pick what worker should know')
+
+    const box = within(screen.getByText('Name: Joe', { selector: 'span' }).closest('li') as HTMLElement).getByRole(
+      'checkbox'
+    )
+
+    fireEvent.click(box)
+    expect(screen.getByText('Save 1 fact')).toBeTruthy()
+    fireEvent.click(box)
+    expect((screen.getByText('Save 0 facts').closest('button') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('labels a fact already waiting for approval apart from a saved one', async () => {
+    $profiles.set([profile('default'), profile('worker')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue({
+      candidates: [
+        { ...candidate('Likes tea', 'duplicate', 'Likes tea'), reason: 'pending' },
+        candidate('Works on drones', 'duplicate', 'Works on drones')
+      ],
+      preview_token: 'tok-pending',
+      usage: { limit: 1375, used: 0 },
+      user_profile_enabled: true
+    })
+
+    openAndPaste('worker', '- Likes tea\n- Works on drones')
+    fireEvent.click(screen.getByText('Preview'))
+    await screen.findByText('Pick what worker should know')
+
+    const pendingRow = screen.getByText('Likes tea', { selector: 'span' }).closest('li') as HTMLElement
+    expect(within(pendingRow).getByText('Waiting for approval')).toBeTruthy()
+    expect(within(pendingRow).queryByText('Already saved')).toBeNull()
+    expect(within(pendingRow).queryByText(/^Saved:/)).toBeNull()
+
+    const savedRow = screen.getByText('Works on drones', { selector: 'span' }).closest('li') as HTMLElement
+    expect(within(savedRow).getByText('Already saved')).toBeTruthy()
+    expect(within(savedRow).getByText('Saved: “Works on drones”')).toBeTruthy()
+  })
 })

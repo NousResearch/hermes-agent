@@ -35,6 +35,12 @@ export const jaPreferenceImport: PreferenceImportTranslations = {
     refused: '取り込めません'
   },
   savedAs: entry => `保存済み：「${entry}」`,
+  kindPending: '承認待ち',
+  pendingAs: entry => `承認待ち:「${entry}」`,
+  kindInPaste: '別の行と食い違っています',
+  inPasteAs: entry => `この回答の別の行では「${entry}」となっています`,
+  inPasteHint:
+    'この回答ではこの項目に複数の値があります。選ぶのは1つまで、または選ばなくてもかまいません。',
   actionHint:
     'これはあなたについての説明ではなく、何かを行う依頼です。実行されることはありません。メモとして保存したい場合のみ選んでください。',
   refusedReason: {

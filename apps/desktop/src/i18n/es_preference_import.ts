@@ -35,6 +35,12 @@ export const esPreferenceImport: PreferenceImportTranslations = {
     refused: 'No se puede importar'
   },
   savedAs: entry => `Guardado: «${entry}»`,
+  kindPending: 'Pendiente de aprobación',
+  pendingAs: entry => `Pendiente de aprobación: «${entry}»`,
+  kindInPaste: 'Contradice otra línea',
+  inPasteAs: entry => `Otra línea de esta respuesta dice «${entry}»`,
+  inPasteHint:
+    'Tu respuesta da más de un valor para esto. Marca como mucho uno, o ninguno.',
   actionHint: 'Pide que se haga algo en lugar de describirte. Nunca se ejecuta; elígelo solo para guardarlo como nota.',
   refusedReason: {
     unsafe: 'Parece un intento de dirigir al asistente, así que no puede ir a la memoria.',

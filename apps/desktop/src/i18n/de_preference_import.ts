@@ -35,6 +35,12 @@ export const dePreferenceImport: PreferenceImportTranslations = {
     refused: 'Nicht importierbar'
   },
   savedAs: entry => `Gespeichert: „${entry}“`,
+  kindPending: 'Wartet auf Freigabe',
+  pendingAs: entry => `Wartet auf Freigabe: „${entry}“`,
+  kindInPaste: 'Widerspricht einer anderen Zeile',
+  inPasteAs: entry => `Eine andere Zeile dieser Antwort sagt „${entry}“`,
+  inPasteHint:
+    'Deine Antwort nennt hierfür mehr als einen Wert. Wähle höchstens einen davon aus oder keinen.',
   actionHint:
     'Das verlangt, etwas zu tun, statt dich zu beschreiben. Es wird nie ausgeführt; wähle es nur, um es als Notiz zu speichern.',
   refusedReason: {

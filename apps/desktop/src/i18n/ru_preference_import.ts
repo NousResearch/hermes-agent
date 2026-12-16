@@ -35,6 +35,12 @@ export const ruPreferenceImport: PreferenceImportTranslations = {
     refused: 'Нельзя импортировать'
   },
   savedAs: entry => `Сохранено: «${entry}»`,
+  kindPending: 'Ожидает одобрения',
+  pendingAs: entry => `Ожидает одобрения: «${entry}»`,
+  kindInPaste: 'Противоречит другой строке',
+  inPasteAs: entry => `Другая строка этого ответа говорит: «${entry}»`,
+  inPasteHint:
+    'В ответе для этого несколько значений. Отметьте не больше одного или ни одного.',
   actionHint:
     'Это просьба что-то сделать, а не описание вас. Она никогда не выполняется; выберите её, только чтобы сохранить как заметку.',
   refusedReason: {

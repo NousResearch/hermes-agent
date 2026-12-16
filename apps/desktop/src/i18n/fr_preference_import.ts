@@ -36,6 +36,12 @@ export const frPreferenceImport: PreferenceImportTranslations = {
     refused: 'Import impossible'
   },
   savedAs: entry => `Enregistré : « ${entry} »`,
+  kindPending: 'En attente d’approbation',
+  pendingAs: entry => `En attente d’approbation : « ${entry} »`,
+  kindInPaste: 'Contredit une autre ligne',
+  inPasteAs: entry => `Une autre ligne de cette réponse indique « ${entry} »`,
+  inPasteHint:
+    'Ta réponse donne plusieurs valeurs pour ceci. Coche-en une au plus, ou aucune.',
   actionHint:
     'Ceci demande de faire quelque chose au lieu de te décrire. Ce n’est jamais exécuté ; choisis-le seulement pour le garder comme note.',
   refusedReason: {

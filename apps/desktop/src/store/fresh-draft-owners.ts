@@ -52,18 +52,18 @@ export function retireFreshDraft(key: string): void {
   }
 }
 
-/** A connection was removed or re-pointed: drop every draft parked for it, and retire every draft
- *  key opened for it so no switch re-parks it. `currentOwner` is the on-screen new chat's owner,
- *  read BEFORE the connection's sockets were disposed (disposal can move the active route). When
- *  the on-screen draft is one of them, the composer moves to a blank key, so the old endpoint's
- *  words and files are neither shown nor sent, and what the user types next parks normally. */
-export function forgetFreshDraftsForConnection(connectionId: string, currentOwner?: null | string): void {
-  const prefix = freshDraftOwnerKey(connectionId, '')
+/** Every draft whose owner `owns` accepts now points at an endpoint it was not typed for: drop
+ *  the ones parked for it, and retire every key opened for it so no switch re-parks it.
+ *  `currentOwner` is the on-screen new chat's owner, read BEFORE anything moved the active route.
+ *  When the on-screen draft is one of them, the composer moves to a blank key, so the old
+ *  endpoint's words and files are neither shown nor sent, and what the user types next parks
+ *  normally. */
+function forgetFreshDraftsOwnedBy(owns: (owner: string) => boolean, currentOwner?: null | string): void {
   const current = freshDraftScope()
-  const currentAffected = (freshDraftOwners.get(current) ?? currentOwner ?? '').startsWith(prefix)
+  const currentAffected = owns(freshDraftOwners.get(current) ?? currentOwner ?? '')
 
   for (const [key, owner] of freshDraftOwners) {
-    if (owner.startsWith(prefix)) {
+    if (owns(owner)) {
       retireFreshDraft(key)
     }
   }
@@ -72,6 +72,18 @@ export function forgetFreshDraftsForConnection(connectionId: string, currentOwne
     retireFreshDraft(current)
     rotateFreshDraftKey()
   }
+}
+
+/** A connection was removed or re-pointed: forget every draft typed for any of its profiles. */
+export function forgetFreshDraftsForConnection(connectionId: string, currentOwner?: null | string): void {
+  const prefix = freshDraftOwnerKey(connectionId, '')
+
+  forgetFreshDraftsOwnedBy(owner => owner.startsWith(prefix), currentOwner)
+}
+
+/** One owner's destination moved (a profile door's own remote override): forget its drafts only. */
+export function forgetFreshDraftsForOwner(owner: string, currentOwner?: null | string): void {
+  forgetFreshDraftsOwnedBy(candidate => candidate === owner, currentOwner)
 }
 
 /** Make `owner`'s parked new-chat draft the current one again. Only a draft that still holds text or

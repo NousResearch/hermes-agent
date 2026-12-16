@@ -28,7 +28,7 @@ import {
   noteCommittedDraftOwner,
   requestPreservedDraftReconcile
 } from '@/store/draft-url-sync'
-import { freshDraftOwnerKey, parkFreshDraft } from '@/store/fresh-draft-owners'
+import { forgetFreshDraftsForOwner, freshDraftOwnerKey, parkFreshDraft } from '@/store/fresh-draft-owners'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -39,7 +39,7 @@ import {
   openGatewayForProfile
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
-import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides, notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -517,6 +517,29 @@ function profilePickDraftOwnerKey(target: string): string {
 
   return draftOwnerKey(connectionId ? { connectionId, profile: target } : null, target)
 }
+
+// The destination each named profile's door resolves to: its own remote override URL, or '' (this
+// device). null until the first read, which only records it: nothing was typed against a change.
+let profileDoorDestinations: Map<string, string> | null = null
+
+// A profile's own remote override was re-pointed, added or removed: its door now reaches another
+// endpoint, so a draft typed on that door must not come back there (the door twin of a registry
+// connection edit). Explicit `local::<profile>` drafts never take the override and stay.
+$profileRemoteOverrides.listen(overrides => {
+  const next = new Map(Object.entries(overrides).map(([name, override]) => [normalizeProfileKey(name), override.url]))
+  const previous = profileDoorDestinations
+  profileDoorDestinations = next
+
+  if (!previous) {
+    return
+  }
+
+  for (const profile of new Set([...previous.keys(), ...next.keys()])) {
+    if ((previous.get(profile) ?? '') !== (next.get(profile) ?? '')) {
+      forgetFreshDraftsForOwner(draftOwnerKey(null, profile), newChatOwnerKey())
+    }
+  }
+})
 
 /** A switch is leaving the new chat on screen: park its draft for the owner it was typed for. */
 export function parkLeavingNewChat(): void {

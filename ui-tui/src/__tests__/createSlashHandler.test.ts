@@ -62,8 +62,18 @@ describe('createSlashHandler', () => {
     const ctx = buildCtx()
     const prompt: Msg = { role: 'user', text: 'same' }
     const next = { ...prompt }
-    const echo: Msg = { role: 'system', text: command }
-    const rows: Msg[] = [prompt, { role: 'assistant', text: 'answer' }, echo]
+    const echo: Msg = { kind: 'slash', role: 'system', text: command }
+    const notice: Msg = { role: 'system', text: 'notice' }
+    const previous: Msg = { kind: 'trail', role: 'system', text: '', tools: ['earlier'] }
+    const rows: Msg[] = [
+      previous,
+      prompt,
+      { kind: 'trail', role: 'system', text: '', thinking: 'reasoning', tools: ['read'] },
+      notice,
+      { images: ['output.png'], kind: 'image', role: 'system', text: '' },
+      { role: 'assistant', text: 'answer' },
+      echo
+    ]
     ctx.local.getHistoryItems.mockReturnValue(rows)
     ctx.local.getLastUserMsg.mockReturnValue(prompt.text)
     ctx.transcript.trimLastExchange.mockImplementation((items: Msg[]) =>
@@ -77,8 +87,8 @@ describe('createSlashHandler', () => {
 
     const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
     const kept = update(rows)
-    expect(kept).toEqual([echo, next])
-    expect(kept[1]).toBe(next)
+    expect(kept).toEqual([previous, notice, echo, next])
+    expect(kept.at(-1)).toBe(next)
   })
 
   it('opens the unified sessions overlay for /resume', () => {

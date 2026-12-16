@@ -29,6 +29,7 @@ export const zhHantOverrides = {
     goToParagraph: '前往段落',
     fetched: '本對話中讀取:',
     notFetched: '本對話未讀取此地址。',
+    chatNotLoaded: '開啟此報告的聊天以查看其對該位址的讀取。',
     read: '已讀取',
     failed: '失敗',
     pending: '載入中',

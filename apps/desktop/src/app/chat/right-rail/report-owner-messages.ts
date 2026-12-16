@@ -2,35 +2,53 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useMemo } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ChatMessage } from '@/lib/chat-messages/types'
-import { currentSessionId } from '@/store/preview-ownership'
+import { $rotatedSessionIds, latestSessionId } from '@/store/preview-ownership'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates } from '@/store/session-states'
 
-const NO_MESSAGES: ChatMessage[] = []
-
-/** The transcript of the chat that owns a preview tab. Preview panes sit
- *  beside chat tiles, outside any tile's session view, so the owner comes
- *  from the tab's stored session id (followed through compression
- *  rotations), never from whichever chat is primary. A tab with no owner
- *  (pinned, or opened before its chat was stored) reads the primary chat it
- *  is shown beside; an owner with no live transcript reads nothing. */
-export function useOwnerMessages(sessionId?: string): readonly ChatMessage[] {
-  const { $messages: $primary } = useSessionView()
-
+/** The transcript of the chat that owns a preview tab, or `null` when that
+ *  chat's transcript is not loaded here (its reads are unknown, not none).
+ *
+ *  Preview panes sit beside chat tiles, outside any tile's session view, so the
+ *  owner is the tab's stored session id; a tab with none (pinned, or opened on
+ *  a fresh draft) belongs to the drawer showing it: the focused chat. Both
+ *  follow compression rotations as they land. The primary chat is read through
+ *  its view (which covers an unsent draft); any other chat through its live
+ *  runtime slice. */
+export function useOwnerMessages(sessionId?: string): null | readonly ChatMessage[] {
   const $owned = useMemo(
     () =>
-      computed([$sessionStates, $primary], (states, primary) => {
-        if (!sessionId) {
-          return primary
+      computed(
+        [
+          $sessionStates,
+          PRIMARY_SESSION_VIEW.$messages,
+          $selectedStoredSessionId,
+          $focusedStoredSessionId,
+          $rotatedSessionIds
+        ],
+        (states, primary, selected, focused, rotated) => {
+          const owner = latestSessionId(sessionId ?? focused, rotated)
+
+          if (!owner || owner === latestSessionId(selected, rotated)) {
+            return primary
+          }
+
+          let best: null | readonly ChatMessage[] = null
+
+          for (const state of Object.values(states)) {
+            if (state && latestSessionId(state.storedSessionId, rotated) === owner) {
+              // Two runtimes can hold one chat (a cold resume beside a tile): the fuller transcript wins.
+              best = !best || state.messages.length > best.length ? state.messages : best
+            }
+          }
+
+          return best
         }
-
-        const owner = currentSessionId(sessionId)
-        const state = Object.values(states).find(candidate => candidate?.storedSessionId === owner)
-
-        return state?.messages ?? NO_MESSAGES
-      }),
-    [$primary, sessionId]
+      ),
+    [sessionId]
   )
 
   return useStore($owned)

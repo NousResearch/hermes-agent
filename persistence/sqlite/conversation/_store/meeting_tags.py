@@ -48,8 +48,22 @@ def carry_meeting_tags(conn, child_session_id):
     link = _link(conn, child_session_id)
     if link is None or link[1]:
         return
-    target = meeting_tag_session_prefix(child_session_id)
-    current, seen = link[0], {child_session_id}
+    _copy_lineage_tags(conn, child_session_id, link[0])
+
+
+def inherit_meeting_tags(conn, session_id, source_session_id):
+    """Copy every meeting tag of *source_session_id*'s lineage onto *session_id* (a delegation parent receiving a
+    child's summary), on the caller's write transaction; ``agent.meeting_recall.inherit_meeting`` for a managed
+    worker. Rows are only added. Returns whether the source lineage held any tag."""
+    if not lineage_meeting_tagged(conn, source_session_id):
+        return False
+    _copy_lineage_tags(conn, session_id, source_session_id)
+    return True
+
+
+def _copy_lineage_tags(conn, target_session_id, start):
+    target = meeting_tag_session_prefix(target_session_id)
+    current, seen = start, {target_session_id}
     while current and current not in seen and len(seen) <= _MAX_LINEAGE:
         seen.add(current)
         prefix = meeting_tag_session_prefix(current)

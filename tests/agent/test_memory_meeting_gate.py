@@ -30,7 +30,8 @@ def marker(monkeypatch):
             raise RuntimeError("store unavailable")
         return store is _STORE and session_id == _MEETING
 
-    monkeypatch.setattr("agent.memory_manager.meeting_recall", types.SimpleNamespace(is_meeting=is_meeting))
+    monkeypatch.setattr("agent.memory_manager.meeting_recall", types.SimpleNamespace(
+        is_meeting=is_meeting, inherit_meeting=lambda *a, **k: False))
     return lookups
 
 

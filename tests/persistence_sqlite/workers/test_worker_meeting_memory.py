@@ -100,3 +100,24 @@ def test_worker_meeting_lookup_the_owner_cannot_answer_blocks_memory(backend, sc
         assert _hooks_reached(store, "child") == ("", [])
     finally:
         _close(store)
+
+
+def test_worker_parent_inherits_its_delegated_childs_meeting_tag_through_the_owner(backend, scope_a, tmp_path):
+    import pytest
+
+    from persistence.sqlite.conversation._store.sessions import create_session
+
+    persistence, store = _worker_on_child(backend, scope_a, tmp_path)
+    try:
+        holder = persistence.holder()
+        create_session(holder, "plain-sub", "cli", parent_session_id="child")
+        create_session(holder, "meet-sub", "cli", parent_session_id="child")
+        meeting_recall.mark_meeting(persistence, "meet-sub", meeting_id="m1", workspace="w")
+        assert meeting_recall.inherit_meeting(store, "child", from_session_id="plain-sub") is False
+        assert meeting_recall.is_meeting(store, "child") is False  # ordinary delegation keeps memory on
+        assert meeting_recall.inherit_meeting(store, "child", from_session_id="meet-sub") is True
+        assert meeting_recall.is_meeting(persistence, "child") is True
+        with pytest.raises(Exception):  # only a subagent this worker delegated may be carried from
+            meeting_recall.inherit_meeting(store, "child", from_session_id="parent")
+    finally:
+        _close(store)

@@ -552,6 +552,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self._session(session_id)
         return bool(self._apply('session.meeting_tagged', {})['value'])
 
+    def inherit_meeting_tags(self, session_id, source_session_id):
+        """``agent.meeting_recall.inherit_meeting`` onto this worker's session from a subagent it delegated: the
+        owner copies the tag rows. Raises like every owner write, so the delegation result is withheld."""
+        self._session(session_id)
+        return bool(self._apply('session.inherit_meeting', {'source': str(source_session_id)})['value'])
+
     def get_compression_failure_cooldown_row(self, session_id):
         row = self.get_session(session_id)
         return {'session_exists': True, 'cooldown_until': row.get('compression_failure_cooldown_until'),

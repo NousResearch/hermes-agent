@@ -89,6 +89,19 @@ def worker_meeting_tagged(holder, conn, session_id, payload):
     return {'value': bool(lineage_meeting_tagged(conn, session_id))}
 
 
+def worker_inherit_meeting(holder, conn, session_id, payload):
+    """``agent.meeting_recall.inherit_meeting`` for this worker's own session: copy the meeting tags of a subagent
+    it delegated (``parent_session_id`` names this session) before the worker receives its summary."""
+    source = payload.get('source') if set(payload) == {'source'} else None
+    if not isinstance(source, str) or not source or source == session_id:
+        raise AuthorityRefusal('invalid_params')
+    row = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (source,)).fetchone()
+    if row is None or row[0] != session_id:
+        raise AuthorityRefusal('permission_denied')
+    from ..conversation._store.meeting_tags import inherit_meeting_tags
+    return {'value': bool(inherit_meeting_tags(conn, session_id, source))}
+
+
 def worker_row_role(holder, conn, session_id, payload):
     """The message store's ``get_message_role``: the role of an active row of THIS transcript, else None."""
     if set(payload) != {'row_id'} or type(payload['row_id']) is not int:

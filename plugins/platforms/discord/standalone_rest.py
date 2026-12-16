@@ -32,6 +32,20 @@ def attachment_warnings(message: dict[str, Any], expected: int) -> list[str]:
     return []
 
 
+def forum_result(data: dict[str, Any], chat_id: str, expected: int, warnings: list[str]) -> dict[str, Any]:
+    """Discord returns the starter message inside the newly created thread."""
+    thread_id = data.get("id")
+    starter = data.get("message") or {}
+    warnings = warnings + attachment_warnings(starter, expected)
+    result = {
+        "success": True, "platform": "discord", "chat_id": chat_id,
+        "thread_id": thread_id, "message_id": starter.get("id", thread_id),
+    }
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
 def api_url(path: str) -> str:
     """``https://discord.com/api/v10/<path>``, from discord.py's ``Route.BASE`` when installed."""
     try:

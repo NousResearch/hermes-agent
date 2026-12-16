@@ -672,7 +672,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
-    attachment_warnings, multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
+    attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
+    read_bytes_limited as _standalone_read_response_bytes_limited)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -6381,17 +6382,7 @@ async def _standalone_send(
                             headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
                     if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
                         return err
-                thread_id_created = data.get("id")
-                starter = data.get("message") or {}
-                starter_msg_id = starter.get("id", thread_id_created)
-                warnings.extend(attachment_warnings(starter, len(valid_media)))
-                result = {
-                    "success": True, "platform": "discord", "chat_id": chat_id,
-                    "thread_id": thread_id_created, "message_id": starter_msg_id,
-                }
-                if warnings:
-                    result["warnings"] = warnings
-                return result
+                return forum_result(data, chat_id, len(valid_media), warnings)
             url = _rest_url(f"channels/{chat_id}/messages")
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             if message.strip() or not media_files:

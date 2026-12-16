@@ -21,6 +21,25 @@ import {
 
 const FIELD_KEYS: readonly FilterFieldKey[] = ['type', 'author', 'thread', 'channel']
 const SAMPLE_KEYS: readonly FilterSampleKey[] = ['root', 'reply', 'noAuthor']
+const TRIGGER_CLASS = 'h-8 w-auto max-w-full shrink-0 rounded-md text-xs'
+
+// A trigger as wide as its longest option in the current language, so every row's field and check
+// line up, nothing is cut at the dialog's normal width, and picking another option never moves the
+// row. Below that width the trigger can still give way (max-w-full) instead of overflowing.
+function SizedValue({ children, labels }: { children: string; labels: readonly string[] }) {
+  return (
+    <span className="grid min-w-0 overflow-hidden text-start">
+      <span className="col-start-1 row-start-1 truncate">
+        <SelectValue>{children}</SelectValue>
+      </span>
+      {labels.map(label => (
+        <span aria-hidden className="invisible col-start-1 row-start-1 h-0 whitespace-nowrap" key={label}>
+          {label}
+        </span>
+      ))}
+    </span>
+  )
+}
 
 interface WebhookFilterEditorProps {
   onChange: (rows: FilterRow[]) => void
@@ -88,6 +107,9 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
     return key ? f.fields[key] : path
   }
 
+  const fieldLabels = FIELD_KEYS.map(key => f.fields[key])
+  const opLabels = FILTER_OPS.map(op => f.ops[op])
+
   return (
     <div className="grid gap-2" data-testid="webhook-filter-editor">
       <div className="flex items-center justify-between gap-2">
@@ -116,10 +138,10 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
 
         return (
           <div className="grid gap-1" data-testid="webhook-filter-row" key={index}>
-            <div className="grid grid-cols-[1.4fr_1fr_1.2fr_auto] items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Select onValueChange={value => update(index, { field: value })} value={row.field}>
-                <SelectTrigger aria-label={f.field} className="h-8 rounded-md text-xs">
-                  <SelectValue>{fieldLabel(row.field)}</SelectValue>
+                <SelectTrigger aria-label={f.field} className={TRIGGER_CLASS}>
+                  <SizedValue labels={fieldLabels}>{fieldLabel(row.field)}</SizedValue>
                 </SelectTrigger>
                 <SelectContent>
                   {FIELD_KEYS.map(key => (
@@ -130,8 +152,8 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
                 </SelectContent>
               </Select>
               <Select onValueChange={value => update(index, { op: value as WebhookFilterOp })} value={row.op}>
-                <SelectTrigger aria-label={f.check} className="h-8 rounded-md text-xs">
-                  <SelectValue />
+                <SelectTrigger aria-label={f.check} className={TRIGGER_CLASS}>
+                  <SizedValue labels={opLabels}>{f.ops[row.op]}</SizedValue>
                 </SelectTrigger>
                 <SelectContent>
                   {FILTER_OPS.map(op => (
@@ -141,22 +163,27 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
                   ))}
                 </SelectContent>
               </Select>
-              <Input
-                aria-label={f.value}
-                className="h-8 text-xs"
-                disabled={VALUELESS_OPS.has(row.op)}
-                onChange={e => update(index, { value: e.target.value })}
-                value={VALUELESS_OPS.has(row.op) ? '' : row.value}
-              />
-              <Button
-                aria-label={f.remove}
-                onClick={() => setRows(rows.filter((_, i) => i !== index))}
-                size="icon-sm"
-                type="button"
-                variant="ghost"
-              >
-                <Trash2 />
-              </Button>
+              {/* The value takes the rest of the line and drops to its own line before it would cut
+                  an ID short; dir=auto keeps a Latin ID's start in view inside an RTL form. */}
+              <div className="flex min-w-56 flex-1 basis-56 items-center gap-1.5">
+                <Input
+                  aria-label={f.value}
+                  className="h-8 min-w-0 flex-1 text-xs"
+                  dir="auto"
+                  disabled={VALUELESS_OPS.has(row.op)}
+                  onChange={e => update(index, { value: e.target.value })}
+                  value={VALUELESS_OPS.has(row.op) ? '' : row.value}
+                />
+                <Button
+                  aria-label={f.remove}
+                  onClick={() => setRows(rows.filter((_, i) => i !== index))}
+                  size="icon-sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2 />
+                </Button>
+              </div>
             </div>
             {verdict && (
               <span

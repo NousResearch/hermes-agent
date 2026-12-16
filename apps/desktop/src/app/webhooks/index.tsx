@@ -526,9 +526,9 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         </>
       )}
 
-      {/* Create subscription dialog */}
+      {/* Create subscription dialog: wide enough for a filter row (field, check, a full user ID) on one line */}
       <Dialog onOpenChange={open => !open && closeCreate()} open={createOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{created ? w.createdTitle : w.newSubscription}</DialogTitle>
             {created && <DialogDescription>{w.createdSecretHint}</DialogDescription>}

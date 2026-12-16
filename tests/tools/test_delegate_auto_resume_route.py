@@ -42,6 +42,7 @@ def _runner():
     from gateway.run import GatewayRunner
     runner = object.__new__(GatewayRunner)
     runner.session_store = None
+    runner._provider_routing = {}
     runner._session_model_overrides[KEY] = dict(SESSION_ROUTE)  # the parent conversation's /model
     return runner
 
@@ -69,6 +70,20 @@ def test_the_stand_in_parent_keeps_the_sessions_model_override(tmp_path):
         resumed = tick(start, capacity=3)
     assert [kw["provider"] for kw in built] == ["openrouter"] and built[0]["model"] == "parent-model"
     assert resumed == [sid], _db_rows(parent)[sid][2].get("auto_note")
+
+
+def test_stand_in_uses_the_same_provider_routing_as_a_normal_turn(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _, model, sid = _limited_child_of_session(tmp_path)
+    runner, built = _runner(), []
+    runner._provider_routing = {"only": ["a"], "ignore": ["b"], "order": ["a"], "sort": "price",
+                                "require_parameters": True, "data_collection": "deny"}
+    factory, start = _start(runner, model, built)
+    with patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [sid]
+    assert {k: v for k, v in built[0].items() if k.startswith("provider_") or k.startswith("providers_")} == {
+        "providers_allowed": ["a"], "providers_ignored": ["b"], "providers_order": ["a"], "provider_sort": "price",
+        "provider_require_parameters": True, "provider_data_collection": "deny"}
 
 
 def test_the_stand_in_parent_runs_on_the_sessions_own_tier_not_the_runners_last_one(tmp_path):

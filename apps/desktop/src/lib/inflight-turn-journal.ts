@@ -689,11 +689,28 @@ function attachmentSignature(message: ChatMessage): string {
   return (message.attachmentRefs ?? []).join('\n')
 }
 
+function promptSubmissionId(message: ChatMessage): string | undefined {
+  return message.submissionId || SUBMITTED_PROMPT_ID.exec(message.id)?.[1]
+}
+
 function userMessagesMatch(left: ChatMessage, right: ChatMessage): boolean {
+  if (left.role !== 'user' || right.role !== 'user') {
+    return false
+  }
+
+  if (left.rowId !== undefined && right.rowId !== undefined && left.rowId !== right.rowId) {
+    return false
+  }
+
+  // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
+  const leftId = promptSubmissionId(left)
+  const rightId = promptSubmissionId(right)
+
+  if (leftId && rightId) {
+    return leftId === rightId
+  }
+
   return (
-    left.role === 'user' &&
-    right.role === 'user' &&
-    (left.rowId === undefined || right.rowId === undefined || left.rowId === right.rowId) &&
     normalizedText(chatMessageText(left)) === normalizedText(chatMessageText(right)) &&
     attachmentSignature(left) === attachmentSignature(right)
   )
@@ -1618,15 +1635,7 @@ export function journalFallbackAnchors(
     return empty
   }
 
-  const submissionIds = new Set(
-    tailUsers.flatMap(message => {
-      if (message.submissionId) {
-        return [message.submissionId]
-      }
-
-      return SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []
-    })
-  )
+  const submissionIds = new Set(tailUsers.map(promptSubmissionId).filter(id => id !== undefined))
 
   const toolCalls = new Map<string, string>()
 

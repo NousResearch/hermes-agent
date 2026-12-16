@@ -8,6 +8,7 @@ use reqwest::{Client, Response, redirect::Policy};
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::bounded_compact_json;
 use crate::trait_def::{Tool, ToolContext, ToolResult};
 
 /// Maximum response body retained by either web tool.
@@ -93,14 +94,14 @@ impl Tool for WebFetchTool {
         let body = read_bounded_response(response).await?;
         let decoded = String::from_utf8_lossy(&body.bytes);
         let text = html_to_text(&decoded)?;
-        json_output(json!({
-            "url": validated_url.as_str(),
-            "status": status,
-            "content_type": content_type,
-            "text": text,
-            "bytes_read": body.bytes.len(),
-            "truncated": body.truncated,
-        }))
+        bounded_fetch_output(
+            validated_url.as_str(),
+            status,
+            content_type.as_deref(),
+            &text,
+            body.bytes.len(),
+            body.truncated,
+        )
     }
 }
 
@@ -278,7 +279,9 @@ async fn resolve_url(
 }
 
 fn web_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
-    let mut builder = Client::builder().redirect(Policy::none());
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+        .redirect(Policy::none())
+        .no_proxy();
     if let Some(url::Host::Domain(domain)) = validated_url.host() {
         builder = builder.resolve_to_addrs(domain, pinned_addrs);
     }
@@ -301,11 +304,64 @@ fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
         .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a non-empty string")))
 }
 
+fn bounded_fetch_output(
+    url: &str,
+    status: u16,
+    content_type: Option<&str>,
+    text: &str,
+    bytes_read: usize,
+    mut truncated: bool,
+) -> HermesResult<ToolResult> {
+    let mut end = text.len();
+    let mut trimmed_to_budget = false;
+    loop {
+        let candidate = json!({
+            "url": url,
+            "status": status,
+            "content_type": content_type,
+            "text": &text[..end],
+            "bytes_read": bytes_read,
+            "truncated": truncated,
+        });
+        if let Ok(output) = bounded_compact_json(&candidate, MAX_WEB_BODY_BYTES, "web fetch output")
+        {
+            return Ok(ToolResult {
+                output,
+                is_error: false,
+                metadata: candidate,
+            });
+        }
+        if end == 0 {
+            return Err(HermesError::Serialization(format!(
+                "web fetch output exceeds the {MAX_WEB_BODY_BYTES}-byte compact JSON limit"
+            )));
+        }
+        truncated = true;
+        let next = if trimmed_to_budget {
+            end / 2
+        } else {
+            let empty = json!({
+                "url": url,
+                "status": status,
+                "content_type": content_type,
+                "text": "",
+                "bytes_read": bytes_read,
+                "truncated": true,
+            });
+            let base_len =
+                bounded_compact_json(&empty, MAX_WEB_BODY_BYTES, "web fetch output")?.len();
+            let budget = MAX_WEB_BODY_BYTES.saturating_sub(base_len);
+            trimmed_to_budget = true;
+            end.saturating_sub(1).min(budget)
+        };
+        end = text.floor_char_boundary(next);
+    }
+}
+
 fn json_output(value: Value) -> HermesResult<ToolResult> {
-    let text = serde_json::to_string_pretty(&value)
-        .map_err(|error| HermesError::Serialization(error.to_string()))?;
+    let output = bounded_compact_json(&value, MAX_WEB_BODY_BYTES, "web tool output")?;
     Ok(ToolResult {
-        output: text,
+        output,
         is_error: false,
         metadata: value,
     })

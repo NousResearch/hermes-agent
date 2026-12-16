@@ -20,6 +20,7 @@ pub use adapters::{
 pub use background::BackgroundProcessRegistry;
 pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded, try_build_clean_env};
 pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal};
+pub use process_group::kill_optional_process_group;
 pub use types::{
     BackgroundProcessInfo, ExecOutput, ExecRequest, ProcessCompletionEvent, ProcessState,
     TerminalBackend,

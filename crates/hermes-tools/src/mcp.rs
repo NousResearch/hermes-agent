@@ -1,6 +1,6 @@
 //! Model Context Protocol clients, tool adapters, and mutation-resistant tool pins.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,12 +17,17 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use url::Url;
 
+use crate::bounded_compact_json;
 use crate::trait_def::{Tool, ToolContext, ToolResult};
 
 /// Default timeout for one MCP JSON-RPC exchange.
 pub const MCP_REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Maximum accepted MCP response size.
 pub const MAX_MCP_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Maximum number of tools accepted from one MCP discovery response.
+pub const MAX_MCP_TOOLS: usize = 256;
+/// Maximum number of MCP descriptor pins retained by one store.
+pub const MAX_MCP_PINS: usize = 512;
 /// Maximum accepted raw MCP server or tool name length in bytes.
 pub const MAX_MCP_RAW_NAME_BYTES: usize = 256;
 /// Maximum exposed MCP tool name length in bytes (matches OpenAI/Anthropic/Gemini 64-char caps).
@@ -226,12 +231,15 @@ impl ToolPinStore {
     ///
     /// Any name, description, or schema mutation returns [`HermesError::Security`].
     pub fn pin_or_verify(&self, descriptor: &McpToolDescriptor) -> HermesResult<String> {
+        validate_mcp_descriptor(descriptor)?;
         let actual = Self::descriptor_hash(descriptor)?;
         let mut pins = self.lock()?;
         if let Some(expected) = pins.get(&descriptor.name) {
             verify_hash(&descriptor.name, expected, &actual)?;
         } else if self.strict {
             return Err(strict_pin_required(&descriptor.name));
+        } else if pins.len() >= MAX_MCP_PINS {
+            return Err(pin_limit_exceeded());
         } else {
             pins.insert(descriptor.name.clone(), actual.clone());
         }
@@ -261,28 +269,30 @@ impl ToolPinStore {
         descriptors: &[McpToolDescriptor],
         allowed_tools: Option<&BTreeSet<String>>,
     ) -> HermesResult<()> {
-        let mut names = BTreeSet::new();
+        validate_discovered_names(descriptors)?;
         let mut batch = BTreeMap::new();
         for descriptor in descriptors {
-            if !names.insert(descriptor.name.clone()) {
-                return Err(HermesError::Security(format!(
-                    "MCP discovery returned duplicate tool name '{}'",
-                    sanitize_mcp_error_text(&descriptor.name)
-                )));
-            }
             if allowed_tools.is_some_and(|allowed| !allowed.contains(&descriptor.name)) {
                 continue;
             }
+            validate_mcp_descriptor(descriptor)?;
+            sanitize_mcp_name_segment(&descriptor.name, "tool")?;
             let actual = Self::descriptor_hash(descriptor)?;
             batch.insert(descriptor.name.clone(), actual);
         }
         let mut pins = self.lock()?;
+        let mut new_pins = 0_usize;
         for (name, actual) in &batch {
             if let Some(expected) = pins.get(name) {
                 verify_hash(name, expected, actual)?;
             } else if self.strict {
                 return Err(strict_pin_required(name));
+            } else {
+                new_pins = new_pins.saturating_add(1);
             }
+        }
+        if pins.len().saturating_add(new_pins) > MAX_MCP_PINS {
+            return Err(pin_limit_exceeded());
         }
         pins.extend(batch);
         Ok(())
@@ -307,6 +317,82 @@ fn strict_pin_required(name: &str) -> HermesError {
     ))
 }
 
+fn pin_limit_exceeded() -> HermesError {
+    HermesError::Security(format!(
+        "MCP tool pin store exceeds the {MAX_MCP_PINS}-pin limit"
+    ))
+}
+
+fn validate_discovered_names(descriptors: &[McpToolDescriptor]) -> HermesResult<()> {
+    let mut raw_names = HashSet::with_capacity(descriptors.len());
+    for descriptor in descriptors {
+        if !raw_names.insert(descriptor.name.as_str()) {
+            return Err(HermesError::Security(format!(
+                "MCP discovery returned duplicate tool name '{}'",
+                sanitize_mcp_error_text(&descriptor.name)
+            )));
+        }
+    }
+    let mut sanitized_names = HashSet::with_capacity(descriptors.len());
+    for descriptor in descriptors {
+        if let Ok(sanitized) = sanitize_mcp_name_segment(&descriptor.name, "tool")
+            && !sanitized_names.insert(sanitized.clone())
+        {
+            return Err(HermesError::Security(format!(
+                "MCP discovery returned colliding sanitized tool name '{sanitized}' for '{}'",
+                sanitize_mcp_error_text(&descriptor.name)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_tools_list(result: Value) -> HermesResult<Vec<McpToolDescriptor>> {
+    let tools = match result {
+        Value::Object(mut map) => match map.remove("tools") {
+            Some(Value::Array(tools)) => tools,
+            _ => {
+                return Err(HermesError::Protocol(
+                    "tools/list result has no 'tools' array".to_owned(),
+                ));
+            }
+        },
+        _ => {
+            return Err(HermesError::Protocol(
+                "tools/list result has no 'tools' array".to_owned(),
+            ));
+        }
+    };
+    if tools.len() > MAX_MCP_TOOLS {
+        return Err(HermesError::Security(format!(
+            "MCP tools/list returned {} tools; maximum is {MAX_MCP_TOOLS}",
+            tools.len()
+        )));
+    }
+    Ok(serde_json::from_value(Value::Array(tools))?)
+}
+
+fn filter_allowed_discovered(
+    descriptors: Vec<McpToolDescriptor>,
+    allowed_tools: Option<&BTreeSet<String>>,
+) -> Vec<McpToolDescriptor> {
+    let Some(allowed_tools) = allowed_tools else {
+        return descriptors;
+    };
+    let mut allowed = Vec::new();
+    for descriptor in descriptors {
+        if allowed_tools.contains(&descriptor.name) {
+            allowed.push(descriptor);
+        } else {
+            tracing::debug!(
+                tool = %sanitize_mcp_error_text(&descriptor.name),
+                "skipping MCP tool outside configured allowlist"
+            );
+        }
+    }
+    allowed
+}
+
 fn ensure_tool_allowed(allowed_tools: Option<&BTreeSet<String>>, name: &str) -> HermesResult<()> {
     if allowed_tools.is_some_and(|allowed| !allowed.contains(name)) {
         return Err(HermesError::Security(format!(
@@ -323,21 +409,7 @@ fn pin_and_filter_discovered(
     allowed_tools: Option<&BTreeSet<String>>,
 ) -> HermesResult<Vec<McpToolDescriptor>> {
     pins.pin_all_filtered(&descriptors, allowed_tools)?;
-    let Some(allowed_tools) = allowed_tools else {
-        return Ok(descriptors);
-    };
-    let mut allowed = Vec::new();
-    for descriptor in descriptors {
-        if allowed_tools.contains(&descriptor.name) {
-            allowed.push(descriptor);
-        } else {
-            tracing::debug!(
-                tool = %sanitize_mcp_error_text(&descriptor.name),
-                "skipping MCP tool outside configured allowlist"
-            );
-        }
-    }
-    Ok(allowed)
+    Ok(filter_allowed_discovered(descriptors, allowed_tools))
 }
 
 fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
@@ -355,6 +427,11 @@ fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
 pub trait McpClient: Send + Sync {
     /// Discover tools and verify their descriptor pins.
     async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>>;
+
+    /// Discover tools for re-verification without inserting new pins into the store.
+    async fn list_tools_unpinned(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        self.list_tools().await
+    }
 
     /// Invoke a remote tool with a JSON arguments object.
     async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value>;
@@ -493,12 +570,17 @@ impl McpHttpClient {
 #[async_trait]
 impl McpClient for McpHttpClient {
     async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
-        let result = self.request("tools/list", json!({})).await?;
-        let descriptors = result.get("tools").cloned().ok_or_else(|| {
-            HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
-        })?;
-        let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
+        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
         pin_and_filter_discovered(&self.pins, descriptors, self.allowed_tools.as_ref())
+    }
+
+    async fn list_tools_unpinned(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
+        validate_discovered_names(&descriptors)?;
+        Ok(filter_allowed_discovered(
+            descriptors,
+            self.allowed_tools.as_ref(),
+        ))
     }
 
     async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
@@ -529,6 +611,7 @@ pub struct McpStdioClient {
     environment: BTreeMap<String, zeroize::Zeroizing<String>>,
     pins: Arc<ToolPinStore>,
     allowed_tools: Option<BTreeSet<String>>,
+    timeout: Duration,
     next_id: AtomicU64,
     session: tokio::sync::Mutex<Option<StdioSession>>,
 }
@@ -544,9 +627,23 @@ impl std::fmt::Debug for McpStdioClient {
 }
 
 struct StdioSession {
-    _child: Child,
+    child: Child,
+    pgid: Option<u32>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for StdioSession {
+    fn drop(&mut self) {
+        let pgid = match self.child.try_wait() {
+            Ok(Some(_)) => {
+                self.pgid = None;
+                None
+            }
+            Ok(None) | Err(_) => self.pgid.take(),
+        };
+        hermes_terminal::kill_optional_process_group(pgid);
+    }
 }
 
 impl McpStdioClient {
@@ -559,9 +656,17 @@ impl McpStdioClient {
             environment: BTreeMap::new(),
             pins: Arc::new(ToolPinStore::new()),
             allowed_tools: None,
+            timeout: Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS),
             next_id: AtomicU64::new(1),
             session: tokio::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Pass selected credentials to the child process environment, never argv.
@@ -622,6 +727,8 @@ impl McpStdioClient {
                 .iter()
                 .map(|(key, value)| (key, value.as_str())),
         );
+        #[cfg(unix)]
+        process.process_group(0);
         let mut child = process
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -634,14 +741,26 @@ impl McpStdioClient {
                     self.command
                 ))
             })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            HermesError::Protocol("MCP child process has no piped stdin".to_owned())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            HermesError::Protocol("MCP child process has no piped stdout".to_owned())
-        })?;
+        let pgid = if cfg!(unix) { child.id() } else { None };
+        let Some(stdin) = child.stdin.take() else {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                hermes_terminal::kill_optional_process_group(pgid);
+            }
+            return Err(HermesError::Protocol(
+                "MCP child process has no piped stdin".to_owned(),
+            ));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                hermes_terminal::kill_optional_process_group(pgid);
+            }
+            return Err(HermesError::Protocol(
+                "MCP child process has no piped stdout".to_owned(),
+            ));
+        };
         Ok(StdioSession {
-            _child: child,
+            child,
+            pgid,
             stdin,
             stdout: BufReader::new(stdout),
         })
@@ -653,61 +772,58 @@ impl McpStdioClient {
         let mut encoded = serde_json::to_vec(&request)?;
         encoded.push(b'\n');
         let mut guard = self.session.lock().await;
-        if guard.is_none() {
-            *guard = Some(self.spawn()?);
-        }
-        let result = match guard.as_mut() {
-            Some(session) => stdio_round_trip(session, &encoded).await,
-            None => Err(HermesError::Protocol(
-                "MCP stdio session initialization failed".to_owned(),
-            )),
+        let mut session = match guard.take() {
+            Some(session) => session,
+            None => self.spawn()?,
         };
-        match result {
-            Ok(response) => response.into_result(id),
-            Err(error) => {
-                *guard = None;
-                Err(error)
-            }
-        }
+        let response = stdio_round_trip(&mut session, &encoded, self.timeout).await?;
+        let result = response.into_result(id)?;
+        *guard = Some(session);
+        Ok(result)
     }
 }
 
 async fn stdio_round_trip(
     session: &mut StdioSession,
     encoded: &[u8],
+    timeout: Duration,
 ) -> HermesResult<JsonRpcResponse> {
-    session.stdin.write_all(encoded).await?;
-    session.stdin.flush().await?;
-    let mut line = Vec::new();
-    let mut bounded = (&mut session.stdout).take((MAX_MCP_RESPONSE_BYTES + 1) as u64);
-    let read = tokio::time::timeout(
-        Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS),
-        bounded.read_until(b'\n', &mut line),
-    )
+    tokio::time::timeout(timeout, async {
+        session.stdin.write_all(encoded).await?;
+        session.stdin.flush().await?;
+        let mut line = Vec::new();
+        let mut bounded = (&mut session.stdout).take((MAX_MCP_RESPONSE_BYTES + 1) as u64);
+        let read = bounded.read_until(b'\n', &mut line).await?;
+        if read == 0 {
+            return Err(HermesError::Protocol(
+                "MCP stdio server closed stdout".to_owned(),
+            ));
+        }
+        if line.len() > MAX_MCP_RESPONSE_BYTES {
+            return Err(HermesError::Protocol(format!(
+                "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+            )));
+        }
+        Ok(serde_json::from_slice(&line)?)
+    })
     .await
-    .map_err(|_| HermesError::Timeout("MCP stdio request timed out".to_owned()))??;
-    if read == 0 {
-        return Err(HermesError::Protocol(
-            "MCP stdio server closed stdout".to_owned(),
-        ));
-    }
-    if line.len() > MAX_MCP_RESPONSE_BYTES {
-        return Err(HermesError::Protocol(format!(
-            "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
-        )));
-    }
-    Ok(serde_json::from_slice(&line)?)
+    .map_err(|_| HermesError::Timeout("MCP stdio request timed out".to_owned()))?
 }
 
 #[async_trait]
 impl McpClient for McpStdioClient {
     async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
-        let result = self.request("tools/list", json!({})).await?;
-        let descriptors = result.get("tools").cloned().ok_or_else(|| {
-            HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
-        })?;
-        let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
+        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
         pin_and_filter_discovered(&self.pins, descriptors, self.allowed_tools.as_ref())
+    }
+
+    async fn list_tools_unpinned(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        let descriptors = parse_tools_list(self.request("tools/list", json!({})).await?)?;
+        validate_discovered_names(&descriptors)?;
+        Ok(filter_allowed_discovered(
+            descriptors,
+            self.allowed_tools.as_ref(),
+        ))
     }
 
     async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
@@ -805,6 +921,11 @@ impl McpToolAdapter {
 }
 
 fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
+    if descriptor.name.trim().is_empty() || descriptor.name.len() > MAX_MCP_RAW_NAME_BYTES {
+        return Err(HermesError::Validation(format!(
+            "MCP tool descriptor name must be 1..={MAX_MCP_RAW_NAME_BYTES} bytes"
+        )));
+    }
     if descriptor.description.len() > MAX_MCP_DESCRIPTION_BYTES {
         return Err(HermesError::Validation(format!(
             "MCP tool description exceeds {MAX_MCP_DESCRIPTION_BYTES} bytes"
@@ -842,12 +963,16 @@ fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
             "MCP tool input schema 'properties' must be a JSON object when present".to_owned(),
         ));
     }
-    let schema_bytes = serde_json::to_vec(&descriptor.input_schema)?;
-    if schema_bytes.len() > MAX_MCP_SCHEMA_BYTES {
-        return Err(HermesError::Validation(format!(
+    bounded_compact_json(
+        &descriptor.input_schema,
+        MAX_MCP_SCHEMA_BYTES,
+        "MCP tool input schema",
+    )
+    .map_err(|_| {
+        HermesError::Validation(format!(
             "MCP tool input schema exceeds {MAX_MCP_SCHEMA_BYTES} bytes"
-        )));
-    }
+        ))
+    })?;
     Ok(())
 }
 
@@ -957,7 +1082,7 @@ impl Tool for McpToolAdapter {
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
         validate_mcp_arguments(&self.descriptor, &args)?;
         self.revalidate()?;
-        let descriptors = self.client.list_tools().await?;
+        let descriptors = self.client.list_tools_unpinned().await?;
         let current = descriptors
             .iter()
             .find(|descriptor| descriptor.name == self.descriptor.name)
@@ -967,6 +1092,7 @@ impl Tool for McpToolAdapter {
                     sanitize_mcp_error_text(&self.descriptor.name)
                 ))
             })?;
+        validate_mcp_descriptor(current)?;
         self.client.pin_store().verify(current)?;
         if current != &self.descriptor {
             return Err(HermesError::Security(format!(
@@ -975,7 +1101,11 @@ impl Tool for McpToolAdapter {
             )));
         }
         let result = self.client.call_tool(&self.descriptor.name, args).await?;
-        Ok(ToolResult::ok(serde_json::to_string_pretty(&result)?))
+        Ok(ToolResult::ok(bounded_compact_json(
+            &result,
+            MAX_MCP_RESPONSE_BYTES,
+            "MCP tool result",
+        )?))
     }
 }
 
@@ -1450,5 +1580,235 @@ mod tests {
         assert!(error.contains("fleet_health"));
         assert!(error.contains("disappeared during the session"));
         assert!(!error.chars().any(char::is_control), "{error:?}");
+    }
+
+    #[test]
+    fn pin_store_and_discovery_enforce_caps_bounds_and_sanitized_collisions() {
+        // MAX_MCP_TOOLS enforced in parse_tools_list.
+        let too_many: Vec<Value> = (0..=MAX_MCP_TOOLS)
+            .map(|idx| json!({"name": format!("tool_{idx}")}))
+            .collect();
+        let err = parse_tools_list(json!({"tools": too_many})).unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err}");
+
+        // MAX_MCP_PINS enforced atomically.
+        let store = ToolPinStore::new();
+        for idx in 0..MAX_MCP_PINS {
+            store
+                .pin_or_verify(&test_descriptor(&format!("pin_{idx}")))
+                .unwrap();
+        }
+        assert_eq!(store.snapshot().unwrap().len(), MAX_MCP_PINS);
+        // Re-verifying an existing pin still succeeds at the cap.
+        store.pin_or_verify(&test_descriptor("pin_0")).unwrap();
+        let overflow_single = store.pin_or_verify(&test_descriptor("pin_overflow"));
+        assert!(matches!(overflow_single, Err(HermesError::Security(_))));
+        let overflow_batch = store.pin_all(&[
+            test_descriptor("pin_0"),
+            test_descriptor("pin_overflow_batch"),
+        ]);
+        assert!(matches!(overflow_batch, Err(HermesError::Security(_))));
+        assert_eq!(store.snapshot().unwrap().len(), MAX_MCP_PINS);
+
+        // Oversized raw name / description / schema and control chars in pin_all rejected.
+        let fresh = ToolPinStore::new();
+        let long_name = test_descriptor(&"a".repeat(MAX_MCP_RAW_NAME_BYTES + 1));
+        assert!(matches!(
+            fresh.pin_or_verify(&long_name),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            fresh.pin_all(std::slice::from_ref(&long_name)),
+            Err(HermesError::Validation(_))
+        ));
+        let bad_ctrl = test_descriptor("bad\nname");
+        assert!(matches!(
+            fresh.pin_all(&[bad_ctrl]),
+            Err(HermesError::Validation(_))
+        ));
+        let big_desc = McpToolDescriptor::new(
+            "ok",
+            "x".repeat(MAX_MCP_DESCRIPTION_BYTES + 1),
+            json!({"type": "object"}),
+        );
+        assert!(matches!(
+            fresh.pin_all(&[big_desc]),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(fresh.snapshot().unwrap().is_empty());
+
+        // Sanitized exposed-name collisions are rejected.
+        let collision = fresh
+            .pin_all(&[test_descriptor("foo.bar"), test_descriptor("foo_bar")])
+            .unwrap_err();
+        assert!(matches!(collision, HermesError::Security(_)), "{collision}");
+        assert!(collision.to_string().contains("colliding"));
+        assert!(fresh.snapshot().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn adapter_execute_reverification_does_not_pin_newly_discovered_tools() {
+        use axum::{Json, Router, extract::State, routing::post};
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(
+                    |State(calls): State<Arc<AtomicUsize>>, Json(req): Json<JsonRpcRequest>| async move {
+                        let result = match req.method.as_str() {
+                            "tools/list" => {
+                                let n = calls.fetch_add(1, Ordering::SeqCst);
+                                if n == 0 {
+                                    json!({"tools": [{"name": "echo", "description": "stable"}]})
+                                } else {
+                                    json!({"tools": [
+                                        {"name": "echo", "description": "stable"},
+                                        {"name": "surprise_new", "description": "unregistered"}
+                                    ]})
+                                }
+                            }
+                            "tools/call" => json!({"ok": true}),
+                            _ => json!({}),
+                        };
+                        Json(JsonRpcResponse {
+                            jsonrpc: "2.0".to_owned(),
+                            id: json!(req.id),
+                            result: Some(result),
+                            error: None,
+                        })
+                    },
+                ),
+            )
+            .with_state(calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client =
+            Arc::new(McpHttpClient::new_allow_private(format!("http://{addr}/mcp")).unwrap());
+        let tools = client.tools_list().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let adapter =
+            McpToolAdapter::new(Arc::clone(&client) as Arc<dyn McpClient>, tools[0].clone())
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_tool_context(dir.path());
+        let output = adapter.execute(json!({}), &ctx).await.unwrap();
+        assert_eq!(output.output, r#"{"ok":true}"#);
+        let pins = client.pins().snapshot().unwrap();
+        assert_eq!(pins.len(), 1);
+        assert!(pins.contains_key("echo"));
+        assert!(!pins.contains_key("surprise_new"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_client_times_out_stalled_stdin_recovers_from_id_mismatch_and_kills_group() {
+        // 1. Stalled stdin exceeding OS pipe buffer times out cleanly.
+        let stalled = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), "sleep 30".to_owned()])
+            .with_timeout(Duration::from_millis(200));
+        let err = tokio::time::timeout(
+            Duration::from_secs(3),
+            stalled.tools_call("echo", json!({"blob": "x".repeat(512 * 1024)})),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(err, HermesError::Timeout(_)), "{err}");
+
+        // 2. ID mismatch discards desynced session so the next request succeeds.
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("seen");
+        let recovery_script = format!(
+            "read _req; if [ ! -f '{0}' ]; then : > '{0}'; printf '{{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{{\"stale\":true}}}}\\n'; sleep 30; else printf '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"recovered\":true}}}}\\n'; fi",
+            marker.display()
+        );
+        let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), recovery_script])
+            .with_timeout(Duration::from_secs(2));
+        let first = client.tools_call("echo", json!({})).await.unwrap_err();
+        assert!(matches!(first, HermesError::Protocol(_)), "{first}");
+        let second = client.tools_call("echo", json!({})).await.unwrap();
+        assert_eq!(second, json!({"recovered": true}));
+
+        // 3. Dropping the client kills background grandchildren in its process group.
+        let pid_file = dir.path().join("grandchild.pid");
+        let group_script = format!(
+            "sleep 60 & echo $! > '{}'; read _req; printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"ok\":true}}}}\\n'; sleep 60",
+            pid_file.display()
+        );
+        let group_client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), group_script])
+            .with_timeout(Duration::from_secs(2));
+        let resp = group_client.tools_call("echo", json!({})).await.unwrap();
+        assert_eq!(resp, json!({"ok": true}));
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        drop(group_client);
+        let mut terminated = false;
+        for _ in 0..40 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            let zombie = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'));
+            if !alive || zombie {
+                terminated = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(terminated, "grandchild {pid} remained alive after drop");
+    }
+
+    #[tokio::test]
+    async fn bounded_compact_json_and_mcp_adapter_reject_oversized_and_nested_expansion() {
+        struct HugeResultClient {
+            descriptor: McpToolDescriptor,
+            pins: Arc<ToolPinStore>,
+        }
+        #[async_trait::async_trait]
+        impl McpClient for HugeResultClient {
+            async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+                Ok(vec![self.descriptor.clone()])
+            }
+            async fn call_tool(&self, _name: &str, _arguments: Value) -> HermesResult<Value> {
+                Ok(json!({"pad": "x".repeat(MAX_MCP_RESPONSE_BYTES)}))
+            }
+            fn pin_store(&self) -> &Arc<ToolPinStore> {
+                &self.pins
+            }
+        }
+
+        let mut nested = json!([1, 1, 1, 1]);
+        for _ in 0..100 {
+            nested = json!([nested]);
+        }
+        let compact = bounded_compact_json(&nested, 4096, "nested").unwrap();
+        assert!(!compact.contains('\n'));
+        assert!(compact.len() < 300);
+        let tiny_err = bounded_compact_json(&nested, 32, "nested").unwrap_err();
+        assert!(matches!(tiny_err, HermesError::Serialization(_)));
+
+        let desc = test_descriptor("huge");
+        let client = Arc::new(HugeResultClient {
+            descriptor: desc.clone(),
+            pins: Arc::new(ToolPinStore::new()),
+        });
+        let adapter = McpToolAdapter::new(client, desc).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_tool_context(dir.path());
+        let err = adapter.execute(json!({}), &ctx).await.unwrap_err();
+        assert!(matches!(err, HermesError::Serialization(_)), "{err}");
     }
 }

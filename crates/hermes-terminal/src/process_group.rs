@@ -22,7 +22,7 @@ pub(crate) fn kill_process_group(pid: u32) {
 pub(crate) fn kill_process_group(_pid: u32) {}
 
 /// Signal a process group when the platform provided a child identifier.
-pub(crate) fn kill_optional_process_group(pid: Option<u32>) {
+pub fn kill_optional_process_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         kill_process_group(pid);
     }

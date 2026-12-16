@@ -21,7 +21,58 @@ pub use state_tools::*;
 pub use trait_def::*;
 pub use web_tools::*;
 
+use std::io::Write;
 use std::sync::Arc;
+
+use hermes_core::{HermesError, HermesResult};
+
+struct BoundedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(8192)),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for BoundedWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buffer.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("compact JSON byte limit exceeded"));
+        }
+        self.bytes.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn bounded_compact_json<T: serde::Serialize + ?Sized>(
+    value: &T,
+    max_bytes: usize,
+    context: &str,
+) -> HermesResult<String> {
+    let mut writer = BoundedWriter::new(max_bytes);
+    let result = serde_json::to_writer(&mut writer, value);
+    if writer.exceeded {
+        return Err(HermesError::Serialization(format!(
+            "{context} exceeds the {max_bytes}-byte compact JSON limit"
+        )));
+    }
+    result.map_err(|error| HermesError::Serialization(format!("{context}: {error}")))?;
+    String::from_utf8(writer.bytes)
+        .map_err(|error| HermesError::Serialization(format!("{context}: {error}")))
+}
 
 /// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -635,6 +686,79 @@ mod tests {
                 .unwrap()
                 .contains("q=hermes+agent")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn web_fetch_ignores_ambient_http_proxy_env() {
+        const CHILD: &str = "HERMES_TEST_WEB_NO_PROXY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let direct = serve(Router::new().route("/ok", get(|| async { "direct-ok" }))).await;
+            let directory = TempDir::new().unwrap();
+            let ctx = context(directory.path());
+            let value = decoded(
+                WebFetchTool::new_allow_private()
+                    .execute(json!({"url": format!("{direct}/ok")}), &ctx)
+                    .await,
+            );
+            assert_eq!(value["text"], "direct-ok");
+            return;
+        }
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits = Arc::clone(&hits);
+        let trap = serve(Router::new().fallback(move || {
+            let trap_hits = Arc::clone(&trap_hits);
+            async move {
+                trap_hits.fetch_add(1, Ordering::SeqCst);
+                (axum::http::StatusCode::BAD_GATEWAY, "proxy-hit")
+            }
+        }))
+        .await;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("tests::web_fetch_ignores_ambient_http_proxy_env")
+            .arg("--exact")
+            .env_clear()
+            .env(CHILD, "1")
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HTTP_PROXY", &trap)
+            .env("http_proxy", &trap)
+            .env("ALL_PROXY", &trap)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "web_client used HTTP_PROXY");
+    }
+
+    #[tokio::test]
+    async fn web_search_emits_compact_json_and_rejects_oversized_envelope() {
+        let nested_endpoint = serve(Router::new().route(
+            "/compact",
+            get(|| async { Json(json!({"items": [[[[1, 2, 3]]]]})) }),
+        ))
+        .await;
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let compact = WebSearchTool::new_allow_private(Some(format!("{nested_endpoint}/compact")))
+            .execute(json!({"query": "q"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!compact.output.contains('\n'));
+        assert!(compact.output.len() <= MAX_WEB_BODY_BYTES);
+
+        let huge_endpoint =
+            serve(Router::new().route("/huge", get(|| async { "\"".repeat(MAX_WEB_BODY_BYTES) })))
+                .await;
+        let err = WebSearchTool::new_allow_private(Some(format!("{huge_endpoint}/huge")))
+            .execute(json!({"query": "q"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Serialization(_)), "{err}");
     }
 
     #[tokio::test]

@@ -96,3 +96,37 @@ def test_healed_rows_index_on_legacy_trigram_layout_without_tool_name(legacy_tri
 
     # Nothing is written into the content-only table by the heal (the legacy triggers own indexing there).
     assert db._conn.execute("SELECT COUNT(*) FROM messages_fts_trigram").fetchone()[0] == 0
+
+
+def test_legacy_projection_runs_on_external_content_single_column_table():
+    """A trigram table declared ``content='messages'`` with one column (reported on #170557) has no
+    ``tool_name`` column either, so the backfill and boundary sweep must take the legacy projection."""
+    import sqlite3
+
+    from persistence.sqlite.conversation._store import search
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(
+            "CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT,"
+            " content TEXT, tool_name TEXT, tool_calls TEXT, timestamp REAL);"
+            "CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(content, content='messages',"
+            " content_rowid='id', tokenize='trigram');"
+        )
+        conn.executemany(
+            "INSERT INTO messages(session_id, role, content, tool_name, tool_calls, timestamp)"
+            " VALUES (?, ?, ?, ?, ?, 1.0)",
+            [("s", "user", "external-alpha-prompt", "", ""), ("s", "tool", "external-beta-output", "terminal", "{}")],
+        )
+        assert search._trigram_declares_tool_name(conn) is False
+        conn.execute(search.trigram_chunk_insert_sql(conn), (0, 10))
+        conn.execute(search.trigram_boundary_sweep_sql(conn), (0, 10))
+        hits = {
+            row[0]
+            for row in conn.execute(
+                "SELECT rowid FROM messages_fts_trigram WHERE messages_fts_trigram MATCH ?", ('"beta-output"',)
+            )
+        }
+        assert hits == {2}
+    finally:
+        conn.close()

@@ -202,12 +202,13 @@ describe('profile lifecycle and unsaved project instructions', () => {
   })
 
   // The untagged (legacy) route is this machine only while it is local and `work` has no remote
-  // override of its own; there it must meet the explicit 'local' owner, anywhere else stay apart.
+  // override of its own; there it must meet the explicit 'local' owner, anywhere else stay apart
+  // under the remote it reaches (concreteInstructionsConnection).
   it.each([
-    { route: 'local', localMode: true, override: false, same: true },
-    { route: 'global remote', localMode: false, override: false, same: false },
-    { route: 'per-profile remote override', localMode: true, override: true, same: false }
-  ])('a $route untagged route owns drafts as this machine: $same', async ({ localMode, override, same }) => {
+    { route: 'local', localMode: true, override: false, same: true, identity: 'local' },
+    { route: 'global remote', localMode: false, override: false, same: false, identity: '@remote' },
+    { route: 'per-profile remote override', localMode: true, override: true, same: false, identity: '@override:work' }
+  ])('a $route untagged route owns drafts as this machine: $same', async ({ localMode, override, same, identity }) => {
     window.hermesDesktop = { api: async () => ({ ok: true, name: 'work' }) } as unknown as Window['hermesDesktop']
     setApiRequestLocalMode(localMode)
     $apiRequestScope.setKey('profile', 'work')
@@ -217,7 +218,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
       const owner = activeProjectInstructionsOwner()
       const windowSlot = instructionDraftSlot(owner, 'p', '/f')
       keepInstructionDraft(windowSlot, draft)
-      expect(owner.connectionId).toBe(same ? 'local' : null)
+      expect(owner.connectionId).toBe(identity)
       // The fleet rail's "This device" row reopens the classic window's draft only on the same machine.
       expect(readInstructionDraft(slot('local', 'work'))).toEqual(same ? draft : undefined)
 

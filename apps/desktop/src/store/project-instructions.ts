@@ -13,21 +13,38 @@ import { activeProjectsContext, projectParams } from './projects'
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
 export const INSTRUCTIONS_STALE = 5067
 
-/** The machine and agent that own the project. `window` marks a classic sidebar project: it lives on
- *  the window's active gateway, so requests use that socket, and only while it still is this owner. */
+/** The machine and agent that own the project. `connectionId` is the machine as the draft store
+ *  keys it (concreteInstructionsConnection); `route` is the token requests travel with, kept apart
+ *  because `'local'` and a missing id route differently in Electron even when they reach the same
+ *  machine (absent: `connectionId` is the token too). `window` marks a classic sidebar project: it
+ *  lives on the window's active gateway, so requests use that socket, and only while it still is
+ *  this owner. */
 export interface ProjectInstructionsOwner {
   connectionId: null | string
   profile: string
+  route?: null | string
   window?: true
+}
+
+/** The owner of *profile* reached with the routing token *route*, pinned now: its storage identity
+ *  is resolved once, so a later override or mode change cannot move its drafts under it. */
+export function projectInstructionsOwner(route: null | string | undefined, profile: string): ProjectInstructionsOwner {
+  const key = normalizeProfileKey(profile)
+  const token = route?.trim() || null
+
+  return { connectionId: concreteInstructionsConnection(token, key), profile: key, route: token }
 }
 
 /** The window's active gateway and profile: the owner of a classic sidebar project. Pin it when the
  *  dialog opens, so a later profile or connection switch cannot redirect its reads and saves. */
 export function activeProjectInstructionsOwner(): ProjectInstructionsOwner {
-  const profile = normalizeProfileKey($activeGatewayProfile.get())
-
-  return { connectionId: concreteInstructionsConnection(activeGatewayConnectionId(), profile), profile, window: true }
+  return {
+    ...projectInstructionsOwner(activeGatewayConnectionId(), $activeGatewayProfile.get()),
+    window: true
+  }
 }
+
+const routeOf = (owner: ProjectInstructionsOwner) => (owner.route === undefined ? owner.connectionId : owner.route)
 
 export interface ProjectInstructionsDialogState {
   projectId: string
@@ -57,7 +74,7 @@ async function requestForProject<T>(
   try {
     if (!owner.window) {
       return await requestGatewayForAgent<T>(
-        owner.connectionId,
+        routeOf(owner),
         owner.profile,
         method,
         { ...params, profile: owner.profile },
@@ -68,7 +85,11 @@ async function requestForProject<T>(
 
     const current = activeProjectInstructionsOwner()
 
-    if (current.connectionId !== owner.connectionId || current.profile !== owner.profile) {
+    if (
+      current.connectionId !== owner.connectionId ||
+      routeOf(current) !== routeOf(owner) ||
+      current.profile !== owner.profile
+    ) {
       throw new Error('Project instructions belong to a profile or connection that is no longer active')
     }
 

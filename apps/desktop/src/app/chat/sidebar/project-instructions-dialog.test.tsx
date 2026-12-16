@@ -2,6 +2,9 @@ import type { ProjectInstructionFolder, ProjectInstructionsResult } from '@herme
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestLocalMode } from '@/api/client'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 import {
   dropInstructionDraft,
   forgetInstructionDrafts,
@@ -10,7 +13,11 @@ import {
   readInstructionDraft
 } from '@/store/project-instruction-drafts'
 import type * as ProjectInstructionsStore from '@/store/project-instructions'
-import { closeProjectInstructions, openProjectInstructions } from '@/store/project-instructions'
+import {
+  closeProjectInstructions,
+  openProjectInstructions,
+  projectInstructionsOwner
+} from '@/store/project-instructions'
 
 import { ProjectInstructionsDialog } from './project-instructions-dialog'
 
@@ -303,5 +310,34 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     expect(textareaFor('/life').value).toBe('new agent rules')
     await open('p_local', '/local', { connectionId: 'local', profile: 'work' })
     expect(textareaFor('/local').value).toBe('local draft')
+  })
+
+  it("one remote-override agent keeps one draft from the classic window and the agents rail, apart from this machine's", async () => {
+    $apiRequestLocalMode.set(true)
+    $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
+    $profileRemoteOverrides.set({ ops: { host: 'box.example', url: 'https://box.example' } })
+    disk['ops:p_ovr'] = result(folder('/ovr', 'remote rules', 'o1'))
+    disk['home:p_ovr'] = result(folder('/ovr', 'local rules', 'l1'))
+    renderDialog()
+
+    try {
+      // The classic window reaches `ops` untagged; the rail names it 'local', which Electron
+      // delegates to the same override. Both are the remote machine.
+      await open('p_ovr', '/ovr', projectInstructionsOwner(null, 'ops'))
+      type('/ovr', 'remote draft')
+      await open('p_ovr', '/ovr', projectInstructionsOwner('local', 'ops'))
+      expect(textareaFor('/ovr').value).toBe('remote draft')
+
+      // This machine's own agent never sees it, and forgetting it leaves the remote draft alone.
+      await open('p_ovr', '/ovr', projectInstructionsOwner('local', 'home'))
+      expect(textareaFor('/ovr').value).toBe('local rules')
+      act(() => forgetInstructionDrafts('local'))
+      await open('p_ovr', '/ovr', projectInstructionsOwner(null, 'ops'))
+      expect(textareaFor('/ovr').value).toBe('remote draft')
+    } finally {
+      $profileRemoteOverrides.set({})
+      $primaryGatewayRoute.set({ connectionId: null, mode: null })
+      $apiRequestLocalMode.set(false)
+    }
   })
 })

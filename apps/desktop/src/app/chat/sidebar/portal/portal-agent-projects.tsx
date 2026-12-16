@@ -54,8 +54,7 @@ import {
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
-import { concreteInstructionsConnection } from '@/store/project-instruction-owner'
-import { openProjectInstructions } from '@/store/project-instructions'
+import { openProjectInstructions, projectInstructionsOwner } from '@/store/project-instructions'
 import {
   $activeProjectId,
   copyPath,
@@ -190,12 +189,7 @@ function PortalProjectMenuItems({
       {/* Backend projects only: the effective layer is read where the folders live (that agent's machine). */}
       {project.backend && project.path ? (
         <kit.Item
-          onSelect={() =>
-            openProjectInstructions(project, {
-              connectionId: concreteInstructionsConnection(owner.connectionId, owner.profile),
-              profile: owner.profile
-            })
-          }
+          onSelect={() => openProjectInstructions(project, projectInstructionsOwner(owner.connectionId, owner.profile))}
         >
           <Codicon aria-hidden name="book" size="0.875rem" />
           {p.instructions.menu}

@@ -470,7 +470,11 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Project instructions…' }))
 
     const dialog = $projectInstructionsDialog.get()
-    expect(dialog).toEqual({ name: 'Site', owner: { connectionId: 'ham', profile: 'default' }, projectId: 'p_site' })
+    expect(dialog).toEqual({
+      name: 'Site',
+      owner: { connectionId: 'ham', profile: 'default', route: 'ham' },
+      projectId: 'p_site'
+    })
 
     requestGatewayForAgent.mockResolvedValueOnce({ folders: [] })
     await loadProjectInstructions(dialog!.projectId, dialog!.owner)

@@ -40,5 +40,26 @@ export const enKeptApps: KeptAppsCopy = {
   removeDescription: 'Deletes the app, its revisions and its saved entries from this agent’s folder.',
   listFailed: 'Could not list kept apps',
   loadFailed: 'Could not open this app',
-  saveFailed: 'Could not save this app’s entries'
+  saveFailed: 'Could not save this app’s entries',
+  actions: {
+    approve: 'Add button',
+    approveTitle: 'Add a button to this app',
+    approveDescription:
+      'The button sits beside the page, not in it: the page cannot press it, and each press asks you first.',
+    labelField: 'Button label',
+    targetField: 'Adds one item to',
+    approveConfirm: 'Approve',
+    runEffect: (target, app, agent) => `Adds one item to ${target} in ${app}, as agent ${agent}. Nothing else changes.`,
+    valueField: 'Item',
+    valueRequired: 'Write the item to add',
+    runConfirm: 'Propose',
+    proposed: target => `Proposed on ${target}`,
+    snapshot: 'Snapshot',
+    snapshotTitle: 'Read-only snapshot',
+    snapshotDescription:
+      'One offline file with the entries as they are now. It carries no live data and no buttons, so whoever opens it never acts as you.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · from agent ${agent} · ${when} · ${entries} saved entries`,
+    snapshotSave: 'Save file'
+  }
 }

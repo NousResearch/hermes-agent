@@ -40,5 +40,26 @@ export const arKeptApps: KeptAppsCopy = {
   removeDescription: 'يحذف التطبيق ومراجعاته وإدخالاته المحفوظة من مجلد هذا الوكيل.',
   listFailed: 'تعذّر تحميل التطبيقات المحفوظة',
   loadFailed: 'تعذّر فتح هذا التطبيق',
-  saveFailed: 'تعذّر حفظ إدخالات هذا التطبيق'
+  saveFailed: 'تعذّر حفظ إدخالات هذا التطبيق',
+  actions: {
+    approve: 'إضافة زر',
+    approveTitle: 'إضافة زر إلى هذا التطبيق',
+    approveDescription: 'يقع الزر بجانب الصفحة لا داخلها: لا تستطيع الصفحة الضغط عليه، وكل ضغطة تسألك أولًا.',
+    labelField: 'نص الزر',
+    targetField: 'يضيف عنصرًا واحدًا إلى',
+    approveConfirm: 'موافقة',
+    runEffect: (target, app, agent) =>
+      `يضيف عنصرًا واحدًا إلى ${target} في ${app} باسم الوكيل ${agent}. لا يتغير شيء آخر.`,
+    valueField: 'العنصر',
+    valueRequired: 'اكتب العنصر المراد إضافته',
+    runConfirm: 'اقتراح',
+    proposed: target => `تم الاقتراح في ${target}`,
+    snapshot: 'لقطة',
+    snapshotTitle: 'لقطة للقراءة فقط',
+    snapshotDescription:
+      'ملف واحد دون اتصال يضم الإدخالات الحالية. لا يحمل بيانات حية ولا أزرارًا، فلا يتصرف من يفتحه باسمك أبدًا.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · من الوكيل ${agent} · ${when} · ${entries} إدخالات محفوظة`,
+    snapshotSave: 'حفظ الملف'
+  }
 }

@@ -40,4 +40,25 @@ export interface KeptAppsCopy {
   listFailed: string
   loadFailed: string
   saveFailed: string
+  /** Host-rendered approved buttons and read-only snapshots of a kept app. */
+  actions: KeptAppActionsCopy
+}
+
+export interface KeptAppActionsCopy {
+  approve: string
+  approveTitle: string
+  approveDescription: string
+  labelField: string
+  targetField: string
+  approveConfirm: string
+  runEffect: (target: string, app: string, agent: string) => string
+  valueField: string
+  valueRequired: string
+  runConfirm: string
+  proposed: (target: string) => string
+  snapshot: string
+  snapshotTitle: string
+  snapshotDescription: string
+  snapshotPanel: (source: string, agent: string, when: string, entries: number) => string
+  snapshotSave: string
 }

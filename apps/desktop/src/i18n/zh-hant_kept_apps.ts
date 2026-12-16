@@ -40,5 +40,24 @@ export const zhHantKeptApps: KeptAppsCopy = {
   removeDescription: '從此代理程式的資料夾中刪除該應用程式、其修訂和已儲存的項目。',
   listFailed: '無法載入已儲存的應用程式',
   loadFailed: '無法開啟此應用程式',
-  saveFailed: '無法儲存此應用程式的項目'
+  saveFailed: '無法儲存此應用程式的項目',
+  actions: {
+    approve: '新增按鈕',
+    approveTitle: '為此應用程式新增按鈕',
+    approveDescription: '按鈕位於頁面旁邊而非頁面內:頁面無法按下它,每次按下都會先徵求你的確認。',
+    labelField: '按鈕名稱',
+    targetField: '新增一項到',
+    approveConfirm: '核准',
+    runEffect: (target, app, agent) => `以代理 ${agent} 的身分向 ${app} 的 ${target} 新增一項。其他內容不變。`,
+    valueField: '項目',
+    valueRequired: '請輸入要新增的項目',
+    runConfirm: '提議',
+    proposed: target => `已提議到 ${target}`,
+    snapshot: '快照',
+    snapshotTitle: '唯讀快照',
+    snapshotDescription: '包含目前項目的離線檔案。不含即時資料和按鈕,開啟它的人不會以你的身分操作。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · 來自代理 ${agent} · ${when} · ${entries} 筆已儲存項目`,
+    snapshotSave: '儲存檔案'
+  }
 }

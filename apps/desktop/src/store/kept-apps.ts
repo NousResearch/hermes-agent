@@ -1,4 +1,15 @@
-import type { KeptApp, KeptAppGetResult, KeptAppResult, KeptAppsPayload } from '@hermes/shared'
+import type {
+  KeptApp,
+  KeptAppAction,
+  KeptAppActionResult,
+  KeptAppGetResult,
+  KeptAppReceipt,
+  KeptAppReceiptResult,
+  KeptAppResult,
+  KeptAppSnapshotResult,
+  KeptAppsPayload
+} from '@hermes/shared'
+import { randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { $focusedAgentOwner } from './focused-agent'
@@ -109,6 +120,44 @@ export async function removeKeptApp(owner: KeptAppsOwner, id: string): Promise<v
   if (state.owner?.key === owner.key) {
     $keptApps.set({ ...state, apps: state.apps.filter(app => app.id !== id) })
   }
+}
+
+/** The owner approves a host-rendered button for an app: each press proposes one item on `target`. */
+export async function approveKeptAppAction(
+  owner: KeptAppsOwner,
+  id: string,
+  label: string,
+  target: string
+): Promise<KeptAppAction> {
+  const { action } = await request<KeptAppActionResult>(owner, 'apps.action.approve', { id, label, target })
+
+  return action
+}
+
+/** One id per confirmation: resending it (double click, retry) returns the first receipt. */
+export function newActionRequestId(): string {
+  return `run-${randomUuid()}`
+}
+
+export async function runKeptAppAction(
+  owner: KeptAppsOwner,
+  id: string,
+  action: string,
+  value: string,
+  requestId: string
+): Promise<KeptAppReceipt> {
+  const { receipt } = await request<KeptAppReceiptResult>(owner, 'apps.action.run', {
+    action,
+    id,
+    request_id: requestId,
+    value
+  })
+
+  return receipt
+}
+
+export function exportKeptAppSnapshot(owner: KeptAppsOwner, id: string): Promise<KeptAppSnapshotResult> {
+  return request<KeptAppSnapshotResult>(owner, 'apps.snapshot', { id })
 }
 
 /** The kept app a preview became, if it was kept before: keeping it again adds a revision. */

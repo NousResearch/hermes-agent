@@ -27,6 +27,8 @@ import { notifyError } from '@/store/notifications'
 
 import { PageCard } from '../redesign/page-section'
 
+import { KeptAppActions } from './kept-app-actions'
+
 const SAVE_DELAY_MS = 400
 
 /** The Library's Apps tab: every page this agent kept as an app, newest first. */
@@ -257,6 +259,23 @@ export function KeptAppView({
           </div>
         </dl>
         <div className="library-preview-actions">
+          {opened && (
+            <KeptAppActions
+              actions={opened.app.actions ?? []}
+              appId={app.id}
+              appTitle={app.title}
+              onApproved={action =>
+                setOpened(
+                  current =>
+                    current && {
+                      ...current,
+                      app: { ...current.app, actions: [...(current.app.actions ?? []), action] }
+                    }
+                )
+              }
+              owner={owner}
+            />
+          )}
           <CopyButton
             appearance="icon"
             buttonSize="icon"

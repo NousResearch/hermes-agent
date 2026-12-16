@@ -43,5 +43,27 @@ export const deKeptApps: KeptAppsCopy = {
   removeDescription: 'Löscht die App, ihre Revisionen und ihre gespeicherten Einträge aus dem Ordner dieses Agenten.',
   listFailed: 'Behaltene Apps konnten nicht geladen werden',
   loadFailed: 'Diese App konnte nicht geöffnet werden',
-  saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden'
+  saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden',
+  actions: {
+    approve: 'Schaltfläche hinzufügen',
+    approveTitle: 'Schaltfläche für diese App hinzufügen',
+    approveDescription:
+      'Die Schaltfläche liegt neben der Seite, nicht in ihr: Die Seite kann sie nicht drücken, und jeder Druck fragt zuerst nach.',
+    labelField: 'Beschriftung',
+    targetField: 'Fügt einen Eintrag hinzu zu',
+    approveConfirm: 'Genehmigen',
+    runEffect: (target, app, agent) =>
+      `Fügt ${target} in ${app} einen Eintrag hinzu, als Agent ${agent}. Sonst ändert sich nichts.`,
+    valueField: 'Eintrag',
+    valueRequired: 'Gib den Eintrag ein',
+    runConfirm: 'Vorschlagen',
+    proposed: target => `Vorgeschlagen für ${target}`,
+    snapshot: 'Momentaufnahme',
+    snapshotTitle: 'Schreibgeschützte Momentaufnahme',
+    snapshotDescription:
+      'Eine Offline-Datei mit den aktuellen Einträgen. Ohne Live-Daten und ohne Schaltflächen, daher handelt niemand, der sie öffnet, in deinem Namen.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · von Agent ${agent} · ${when} · ${entries} gespeicherte Einträge`,
+    snapshotSave: 'Datei speichern'
+  }
 }

@@ -41,5 +41,26 @@ export const jaKeptApps: KeptAppsCopy = {
   removeDescription: 'このエージェントのフォルダーから、アプリとそのリビジョン、保存した入力を削除します。',
   listFailed: '保存したアプリを読み込めませんでした',
   loadFailed: 'このアプリを開けませんでした',
-  saveFailed: 'このアプリの入力を保存できませんでした'
+  saveFailed: 'このアプリの入力を保存できませんでした',
+  actions: {
+    approve: 'ボタンを追加',
+    approveTitle: 'このアプリにボタンを追加',
+    approveDescription: 'ボタンはページの外側に置かれます。ページからは押せず、押すたびに確認します。',
+    labelField: 'ボタン名',
+    targetField: '項目を追加する先',
+    approveConfirm: '承認',
+    runEffect: (target, app, agent) =>
+      `${app} の ${target} に項目を1件追加します(エージェント ${agent})。ほかは変わりません。`,
+    valueField: '項目',
+    valueRequired: '追加する項目を入力してください',
+    runConfirm: '提案',
+    proposed: target => `${target} に提案しました`,
+    snapshot: 'スナップショット',
+    snapshotTitle: '読み取り専用スナップショット',
+    snapshotDescription:
+      '現在のエントリーを含むオフラインのファイルです。ライブデータもボタンも含まないため、開いた人があなたとして操作することはありません。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · エージェント ${agent} · ${when} · 保存済み ${entries} 件`,
+    snapshotSave: 'ファイルを保存'
+  }
 }

@@ -42,5 +42,27 @@ export const esKeptApps: KeptAppsCopy = {
   removeDescription: 'Borra la app, sus revisiones y sus entradas guardadas de la carpeta de este agente.',
   listFailed: 'No se pudieron cargar las apps guardadas',
   loadFailed: 'No se pudo abrir esta app',
-  saveFailed: 'No se pudieron guardar las entradas de esta app'
+  saveFailed: 'No se pudieron guardar las entradas de esta app',
+  actions: {
+    approve: 'Añadir botón',
+    approveTitle: 'Añadir un botón a esta app',
+    approveDescription:
+      'El botón está junto a la página, no dentro: la página no puede pulsarlo y cada pulsación te pregunta antes.',
+    labelField: 'Texto del botón',
+    targetField: 'Añade un elemento a',
+    approveConfirm: 'Aprobar',
+    runEffect: (target, app, agent) =>
+      `Añade un elemento a ${target} en ${app}, como agente ${agent}. Nada más cambia.`,
+    valueField: 'Elemento',
+    valueRequired: 'Escribe el elemento',
+    runConfirm: 'Proponer',
+    proposed: target => `Propuesto en ${target}`,
+    snapshot: 'Instantánea',
+    snapshotTitle: 'Instantánea de solo lectura',
+    snapshotDescription:
+      'Un archivo sin conexión con las entradas actuales. No lleva datos en vivo ni botones, así que quien lo abra nunca actúa como tú.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · del agente ${agent} · ${when} · ${entries} entradas guardadas`,
+    snapshotSave: 'Guardar archivo'
+  }
 }

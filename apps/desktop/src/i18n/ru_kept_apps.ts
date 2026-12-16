@@ -42,5 +42,27 @@ export const ruKeptApps: KeptAppsCopy = {
   removeDescription: 'Удаляет приложение, его ревизии и сохранённые записи из папки этого агента.',
   listFailed: 'Не удалось загрузить сохранённые приложения',
   loadFailed: 'Не удалось открыть приложение',
-  saveFailed: 'Не удалось сохранить записи приложения'
+  saveFailed: 'Не удалось сохранить записи приложения',
+  actions: {
+    approve: 'Добавить кнопку',
+    approveTitle: 'Добавить кнопку в это приложение',
+    approveDescription:
+      'Кнопка находится рядом со страницей, а не внутри: страница не может её нажать, и каждое нажатие сначала спрашивает вас.',
+    labelField: 'Надпись кнопки',
+    targetField: 'Добавляет один пункт в',
+    approveConfirm: 'Одобрить',
+    runEffect: (target, app, agent) =>
+      `Добавляет один пункт в ${target} в ${app} от имени агента ${agent}. Больше ничего не меняется.`,
+    valueField: 'Пункт',
+    valueRequired: 'Введите пункт',
+    runConfirm: 'Предложить',
+    proposed: target => `Предложено в ${target}`,
+    snapshot: 'Снимок',
+    snapshotTitle: 'Снимок только для чтения',
+    snapshotDescription:
+      'Один офлайн-файл с текущими записями. Без живых данных и кнопок, поэтому открывший его никогда не действует от вашего имени.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · агент ${agent} · ${when} · сохранённых записей: ${entries}`,
+    snapshotSave: 'Сохранить файл'
+  }
 }

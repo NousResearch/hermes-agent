@@ -40,5 +40,24 @@ export const zhKeptApps: KeptAppsCopy = {
   removeDescription: '从此智能体的文件夹中删除该应用、其修订和已保存的条目。',
   listFailed: '无法加载已保存的应用',
   loadFailed: '无法打开此应用',
-  saveFailed: '无法保存此应用的条目'
+  saveFailed: '无法保存此应用的条目',
+  actions: {
+    approve: '添加按钮',
+    approveTitle: '为此应用添加按钮',
+    approveDescription: '按钮位于页面旁边而非页面内:页面无法按下它,每次按下都会先征求你的确认。',
+    labelField: '按钮名称',
+    targetField: '添加一项到',
+    approveConfirm: '批准',
+    runEffect: (target, app, agent) => `以代理 ${agent} 的身份向 ${app} 的 ${target} 添加一项。其他内容不变。`,
+    valueField: '条目',
+    valueRequired: '请输入要添加的条目',
+    runConfirm: '提议',
+    proposed: target => `已提议到 ${target}`,
+    snapshot: '快照',
+    snapshotTitle: '只读快照',
+    snapshotDescription: '包含当前条目的离线文件。不含实时数据和按钮,打开它的人不会以你的身份操作。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · 来自代理 ${agent} · ${when} · ${entries} 条已保存条目`,
+    snapshotSave: '保存文件'
+  }
 }

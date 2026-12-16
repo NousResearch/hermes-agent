@@ -43,5 +43,27 @@ export const frKeptApps: KeptAppsCopy = {
   removeDescription: 'Supprime l’app, ses révisions et ses saisies enregistrées du dossier de cet agent.',
   listFailed: 'Impossible de charger les apps gardées',
   loadFailed: 'Impossible d’ouvrir cette app',
-  saveFailed: 'Impossible d’enregistrer les saisies de cette app'
+  saveFailed: 'Impossible d’enregistrer les saisies de cette app',
+  actions: {
+    approve: 'Ajouter un bouton',
+    approveTitle: 'Ajouter un bouton à cette app',
+    approveDescription:
+      'Le bouton est à côté de la page, pas dedans : la page ne peut pas l’activer, et chaque clic vous demande d’abord.',
+    labelField: 'Libellé du bouton',
+    targetField: 'Ajoute un élément à',
+    approveConfirm: 'Approuver',
+    runEffect: (target, app, agent) =>
+      `Ajoute un élément à ${target} dans ${app}, en tant qu’agent ${agent}. Rien d’autre ne change.`,
+    valueField: 'Élément',
+    valueRequired: 'Saisissez l’élément',
+    runConfirm: 'Proposer',
+    proposed: target => `Proposé dans ${target}`,
+    snapshot: 'Instantané',
+    snapshotTitle: 'Instantané en lecture seule',
+    snapshotDescription:
+      'Un fichier hors ligne avec les entrées actuelles. Sans données en direct ni boutons : qui l’ouvre n’agit jamais en votre nom.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · de l’agent ${agent} · ${when} · ${entries} entrées enregistrées`,
+    snapshotSave: 'Enregistrer le fichier'
+  }
 }

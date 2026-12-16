@@ -4,7 +4,7 @@ import { storedClarifyRows } from '../app/clarifyTranscript.js'
 import { LONG_MSG } from '../config/limits.js'
 import { t } from '../i18n/runtime.js'
 import { labelMediaNotes } from '../lib/imageNotes.js'
-import { buildToolTrailLine } from '../lib/text.js'
+import { buildToolTrailLine, buildVerboseToolTrailLine } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
 export const introMsg = (info: SessionInfo): Msg => ({ info, kind: 'intro', role: 'system', text: '' })
@@ -59,11 +59,18 @@ const storedRowId = (role: string, rowId: unknown): Pick<Msg, 'rowId'> =>
 
 /** A resumed tool row joins the next reply's trail; a clarify row shows what the live turn wrote after its trail
  * (the answers bubble, or the abandoned form's system line). Returns the trail lines still pending. */
-const pushToolRow = (out: Msg[], pending: string[], { content, context, name }: TranscriptRow): string[] => {
+const pushToolRow = (out: Msg[], pending: string[], row: TranscriptRow): string[] => {
+  const { content, context, name } = row
   const clarify = name === 'clarify' && content ? storedClarifyRows(content) : null
 
   if (!clarify) {
-    return [...pending, buildToolTrailLine(name ?? 'tool', context ?? '')]
+    // The gateway ships the (redacted, capped) result text and args on the row, so a
+    // resumed tool row carries the same expandable block a live row does
+    // instead of collapsing to a 72-char note. See ToolTrail's per-row toggle.
+    const resultText = typeof row.text === 'string' && row.text.trim() ? row.text : undefined
+    const argsText = row.args ? JSON.stringify(row.args, null, 2) : undefined
+
+    return [...pending, buildVerboseToolTrailLine(name ?? 'tool', context ?? '', false, undefined, argsText, resultText)]
   }
 
   out.push({ kind: 'trail', role: 'system', text: '', tools: [...pending, clarify.trail] })
@@ -92,13 +99,13 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       continue
     }
 
-    const { content, context, display_kind, name, role, row_id, text, timestamp } = row as TranscriptRow
+    const { args, content, context, display_kind, name, role, row_id, text, timestamp } = row as TranscriptRow
 
     const createdAt =
       typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined
 
     if (role === 'tool') {
-      pending = pushToolRow(out, pending, { content, context, name })
+      pending = pushToolRow(out, pending, { args, content, context, name, text })
 
       continue
     }
@@ -145,6 +152,7 @@ export const fmtDuration = (ms: number) => {
 }
 
 interface TranscriptRow {
+  args?: Record<string, unknown>
   content?: string
   context?: string
   display_kind?: string

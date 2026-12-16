@@ -88,7 +88,8 @@ def end_turn(agent: Any, token: contextvars.Token) -> None:
 
 
 def active_mode(agent: Any = None) -> Optional[str]:
-    return _active.get() or (getattr(agent, "_learn_review_mode", None) if agent is not None else None)
+    mode = _active.get() or (getattr(agent, "_learn_review_mode", None) if agent is not None else None)
+    return mode if mode in (PROPOSE, REVISE) else None
 
 
 def refusal(tool_name: str, agent: Any = None) -> Optional[str]:

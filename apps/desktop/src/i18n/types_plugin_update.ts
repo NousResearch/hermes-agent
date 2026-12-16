@@ -11,6 +11,16 @@ export interface PluginFolderAccessTranslations {
   pickerButton: string
   refusedProtected: (name: string) => string
   loadFailed: (name: string) => string
+  /** Lead-in for the items a granted folder keeps out of the plugin's reach. */
+  excludedLabel: string
+  excludedReasonSensitive: string
+  excludedReasonProtected: string
+  excludedMore: (count: number) => string
+  excludedNone: string
+  excludedTruncated: string
+  excludedLoadFailed: string
+  /** Which route the limits bind, so the list is never read as a sandbox. */
+  enforcementScope: (name: string) => string
 }
 
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override,

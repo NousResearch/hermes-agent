@@ -43,6 +43,43 @@ describe('PluginFolderAccess', () => {
     await waitFor(() => expect(screen.queryByText('/home/me/Vault')).toBeNull())
   })
 
+  it('shows what each folder keeps out and which route the limits bind, never a claim an older shell cannot back', async () => {
+    grants.splice(0, grants.length, { grantedAt: 'x', id: 'f1', name: 'Vault', path: '/home/me/Vault' })
+    const exclusions = vi.fn(async () => ({
+      excluded: [
+        { isDirectory: true, path: '.ssh', reason: 'sensitive' },
+        { isDirectory: false, path: 'deep/.npmrc', reason: 'sensitive' }
+      ],
+      ok: true,
+      truncated: false
+    }))
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { pluginFiles: { ...door, exclusions } }
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <PluginFolderAccess name="Plexus" plugin={{ id: 'plexus' } as PluginRecord} />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('.ssh/')).toBeTruthy()
+    expect(screen.getByText('deep/.npmrc')).toBeTruthy()
+    expect(exclusions).toHaveBeenCalledWith('plexus', 'f1')
+    expect(screen.getByText(/Plexus's own code is not sandboxed/)).toBeTruthy()
+    view.unmount()
+    queryClient.clear()
+
+    // An older shell has no exclusions read: no "nothing kept out" claim, the scope line stays.
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { pluginFiles: door }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PluginFolderAccess name="Plexus" plugin={{ id: 'plexus' } as PluginRecord} />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('/home/me/Vault')).toBeTruthy()
+    expect(screen.queryByText(/Nothing inside is kept out/)).toBeNull()
+    expect(screen.getByText(/Plexus's own code is not sandboxed/)).toBeTruthy()
+  })
+
   it('a failed read says so and can be retried, instead of looking like no access', async () => {
     grants.splice(0, grants.length, { grantedAt: 'x', id: 'f1', name: 'Vault', path: '/home/me/Vault' })
     door.grants.mockRejectedValueOnce(new Error('EACCES: grants.json'))

@@ -7,11 +7,21 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   pinInspectionMismatch: pin => `Commit ${pin} has not been inspected. Retry the review before installing.`,
   folderAccess: {
     title: 'Folder access',
-    hint: (name: string) => `${name} can read and change files in these folders. Revoking takes effect at once.`,
+    hint: (name: string) =>
+      `${name} can read and change files in these folders, except what each one keeps out below. Revoking takes effect at once.`,
     revoke: 'Revoke',
     revokeLabel: (path: string) => `Revoke access to ${path}`,
     revoked: (name: string, path: string) => `${name} can no longer use ${path}.`,
     revokeFailed: (name: string) => `Could not revoke folder access for ${name}`,
+    excludedLabel: 'Kept out:',
+    excludedReasonSensitive: 'keys or credentials',
+    excludedReasonProtected: 'Hermes data',
+    excludedMore: (count: number) => `and ${count} more`,
+    excludedNone: 'Nothing inside is kept out: no keys, credentials or Hermes data found.',
+    excludedTruncated: 'Only part of this folder was checked; the same rules still apply to everything in it.',
+    excludedLoadFailed: 'Could not check what this folder keeps out.',
+    enforcementScope: (name: string) =>
+      `These limits apply when ${name} opens files through its folder access. ${name}'s own code is not sandboxed and is not held to them.`,
     pickerTitle: (name: string) => `Choose a folder for ${name}`,
     pickerButton: 'Allow access',
     refusedProtected: (name: string) =>

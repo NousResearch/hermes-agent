@@ -594,10 +594,14 @@ fn is_dangerous_bearer_token_env(key: &str) -> bool {
 impl HermesConfig {
     /// Load configuration from `path`, returning [`HermesConfig::default`] if the file does not exist.
     pub fn load(path: &Path) -> HermesResult<Self> {
-        if !path.exists() {
+        let Some(raw) = crate::paths::read_regular_string_bounded(
+            path,
+            crate::paths::MAX_YAML_FILE_BYTES,
+            "config file",
+        )?
+        else {
             return Ok(Self::default());
-        }
-        let raw = std::fs::read_to_string(path)?;
+        };
         if raw.trim().is_empty() {
             return Ok(Self::default());
         }
@@ -612,6 +616,12 @@ impl HermesConfig {
             return Err(HermesError::Config(
                 "max_iterations must be within 1..=2000".to_owned(),
             ));
+        }
+        if self.context_file_max_chars > crate::context::MAX_CONTEXT_FILE_MAX_CHARS {
+            return Err(HermesError::Config(format!(
+                "context_file_max_chars must be within 0..={}",
+                crate::context::MAX_CONTEXT_FILE_MAX_CHARS
+            )));
         }
         if !(10..=95).contains(&self.compression.threshold_pct) {
             return Err(HermesError::Config(
@@ -639,7 +649,8 @@ impl HermesConfig {
     /// The temporary file is created directly with owner-only `0600` permissions
     /// (via [`std::fs::OpenOptions::create_new`] plus `mode(0o600)` on Unix) before
     /// any bytes are written, eliminating the `0644 -> 0600` umask race of
-    /// create-then-chmod, and then renamed over `path`.
+    /// create-then-chmod, and then renamed over `path`. On any write or rename error,
+    /// the temporary file is unlinked automatically.
     pub fn save_atomic(&self, path: &Path) -> HermesResult<()> {
         self.validate()?;
         if let Some(parent) = path.parent()
@@ -650,7 +661,9 @@ impl HermesConfig {
         let yaml = serde_yaml_ng::to_string(self)?;
         let tmp = path.with_extension(format!("yaml.tmp.{}", uuid::Uuid::new_v4()));
         crate::paths::write_private_new(&tmp, yaml.as_bytes())?;
+        let mut guard = crate::paths::TempFileGuard::new(&tmp);
         std::fs::rename(&tmp, path)?;
+        guard.disarm();
         Ok(())
     }
 
@@ -686,7 +699,7 @@ impl HermesConfig {
         let obj = cur.as_object_mut().ok_or_else(|| {
             HermesError::Validation(format!("parent of '{key}' is not an object"))
         })?;
-        if !obj.contains_key(leaf) {
+        if !obj.contains_key(leaf) && !is_known_omitted_config_key(&segments) {
             return Err(HermesError::NotFound(format!("unknown config key '{key}'")));
         }
 
@@ -698,6 +711,28 @@ impl HermesConfig {
         *self = updated;
         Ok(())
     }
+}
+
+fn is_known_omitted_config_key(segments: &[&str]) -> bool {
+    matches!(
+        segments,
+        ["base_url"]
+            | ["terminal", "docker_image" | "ssh_target" | "k8s_namespace"]
+            | ["compression", "model"]
+            | ["gateway", "whatsapp_phone_number_id" | "msgraph_tenant_id"]
+            | [
+                "mcp_servers",
+                _,
+                "command"
+                    | "args"
+                    | "url"
+                    | "bearer_token_env"
+                    | "pinned_tool_hashes"
+                    | "require_pinned_tools"
+                    | "allowed_tools"
+                    | "allow_private",
+            ]
+    )
 }
 
 fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
@@ -808,5 +843,74 @@ mod tests {
             },
         );
         assert!(matches!(stdio.validate(), Err(HermesError::Config(_))));
+    }
+
+    #[test]
+    fn context_cap_set_dot_path_optional_fields_and_save_atomic_cleanup() {
+        let mut cfg = HermesConfig {
+            context_file_max_chars: crate::context::MAX_CONTEXT_FILE_MAX_CHARS,
+            ..HermesConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+        cfg.context_file_max_chars = crate::context::MAX_CONTEXT_FILE_MAX_CHARS + 1;
+        assert!(matches!(cfg.validate(), Err(HermesError::Config(_))));
+
+        let mut cfg = HermesConfig::default();
+        assert_eq!(cfg.base_url, None);
+        cfg.set_dot_path("base_url", "https://api.example.invalid/v1")
+            .unwrap();
+        assert_eq!(
+            cfg.base_url.as_deref(),
+            Some("https://api.example.invalid/v1")
+        );
+        cfg.set_dot_path("base_url", "null").unwrap();
+        assert_eq!(cfg.base_url, None);
+        cfg.set_dot_path("gateway.whatsapp_phone_number_id", "\"12345\"")
+            .unwrap();
+        assert_eq!(
+            cfg.gateway.whatsapp_phone_number_id.as_deref(),
+            Some("12345")
+        );
+        assert!(matches!(
+            cfg.set_dot_path("unknown_top_level", "1"),
+            Err(HermesError::NotFound(_))
+        ));
+        assert!(matches!(
+            cfg.set_dot_path("terminal.unknown_nested", "1"),
+            Err(HermesError::NotFound(_))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        // Oversized config YAML rejected.
+        let oversized = dir.path().join("big.yaml");
+        let len = usize::try_from(crate::paths::MAX_YAML_FILE_BYTES).unwrap() + 1;
+        std::fs::write(&oversized, vec![b' '; len]).unwrap();
+        assert!(matches!(
+            HermesConfig::load(&oversized),
+            Err(HermesError::Security(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.yaml");
+            std::fs::write(&real, "provider: openai\n").unwrap();
+            let link = dir.path().join("link.yaml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(matches!(
+                HermesConfig::load(&link),
+                Err(HermesError::Security(_))
+            ));
+        }
+
+        // Failed rename (destination is a directory) unlinks temp file cleanly.
+        let dest_dir = dir.path().join("config-dir");
+        std::fs::create_dir(&dest_dir).unwrap();
+        assert!(cfg.save_atomic(&dest_dir).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".yaml.tmp."))
+            .collect();
+        assert_eq!(leftovers.len(), 0);
     }
 }

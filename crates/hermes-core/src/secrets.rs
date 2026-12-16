@@ -135,6 +135,8 @@ impl SecretScope {
         F: Fn(&str) -> Option<std::ffi::OsString>,
     {
         reject_symlink_path_or_parent(path)?;
+        let lexical_path = lexically_normalize(path);
+        reject_symlink_path_or_parent(&lexical_path)?;
         let normalized_path = canonical_lock_key(path);
         reject_symlink_path_or_parent(&normalized_path)?;
         #[cfg(unix)]
@@ -289,6 +291,18 @@ impl SecretScope {
         Ok(())
     }
 
+    fn validate_stored_telegram_chat_allowlist(&self) -> HermesResult<()> {
+        const KEY: &str = "TELEGRAM_ALLOWED_CHATS";
+        if let Some(value) = self.entries.get(KEY)
+            && telegram_chat_list_is_empty(value.as_str())
+        {
+            return Err(HermesError::Config(format!(
+                "{KEY} must contain at least one numeric Telegram chat ID when configured"
+            )));
+        }
+        Ok(())
+    }
+
     fn validate_telegram_chat_allowlist(&self) -> HermesResult<()> {
         const KEY: &str = "TELEGRAM_ALLOWED_CHATS";
         let configured = self.entries.contains_key(KEY)
@@ -380,6 +394,26 @@ impl SecretScope {
                 "in-memory SecretScope has no file path".to_owned(),
             ));
         };
+        self.validate_stored_telegram_chat_allowlist()?;
+        let mut buf = Zeroizing::new(String::new());
+        for (k, v) in &self.entries {
+            buf.push_str(k);
+            buf.push('=');
+            buf.push_str(&quote_env_value(v));
+            buf.push('\n');
+        }
+        for (key, revision) in &self.revisions {
+            buf.push_str(SECRET_REVISION_PREFIX);
+            buf.push_str(key);
+            buf.push('=');
+            buf.push_str(&revision.to_string());
+            buf.push('\n');
+        }
+        if (buf.len() as u64) > MAX_ENV_FILE_BYTES {
+            return Err(HermesError::Security(format!(
+                ".env exceeds the {MAX_ENV_FILE_BYTES}-byte limit"
+            )));
+        }
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(HermesError::Security(format!(
@@ -396,29 +430,11 @@ impl SecretScope {
         {
             crate::paths::ensure_private_dir(parent)?;
         }
-        let mut buf = Zeroizing::new(String::new());
-        for (k, v) in &self.entries {
-            buf.push_str(k);
-            buf.push('=');
-            buf.push_str(&quote_env_value(v));
-            buf.push('\n');
-        }
-        for (key, revision) in &self.revisions {
-            buf.push_str(SECRET_REVISION_PREFIX);
-            buf.push_str(key);
-            buf.push('=');
-            buf.push_str(&revision.to_string());
-            buf.push('\n');
-        }
         let tmp = path.with_extension(format!("env.tmp.{}", uuid::Uuid::new_v4()));
-        if let Err(err) = crate::paths::write_private_new(&tmp, buf.as_bytes()) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        if let Err(err) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
+        crate::paths::write_private_new(&tmp, buf.as_bytes())?;
+        let mut guard = crate::paths::TempFileGuard::new(&tmp);
+        std::fs::rename(&tmp, path)?;
+        guard.disarm();
         Ok(())
     }
 
@@ -770,88 +786,64 @@ impl SecretStoreProvider for LocalSecretStoreProvider {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "riscv64",
-        target_arch = "s390x",
-        target_arch = "powerpc",
-        target_arch = "powerpc64"
-    )
-))]
 fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    // These Linux architectures use asm-generic O_NOFOLLOW; ARM, AArch64, and
-    // PowerPC retain their architecture-specific value.
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "riscv64",
-        target_arch = "s390x"
-    ))]
-    const O_NOFOLLOW: i32 = 0o400_000;
-    #[cfg(any(
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "powerpc",
-        target_arch = "powerpc64"
-    ))]
-    const O_NOFOLLOW: i32 = 0o100_000;
-    const O_NONBLOCK: i32 = 0o4_000;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path)
+    crate::paths::open_readonly_nofollow(path)
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "riscv64",
-        target_arch = "s390x",
-        target_arch = "powerpc",
-        target_arch = "powerpc64"
-    )
-)))]
-fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
+fn lexically_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => {
+                    normalized.push(Component::ParentDir.as_os_str());
+                }
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
 }
 
 fn reject_symlink_path_or_parent(path: &Path) -> HermesResult<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(HermesError::Security(format!(
-                "refusing symlink .env file: {}",
-                path.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        match std::fs::symlink_metadata(parent) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(HermesError::Security(format!(
-                    "refusing symlink parent directory for .env file: {}",
-                    parent.display()
-                )));
+    use std::path::Component;
+
+    let (anchor, tail) = crate::paths::split_trusted_os_prefix(path);
+    let mut current = anchor;
+    for component in tail.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
+                current.push(component.as_os_str());
             }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+            Component::Normal(part) => {
+                current.push(part);
+                match std::fs::symlink_metadata(&current) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        let kind = if current == path {
+                            ".env file"
+                        } else {
+                            "ancestor directory for .env file"
+                        };
+                        return Err(HermesError::Security(format!(
+                            "refusing symlink {kind}: {}",
+                            current.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(err) => return Err(err.into()),
+                }
+            }
         }
     }
     Ok(())
@@ -948,7 +940,18 @@ fn persist_mutation(scope: &SecretScope, operation: &str, key: &str) -> HermesRe
 }
 
 fn telegram_chat_list_is_empty(value: &str) -> bool {
-    value.split(',').all(|chat| chat.trim().is_empty())
+    let mut count = 0_usize;
+    for chat in value
+        .split(',')
+        .map(str::trim)
+        .filter(|chat| !chat.is_empty())
+    {
+        if chat.parse::<i64>().is_err() {
+            return true;
+        }
+        count += 1;
+    }
+    count == 0
 }
 
 /// Re-read an owner-only `<KEY>_FILE` mount into zeroizing memory.
@@ -965,16 +968,11 @@ fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
             "{key}_FILE must name a nonempty path"
         )));
     }
-    let metadata = std::fs::metadata(path).map_err(|error| {
-        HermesError::Config(format!(
-            "cannot read {key}_FILE '{}': {error}",
-            path.display()
-        ))
-    })?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| HermesError::Config(format!("cannot read {key}_FILE: {error}")))?;
     if !metadata.is_file() {
         return Err(HermesError::Security(format!(
-            "{key}_FILE '{}' is not a regular file",
-            path.display()
+            "{key}_FILE is not a regular file"
         )));
     }
     if metadata.len() > MAX_SECRET_FILE_BYTES {
@@ -988,8 +986,7 @@ fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
 
         if metadata.permissions().mode() & 0o400 == 0 {
             return Err(HermesError::Security(format!(
-                "{key}_FILE '{}' must be owner-readable",
-                path.display()
+                "{key}_FILE must be owner-readable"
             )));
         }
     }
@@ -1010,8 +1007,7 @@ fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
     value.truncate(trimmed_len);
     if key == "TELEGRAM_ALLOWED_CHATS" && telegram_chat_list_is_empty(value.as_str()) {
         return Err(HermesError::Config(format!(
-            "{key}_FILE '{}' must not be empty when chat restriction is configured",
-            path.display()
+            "{key}_FILE must not be empty and must contain only numeric Telegram chat IDs"
         )));
     }
     if value.contains('\0') {
@@ -1043,11 +1039,11 @@ fn validate_env_key(raw: &str) -> HermesResult<String> {
 }
 
 fn unquote_env_value(raw: &str) -> String {
-    if raw.len() >= 2
-        && ((raw.starts_with('"') && raw.ends_with('"'))
-            || (raw.starts_with('\'') && raw.ends_with('\'')))
-    {
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
         return unescape_env_value(&raw[1..raw.len() - 1]);
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        return raw[1..raw.len() - 1].to_owned();
     }
     raw.to_owned()
 }
@@ -1621,14 +1617,19 @@ mod tests {
             let err = LocalSecretStore::load(&direct_symlink_parent).unwrap_err();
             assert!(matches!(err, HermesError::Security(_)), "{err:?}");
 
-            // Symlinked ancestor containing a real profile directory shares the canonical lock
-            // and both handles can persist cleanly without materializing phantom `sub/`.
+            // `file_mutation_lock` still canonicalizes through symlinked ancestors, while
+            // `LocalSecretStore::load` refuses symlinked ancestors symmetrically with `save_atomic`.
             let linked_profile_path = link_root.join("profile").join("shared.env");
             let lock_linked = file_mutation_lock(&linked_profile_path);
             assert!(Arc::ptr_eq(&lock_canonical, &lock_linked));
+            let ancestor_err = LocalSecretStore::load(&linked_profile_path).unwrap_err();
+            assert!(
+                matches!(ancestor_err, HermesError::Security(_)),
+                "{ancestor_err:?}"
+            );
 
             let first = LocalSecretStore::load(&dotdot_path).unwrap();
-            let second = LocalSecretStore::load(&linked_profile_path).unwrap();
+            let second = LocalSecretStore::load(&canonical_path).unwrap();
 
             // Verify both handles can persist individually.
             let rev1 = first
@@ -1754,6 +1755,113 @@ mod tests {
                 .filter(|entry| entry.file_name().to_string_lossy().contains(".env.tmp."))
                 .collect();
             assert!(leftover_temps.is_empty());
+        }
+    }
+
+    #[test]
+    fn hr15_and_hr18_save_atomic_limits_symlink_ancestors_error_paths_and_quotes() {
+        use super::{
+            LocalSecretStore, MAX_ENV_FILE_BYTES, SecretLevel, SecretScope, SecretStore,
+            unquote_env_value,
+        };
+        use zeroize::Zeroizing;
+
+        // Single-quoted values are verbatim; double-quoted values unescape.
+        assert_eq!(unquote_env_value(r#"'a\nb\"c\\d'"#), r#"a\nb\"c\\d"#);
+        assert_eq!(unquote_env_value(r#""a\nb\"c\\d""#), "a\nb\"c\\d");
+
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let store = LocalSecretStore::load(&env_path).unwrap();
+        store
+            .set(
+                "TELEGRAM_ALLOWED_CHATS",
+                Zeroizing::new("7,-100".to_owned()),
+                SecretLevel::Agent,
+            )
+            .unwrap();
+        let before = std::fs::read_to_string(&env_path).unwrap();
+
+        // Invalid TELEGRAM_ALLOWED_CHATS and > 1 MiB writes fail without overwriting `.env`.
+        for bad in ["", "   ", ",", "abc", "7,abc"] {
+            assert!(
+                store
+                    .set(
+                        "TELEGRAM_ALLOWED_CHATS",
+                        Zeroizing::new(bad.to_owned()),
+                        SecretLevel::Agent,
+                    )
+                    .is_err(),
+                "expected rejection for '{bad}'"
+            );
+            assert_eq!(std::fs::read_to_string(&env_path).unwrap(), before);
+        }
+        let oversized = "x".repeat(usize::try_from(MAX_ENV_FILE_BYTES).unwrap() + 1);
+        assert!(
+            store
+                .set("BIG_KEY", Zeroizing::new(oversized), SecretLevel::Agent)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&env_path).unwrap(), before);
+        assert!(SecretScope::load(&env_path, false).is_ok());
+
+        // read_secret_file omits raw file paths from error messages.
+        let secret_marker = "secret-mount-path-marker-991";
+        let missing = dir.path().join(secret_marker);
+        let err = read_secret_file(&missing, "OPENAI_API_KEY")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("OPENAI_API_KEY_FILE"));
+        assert!(!err.contains(secret_marker), "{err}");
+
+        let as_dir = dir.path().join(format!("{secret_marker}-dir"));
+        std::fs::create_dir(&as_dir).unwrap();
+        let err = read_secret_file(&as_dir, "OPENAI_API_KEY")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(secret_marker), "{err}");
+
+        let bad_chats = dir.path().join(format!("{secret_marker}-chats"));
+        std::fs::write(&bad_chats, "abc\n").unwrap();
+        let err = read_secret_file(&bad_chats, "TELEGRAM_ALLOWED_CHATS")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("TELEGRAM_ALLOWED_CHATS_FILE"));
+        assert!(!err.contains(secret_marker), "{err}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+
+            let unreadable = dir.path().join(format!("{secret_marker}-mode0"));
+            std::fs::write(&unreadable, "val").unwrap();
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err = read_secret_file(&unreadable, "OPENAI_API_KEY")
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains(secret_marker), "{err}");
+
+            // Grandparent symlink ancestor is rejected on SecretScope::load.
+            let real_anc = dir.path().join("real-anc");
+            std::fs::create_dir_all(real_anc.join("sub")).unwrap();
+            let link_anc = dir.path().join("link-anc");
+            symlink(&real_anc, &link_anc).unwrap();
+            let err = SecretScope::load(&link_anc.join("sub").join(".env"), false)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("refusing symlink"), "{err}");
+
+            // Nonexistent component before `..` cannot mask a symlink ancestor prior to canonicalization.
+            let masked = dir
+                .path()
+                .join("missing")
+                .join("..")
+                .join("link-anc")
+                .join(".env");
+            assert!(matches!(
+                LocalSecretStore::load(&masked),
+                Err(super::HermesError::Security(_))
+            ));
         }
     }
 }

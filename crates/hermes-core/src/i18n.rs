@@ -92,10 +92,14 @@ pub fn normalize_language(raw: &str) -> String {
 }
 
 fn merge_yaml_if_exists(path: &Path, target: &mut BTreeMap<String, String>) -> HermesResult<()> {
-    if !path.is_file() {
+    let Some(raw) = crate::paths::read_regular_string_bounded(
+        path,
+        crate::paths::MAX_YAML_FILE_BYTES,
+        "locale file",
+    )?
+    else {
         return Ok(());
-    }
-    let raw = std::fs::read_to_string(path)?;
+    };
     if raw.trim().is_empty() {
         return Ok(());
     }
@@ -122,5 +126,38 @@ fn flatten_yaml(prefix: &str, value: &serde_yaml_ng::Value, out: &mut BTreeMap<S
             out.insert(prefix.to_owned(), s.clone());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::HermesError;
+
+    #[test]
+    fn i18n_rejects_oversized_and_symlink_locale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let en = home.locales_dir().join("en.yaml");
+        let len = usize::try_from(crate::paths::MAX_YAML_FILE_BYTES).unwrap() + 1;
+        std::fs::write(&en, vec![b' '; len]).unwrap();
+        assert!(matches!(
+            I18nCatalog::load(&home, None, "en"),
+            Err(HermesError::Security(_))
+        ));
+        std::fs::remove_file(&en).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.yaml");
+            std::fs::write(&outside, "greeting: hi\n").unwrap();
+            std::os::unix::fs::symlink(&outside, &en).unwrap();
+            assert!(matches!(
+                I18nCatalog::load(&home, None, "en"),
+                Err(HermesError::Security(_))
+            ));
+        }
     }
 }

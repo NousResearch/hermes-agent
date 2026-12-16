@@ -68,13 +68,20 @@ impl HermesHome {
         &self.root
     }
 
-    /// Path to the configuration file, honoring a nonblank `HERMES_CONFIG_PATH` override.
+    /// Path to the configuration file.
+    ///
+    /// Honors a nonblank `HERMES_CONFIG_PATH` override only for the default profile
+    /// so named profiles remain isolated to `<profile_root>/config.yaml`.
     pub fn config_file(&self) -> PathBuf {
-        std::env::var("HERMES_CONFIG_PATH")
-            .ok()
-            .map(|path| path.trim().to_owned())
-            .filter(|path| !path.is_empty())
-            .map_or_else(|| self.root.join("config.yaml"), PathBuf::from)
+        if self.profile == DEFAULT_PROFILE
+            && let Ok(path) = std::env::var("HERMES_CONFIG_PATH")
+        {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        self.root.join("config.yaml")
     }
 
     /// Path to the profile-scoped `.env` secrets file.
@@ -298,12 +305,16 @@ pub fn ensure_private_dir(dir: &Path) -> HermesResult<()> {
             }
         }
     }
-    if !saw_normal && !current.is_dir() {
-        return Err(HermesError::Validation(format!(
-            "expected directory, found file: {}",
-            dir.display()
-        )));
+    if !saw_normal {
+        if !current.is_dir() {
+            return Err(HermesError::Validation(format!(
+                "expected directory, found file: {}",
+                dir.display()
+            )));
+        }
+        return Ok(());
     }
+    tighten_private_dir_leaf(&current)?;
     Ok(())
 }
 
@@ -348,29 +359,395 @@ fn validate_existing_dir(path: &Path, meta: &std::fs::Metadata) -> HermesResult<
     Ok(())
 }
 
+/// Maximum byte length allowed when reading YAML configuration or locale files (1 MiB).
+pub(crate) const MAX_YAML_FILE_BYTES: u64 = 1024 * 1024;
+
+/// RAII guard that unlinks a temporary file on drop unless disarmed after a successful rename.
+pub(crate) struct TempFileGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl<'a> TempFileGuard<'a> {
+    pub(crate) const fn new(path: &'a Path) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub(crate) const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
 /// Create a brand-new file at `path` and write `bytes` into it with owner-only
 /// `0600` permissions from the very first byte on Unix.
 ///
 /// The file is created with [`std::fs::OpenOptions::create_new`], so callers get an
 /// error instead of clobbering an existing file, and the mode is set at creation time
-/// (eliminating the `0644 -> 0600` umask race of create-then-chmod).
+/// (eliminating the `0644 -> 0600` umask race of create-then-chmod). If writing fails
+/// (e.g. `ENOSPC`), the newly created file is automatically unlinked.
 #[cfg(unix)]
 pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)?;
+    let mut guard = TempFileGuard::new(path);
+    let write_result = file.write_all(bytes);
+    drop(file);
+    write_result?;
+    guard.disarm();
     Ok(())
 }
 
-/// Non-Unix fallback for [`write_private_new`] without ownership-only mode support.
+/// Non-Unix fallback for [`write_private_new`] without owner-only mode support.
 #[cfg(not(unix))]
 pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
-    std::fs::write(path, bytes)?;
+    use std::io::Write;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let mut guard = TempFileGuard::new(path);
+    let write_result = file.write_all(bytes);
+    drop(file);
+    write_result?;
+    guard.disarm();
+    Ok(())
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAGS: i32 = 0x8000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0080; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+        all(
+            target_os = "android",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv64",
+            )
+        ),
+    )))]
+    compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
+
+    FLAGS
+}
+
+#[cfg(unix)]
+fn is_nofollow_errno(code: Option<i32>) -> bool {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(target_os = "freebsd")]
+    const CODES: &[i32] = &[62, 31]; // ELOOP, EMLINK
+
+    #[cfg(target_os = "netbsd")]
+    const CODES: &[i32] = &[62, 79]; // ELOOP, EFTYPE
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    const CODES: &[i32] = &[90]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        ))
+    ))]
+    const CODES: &[i32] = &[40]; // ELOOP
+
+    code.is_some_and(|raw| CODES.contains(&raw))
+}
+
+/// Open `path` read-only with `O_NOFOLLOW | O_NONBLOCK` on Unix.
+pub(crate) fn open_readonly_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(unix_nofollow_nonblock_flags())
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
+/// Open `path` as a regular file without following symlinks or blocking on FIFOs.
+///
+/// Returns `Ok(None)` when `path` does not exist, and `Err(HermesError::Security)` if
+/// `path` is a symlink, non-regular file (unless `skip_dir` is true and it is a directory),
+/// or swapped between `symlink_metadata` and `open`.
+pub(crate) fn open_regular_nofollow(
+    path: &Path,
+    label: &str,
+    skip_dir: bool,
+) -> HermesResult<Option<(std::fs::File, std::fs::Metadata)>> {
+    use std::io::ErrorKind;
+
+    let lmeta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if lmeta.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink {label}: {}",
+            path.display()
+        )));
+    }
+    if lmeta.is_dir() && skip_dir {
+        return Ok(None);
+    }
+    if !lmeta.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular {label}: {}",
+            path.display()
+        )));
+    }
+    let file = match open_readonly_nofollow(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(err) if is_nofollow_errno(err.raw_os_error()) => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink {label}: {}",
+                path.display()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let fmeta = file.metadata()?;
+    if !fmeta.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular {label}: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        if (fmeta.dev(), fmeta.ino()) != (lmeta.dev(), lmeta.ino()) {
+            return Err(HermesError::Security(format!(
+                "{label} changed while opening: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(Some((file, fmeta)))
+}
+
+/// Read up to `max_bytes` of UTF-8 text from a regular, non-symlink file.
+pub(crate) fn read_regular_string_bounded(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> HermesResult<Option<String>> {
+    use std::io::Read as _;
+
+    let Some((file, _meta)) = open_regular_nofollow(path, label, false)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(HermesError::Security(format!(
+            "{label} exceeds the {max_bytes}-byte limit: {}",
+            path.display()
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        HermesError::Validation(format!(
+            "{label} must contain valid UTF-8: {}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(text))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn current_effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().nth(1)?.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const fn current_effective_uid() -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn tighten_private_dir_leaf(path: &Path) -> HermesResult<()> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    const EROFS: i32 = 30;
+
+    let file = match open_readonly_nofollow(path) {
+        Ok(file) => file,
+        Err(err) if is_nofollow_errno(err.raw_os_error()) => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink state directory: {}",
+                path.display()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_dir() {
+        return Err(HermesError::Validation(format!(
+            "expected directory, found file: {}",
+            path.display()
+        )));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    let tightened = mode & 0o700;
+    if tightened == mode {
+        return Ok(());
+    }
+    if let Some(euid) = current_effective_uid()
+        && meta.uid() != euid
+    {
+        return Ok(());
+    }
+    match file.set_permissions(std::fs::Permissions::from_mode(tightened)) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err.kind() == ErrorKind::PermissionDenied || err.raw_os_error() == Some(EROFS) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(not(unix))]
+const fn tighten_private_dir_leaf(_path: &Path) -> HermesResult<()> {
     Ok(())
 }
 
@@ -444,5 +821,77 @@ mod tests {
             ensure_private_dir(&root.path().join("level1").join("..").join("escape")),
             Err(HermesError::Security(_))
         ));
+    }
+
+    #[test]
+    fn ensure_private_dir_tightens_existing_leaf_without_touching_existing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("shared-parent");
+        let leaf = parent.join("leaf");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&leaf).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        ensure_private_dir(&leaf).unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(&parent)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&leaf)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        // write_private_new refuses to clobber an existing file.
+        let existing = leaf.join("keep");
+        std::fs::write(&existing, b"orig").unwrap();
+        assert!(super::write_private_new(&existing, b"new").is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"orig");
+
+        // TempFileGuard unlinks when armed and keeps when disarmed.
+        let doomed = leaf.join("doomed");
+        std::fs::write(&doomed, b"x").unwrap();
+        {
+            let _guard = super::TempFileGuard::new(&doomed);
+        }
+        assert!(!doomed.exists());
+    }
+
+    #[test]
+    fn hermes_config_path_applies_only_to_default_profile() {
+        const CHILD: &str = "HERMES_CORE_TEST_CONFIG_PATH_PROFILE";
+        if std::env::var_os(CHILD).is_some() {
+            let base = std::path::Path::new("/tmp/hermes-profile-test-base");
+            let override_path = std::env::var("HERMES_CONFIG_PATH").unwrap();
+            let default_home = super::HermesHome::resolve(Some(base), None).unwrap();
+            let named_home = super::HermesHome::resolve(Some(base), Some("work")).unwrap();
+            assert_eq!(
+                default_home.config_file(),
+                std::path::PathBuf::from(override_path)
+            );
+            assert_eq!(
+                named_home.config_file(),
+                base.join("profiles").join("work").join("config.yaml")
+            );
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("paths::tests::hermes_config_path_applies_only_to_default_profile")
+            .arg("--exact")
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HERMES_CONFIG_PATH", "/etc/hermes/override.yaml")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }

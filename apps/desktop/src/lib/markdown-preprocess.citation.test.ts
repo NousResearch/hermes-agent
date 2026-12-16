@@ -69,6 +69,36 @@ describe('web citation transport markers', () => {
   })
 })
 
+describe('citation markers inside authored links', () => {
+  const SOURCES =
+    '\n\n## Sources\n\n[1] https://example.com/ice — Why ice floats\n[2] https://example.org/density — Density'
+
+  const AUTHORED = [
+    '[Version[1]](https://example.org/version)',
+    '![chart[2]](https://example.org/chart[1].png)',
+    '[docs](https://example.org/a[1])',
+    '<https://example.org/b[2]>',
+    '[Spec[1]][ref]',
+    '[ref]: https://example.org/spec[2]'
+  ]
+
+  it('leaves every authored link, image and destination intact while ordinary markers still link', () => {
+    for (const sources of [SOURCES, '']) {
+      const out = preprocessMarkdown(`Ice floats.[1] Dense water[1][2].\n\n${AUTHORED.join('\n\n')}${sources}`)
+
+      for (const authored of AUTHORED) {
+        expect(out).toContain(authored)
+      }
+
+      expect(out.split('\n')[0]).toBe(
+        sources
+          ? 'Ice floats.[\\[1\\]](#cite/1) Dense water[\\[1\\]](#cite/1)[\\[2\\]](#cite/2).'
+          : 'Ice floats. Dense water.'
+      )
+    }
+  })
+})
+
 describe('reply citation sources', () => {
   it('resolves every citation link the preprocessor makes, even after a fence repair exposes the Sources list', () => {
     const reply = [

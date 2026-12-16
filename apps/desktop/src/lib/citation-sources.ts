@@ -108,12 +108,36 @@ function closesEmphasis(text: string, end: number): boolean {
   return false
 }
 
+// A Markdown link label: one level of nested brackets (`[see [docs]]`).
+export const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
+export const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
+
+// Spans an author already wrote as a link, whose bracketed numbers are part of
+// the link and never citations: an inline link or image (label and destination,
+// even while the destination still streams in), an angle-bracket autolink, a
+// reference definition line, and the label of a reference link unless that
+// label is itself a marker (`fact[1][2]` stays two citations).
+const AUTHORED_LINK_RE = new RegExp(
+  [
+    String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
+    String.raw`<https?:\/\/[^\s<>]*>`,
+    String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`,
+    String.raw`(?!\[\d+(?:\s*,\s*\d+)*\])${LINK_LABEL}(?=\[)`
+  ].join('|'),
+  'gm'
+)
+
 /** Rewrite every citation marker in Markdown prose (inline code, math and
  *  code lines already set aside), the rule the chat reply and the tool
- *  summaries share with the rendered report. */
+ *  summaries share with the rendered report. Markers inside an authored
+ *  link stay as written. */
 export function replaceProseCitationMarkers(prose: string, replace: (marker: string) => string): string {
+  const shielded = Array.from(prose.matchAll(AUTHORED_LINK_RE), match => [match.index, match.index + match[0].length])
+
   return prose.replace(MARKDOWN_CITATION_MARKER_RE, (marker: string, offset: number) =>
-    closesEmphasis(prose, offset) ? replace(marker) : marker
+    closesEmphasis(prose, offset) && !shielded.some(([start, end]) => offset >= start && offset < end)
+      ? replace(marker)
+      : marker
   )
 }
 

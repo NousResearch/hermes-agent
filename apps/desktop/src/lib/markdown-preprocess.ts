@@ -5,6 +5,8 @@ import {
   citationMarkerMarkdown,
   type CitationSource,
   collectCitationSources,
+  LINK_LABEL,
+  LINK_LABEL_BODY,
   markdownCodeLines,
   replaceProseCitationMarkers,
   splitInlineCode
@@ -92,9 +94,6 @@ const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // the rest of its line, so the tail repair sees the link it is building instead
 // of a wrapped fragment. Only the outer group captures, so split() leaves the
 // owned spans at odd indices.
-const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
-const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
-
 const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   `(${[
     String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
@@ -184,7 +183,6 @@ const SAFE_HTML_TAG_NAMES = new Set([
 ])
 
 type CitationSources = Map<string, CitationSource | null>
-
 
 // Web-citation transport markers (Gemini-style grounding): private-use
 // delimiters U+E200/U+E201 wrap a `citeturn<n>search<m>` id list, with U+E202
@@ -837,9 +835,7 @@ function parkIndentedCodeMarkers(text: string): string {
   const code = markdownCodeLines(lines)
 
   return code.some(Boolean)
-    ? lines
-        .map((line, index) => (code[index] ? line.replace(/\[([\d\s,]+)\]/g, '\uE003$1\uE004') : line))
-        .join('\n')
+    ? lines.map((line, index) => (code[index] ? line.replace(/\[([\d\s,]+)\]/g, '\uE003$1\uE004') : line)).join('\n')
     : text
 }
 

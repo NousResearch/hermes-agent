@@ -1,7 +1,8 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { userTurnAttachmentRefs } from '@/lib/chat-messages/hydration'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { hostHas } from '@/lib/host-capabilities'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
@@ -64,10 +65,41 @@ export interface ArtifactRecord {
   label: string
   sessionId: string
   profile?: string
+  /** The connection (machine) whose chat named this record. Stamped by the item index from the chat
+   *  it was read from; absent on a transcript read that has not been placed under an owner yet. */
+  connectionId?: string
   sessionTitle: string
   timestamp: number
   /** Absent on records written before origins were indexed: those were all agent output. */
   origin?: ArtifactOrigin
+  /** Report metadata the producing tool declared for this file (`report: {series, supersedes, status}`). */
+  report?: ArtifactReportMeta
+}
+
+/** One edition of a briefing series, as its producer declared it. Never inferred from names or times. */
+export interface ArtifactReportMeta {
+  series: string
+  /** The edition this one replaces, by path: the explicit successor link. */
+  supersedes?: string
+  /** A run that says it failed never becomes the current edition. */
+  failed?: boolean
+  /** When the producer made this declaration (ms, the unit of `ArtifactRecord.timestamp`). A record's
+   *  timestamp moves to its newest mention; this stays at the declaration, so a later plain mention
+   *  of the file never makes an older declaration look newer than a later one. */
+  declaredAt?: number
+}
+
+/** Whether declaration `next` replaces `held` as a file's producer's last word: the later
+ *  declaration wins; at the same moment a failure wins over success. */
+export function reportSupersedes(next: ArtifactReportMeta, held: ArtifactReportMeta | undefined): boolean {
+  if (!held) {
+    return true
+  }
+
+  const nextAt = next.declaredAt ?? 0
+  const heldAt = held.declaredAt ?? 0
+
+  return nextAt > heldAt || (nextAt === heldAt && (Boolean(next.failed) || !held.failed))
 }
 
 export interface ArtifactLoadFailure {
@@ -631,10 +663,93 @@ function collectUserAttachments(message: SessionMessage, pushValue: PushValue, w
   }
 }
 
+const REPORT_PATH_KEYS = ['path', 'file_path', 'output_path', 'output_file', 'artifact_path'] as const
+const MAX_REPORT_FIELD_CHARS = 512
+
+function reportString(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, MAX_REPORT_FIELD_CHARS) : ''
+}
+
+/** Objects in a tool result that declare `report: { series, supersedes?, status? }` beside the path
+ *  they wrote. Only this explicit shape makes a file an edition of a series. */
+function collectReportDeclarations(
+  value: unknown,
+  onReport: (path: string, meta: ArtifactReportMeta) => void,
+  depth = 0,
+  runFailed = false
+): void {
+  if (depth > 6 || !value || typeof value !== 'object') {
+    return
+  }
+
+  if (Array.isArray(value)) {
+    value.forEach(entry => collectReportDeclarations(entry, onReport, depth + 1, runFailed))
+
+    return
+  }
+
+  const record = value as Record<string, unknown>
+  const report = record.report
+
+  if (report && typeof report === 'object' && !Array.isArray(report)) {
+    const meta = report as Record<string, unknown>
+    const series = reportString(meta.series)
+    const path = REPORT_PATH_KEYS.map(key => reportString(record[key])).find(Boolean)
+
+    if (series && path) {
+      const supersedes = reportString(meta.supersedes)
+      const status = reportString(meta.status).toLowerCase()
+      const failed =
+        runFailed || status === 'failed' || status === 'error' || record.success === false || Boolean(record.error)
+
+      onReport(normalizeValue(path), { series, ...(supersedes ? { supersedes } : {}), ...(failed ? { failed } : {}) })
+    }
+  }
+
+  for (const child of Object.values(record)) {
+    collectReportDeclarations(child, onReport, depth + 1, runFailed)
+  }
+}
+
+/** What `execute_code` appends after the script's stdout in `output`: its stderr / traceback
+ *  (`tools/code_kernel.py`, `_finish_remote_kernel_result`) and its timeout notice. */
+const CODE_RUN_STDOUT_END = ['\n--- stderr ---\n', '\n\n⏰ '] as const
+
+/** `execute_code` returns `{status, output, ...}`, its script's stdout in `output`. That stdout
+ *  declares a report only when the whole of it is one JSON value (`print(json.dumps({path, report}))`);
+ *  JSON inside other output never does. A run whose status is not `success` (error, timeout,
+ *  interrupted) fails every edition its stdout declares, whatever the declaration says. */
+function collectCodeRunDeclarations(
+  payload: unknown,
+  onReport: (path: string, meta: ArtifactReportMeta) => void
+): void {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return
+  }
+
+  const { output, status } = payload as Record<string, unknown>
+
+  if (typeof output !== 'string' || typeof status !== 'string') {
+    return
+  }
+
+  const stdoutEnd = Math.min(
+    ...CODE_RUN_STDOUT_END.map(marker => output.indexOf(marker)).filter(index => index !== -1),
+    output.length
+  )
+
+  const stdout = parseMaybeJson(output.slice(0, stdoutEnd))
+
+  if (stdout && typeof stdout === 'object') {
+    collectReportDeclarations(stdout, onReport, 0, status.trim().toLowerCase() !== 'success')
+  }
+}
+
 function collectArtifactsFromMessage(
   message: SessionMessage,
   workspace: null | string | undefined,
-  pushValue: PushValue
+  pushValue: PushValue,
+  onReport?: (path: string, meta: ArtifactReportMeta) => void
 ): void {
   const text = messageText(message)
 
@@ -677,7 +792,19 @@ function collectArtifactsFromMessage(
     payloads.push(structured)
   }
 
+  const declare = (path: string, meta: ArtifactReportMeta) => {
+    pushValue(path, true)
+    onReport?.(path, meta)
+  }
+
   for (const parsed of payloads) {
+    // `execute_code` declares only through its script's whole stdout; its envelope is not the script's.
+    if (onReport && name === 'execute_code') {
+      collectCodeRunDeclarations(parsed, declare)
+    } else if (onReport) {
+      collectReportDeclarations(parsed, declare)
+    }
+
     collectStringValues(parsed, 'tool_result', (value, keyPath) => {
       // Drop bare numeric array indices from the key path *intentionally*:
       // array-of-results payloads (e.g. `outputs.0.output`) must match via
@@ -778,6 +905,7 @@ export function collectArtifactsForSession(
   occurrence: 'first' | 'latest' = 'first'
 ): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
+  const reports = new Map<string, ArtifactReportMeta>()
   const title = artifactSessionTitle(session)
 
   for (const message of messages) {
@@ -786,39 +914,64 @@ export function collectArtifactsForSession(
     }
 
     const origin: ArtifactOrigin = message.role === 'user' ? 'uploaded' : 'generated'
+    const declaredAt = artifactTimestamp(message, session)
 
-    collectArtifactsFromMessage(message, session.cwd, (candidate, explicit = false) => {
-      const value = normalizeValue(decodeMediaHrefValue(candidate))
+    // Messages run oldest first, so a later declaration of a file (a failed rewrite) replaces it.
+    const onReport = (path: string, meta: ArtifactReportMeta) => {
+      const identity = artifactIdentity(path)
+      const report = { ...meta, declaredAt }
 
-      if (!value || !looksLikeArtifact(value, explicit)) {
-        return
+      if (reportSupersedes(report, reports.get(identity))) {
+        reports.set(identity, report)
       }
+    }
 
-      const key = artifactRecordId(session.id, value, origin)
+    collectArtifactsFromMessage(
+      message,
+      session.cwd,
+      (candidate, explicit = false) => {
+        const value = normalizeValue(decodeMediaHrefValue(candidate))
 
-      const timestamp = artifactTimestamp(message, session)
-      const previous = found.get(key)
-
-      if (previous) {
-        if (occurrence === 'latest' && timestamp > previous.timestamp) {
-          previous.timestamp = timestamp
+        if (!value || !looksLikeArtifact(value, explicit)) {
+          return
         }
-        return
-      }
 
-      found.set(key, {
-        id: key,
-        kind: artifactKind(value),
-        value,
-        href: artifactHref(value),
-        label: artifactLabel(value),
-        sessionId: session.id,
-        profile: session.profile,
-        sessionTitle: title,
-        timestamp,
-        origin
-      })
-    })
+        const key = artifactRecordId(session.id, value, origin)
+
+        const timestamp = artifactTimestamp(message, session)
+        const previous = found.get(key)
+
+        if (previous) {
+          if (occurrence === 'latest' && timestamp > previous.timestamp) {
+            previous.timestamp = timestamp
+          }
+          return
+        }
+
+        found.set(key, {
+          id: key,
+          kind: artifactKind(value),
+          value,
+          href: artifactHref(value),
+          label: artifactLabel(value),
+          sessionId: session.id,
+          profile: session.profile,
+          sessionTitle: title,
+          timestamp,
+          origin
+        })
+      },
+      origin === 'generated' ? onReport : undefined
+    )
+  }
+
+  // A report is agent output: the declaration names the generated row at that path, never an upload.
+  for (const record of found.values()) {
+    const report = record.origin === 'generated' ? reports.get(artifactIdentity(record.value)) : undefined
+
+    if (report) {
+      record.report = report
+    }
   }
 
   return Array.from(found.values())
@@ -863,8 +1016,16 @@ export async function loadArtifactsForSessions(
           const previous = sessionArtifacts.get(artifact.id)
           if (!previous) {
             sessionArtifacts.set(artifact.id, artifact)
-          } else if (options.occurrence === 'latest') {
+            continue
+          }
+
+          if (options.occurrence === 'latest') {
             previous.timestamp = Math.max(previous.timestamp, artifact.timestamp)
+          }
+
+          // A declaration on a later page (a rewrite, a failure) is the producer's last word on it.
+          if (artifact.report && reportSupersedes(artifact.report, previous.report)) {
+            previous.report = artifact.report
           }
         }
 
@@ -932,8 +1093,17 @@ export async function openArtifactRecord(
     // URL. Fetch the bytes over the authenticated fs bridge instead.
     // Tilde/relative hrefs have no file URL form. Keep them gateway-owned:
     // expanding them on the client would target the wrong home or cwd.
-    if (isRemoteGateway() && isArtifactFilePath(artifact.value)) {
-      await downloadGatewayMediaFile(artifact.value, origin)
+    const connectionId = origin.owner?.connectionId ?? artifact.connectionId
+    const remote = connectionId
+      ? connectionId !== LOCAL_CONNECTION_ID || !hostHas('nativeHostFiles')
+      : isRemoteGateway()
+    if (remote && isArtifactFilePath(artifact.value)) {
+      await downloadGatewayMediaFile(
+        artifact.value,
+        connectionId
+          ? { ...origin, owner: { ...origin.owner, connectionId, profile: origin.owner?.profile ?? origin.profile } }
+          : origin
+      )
 
       return
     }

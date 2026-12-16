@@ -13,7 +13,12 @@ import { openSessionFromPicker } from '../open-session'
 export function chatOfItem(chats: Record<string, IndexedChat>, item: ArtifactRecord): IndexedChat | undefined {
   const profile = item.profile || 'default'
 
-  return Object.values(chats).find(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+  return Object.values(chats).find(
+    chat =>
+      chat.sessionId === item.sessionId &&
+      chat.profile === profile &&
+      (!item.connectionId || chat.connectionId === item.connectionId)
+  )
 }
 
 /** Open the item's chat on the machine and profile that own it, not on whichever is in front. */
@@ -25,12 +30,16 @@ export function openItemChat(item: ArtifactRecord, chat: IndexedChat | undefined
   openSessionFromPicker(item.sessionId, navigate)
 }
 
-/** The file's owner for the save bridge; this machine's own chats keep the ambient route. */
-export const itemOwner = (chat: IndexedChat | undefined) =>
-  chat && chat.connectionId !== 'local' ? { connectionId: chat.connectionId, profile: chat.profile } : undefined
+/** The file owner stays pinned even when the chat was evicted or the foreground machine changed. */
+export function itemOwner(item: ArtifactRecord, chat: IndexedChat | undefined) {
+  const connectionId = item.connectionId ?? chat?.connectionId
+  const profile = chat?.profile ?? item.profile
+
+  return connectionId ? { connectionId, profile: profile || 'default' } : { profile }
+}
 
 const owner = (item: ArtifactRecord, chat: IndexedChat | undefined) => ({
-  owner: itemOwner(chat) ?? { profile: chat?.profile ?? item.profile },
+  owner: itemOwner(item, chat),
   profile: item.profile,
   sessionId: item.sessionId
 })

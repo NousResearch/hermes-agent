@@ -53,6 +53,13 @@ import {
   openArtifactRecord,
   paginationItems
 } from './artifact-utils'
+import { BriefingsStrip, openBriefingEdition } from './briefings-strip'
+
+const ownerKey = (profile: string | undefined, sessionId: string) => `${profile || 'default'}\u0000${sessionId}`
+
+// TODO(w17): plain `{ ...record, connectionId }` once ArtifactRecord declares the field.
+const withOwner = (record: ArtifactRecord, connectionId: string | undefined): ArtifactRecord =>
+  connectionId ? { ...record, connectionId } : record
 
 function formatArtifactTime(timestamp: number): string {
   return fmtDayTime.format(new Date(timestamp))
@@ -127,11 +134,17 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     try {
       const sessions = (await listAllProfileSessions(30, 1)).sessions
 
+      // Each record keeps the connection its chat came from, so a briefing opens on the machine that owns it.
+      const owners = new Map(
+        sessions.map(session => [ownerKey(session.profile, session.id), session.connection_id?.trim() || undefined])
+      )
+
       // Classic lists agent output only; the redesign's Library offers uploads behind its origin facet.
       const publish = (records: ArtifactRecord[]) =>
         setArtifacts(
           records
             .filter(record => artifactOrigin(record) === 'generated')
+            .map(record => withOwner(record, owners.get(ownerKey(record.profile, record.sessionId))))
             .sort((left, right) => right.timestamp - left.timestamp)
         )
       const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
@@ -274,6 +287,8 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     [a]
   )
 
+  const openBriefing = useCallback((artifact: ArtifactRecord) => openBriefingEdition(artifact, a.openFailed), [a])
+
   const markImageFailed = useCallback((id: string) => {
     setFailedImageIds(current => {
       if (current.has(id)) {
@@ -334,6 +349,9 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
       ) : (
         <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
           <div className="flex flex-col gap-3 px-3 pb-2">
+            {(kindFilter === 'all' || kindFilter === 'file') && !query && (
+              <BriefingsStrip artifacts={artifacts} onOpen={openBriefing} />
+            )}
             {visibleImageArtifacts.length > 0 && (
               <section className="flex flex-col">
                 <div className="sticky top-0 z-10 -mx-3 flex h-7 items-center gap-3 overflow-x-auto bg-background px-3">

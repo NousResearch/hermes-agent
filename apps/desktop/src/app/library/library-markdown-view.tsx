@@ -8,6 +8,7 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
+import { translateNow } from '@/i18n'
 import { readDesktopFileText } from '@/lib/desktop-fs'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { fmtDateTime } from '@/lib/time'
@@ -43,7 +44,7 @@ export function MarkdownPreviewView({
 }: MarkdownPreviewViewProps) {
   const copy = useLibraryCopy()
   const chat = chatOfItem(chats, item)
-  const ownerConnectionId = chat?.connectionId
+  const ownerConnectionId = item.connectionId ?? chat?.connectionId
   const ownerProfile = chat?.profile ?? item.profile
   const titleRef = useRef<HTMLHeadingElement>(null)
   const [mode, setMode] = useState<MarkdownViewMode>('rendered')
@@ -59,7 +60,7 @@ export function MarkdownPreviewView({
   useEffect(() => {
     let live = true
     setState({ error: null, loading: true, text: '' })
-    const owner = itemOwner(chat) ?? (ownerProfile ? { profile: ownerProfile } : undefined)
+    const owner = itemOwner(item, chat)
 
     readDesktopFileText(item.value, { owner, sessionId: item.sessionId })
       .then(result => {
@@ -70,7 +71,12 @@ export function MarkdownPreviewView({
       .catch(error => {
         if (live) {
           setState({
-            error: error instanceof Error ? error.message : String(error),
+            error:
+              ownerConnectionId && String(error).includes(ownerConnectionId)
+                ? translateNow('artifacts.openFailed')
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
             loading: false,
             text: ''
           })

@@ -7,11 +7,18 @@
  * snapshot of another version, or one that does not parse, is discarded whole; a malformed chat or
  * record is dropped on its own.
  */
-import { type ArtifactKind, type ArtifactRecord, artifactRecordId } from './artifact-utils'
+import {
+  type ArtifactKind,
+  type ArtifactRecord,
+  artifactRecordId,
+  type ArtifactReportMeta,
+  reportSupersedes
+} from './artifact-utils'
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
- *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 3
+ *  discarded once and rebuilt. v4 stores each file's report declaration; v5 adds when it was
+ *  declared, so a v4 cache (which cannot order a failed rewrite after a plain mention) is re-read. */
+export const ITEM_INDEX_VERSION = 5
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */
@@ -74,6 +81,8 @@ interface StoredItem {
   l: string
   /** `uploaded` for a user's attachment; absent for agent output. */
   o?: 'uploaded'
+  /** The producer's briefing declaration: series, the edition it supersedes, failed, declared at (ms). */
+  r?: { s: string; p?: string; f?: 1; d?: number }
   t: number
   v: string
 }
@@ -111,6 +120,7 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
   }
 
   const origin = item.o === 'uploaded' ? 'uploaded' : 'generated'
+  const report = origin === 'generated' ? decodeReport(item.r) : undefined
 
   return {
     id: artifactRecordId(chat.sessionId, item.v, origin),
@@ -122,9 +132,33 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     profile: chat.profile,
     sessionTitle: chat.title,
     timestamp: item.t,
-    origin
+    origin,
+    ...(report ? { report } : {})
   }
 }
+
+function decodeReport(raw: StoredItem['r'] | undefined): ArtifactReportMeta | undefined {
+  if (!raw || !isString(raw.s) || !raw.s) {
+    return undefined
+  }
+
+  return {
+    series: raw.s,
+    ...(isString(raw.p) && raw.p ? { supersedes: raw.p } : {}),
+    ...(raw.f === 1 ? { failed: true } : {}),
+    ...(isNumber(raw.d) ? { declaredAt: raw.d } : {})
+  }
+}
+
+const encodeReport = (report: ArtifactReportMeta | undefined): StoredItem['r'] =>
+  report
+    ? {
+        s: report.series,
+        ...(report.supersedes ? { p: report.supersedes } : {}),
+        ...(report.failed ? { f: 1 } : {}),
+        ...(report.declaredAt !== undefined ? { d: report.declaredAt } : {})
+      }
+    : undefined
 
 function decodeChat(raw: unknown): IndexedChat | null {
   const chat = raw as Partial<StoredChat> | null
@@ -211,6 +245,7 @@ function encodeChat(chat: IndexedChat): StoredChat {
       k: item.kind,
       l: item.label,
       o: item.origin === 'uploaded' ? 'uploaded' : undefined,
+      r: encodeReport(item.report),
       t: item.timestamp,
       v: item.value
     })),
@@ -284,6 +319,22 @@ export function capChatItems(items: readonly ArtifactRecord[]): ArtifactRecord[]
 export function mergeChatItems(held: readonly ArtifactRecord[], added: readonly ArtifactRecord[]): ArtifactRecord[] {
   const ids = new Set(held.map(item => item.id))
   const fresh = added.filter(item => !ids.has(item.id))
+  // A later declaration on a file already held (a rewrite that failed) is the producer's last word.
+  const declared = new Map<string, ArtifactReportMeta>()
 
-  return fresh.length ? capChatItems([...held, ...fresh]) : (held as ArtifactRecord[])
+  for (const item of added) {
+    if (item.report && ids.has(item.id)) {
+      declared.set(item.id, item.report)
+    }
+  }
+
+  const kept = declared.size
+    ? held.map(item => {
+        const report = declared.get(item.id)
+
+        return report && reportSupersedes(report, item.report) ? { ...item, report } : item
+      })
+    : (held as ArtifactRecord[])
+
+  return fresh.length ? capChatItems([...kept, ...fresh]) : kept
 }

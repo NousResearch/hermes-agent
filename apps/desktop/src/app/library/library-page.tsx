@@ -21,7 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
 import { $indexUploads, setIndexUploads } from '@/store/item-index'
@@ -36,6 +36,7 @@ import {
   type ArtifactRecord,
   matchesArtifactFacets
 } from '../artifacts/artifact-utils'
+import { BriefingsStrip, openBriefingEdition } from '../artifacts/briefings-strip'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -46,6 +47,7 @@ import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
+import { type MachineLabel, useMachineLabel } from './library-machines'
 import { MarkdownPreviewView } from './library-markdown-view'
 import { $itemIndexScope, useItemIndex } from './use-item-index'
 
@@ -130,6 +132,7 @@ interface LibraryBodyProps {
   images: ArtifactRecord[]
   rows: ArtifactRecord[]
   chats: Record<string, IndexedChat>
+  machine: MachineLabel
   page: number
   onPage: (page: number) => void
   onTab: (tab: ArtifactFilter) => void
@@ -142,6 +145,7 @@ interface LibraryBodyProps {
 function LibraryBody({
   chats,
   images,
+  machine,
   onOpenChat,
   onOpenImage,
   onOpenItem,
@@ -154,7 +158,14 @@ function LibraryBody({
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
+    <ItemTable
+      chats={chats}
+      filter={filter}
+      items={items}
+      machine={machine}
+      onOpen={onOpenItem}
+      onOpenChat={onOpenChat}
+    />
   )
 
   if (tab === 'all') {
@@ -163,7 +174,7 @@ function LibraryBody({
         {images.length > 0 && (
           <PageSection className="library-section">
             <SectionHead count={images.length} label={copy.tabs.image} onViewAll={() => onTab('image')} />
-            <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} onOpen={onOpenImage} />
+            <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} machine={machine} onOpen={onOpenImage} />
           </PageSection>
         )}
         {TABLE_KINDS.map(kind => {
@@ -189,7 +200,7 @@ function LibraryBody({
   return (
     <PageSection className="library-section">
       <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={list.length} />
-      {tab === 'image' ? <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} /> : table(shown)}
+      {tab === 'image' ? <ImageGrid chats={chats} items={shown} machine={machine} onOpen={onOpenImage} /> : table(shown)}
     </PageSection>
   )
 }
@@ -240,6 +251,10 @@ function LibraryState({ body, error, loading, noMatches, onRetry, shown }: Libra
   )
 }
 
+function showBriefings(tab: ArtifactFilter, query: string): boolean {
+  return (tab === 'all' || tab === 'file') && !query
+}
+
 /** The redesign's Library (Figma 1163:17584): the page panel with the kinds and their counts, the
  *  stage with the current kind, an image's preview on the stage and its full-window view. It paints
  *  from the shared item index (store/item-index.ts), so a revisit shows the last list at once. */
@@ -268,6 +283,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const index = useItemIndex({ origin })
   const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
   const { chats } = index
+  const machine = useMachineLabel(chats)
   const { hash, pathname, search: routeSearch } = useLocation()
 
   // Another machine or profile is another list: its facets, searches, pages and preview start over
@@ -388,6 +404,35 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
+  // A briefing opens through the machine and profile that own its chat; a Markdown edition previews here.
+  const briefingItems = useMemo(
+    () =>
+      items.map(item => {
+        if (!item.report) {
+          return item
+        }
+
+        const connectionId = item.connectionId
+        const owner = connectionId ? undefined : chatOfItem(chats, item)?.connectionId
+
+        return owner ? { ...item, connectionId: owner } : item
+      }),
+    [chats, items]
+  )
+
+  const openBriefing = useCallback(
+    async (item: ArtifactRecord) => {
+      if (isMarkdownItem(item)) {
+        openPreview(item)
+
+        return true
+      }
+
+      return openBriefingEdition(item, translateNow('artifacts.openFailed'))
+    },
+    [openPreview]
+  )
+
   const loading = index.items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
@@ -466,19 +511,34 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     </>
   )
 
-  const body = (
-    <LibraryBody
-      chats={chats}
-      images={images}
-      onOpenChat={openChat}
-      onOpenImage={openPreview}
-      onOpenItem={openItem}
-      onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={selectTab}
-      page={page}
-      rows={rows}
-      tab={tab}
+  // Briefing series sit above All and Files, built from the same facet-filtered rows, so a picked
+  // format or origin narrows them too; a search shows plain matches instead.
+  const briefings = showBriefings(tab, query) && (
+    <BriefingsStrip
+      artifacts={briefingItems}
+      className="library-section"
+      machine={machine}
+      onOpen={openBriefing}
     />
+  )
+
+  const body = (
+    <>
+      {briefings}
+      <LibraryBody
+        chats={chats}
+        images={images}
+        machine={machine}
+        onOpenChat={openChat}
+        onOpenImage={openPreview}
+        onOpenItem={openItem}
+        onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+        onTab={selectTab}
+        page={page}
+        rows={rows}
+        tab={tab}
+      />
+    </>
   )
 
   const viewImage =

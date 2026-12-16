@@ -51,6 +51,10 @@ export interface LibraryCopy {
   /** The document-format facet. */
   formatLabel: string
   formats: Record<ArtifactFormatFilter, string>
+  /** The machine an item lives on, shown when the Library lists several: this computer's own. */
+  thisDevice: string
+  /** A connected machine the registry has no name for. */
+  otherMachine: string
 }
 
 const en: LibraryCopy = {
@@ -107,7 +111,9 @@ const en: LibraryCopy = {
     archive: 'Archives',
     web: 'Web pages',
     other: 'Other'
-  }
+  },
+  thisDevice: 'This device',
+  otherMachine: 'Another machine'
 }
 
 const fr: LibraryCopy = {
@@ -169,7 +175,9 @@ const fr: LibraryCopy = {
     archive: 'Archives',
     web: 'Pages web',
     other: 'Autre'
-  }
+  },
+  thisDevice: 'Cet appareil',
+  otherMachine: 'Autre machine'
 }
 
 const de: LibraryCopy = {
@@ -231,7 +239,9 @@ const de: LibraryCopy = {
     archive: 'Archive',
     web: 'Webseiten',
     other: 'Sonstige'
-  }
+  },
+  thisDevice: 'Dieses Gerät',
+  otherMachine: 'Anderer Rechner'
 }
 
 const es: LibraryCopy = {
@@ -293,7 +303,9 @@ const es: LibraryCopy = {
     archive: 'Archivos comprimidos',
     web: 'Páginas web',
     other: 'Otros'
-  }
+  },
+  thisDevice: 'Este dispositivo',
+  otherMachine: 'Otra máquina'
 }
 
 const ja: LibraryCopy = {
@@ -349,7 +361,9 @@ const ja: LibraryCopy = {
     archive: 'アーカイブ',
     web: 'ウェブページ',
     other: 'その他'
-  }
+  },
+  thisDevice: 'このデバイス',
+  otherMachine: '別のマシン'
 }
 
 const zh: LibraryCopy = {
@@ -405,7 +419,9 @@ const zh: LibraryCopy = {
     archive: '压缩包',
     web: '网页',
     other: '其他'
-  }
+  },
+  thisDevice: '此设备',
+  otherMachine: '其他机器'
 }
 
 const zhHant: LibraryCopy = {
@@ -461,7 +477,9 @@ const zhHant: LibraryCopy = {
     archive: '壓縮檔',
     web: '網頁',
     other: '其他'
-  }
+  },
+  thisDevice: '此裝置',
+  otherMachine: '其他機器'
 }
 
 const ru: LibraryCopy = {
@@ -522,7 +540,9 @@ const ru: LibraryCopy = {
     archive: 'Архивы',
     web: 'Веб-страницы',
     other: 'Другое'
-  }
+  },
+  thisDevice: 'Это устройство',
+  otherMachine: 'Другой компьютер'
 }
 
 const ar: LibraryCopy = {
@@ -578,7 +598,9 @@ const ar: LibraryCopy = {
     archive: 'أرشيفات',
     web: 'صفحات ويب',
     other: 'أخرى'
-  }
+  },
+  thisDevice: 'هذا الجهاز',
+  otherMachine: 'جهاز آخر'
 }
 
 const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }

@@ -228,7 +228,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
-            keep = _refresh_timeouts(manager, home_key, wanted)
+            keep = _refresh_specs(manager, home_key, wanted)
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
             _registered.difference_update(stale)
             for event in {k[1] for k in stale}:
@@ -290,15 +290,19 @@ def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], s
     return (home_key, spec.event, spec.matcher, spec.command)
 
 
-def _refresh_timeouts(manager: Any, home_key: str, specs: list[ShellHookSpec]):
-    """Keep callback identity for the plugin manager's in-flight gate. As in _wire, first entry wins."""
-    timeouts = {_key(home_key, spec): spec.timeout for spec in reversed(specs)}
+def _refresh_specs(manager: Any, home_key: str, specs: list[ShellHookSpec]):
+    """Apply edited timeout/fail_closed (neither is in the registration key) to the live callbacks,
+    keeping callback identity for the plugin manager's in-flight gate. As in _wire, first entry wins.
+    Only reached on a complete sync, so a malformed entry suspends this too and a typo (e.g. a quoted
+    ``"true"``) can never disarm an armed guard."""
+    wanted = {_key(home_key, spec): spec for spec in reversed(specs)}
     for event in {spec.event for spec in specs}:
         for cb in manager._hooks.get(event, []):
-            timeout = timeouts.get(getattr(cb, "shell_hook_key", None))
-            if timeout is not None:
-                cb.shell_hook_spec.timeout = timeout
-    return timeouts.keys()
+            spec = wanted.get(getattr(cb, "shell_hook_key", None))
+            if spec is not None:
+                cb.shell_hook_spec.timeout = spec.timeout
+                cb.shell_hook_spec.fail_closed = spec.fail_closed
+    return wanted.keys()
 
 
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
@@ -449,11 +453,13 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
     elif timeout > MAX_TIMEOUT_SECONDS:
         warn(".timeout=%ds exceeds max %ds; clamping", timeout, MAX_TIMEOUT_SECONDS)
         timeout = MAX_TIMEOUT_SECONDS
-    # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat).
+    # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat). A non-boolean
+    # (e.g. a quoted "true") is malformed, not fail-open: defaulting it to false would let a typo
+    # disarm an armed guard at the next sync, so the entry is dropped and removal/refresh suspends.
     fail_closed = raw.get("fail_closed", raw.get("failClosed", False))
     if not isinstance(fail_closed, bool):
-        warn(".fail_closed must be a boolean (got %r); using default false (fail open)", fail_closed)
-        fail_closed = False
+        warn(".fail_closed must be a boolean (got %r); entry ignored", fail_closed)
+        return None
     if fail_closed and event not in _BLOCKING_EVENTS:
         warn(".fail_closed=true will be ignored at runtime — fail_closed only applies to blocking-capable "
              "events (%s).  The hook will fail open on %s like any other hook.", ", ".join(sorted(_BLOCKING_EVENTS)), event)

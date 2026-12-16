@@ -425,6 +425,8 @@ def stamp_entry(run: Any, entry: dict[str, Any]) -> None:
             from agent.subagents.auto_resume import gave_up, gave_up_line
             candidate = {**durable["auto"], "resume_mode": mode, "next_attempt_at": next_at}
             if auto := promise(candidate):
+                # A crash can leave only the pre-join partial; the eventual report needs its task index.
+                entry["subagent_id"] = run.subagent_id
                 entry["auto_resume"] = auto
                 durable["promised"] = True  # only a stop that promised a resume may be resumed automatically
             elif reason := gave_up(candidate):  # this stop's own completion is the one terminal failure
@@ -564,22 +566,22 @@ def subagent_recoveries(recovered: dict[str, tuple[dict[str, Any], Any]], promis
     return out
 
 
-def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> list[str]:
+def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> dict[str, dict[str, Any]]:
     """Every child of the async unit *unit_id* its parent can continue once the boot recovery lands: the ones it
     finishes (*recovered*), and the ones that recorded their own resumable stop before the owner exited (a gateway
     restart stops each child cleanly, while the unit's ledger row is left running); oldest first."""
     now, rows = time.time(), {}
     for sid in ledger.list_continuable_subagents(unit_id=unit_id):
         if sid not in recovered and (got := ledger.get_subagent(subagent_id=sid)) is not None:
-            rows[sid] = (got.created_at, got.expires_at)
+            rows[sid] = (got.created_at, got.expires_at, _as_record(got))
     for sid, (record, (document, columns)) in recovered.items():
         unit = document.get("unit_id") if document.get("unit_id") is not None else document.get("delegation_id")
         if columns["state"] == "resumable" and unit == unit_id:
             stored = ledger.get_subagent(subagent_id=sid)
-            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"])
+            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"], record)
     # The recovery's limits pass retires a record whose TTL already passed.
-    live = [(created, sid) for sid, (created, expires) in rows.items() if expires is None or expires > now]
-    return [sid for _created, sid in sorted(live)]
+    live = [(created, sid) for sid, (created, expires, _) in rows.items() if expires is None or expires > now]
+    return {sid: rows[sid][2] for _created, sid in sorted(live)}
 
 
 def _reclaim_dead_owner(path: Any, sid: str, record: dict[str, Any]) -> Optional[dict[str, Any]]:

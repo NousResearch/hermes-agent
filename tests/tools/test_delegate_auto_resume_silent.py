@@ -100,6 +100,26 @@ def test_a_waiting_child_is_not_listed_as_failed_until_it_gives_up(tmp_path):
     assert [(f["delegation_id"], f["goal"]) for f in failed] == [(f"{unit}:auto:{_sid}", "write the parser")], failed
 
 
+def test_boot_keeps_a_recorded_batch_stop_silent_until_its_promised_outcome(tmp_path):
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    # The child committed its stop and partial result, but the unit owner exited before finalizing.
+    partial = {"partial": True, "results": [{"task_index": 0, "status": "failed",
+                                             "auto_resume": {"attempt": 1}}]}
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn, conn:  # health: allow HX015 -- temp store
+        conn.execute("UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state='pending', "
+                     "task_json=json_set(task_json, '$.is_batch', json('true'), '$.task_indexes', json('[0]')), "
+                     "result_json=? WHERE delegation_id=?", (json.dumps(partial), unit))
+    recover_abandoned_delegations()
+    assert _ledger(parent, unit) == ("unknown", "delivered")
+    _deadline(1)
+    tick(lambda *args: None, capacity=0, now=time.time() + 120)
+    assert [e["results"][0]["subagent_id"] for e in _events(unit)] == [sid]
+
+
 def test_a_crash_during_the_last_attempt_reports_the_give_up_once_not_outcome_unknown(tmp_path):
     import sqlite3
     from agent.subagents.background import recover_abandoned_delegations
@@ -224,6 +244,43 @@ def test_session_stop_keeps_late_results_without_a_retry_or_parent_wake(mixed, a
     assert results[-1]["status"] != "waiting_to_resume"
     if mixed:
         assert results[0]["status"] == "completed" and results[0]["summary"]
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, cancelled):
+    from agent.subagents import batch
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable(independent_completions=False, worktree_isolation=False, max_concurrent_children=3)
+    parent = _parent()
+    partials = []
+    record = batch.record_unit_child
+
+    def capture(unit, entry):
+        partials.append(dict(entry))
+        return record(unit, entry)
+
+    with patch.object(batch, "record_unit_child", capture), patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
+        out = json.loads(delegate_task(tasks=[{"goal": "write the parser"}, {"goal": "slow: write the tests"}],
+                                       background=True, parent_agent=parent))
+        unit = out["delegation_id"]
+        wait_until(lambda: _events(unit), what="the batch's completion event")
+    waiting = next(r for r in partials if r["task_index"] == 1)
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn, conn:  # health: allow HX015 -- temp store
+        conn.execute("UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state=?, result_json=? "
+                     "WHERE delegation_id=?", ("dropped" if cancelled else "pending",
+                                               json.dumps({"partial": True, "results": partials}), unit))
+    recover_abandoned_delegations()
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn:  # health: allow HX015 -- temp store
+        evt, result = conn.execute("SELECT event_json, result_json FROM async_delegations WHERE delegation_id=?",
+                                   (unit,)).fetchone()
+    assert json.loads(result)["results"][1]["status"] == waiting["status"]
+    assert json.loads(evt)["results"][1]["status"] == (waiting["status"] if cancelled else "waiting_to_resume")
+    if not cancelled:
+        _deadline(1)
+        tick(lambda *args: None, capacity=0, now=time.time() + 120)
+        assert [e["results"][0]["task_index"] for e in _events(unit)] == [1]
 
 
 def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_waiting_one(tmp_path):

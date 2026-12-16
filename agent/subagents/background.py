@@ -27,6 +27,7 @@ from persistence.authority.coordination import (
 )
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
+from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
@@ -270,7 +271,6 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
     from persistence.authority.coordination import DelegationRecovery
     from agent.subagents.resumable import continuable_of
     now = time.time()
-    records = {sid: record for sid, (record, _stopped) in recovered.items()}
     recoveries, promised_ids = [], set()
     for row in ledger.list_inflight_delegations():
         if alive(row.owner_pid, row.owner_started_at):
@@ -293,17 +293,18 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         if hint := git_state_hint(task.get("owner_cwd")):
             diagnostics["git_state_hint"] = hint
         silent = False
-        if continuable := continuable_of(ledger, delegation_id, recovered):
+        if records := continuable_of(ledger, delegation_id, recovered):
+            continuable = list(records)
             diagnostics["resumable_subagent_ids"] = continuable
             from agent.subagents.auto_resume import boot_notice
-            notice, promised = boot_notice(continuable, records)
+            notice, promised = boot_notice(records, recovered)
             promised_ids.update(promised)
             error += notice or (
                 " Its subagents can be continued on their own conversation and worktree: "
                 "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
                 "last tool before re-running side effects.")
             n_tasks = len(task.get("task_indexes") or task.get("goals") or [0])
-            finished = any(r.get("status") != "unknown" for r in recovered_results or ())
+            finished = any(r.get("status") != "unknown" and not waiting_on_resume(r) for r in recovered_results or ())
             silent = len(promised) >= n_tasks and not finished  # the scheduler reports each child: no wake
             diagnostics.update({"waiting_to_resume": promised} if silent else {})
         event = {
@@ -318,6 +319,10 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
         result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
                   **({"results": recovered_results} if recovered_results else {})}
+        # A concurrent session stop needs the original outcomes, not the notice's waiting labels.
+        if recovered_results:
+            event["results"] = [{**r, "status": "waiting_to_resume"} if waiting_on_resume(r) else r
+                                for r in recovered_results]
         event, result = redact_completion_event(event), redact_child_result(result)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
@@ -678,7 +683,6 @@ def failed_delegations_for_session(
         task, result = row.task, redact_child_result(row.result)
         goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
         tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
-        from agent.subagents.auto_resume import waiting_on_resume
         if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
             continue
         if not tasks and str(state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
@@ -1030,7 +1034,6 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         result = {**result, **_stall_meta(record)}
     is_batch = bool(record.get("is_batch"))
     children = result.get("results") or ([] if is_batch else [result])
-    from agent.subagents.auto_resume import waiting_on_resume
     waiting = [r for r in children if waiting_on_resume(r)]
     silent = bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
     dispatched_at = record.get("dispatched_at") or time.time()

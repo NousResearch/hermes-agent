@@ -142,16 +142,23 @@ def gave_up_line(sid: str, reason: str) -> str:
             f"delegate_task(action='continue', subagent_id='{sid}', message=...), or re-dispatch the task.")
 
 
-def boot_notice(sids: list[str], records: dict[str, dict[str, Any]]) -> tuple[str, list[str]]:
+def boot_notice(records: dict[str, dict[str, Any]], recovered: dict[str, Any]) -> tuple[str, list[str]]:
     """Boot recovery's sentence for crashed children the scheduler will continue ('' when none will) and the ids
     the parent hears about only from the scheduler: the promised ones, and the ones whose crashed run was their last
     chance (attempts used or deadline passed). Boot recovery stamps each ``auto_promised`` in its own write, so the
     scheduler's next tick resumes it or, for the second kind, delivers its ONE give-up failure (:func:`_give_up`)
     instead of boot recovery's generic "outcome unknown"."""
     promised, spent = {}, []
-    for sid in sids:
-        record = records.get(sid)
-        if not record or not record.get("unit_id") or record.get("auto_off"):
+    for sid, record in records.items():
+        if sid not in recovered:
+            # A clean stop already decided whether the scheduler owes a report. Never opt it in at boot.
+            if record.get("auto_promised") and not record.get("auto_gave_up"):
+                if auto := promise(record):
+                    promised[sid] = auto
+                else:
+                    spent.append(sid)
+            continue
+        if not record.get("unit_id") or record.get("auto_off"):
             continue
         candidate = {**record, "resume_mode": AUTO_ON_BOOT}
         if auto := promise(candidate):

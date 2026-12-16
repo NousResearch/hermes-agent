@@ -431,6 +431,10 @@ class GatewayModelCommandsMixin:
             from hermes_constants import parse_reasoning_effort
             effort = (ctx.reasoning_effort or "").strip().lower()
             level = effort if parse_reasoning_effort(effort) is not None else ""
+            from hermes_cli.reasoning_persistent import persistent_rejection
+            if level and persistent_rejection(level, result.target_provider, result.new_model,
+                                              result.base_url, result.api_mode) is not None:
+                level = ""  # GPT-6.3 Astra's Persistent does not ride onto another route
             await asyncio.to_thread(defer_local_model_pick, authority, live, result, level)
             self._record_switch_metrics(result, ctx, source)
             global_error = None
@@ -938,6 +942,24 @@ class GatewayModelCommandsMixin:
         self._set_session_reasoning_override(session_key, value)
         self._evict_cached_agent(session_key)
 
+    def _reasoning_route(self, session_key: str) -> tuple:
+        """``(provider, model, api_mode, base_url)`` this session's /reasoning applies to: the session
+        /model override over config.yaml's model block (fail-open on config read errors)."""
+        from gateway.run import _load_gateway_config
+        from hermes_cli.codex_runtime_switch import get_current_runtime
+        _session_route = ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {})
+        _model_cfg = {}
+        with contextlib.suppress(Exception):
+            _model_cfg = _load_gateway_config(config_path=self.config_path).get("model", {}) or {}
+        if not isinstance(_model_cfg, dict):
+            _model_cfg = {}
+        return (
+            _session_route.get("provider") or _model_cfg.get("provider"),
+            _session_route.get("model") or _model_cfg.get("default") or _model_cfg.get("model"),
+            _session_route.get("api_mode") or get_current_runtime({"model": _model_cfg}),
+            _session_route.get("base_url") if _session_route else _model_cfg.get("base_url"),
+        )
+
     def _apply_reasoning_selection(
         self, session_key: str, platform_key: str, value: str, persist_global: bool = False,
     ) -> str:
@@ -966,6 +988,11 @@ class GatewayModelCommandsMixin:
         parsed = parse_reasoning_effort(value)
         if parsed is None:
             return t("gateway.reasoning.unknown_arg", arg=value)
+        from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
+        if is_persistent(value):  # GPT-6.3 Astra only: refuse it on every other route
+            provider, model, api_mode, base_url = self._reasoning_route(session_key)
+            if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
+                return f"⚠️ {refusal}"
         self._reasoning_config = parsed
         if persist_global:
             if self._save_gateway_config_key("agent.reasoning_effort", value):
@@ -1050,7 +1077,9 @@ class GatewayModelCommandsMixin:
         # A model that declares its levels (#164122) is offered only those, for the endpoint this
         # session actually talks to (a /model switch carries its own base_url).
         _base_url = _session_route.get("base_url") if _session_route else _model_cfg.get("base_url")
-        _levels = offered_effort_levels(_route[0], _route[1], _base_url)
+        from hermes_cli.reasoning_persistent import filter_persistent
+        _levels = filter_persistent(offered_effort_levels(_route[0], _route[1], _base_url),
+                                    _route[0], _route[1], _base_url, _session_route.get("api_mode") or _route[2])
         display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
         _rs_state = self._peek_session_state(session_key)
         has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None

@@ -202,3 +202,101 @@ def test_worker_meeting_skill_view_marks_through_the_owner_without_opening_the_s
             store._apply("session.mark_meeting", {"meeting_id": "other"})
     finally:
         _close(store)
+
+
+class _Agent:
+    """The executing agent's identity as the turn binds it: its session and its own bound store."""
+
+    def __init__(self, store):
+        self._session_db, self.session_id = store, store.scope["session_id"]
+
+
+def test_worker_child_meeting_skill_view_marks_its_own_session_through_its_own_store(
+        backend, scope_a, tmp_path, monkeypatch):
+    """A delegated child inside a managed worker loading the meeting skill marks ITS session through its own
+    ``ChildSessionStore`` while the parent keeps writing beside it; the process-bound parent store, the parent's
+    session and any session the executing agent does not own stay untouched."""
+    import json
+    import os
+    import sqlite3
+    import threading
+
+    import pytest
+
+    from agent import runtime_session_store
+    from agent.runtime_session_child import reserve_child_store
+    from agent.subagent_lifecycle import bind_subagent_parent
+    from agent.subagents import worker_ledger
+    from tools.calls import handle_function_call
+    from tools.meeting_ingest import meeting_mark_refusal
+
+    persistence, parent = _worker_on_child(backend, scope_a, tmp_path)
+    workers = persistence.worker_executions
+
+    def owner(method, *, epoch, execution_id, session_id, generation, sequence, operation, payload, pid=None,
+              profile_id="home", birth=0.0, secret=None):
+        if operation == "child.reserve":  # gateway.session_worker_child: the owner mints the child execution
+            reservation = workers.reserve_child(
+                epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
+                sequence=sequence, secret=payload["secret"], profile_id=profile_id, pid=os.getpid(), birth=birth,
+                principal="local", max_concurrent_children=2, max_spawn_depth=1)
+            return {"value": None, "child": {"session_id": reservation.child.session_id,
+                    "execution_id": reservation.child.execution_id, "generation": 0}}
+        return workers.persist_operation(epoch=epoch, execution_id=execution_id, session_id=session_id,
+                                         generation=generation, sequence=sequence, operation=operation,
+                                         payload=payload)
+
+    child = None
+    try:
+        monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+        monkeypatch.setattr(worker_ledger, "_store", None)
+        parent.scope["pid"] = os.getpid()
+        parent.rpc = owner
+        worker_ledger.bind_worker_delegation_store(parent)  # the PROCESS store stays the parent's
+        child = reserve_child_store(parent)
+        kid = child.scope["session_id"]
+        assert meeting_recall.is_meeting(persistence, "parent") is False  # the owner's connection is open
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("worker opened canonical SQLite"))
+
+        started, stop, parent_errors, parent_writes = threading.Event(), threading.Event(), [], []
+
+        def parent_turn():  # the parent agent's own scoped reads/writes, concurrently, under its own binding
+            with bind_subagent_parent(_Agent(parent)):
+                try:
+                    while not stop.is_set():
+                        assert parent.meeting_lineage_tagged("child") is False
+                        parent_writes.append(parent.append_messages_batch(
+                            "child", [{"role": "assistant", "content": "parent still writing"}]))
+                        started.set()
+                except Exception as exc:  # health: allow BLE001 -- surfaced by the assertion below
+                    parent_errors.append(exc)
+                    started.set()
+
+        runner = threading.Thread(target=parent_turn)
+        runner.start()
+        assert started.wait(10)
+        try:
+            with bind_subagent_parent(_Agent(child)):
+                for _ in range(2):  # second call keeps the existing marker
+                    result = json.loads(handle_function_call(
+                        "skill_view", {"name": "meeting-action-items"}, session_id=kid))
+                    assert "meeting-derived" not in json.dumps(result), result
+                # Mismatch: the child's binding never marks a session it does not own.
+                assert meeting_mark_refusal("skill_view", {"name": "meeting-action-items"}, "child") is not None
+        finally:
+            stop.set()
+            runner.join(timeout=30)
+        assert (parent_errors, bool(parent_writes)) == ([], True)
+        with bind_subagent_parent(_Agent(parent)):  # nor does the parent's binding mark its child
+            assert meeting_mark_refusal("skill_view", {"name": "meeting-action-items"}, kid) is not None
+        assert worker_ledger.worker_ledger().store is parent  # the process binding never moved
+        monkeypatch.undo()
+        assert meeting_recall.is_meeting(persistence, kid) is True
+        for untouched in ("child", "parent"):  # child's parent session, and the root
+            assert not persistence.state_meta.list_prefix(meeting_recall._session_prefix(untouched))
+        assert (parent.failure, child.failure) == (None, None)
+    finally:
+        if child is not None:
+            child.failure = None
+            child.journal["pending"] = []
+        _close(parent)

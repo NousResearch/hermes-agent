@@ -166,6 +166,23 @@ def test_forecast_reads_a_saved_routine_the_way_the_scheduler_and_save_path_do(o
     assert cron_routes._cron_forecast_sync('every 5m', 0, 0, None, 'default', once['id'])['remaining'] is None
 
 
+def test_forecast_reads_a_saved_fire_the_way_the_due_scan_does(owner):
+    now = datetime.now(ZoneInfo('UTC'))
+    job_id = jobs.create_job(prompt='p', name='slow', schedule='every 2d')['id']
+
+    def checks(next_run_at, **fields):
+        jobs.update_job(job_id, {'next_run_at': next_run_at, **fields})
+        return cron_routes._cron_forecast_sync('every 2d', None, 0, None, 'default', job_id)['checks']
+
+    # A legacy naive stamp is a wall clock in the job's zone, as the scheduler reads it.
+    assert checks((now + timedelta(hours=1)).replace(tzinfo=None).isoformat()) == 1
+    # A fire the ticker has not reached yet still runs at the next tick.
+    assert checks((now - timedelta(seconds=30)).isoformat()) == 1
+    # Past its grace it runs once only when the job catches up; otherwise the scheduler skips it.
+    assert checks((now - timedelta(hours=3)).isoformat(), catch_up=True) == 1
+    assert checks((now - timedelta(hours=3)).isoformat(), catch_up=False) == 0
+
+
 def test_saving_an_unchanged_interval_keeps_the_fire_its_forecast_showed(owner):
     from hermes_cli.web_models import CronJobUpdate
 

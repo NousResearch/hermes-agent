@@ -79,6 +79,30 @@ def _aware(stamp: Optional[str]) -> Optional[datetime]:
     return datetime.fromisoformat(stamp) if stamp else None
 
 
+def saved_next_fire(job: dict[str, Any], now: datetime) -> Optional[str]:
+    """The saved job's next fire as the due scan reads it, for ``forecast_checks(next_run_at=)``. A
+    legacy naive stamp is a wall clock in the job's zone. A fire already past still runs at the next
+    tick (returned as ``now``) when it is within the job's grace or the job catches up; otherwise the
+    scheduler skips it and None lets the count restart from now."""
+    from cron import jobs_time
+    from cron.jobs import _compute_grace_seconds, _ensure_aware
+    from cron.missed_runs import job_catches_up
+
+    stamp = job.get("next_run_at")
+    if not stamp:
+        return None
+    try:
+        fire = _ensure_aware(datetime.fromisoformat(stamp), jobs_time.zone_for_job(job))
+    except ValueError:
+        return None
+    if fire >= now:
+        return fire.isoformat()
+    late = (now - fire).total_seconds()
+    if late <= _compute_grace_seconds(job.get("schedule") or {}, job.get("grace_minutes")) or job_catches_up(job):
+        return now.isoformat()
+    return None
+
+
 def rollup_job_usage(runs: list[dict[str, Any]], attempts: dict[str, Any]) -> dict[str, Any]:
     """One job's period figures. A check is one execution attempt (retries included, each once);
     a legacy job with no ledger rows counts its runs. ``silent_checks`` are COMPLETED checks that

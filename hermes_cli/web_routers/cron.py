@@ -685,12 +685,14 @@ def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, ti
     limit re-derived by the update rule when ``repeat`` is omitted (``repeat <= 0`` = no limit), its
     completed count, and its stored next fire when the schedule is unchanged."""
     from cron.jobs import _rederive_repeat_for_schedule_change
-    from cron.usage import forecast_checks
+    from cron.usage import forecast_checks, saved_next_fire
+    from hermes_time import now as hermes_now
 
     selected = (profile or "").strip() or None
     job = _found(_call_cron_for_profile(_job_profile(job_id, selected), "get_job", job_id)) if job_id else None
     next_run_at = None
     with _owner_home_scope(selected):
+        now = hermes_now()
         try:
             if job is not None:
                 timezone = timezone or job.get("timezone")
@@ -701,11 +703,11 @@ def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, ti
                     _rederive_repeat_for_schedule_change(job, updates)
                     repeat = dict(updates.get("repeat") or stored_repeat).get("times")
                 if _keeps_saved_schedule(job, schedule, timezone):
-                    next_run_at = job.get("next_run_at")
+                    next_run_at = saved_next_fire(job, now)
             if repeat is not None and repeat <= 0:
                 repeat = None
             return forecast_checks(schedule, repeat=repeat, completed=completed, timezone=timezone or None,
-                                   next_run_at=next_run_at)
+                                   now=now, next_run_at=next_run_at)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

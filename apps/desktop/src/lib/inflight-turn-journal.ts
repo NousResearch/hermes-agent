@@ -879,11 +879,12 @@ function withoutBaseIds(rows: ChatMessage[], baseMessages: ChatMessage[]): ChatM
   return rows.filter(row => !baseIds.has(row.id))
 }
 
-/** Without a matched user interval, a journal can only be stale relative to
- *  the turn that most recently committed. A live row (no durable id yet) is
- *  covered by an equal reply in that last turn; a durable row needs identity.
- *  An older turn saying the same thing does not retire this journal. */
-function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages: ChatMessage[]): boolean {
+/** Equal text in the last turn can retire a live row only if the prompts don't identify different sends. */
+function journalTailAlreadyCommitted(
+  tailAssistants: ChatMessage[],
+  baseMessages: ChatMessage[],
+  journalPrompt?: ChatMessage
+): boolean {
   const recoverable = tailAssistants.filter(assistantHasRecoverableContent)
 
   if (recoverable.length === 0) {
@@ -892,9 +893,13 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
 
   // Hidden prompts (bots mode, slash commands) start turns too.
   const lastTurnStart = baseMessages.findLastIndex(message => message.role === 'user')
+  const lastSubmission = lastTurnStart >= 0 ? promptSubmissionId(baseMessages[lastTurnStart]) : undefined
+  const journalSubmission = journalPrompt && promptSubmissionId(journalPrompt)
+  const canMatchByText = !lastSubmission || !journalSubmission || lastSubmission === journalSubmission
 
   const identityCovers = (base: ChatMessage, index: number, journaled: ChatMessage) =>
-    base.id === journaled.id || (journaled.rowId === undefined ? index > lastTurnStart : base.rowId === journaled.rowId)
+    base.id === journaled.id ||
+    (journaled.rowId === undefined ? canMatchByText && index > lastTurnStart : base.rowId === journaled.rowId)
 
   return recoverable.every(message =>
     baseMessages.some(
@@ -1337,7 +1342,9 @@ function mergeUnmatchedTail(
     return truncated
   }
 
-  if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
+  const prompt = tail.find(message => message.role === 'user')
+
+  if (journalTailAlreadyCommitted(tailAssistants, baseMessages, prompt)) {
     return { ...noop, caughtUp: true }
   }
 

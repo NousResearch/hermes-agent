@@ -11,7 +11,7 @@ async function applyConnectionChange({
 }: {
   cancelAndWait: (scope: any) => Promise<void> | void
   /** Tells windows the route moved before anything is cancelled, torn down or redialed. */
-  invalidateRoute?: (() => void) | null
+  invalidateRoute?: ((isPrimary: boolean) => void) | null
   isPrimary: boolean
   rehomePrimary?: (() => Promise<{ resumedFirstRunRemote?: boolean } | void> | void) | null
   scope: any
@@ -20,7 +20,7 @@ async function applyConnectionChange({
   teardownPrimary: () => Promise<void> | void
   teardownSsh: (scope: any) => Promise<void> | void
 }) {
-  invalidateRoute?.()
+  invalidateRoute?.(isPrimary)
   await cancelAndWait(scope)
   await teardownSsh(scope)
 

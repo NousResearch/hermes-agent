@@ -14,14 +14,16 @@ import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 
 import { $primaryGatewayRoute } from './gateway-primary-route'
 import { $profileRemoteOverrides } from './profile-remote-override'
+import { REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION, remoteOverrideInstructionsConnection } from './project-instruction-drafts'
 
-/** Drafts of *profile* on the remote its per-profile override points at, however it was reached. */
-export function remoteOverrideInstructionsConnection(profile: null | string | undefined): string {
-  return `@override:${profile?.trim() || 'default'}`
+/** The storage identity of the window's primary route: this machine, or the remote primary. The
+ *  primary's own route wins; the ambient mode follows whichever gateway is in front, so it is only
+ *  the fallback before the primary has reported. */
+export function primaryInstructionsConnection(): string {
+  const mode = $primaryGatewayRoute.get().mode ?? ($apiRequestLocalMode.get() ? 'local' : 'remote')
+
+  return mode === 'local' ? 'local' : REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
 }
-
-/** Drafts of an agent reached over the legacy route while the window's primary is remote. */
-export const REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION = '@remote'
 
 /** The storage identity behind *connectionId* for *profile*: another registry connection keeps its
  *  id; a per-profile remote override (reached by `'local'` or a missing id alike) is its own owner;
@@ -52,9 +54,5 @@ export function concreteInstructionsConnection(
     return null
   }
 
-  // The primary's own route; the ambient mode follows whichever gateway is in front, so it is only
-  // the fallback before the primary has reported.
-  const mode = $primaryGatewayRoute.get().mode ?? ($apiRequestLocalMode.get() ? 'local' : 'remote')
-
-  return mode === 'local' ? 'local' : REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION
+  return primaryInstructionsConnection()
 }

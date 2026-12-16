@@ -1,6 +1,6 @@
 import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
 import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
-import { concreteInstructionsConnection } from '@/store/project-instruction-owner'
+import { concreteInstructionsConnection, primaryInstructionsConnection } from '@/store/project-instruction-owner'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -10,14 +10,7 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import {
-  $apiRequestLocalMode,
-  $apiRequestScope,
-  capabilityScoped,
-  hermesApi,
-  type ProfileScope,
-  STARTUP_REQUEST_TIMEOUT_MS
-} from './client'
+import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
@@ -132,9 +125,10 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   }
 
   const owner = deviceAgent(normalized, scope)
-  // Electron tears down the named backend first and sends untagged deletes to the primary.
+  // Electron tears down the named backend first and sends untagged deletes to the primary, so they
+  // forget the primary's drafts ('local' or the remote primary's), never the target's override.
   // Registry-pinned requests instead go straight to dispatchRegistryApiRequest.
-  const drafts = owner.connectionId ? draftOwner(owner, scope) : $apiRequestLocalMode.get() ? 'local' : null
+  const drafts = owner.connectionId ? draftOwner(owner, scope) : primaryInstructionsConnection()
   const transfer = transferOwner(owner)
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),

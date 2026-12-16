@@ -17,29 +17,44 @@ export interface InstructionDraft {
   base: { content: string; revision: string }
 }
 
-/** Where one editor keeps its draft: the key, plus the tick it opened at (see `forgotten`). */
+/** Where one editor keeps its draft: the key, plus the tick it opened at (see `forgotten`).
+ *  `untagged`: the editor's requests travel the legacy (untagged) profile route, which a Settings
+ *  apply can move under the same storage identity; an explicit-token editor's route stays put. */
 export interface InstructionDraftSlot {
   connection: string
   key: string
   opened: number
   profile: string
+  untagged: boolean
 }
 
+/** Storage identity of *profile*'s drafts on the remote its per-profile override (a Settings
+ *  override or a plugin's setProfileBackend) points at, however it was reached. */
+export function remoteOverrideInstructionsConnection(profile: null | string | undefined): string {
+  return `@override:${profileOf(profile)}`
+}
+
+/** Storage identity of an agent reached over the legacy route while the window's primary is remote. */
+export const REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION = '@remote'
+
 const drafts = new Map<string, InstructionDraft>()
-// Bumped by every forget. `forgottenAgents` maps one agent on a connection (`[connection, profile]`)
-// to the tick it was last forgotten at; `forgottenConnections` maps a connection to the tick every
-// agent on it was last forgotten at, bar the profiles in `keep`. A slot opened before that is dead.
+// Bumped by every forget. `forgottenAgents` maps one agent on a connection, for every route or only
+// untagged ones (`[connection, profile, routes]`), to the tick it was last forgotten at;
+// `forgottenConnections` maps `[connection, routes]` to the tick every agent there was last
+// forgotten at. A slot opened before that is dead.
+type Routes = 'all' | 'untagged'
 let tick = 0
 const forgottenAgents = new Map<string, number>()
-const forgottenConnections = new Map<string, { keep: ReadonlySet<string>; tick: number }>()
+const forgottenConnections = new Map<string, number>()
 
-// Same split as registryBackendScopeKey: `'local'` is this machine, while a missing connection is
-// the legacy profile route, which a global remote mode or a per-profile remote override points at
-// another machine. Owners pin `'local'` at their source when that route is provably this machine
-// (concreteInstructionsConnection), so the two meet exactly when they reach the same files. A blank
-// profile is 'default' (normalizeProfileKey).
+// Storage identities (concreteInstructionsConnection): `'local'` is this machine, `@override:<p>`
+// a profile's own remote override, `@remote` the remote primary, a registry id itself, and `''`
+// the legacy route while a registry source in front leaves it unknown. A blank profile is
+// 'default' (normalizeProfileKey).
 const connectionOf = (connectionId: null | string | undefined) => connectionId?.trim() || ''
-const profileOf = (profile: null | string | undefined) => profile?.trim() || 'default'
+function profileOf(profile: null | string | undefined) {
+  return profile?.trim() || 'default'
+}
 
 export function instructionDraftSlot(
   owner: ProjectInstructionsOwner | undefined,
@@ -52,8 +67,15 @@ export function instructionDraftSlot(
 
   const connection = connectionOf(owner.connectionId)
   const profile = profileOf(owner.profile)
+  const route = owner.route === undefined ? owner.connectionId : owner.route
 
-  return { connection, key: JSON.stringify([connection, profile, projectId, folder]), opened: tick, profile }
+  return {
+    connection,
+    key: JSON.stringify([connection, profile, projectId, folder]),
+    opened: tick,
+    profile,
+    untagged: !route?.trim()
+  }
 }
 
 export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is InstructionDraftSlot {
@@ -61,10 +83,13 @@ export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is 
     return false
   }
 
-  const whole = forgottenConnections.get(slot.connection)
+  const routes: Routes[] = slot.untagged ? ['all', 'untagged'] : ['all']
   const since = Math.max(
-    whole && !whole.keep.has(slot.profile) ? whole.tick : -1,
-    forgottenAgents.get(JSON.stringify([slot.connection, slot.profile])) ?? -1
+    -1,
+    ...routes.flatMap(r => [
+      forgottenConnections.get(JSON.stringify([slot.connection, r])) ?? -1,
+      forgottenAgents.get(JSON.stringify([slot.connection, slot.profile, r])) ?? -1
+    ])
   )
 
   return since < slot.opened
@@ -108,35 +133,21 @@ export function onInstructionOwnerLost(owner: ProjectInstructionsOwner | undefin
   return () => watchers.delete(check)
 }
 
-// Marks a forget at the current tick: one agent, or every agent on the connection bar `keep`.
-function markForgotten(connection: string, agent: string | undefined, keep: ReadonlySet<string>): void {
-  if (agent !== undefined) {
-    forgottenAgents.set(JSON.stringify([connection, agent]), tick)
-
-    return
-  }
-
-  const previous = forgottenConnections.get(connection)
-
-  // One record per connection: a profile kept now but not by the previous forget stays dead from then.
-  for (const profile of keep) {
-    if (previous && !previous.keep.has(profile)) {
-      const key = JSON.stringify([connection, profile])
-      forgottenAgents.set(key, Math.max(forgottenAgents.get(key) ?? -1, previous.tick))
-    }
-  }
-
-  forgottenConnections.set(connection, { keep, tick })
-}
-
 // `editorsOnly`: end the editors and requests opened before now, but keep the stored drafts.
-type ForgetTarget = { agent?: string; connection: string; editorsOnly?: true; keep?: ReadonlySet<string> }
+// `untagged`: only editors on the legacy route (implies editorsOnly: drafts do not know the route).
+type ForgetTarget = { agent?: string; connection: string; editorsOnly?: true; untagged?: true }
 
 function forget(targets: ForgetTarget[]): void {
   tick += 1
 
-  for (const { agent, connection, keep } of targets) {
-    markForgotten(connection, agent, keep ?? new Set())
+  for (const { agent, connection, untagged } of targets) {
+    const routes: Routes = untagged ? 'untagged' : 'all'
+
+    if (agent === undefined) {
+      forgottenConnections.set(JSON.stringify([connection, routes]), tick)
+    } else {
+      forgottenAgents.set(JSON.stringify([connection, agent, routes]), tick)
+    }
   }
 
   tick += 1
@@ -150,10 +161,11 @@ function forget(targets: ForgetTarget[]): void {
 
     if (
       targets.some(
-        ({ agent, connection, editorsOnly, keep }) =>
+        ({ agent, connection, editorsOnly, untagged }) =>
           !editorsOnly &&
+          !untagged &&
           draftConnection === connection &&
-          (agent === undefined ? !keep?.has(draftProfile) : draftProfile === agent)
+          (agent === undefined || draftProfile === agent)
       )
     ) {
       drafts.delete(key)
@@ -167,28 +179,43 @@ export function forgetInstructionDrafts(connectionId: null | string | undefined,
   forget([{ agent: profile === undefined ? undefined : profileOf(profile), connection: connectionOf(connectionId) }])
 }
 
-/** The untagged (legacy profile) route moved to another endpoint, announced before any redial:
- *  Settings applied a connection mode or a per-profile remote override (SSH included). The draft key
- *  alone cannot tell endpoint A from endpoint B for the same profile, so the old endpoint's drafts and
- *  live editors go here.
+// The remote primary and the unknown legacy route moved: their drafts and editors go, and an
+// untagged editor pinned as this machine stops (its next request would reach the new primary),
+// while this machine's drafts and explicit-'local' editors stay.
+const PRIMARY_ROUTE_TARGETS: ForgetTarget[] = [
+  { connection: REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION },
+  { connection: '' },
+  { connection: 'local', untagged: true }
+]
+
+/** The legacy (untagged) profile route moved to another endpoint, announced before any redial:
+ *  Settings applied a connection mode or a per-profile remote override (SSH included), or a plugin
+ *  set or cleared a profile's backend. The storage identity alone cannot tell endpoint A from
+ *  endpoint B, so the old endpoint's drafts and live editors go here.
  *
- *  With `profile`: only that agent's route moved. Its untagged drafts and editors go. An explicit
- *  `'local'` editor of it shares the same backend pool, so it stops before it reaches the new
- *  endpoint, but its drafts stay: they were written against this machine's files, which did not
- *  move. With no profile: the app-wide mode moved every untagged agent except those in `keep`, which
- *  ride their own override. Registry connections (an agent of the same name on one too) and every
- *  other agent stay. */
-export function forgetRouteInstructionDrafts({ keep, profile }: { keep?: Iterable<string>; profile?: null | string }) {
-  if (profile !== undefined && profile !== null && profile.trim()) {
+ *  With `profile`: that agent's override moved. Its `@override:<profile>` drafts and editors go
+ *  (and its `''` ones); its this-machine and remote-primary editors (`'local'`, `@remote`) share the
+ *  rerouted pool, so they stop, but those drafts stay: the files they were written against did not
+ *  move. With `primary` (the app-wide mode, or the primary profile's own override): the remote
+ *  primary moved too. Registry connections (an agent of the same name on one too), other profiles'
+ *  overrides and this machine's drafts stay. */
+export function forgetRouteInstructionDrafts({ primary, profile }: { primary?: boolean; profile?: null | string } = {}) {
+  const targets: ForgetTarget[] = []
+
+  if (profile?.trim()) {
     const agent = profileOf(profile)
 
-    forget([
-      { agent, connection: connectionOf(null) },
-      { agent, connection: 'local', editorsOnly: true }
-    ])
-
-    return
+    targets.push(
+      { agent, connection: remoteOverrideInstructionsConnection(agent) },
+      { agent, connection: '' },
+      { agent, connection: 'local', editorsOnly: true },
+      { agent, connection: REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION, editorsOnly: true }
+    )
   }
 
-  forget([{ connection: connectionOf(null), keep: new Set([...(keep ?? [])].map(profileOf)) }])
+  if (primary || !profile?.trim()) {
+    targets.push(...PRIMARY_ROUTE_TARGETS)
+  }
+
+  forget(targets)
 }

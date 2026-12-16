@@ -710,6 +710,7 @@ import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
+import { broadcastConnectionsChanged, broadcastProfileRouteChanged } from './window-route-broadcasts'
 import {
   bindGeometryPersistence,
   computeWindowOptions,
@@ -9651,34 +9652,6 @@ function sendConnectionApplied() {
   webContents.send('hermes:connection:applied')
 }
 
-// A Settings apply moved the untagged (legacy profile) route of one profile,
-// or with none the app-wide mode. Sent to every window before the old route is
-// cancelled, torn down (SSH too) or redialed, so state kept for the endpoint it
-// left (unsaved project instructions, their requests) ends first. Registry
-// connections are untouched: they announce themselves via connections:changed.
-function broadcastConnectionRouteChanged(profile: null | string) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-      win.webContents.send('hermes:connection:route-changed', profile ? { profile } : {})
-    }
-  }
-}
-
-// Registry lifecycle push: a connection was removed or materially edited, so
-// every window must tear down (and, for edits, re-dial) its secondary sockets
-// scoped to that connection. Without this, a removed remote/cloud source keeps
-// its renderer WebSocket open and streaming as a ghost, and an edited one
-// keeps talking to the OLD endpoint indefinitely.
-function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    const { webContents } = win
-
-    if (webContents && !webContents.isDestroyed()) {
-      webContents.send('hermes:connections:changed', payload)
-    }
-  }
-}
-
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
 // startHermes() and cleared when the primary is torn down; while a primary is
 // live this must NOT follow active-profile.json (see primary-profile-pin.ts).
@@ -14633,7 +14606,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
     apply: () =>
       applyConnectionChange({
         cancelAndWait: value => sshBootstrapCoordinator.cancelAndWait(value),
-        invalidateRoute: () => broadcastConnectionRouteChanged(key || null),
+        invalidateRoute: primary => broadcastProfileRouteChanged({ primary, profile: key || null }),
         isPrimary: !key || key === primaryProfileKey(),
         rehomePrimary: () =>
           rehomePrimaryConnection({

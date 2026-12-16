@@ -32,13 +32,7 @@ import {
 
 const NONE = '__none__'
 
-/**
- * Editor for the draft-only image brief. Every action only reads or edits the
- * saved draft: nothing here sends a message or renders an image.
- */
-export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialogProps) {
-  const { t } = useI18n()
-  const c = t.composer.imageBrief
+function useBriefEditor(open: boolean, scope: ImageBriefScope, c: ImageBriefCopy) {
   const [state, setState] = useState<ImageBriefState | null>(null)
   const [draft, setDraft] = useState<ImageBriefDraft>(EMPTY_DRAFT)
   const [busy, setBusy] = useState(false)
@@ -69,6 +63,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
           adopt(err.state)
           setStale(true)
         } else if (err instanceof ImageBriefUnreadableError) {
+          setDraft(EMPTY_DRAFT)
           setState(null)
           setUnreadable(true)
         } else {
@@ -89,6 +84,18 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
     }
   }, [connectionId, open, profile, run])
 
+  return { busy, confirmingClear, draft, error, run, setConfirmingClear, setDraft, stale, state, unreadable }
+}
+
+/**
+ * Editor for the draft-only image brief. Every action only reads or edits the
+ * saved draft: nothing here sends a message or renders an image.
+ */
+export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialogProps) {
+  const { t } = useI18n()
+  const c = t.composer.imageBrief
+  const { busy, confirmingClear, draft, error, run, setConfirmingClear, setDraft, stale, state, unreadable } =
+    useBriefEditor(open, scope, c)
   const fieldsDisabled = busy || !state
   const dirty = hasDraftChanges(state, draft)
   const set = (key: keyof ImageBriefDraft) => (value: string) => setDraft(d => ({ ...d, [key]: value }))
@@ -155,22 +162,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
             />
           </Field>
 
-          {stale && (
-            <p
-              className="m-0 rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-warning"
-              data-testid="image-brief-stale"
-              role="alert"
-            >
-              {c.staleWarning}
-            </p>
-          )}
-          {state && <BackendPanel copy={c} state={state} />}
-          {unreadable && (
-            <div className="text-sm text-destructive" data-testid="image-brief-unreadable" role="alert">
-              {c.unreadable}
-            </div>
-          )}
-          {error && <FieldHint error>{error}</FieldHint>}
+          <BriefFeedback c={c} error={error} stale={stale} state={state} unreadable={unreadable} />
         </div>
 
         {confirmingClear ? (
@@ -206,7 +198,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
               {dirty && state?.exists && state.confirmed && <FieldHint>{c.unsavedHint}</FieldHint>}
               <Button
                 data-testid="image-brief-save"
-                disabled={busy || !dirty || !state}
+                disabled={fieldsDisabled || !dirty}
                 onClick={() => state && void run(() => imageBriefApi.save(scope, state.brief, draft))}
                 type="button"
                 variant="outline"
@@ -273,6 +265,41 @@ function BackendPanel({ copy: c, state }: { copy: ImageBriefCopy; state: ImageBr
 }
 
 /** The shape and size the next image renders at, named even when the brief sets no shape. */
+function BriefFeedback({
+  c,
+  error,
+  stale,
+  state,
+  unreadable
+}: {
+  c: ImageBriefCopy
+  error: string
+  stale: boolean
+  state: ImageBriefState | null
+  unreadable: boolean
+}) {
+  return (
+    <>
+      {stale && (
+        <p
+          className="m-0 rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-warning"
+          data-testid="image-brief-stale"
+          role="alert"
+        >
+          {c.staleWarning}
+        </p>
+      )}
+      {state && <BackendPanel copy={c} state={state} />}
+      {unreadable && (
+        <div className="text-sm text-destructive" data-testid="image-brief-unreadable" role="alert">
+          {c.unreadable}
+        </div>
+      )}
+      {error && <FieldHint error>{error}</FieldHint>}
+    </>
+  )
+}
+
 function hasDraftChanges(state: ImageBriefState | null, draft: ImageBriefDraft) {
   return state !== null && Object.keys(draftPatch(state.brief, draft)).length > 0
 }

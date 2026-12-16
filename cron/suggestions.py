@@ -14,14 +14,20 @@ through here regardless of source: ``catalog`` (curated starters), ``blueprint``
 blocks, see ``cron/skill_blueprints.py``), ``usage`` (self-improvement review), ``integration``
 (connected account). Nothing auto-creates (consent-first). Storage mirrors ``cron/jobs.py`` (atomic
 replace, 0600).
+
+Every decision is a claim under one cross-process lock (``.suggestions.json.lock`` beside the store), so
+two processes (gateway, CLI, dashboard workers) racing on one record see exactly one winner: one
+opened draft, one durable job. Only ``pending`` records move; a dismiss never touches an accepted one.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,8 +44,17 @@ logger = logging.getLogger(__name__)
 # get_hermes_home() (profile home), not the shared default root. Same pattern as cron/executions.py.
 SUGGESTIONS_FILE: Optional[Path] = None
 
-# Protects load->modify->save cycles (the background review fork and the main agent can both write).
+# In-process half of the store lock; ``_store_lock`` adds the cross-process flock. Every
+# load->modify->save cycle holds both (gateway, CLI and dashboard workers all write this file).
 _suggestions_lock = threading.Lock()
+
+# Bounded wait for the cross-process lock. A dead holder releases it with its process, so only a live
+# wedged writer can hit this; the decision then fails closed instead of racing that writer.
+_STORE_LOCK_TIMEOUT_SECONDS = 30.0
+
+
+class SuggestionStoreBusy(TimeoutError):
+    """Another process held the suggestions lock past the timeout; nothing was changed."""
 
 # Cap pending suggestions so the list never becomes a nag wall; when full, new ones are dropped.
 MAX_PENDING = 5
@@ -60,6 +75,30 @@ def _ensure_dir() -> None:
     from cron.jobs import _ensure_cron_dir
 
     _ensure_cron_dir(_current_suggestions_file().parent)
+
+
+@contextlib.contextmanager
+def _store_lock():
+    """Hold the store for one load->modify->save cycle, across threads AND processes. Without a
+    flock backend it degrades to in-process locking; a timeout raises ``SuggestionStoreBusy``."""
+    from cron.jobs import _acquire_flock, _release_flock
+
+    with _suggestions_lock:
+        _ensure_dir()
+        path = _current_suggestions_file()
+        lock_fd = open(path.with_name(f".{path.name}.lock"), "a+", encoding="utf-8-sig")
+        try:
+            acquired = _acquire_flock(lock_fd, _STORE_LOCK_TIMEOUT_SECONDS)
+        except OSError as exc:  # Windows LK_LOCK gives up with OSError after its own retries
+            lock_fd.close()
+            raise SuggestionStoreBusy(f"suggestions store is locked by another process ({exc})") from exc
+        if acquired is False:
+            lock_fd.close()
+            raise SuggestionStoreBusy("suggestions store is locked by another process")
+        try:
+            yield
+        finally:
+            _release_flock(lock_fd)
 
 
 def _load_raw() -> dict[str, Any]:
@@ -125,7 +164,7 @@ def _validated(title: str, source: str, dedup_key: str) -> None:
 def _add_record(fields: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Append one pending record unless its ``dedup_key`` was already offered or the backlog is full."""
     dedup_key = fields["dedup_key"]
-    with _suggestions_lock:
+    with _store_lock():
         suggestions = _load_raw().get("suggestions", [])
         if any(
             existing.get("dedup_key") == dedup_key
@@ -210,22 +249,23 @@ def get_suggestion(ref: str) -> Optional[dict[str, Any]]:
     return _resolve(load_suggestions(), ref)
 
 
-def _set_status(suggestion_id: str, status: str) -> bool:
-    with _suggestions_lock:
-        suggestions = _load_raw().get("suggestions", [])
-        for s in suggestions:
-            if s.get("id") == suggestion_id:
-                s["status"] = status
-                s["resolved_at"] = _hermes_now().isoformat()
-                _save_raw(suggestions)
-                return True
-        return False
+def _resolve_record(record: dict[str, Any], status: str, **fields: Any) -> None:
+    """Move a claimed record to its final ``status``; call under ``_store_lock`` and save after."""
+    record.pop("accepting_at", None)
+    record.update(fields, status=status, resolved_at=_hermes_now().isoformat())
 
 
 def dismiss_suggestion(ref: str) -> bool:
-    """Dismiss a suggestion (latched — never re-offered for its dedup_key)."""
-    s = get_suggestion(ref)
-    return bool(s) and _set_status(s["id"], _STATUS_DISMISSED)
+    """Dismiss a PENDING suggestion (latched — never re-offered for its dedup_key). An accepted one
+    (its job or draft is already out) is left untouched and False is returned."""
+    with _store_lock():
+        suggestions = _load_raw().get("suggestions", [])
+        s = _resolve(suggestions, ref)
+        if not s or s.get("status") != _STATUS_PENDING:
+            return False
+        _resolve_record(s, _STATUS_DISMISSED)
+        _save_raw(suggestions)
+        return True
 
 
 def open_step_draft(ref: str) -> Optional[dict[str, Any]]:
@@ -235,51 +275,94 @@ def open_step_draft(ref: str) -> Optional[dict[str, Any]]:
     call that accepted it, so a repeated open (a double click, a second surface) learns a draft is
     already out and must not open another. None when ``ref`` is unknown, a job, or dismissed. Nothing
     is scheduled or run here."""
-    with _suggestions_lock:
+    with _store_lock():
         suggestions = _load_raw().get("suggestions", [])
         s = _resolve(suggestions, ref)
         if not s or suggestion_kind(s) != KIND_STEP or s.get("status") == _STATUS_DISMISSED:
             return None
         opened = s.get("status") == _STATUS_PENDING
         if opened:
-            s["status"] = _STATUS_ACCEPTED
-            s["resolved_at"] = _hermes_now().isoformat()
+            _resolve_record(s, _STATUS_ACCEPTED)
             _save_raw(suggestions)
         return {"suggestion": dict(s), "draft": str(s.get("draft") or ""), "opened": opened}
+
+
+def _job_from_dead_claim(record: dict[str, Any], spec: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A pending record still carrying ``accepting_at`` was claimed by an accept that died before
+    recording its outcome (we hold the lock now, so that holder is gone). Its ``create_job`` either
+    landed in jobs.json or never ran: return the job it created, else None (safe to create)."""
+    from cron.jobs import load_jobs
+
+    try:
+        claimed = datetime.fromisoformat(str(record["accepting_at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    prompt = str(spec.get("prompt") or "").strip()
+    for job in load_jobs():
+        try:
+            created = datetime.fromisoformat(str(job.get("created_at")))
+        except (TypeError, ValueError):
+            continue
+        if (created >= claimed and job.get("prompt") == prompt
+                and (not spec.get("name") or job.get("name") == spec["name"])):
+            return job
+    return None
 
 
 def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Accept a job suggestion: create the real cron job from its ``job_spec``. Returns the job dict,
     or None if not found / not pending / a step (steps open a draft via :func:`open_step_draft` and
     never become jobs). ``origin`` (platform/chat) is merged so "origin" delivery routes back to the
-    chat where the user accepted."""
-    s = get_suggestion(ref)
-    if not s or s.get("status") != _STATUS_PENDING or suggestion_kind(s) != KIND_JOB:
-        return None
+    chat where the user accepted.
 
+    The claim, the job creation and the outcome all happen under the cross-process store lock, so
+    concurrent accepts (REST, CLI, gateway; any process) create exactly one durable job and a dismiss
+    waits for the outcome. ``accepting_at`` is persisted before creating so a holder that dies
+    mid-accept is reconciled against jobs.json by the next accept instead of duplicated."""
     from cron.scheduler import (
         CronSchedulerRegistrationError, create_job_with_scheduler_registration,
     )
 
-    spec = dict(s.get("job_spec") or {})
-    if origin is not None and "origin" not in spec:
-        spec["origin"] = origin
+    with _store_lock():
+        suggestions = _load_raw().get("suggestions", [])
+        s = _resolve(suggestions, ref)
+        if not s or s.get("status") != _STATUS_PENDING or suggestion_kind(s) != KIND_JOB:
+            return None
+        spec = dict(s.get("job_spec") or {})
+        if origin is not None and "origin" not in spec:
+            spec["origin"] = origin
 
-    try:
-        job = create_job_with_scheduler_registration(**spec)
-    except CronSchedulerRegistrationError:
-        # The job is already durable: resolve the suggestion so a retry cannot create a second copy.
-        _set_status(s["id"], _STATUS_ACCEPTED)
-        raise
-    _set_status(s["id"], _STATUS_ACCEPTED)
-    return job
+        if s.get("accepting_at"):
+            job = _job_from_dead_claim(s, spec)
+            if job is not None:
+                _resolve_record(s, _STATUS_ACCEPTED, job_id=job.get("id"))
+                _save_raw(suggestions)
+                return job
+        s["accepting_at"] = _hermes_now().isoformat()
+        _save_raw(suggestions)
+
+        try:
+            job = create_job_with_scheduler_registration(**spec)
+        except CronSchedulerRegistrationError as exc:
+            # The job is already durable: resolve the suggestion so a retry cannot create a second copy.
+            _resolve_record(s, _STATUS_ACCEPTED, job_id=exc.job.get("id"))
+            _save_raw(suggestions)
+            raise
+        except Exception:
+            # Nothing was persisted (create_job validates before writing): release the claim.
+            s.pop("accepting_at", None)
+            _save_raw(suggestions)
+            raise
+        _resolve_record(s, _STATUS_ACCEPTED, job_id=job.get("id"))
+        _save_raw(suggestions)
+        return job
 
 
 def clear_resolved() -> int:
     """Drop ACCEPTED job records from disk (they served their purpose once the job exists); dismissed
     records and accepted steps (no job carries their latch) are RETAINED for their dedup_key.
     Returns the count removed."""
-    with _suggestions_lock:
+    with _store_lock():
         suggestions = _load_raw().get("suggestions", [])
         kept = [
             s for s in suggestions

@@ -31,7 +31,6 @@ function png(size: number): Uint8Array {
 describe('browser upload routing', () => {
   async function onMini() {
     seedWebappSession('served-token')
-    vi.stubGlobal('__HERMES_UI_SURFACE__', 'webapp')
     vi.stubGlobal('fetch', async () => Response.json({ connections: [{ id: 'mini', kind: 'remote' }] }))
     expect(installBrowserDesktopBridge()).toBe(true)
     const desktop = window.hermesDesktop!

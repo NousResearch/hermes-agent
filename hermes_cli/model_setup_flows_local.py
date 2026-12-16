@@ -107,13 +107,10 @@ def _start(lm, start) -> str | None:
     return result.get("job_id")
 
 
-def _row_label(row: dict, active_id: str | None) -> str:
+def _row_label(row: dict) -> str:
     label = f"{'★ ' if row.get('recommended') else '  '}{row['display_name']} ({row['size_label']}"
     label += ", downloaded)" if row.get("downloaded") else ")"
-    label += f" — {row.get('fit_summary', '')}"
-    if active_id and active_id == (row.get("downloaded_model_id") or row.get("model_id")):
-        label += "  ← currently active"
-    return label
+    return label + f" — {row.get('fit_summary', '')}"
 
 
 def _model_flow_local(config, current_model=""):
@@ -141,18 +138,20 @@ def _model_flow_local(config, current_model=""):
     catalog_ids = {r.get("downloaded_model_id") for r in rows}
     staged = [m for m in status["models"] if m["id"] not in catalog_ids]
     active_id = status.get("active_model_id")
-    labels = [_row_label(r, active_id) for r in choices]
-    labels += [f"  {m['id']} — {m['size_label']} · on disk" + ("  ← currently active" if m["id"] == active_id else "")
-               for m in staged]
+    labels = [_row_label(r) for r in choices]
+    labels += [f"  {m['id']} — {m['size_label']} · on disk" for m in staged]
     labels.append("Leave unchanged")
     skipped = len(rows) - len(choices)
     if skipped:
         print(f"  {skipped} catalog model(s) need more memory or a newer engine than this machine has.")
-    targets = [r.get("downloaded_model_id") or r.get("model_id") for r in choices]
-    targets.extend(m["id"] for m in staged)
-    default = next((i for i, r in enumerate(choices) if r.get("recommended")), 0)
+    # A missing companion can leave the same GGUF in both lists. Prefer it over Quickstart.
+    targets = {r.get("downloaded_model_id") or r.get("model_id"): i for i, r in enumerate(choices)}
+    targets.update((m["id"], i) for i, m in enumerate(staged, start=len(choices)))
     if active_id and active_id in targets:
-        default = targets.index(active_id)
+        default = targets[active_id]
+        labels[default] += "  ← currently active"
+    else:
+        default = next((i for i, r in enumerate(choices) if r.get("recommended")), 0)
     idx = _prompt_provider_choice(labels, default=default, title="Select a local model (★ recommended for this machine):")
     if idx is None or idx == len(labels) - 1:
         print("No change.")

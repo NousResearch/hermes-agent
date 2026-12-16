@@ -17,6 +17,23 @@ def test_search_page_preserves_lower_bound():
     assert _summary("search_files", args, json.dumps(result)).endswith(" -> at least 2 matches (truncated)")
 
 
+def test_search_count_survives_hints_and_spillover():
+    from tools.builtin.files.models import SearchMatch, SearchResult
+    from tools.results import _build_persisted_message, _pageable_text, generate_preview
+
+    hint = '\n\n[Subdirectory context discovered: src/AGENTS.md]\n{"total_count": 99}'
+    assert _summary("search_files", {}, '{"total_count": 1}' + hint).endswith(" -> 1 matches")
+    result = SearchResult(matches=[SearchMatch("src/file", i, "needle" * 10) for i in range(1, 2001)],
+                          total_count=2001, truncated=True)
+    body = _pageable_text(json.dumps(result.to_dict(densify=True))).content
+    preview, more = generate_preview(body)
+    assert more
+    stored = _build_persisted_message(preview, more, len(body), "results.txt")
+    for content in (stored + hint, preview):
+        assert _summary("search_files", {}, content).endswith(" -> at least 2001 matches (truncated)")
+    assert _summary("search_files", {}, "unknown" + hint).endswith(" -> ? matches")
+
+
 def test_failing_terminal_uses_decoded_lines_and_last_nonempty_line():
     last = "FAILED tests/test_example.py::test_x - AssertionError"
     output = "\n".join([f"progress {i}" for i in range(37)] + [last]) + "\n"

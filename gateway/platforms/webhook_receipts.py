@@ -342,7 +342,8 @@ class WebhookReceipts:
         return marked
 
     def abandon_run(self, row_id: int) -> None:
-        """The marked run was refused before it fired; the refusal's answer gives the claim back."""
+        """The marked run was refused or cut short before it fired; a refusal's answer gives the claim
+        back, an accepted one keeps it and reads as an unfinished run (quarantined)."""
         self._running.discard(row_id)
 
     def finish_run(self, row_id: int, error: Optional[str]) -> None:

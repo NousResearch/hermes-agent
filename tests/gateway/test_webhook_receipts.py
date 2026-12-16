@@ -413,6 +413,80 @@ async def test_a_request_cut_short_while_filing_its_answer_still_files_it_once(p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lands", [True, False])
+async def test_adapter_teardown_while_a_cron_answer_files_never_leaves_its_run_marked_running(lands):
+    """An admitted cron delivery's request is cut short as its answer starts filing, then the adapter
+    tears down. Teardown is bounded even if that write never lands, the job never fires, and the run
+    is not left marked running in this process: a repeat is answered as an unfinished run, never
+    "running" forever, "completed", or fired again."""
+    import time
+    from gateway.platforms import webhook_receipts
+    fired, filings, gate = [], [], asyncio.Event()
+    file_receipt = webhook_receipts.file_receipt
+
+    async def gated_file_receipt(store, receipt, response):
+        filings.append(response.status)
+        if len(filings) == 1:
+            await gate.wait()
+        return await file_receipt(store, receipt, response)
+
+    gateway = _gateway([])
+    handlers, handle_webhook = [], gateway._handle_webhook
+
+    async def handle(request):
+        handlers.append(asyncio.current_task())
+        return await handle_webhook(request)
+
+    gateway._handle_webhook = handle
+    with patch("tools.cronjob_tools.admit_job_for_event", return_value={"claimed": True, "job": {"id": "count"}}), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}), \
+            patch.object(webhook_receipts, "file_receipt", side_effect=gated_file_receipt):
+        cut = asyncio.ensure_future(_post_cron(gateway, "nightly"))
+        await async_wait_until(lambda: filings, timeout=10)
+        handlers[0].cancel()
+        await asyncio.gather(cut, return_exceptions=True)
+        if lands:
+            asyncio.get_running_loop().call_later(0.2, gate.set)
+        started = time.monotonic()
+        await gateway.cancel_background_tasks()
+        assert time.monotonic() - started < 8
+        gate.set()
+        await asyncio.sleep(0.5)  # anything teardown left behind settles; nothing may fire
+        store = gateway._receipts
+        assert fired == [] and not store._running and not store._live, (fired, store._running, store._live)
+        retried = await _post_cron(gateway, "nightly")  # the same process, after a reconnect
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    assert fired == [], fired
+    assert retried[0] == 200 and retried[1]["status"] == "quarantined", retried
+    assert retried[1]["receipt"]["run"] == "quarantined", retried
+
+
+@pytest.mark.asyncio
+async def test_adapter_teardown_mid_cron_run_still_records_the_run_once_it_finishes():
+    """The adapter tears down while an admitted cron job runs on its worker thread. The job finishes
+    there anyway, so its receipt records it completed (fired once), never "running" forever."""
+    fired, release = [], threading.Event()
+
+    def run(job, _context):
+        fired.append(job["id"])
+        release.wait(10)
+        return {"success": True}
+
+    gateway = _gateway([])
+    with patch("tools.cronjob_tools.admit_job_for_event", return_value={"claimed": True, "job": {"id": "count"}}), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=run):
+        assert (await _post_cron(gateway, "nightly"))[0] == 202
+        await async_wait_until(lambda: fired, timeout=10)
+        await gateway.cancel_background_tasks()
+        release.set()
+        await async_wait_until(lambda: not gateway._receipts._running, timeout=10)
+        again = await _post_cron(gateway, "nightly")
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    assert fired == ["count"] and again[0] == 200 and again[1]["receipt"]["run"] == "completed", again
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["locked", "locked_requester_gone", "refused"])
 async def test_a_cron_start_the_store_cannot_record_spends_no_attempt_but_a_refused_admission_does(case):
     """Cap of one. Another SQLite writer takes the database as the run-start mark is written and holds

@@ -105,6 +105,24 @@ def test_a_compressed_chat_is_filed_against_its_continuations_own_revision(tmp_p
         [choice] = filing_choices(pdb, conn, store, {"tip": "release-notes"})
         assert choice["expected_revision"] == store.sessions.get("tip").runtime_revision == 0
 
+        # Interleave a real detach after the root SELECT but before the continuation SELECT.
+        from persistence.sqlite.conversation._store import session_list
+        project = session_list.project_compression_tips
+        detached = []
+
+        def detach_then_project(*args, **kwargs):
+            with contextlib.closing(sqlite3.connect(home / "state.db")) as other:
+                other.execute("UPDATE sessions SET project_id = '', runtime_revision = runtime_revision + 1 "
+                              "WHERE id IN ('root', 'tip')")
+                other.commit()
+            detached.append(True)
+            return project(*args, **kwargs)
+
+        monkeypatch.setattr(session_list, "project_compression_tips", detach_then_project)
+        with pytest.raises(ValueError):
+            filing_choices(pdb, conn, store, {"tip": "release-notes"})
+        assert detached and store.sessions.get("tip").project_id == ""
+
 
 def test_suggestions_follow_the_conversation_and_compare_accents_by_meaning(tmp_path):
     from tui_gateway.project_tree import filing_suggestions

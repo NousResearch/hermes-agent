@@ -46,7 +46,9 @@ def project_compression_tips(
             "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root",
             # The surfaced id's own mutation fence: pairing the tip's id with the root's revision
             # makes every write keyed on this row (filing it into a project) fail revision_conflict.
-            "runtime_revision",
+            # A concurrent detach can land between the root and tip reads. Never pair the
+            # new revision with stale membership from the earlier root SELECT.
+            "runtime_revision", "project_id",
         ):
             if key in tip_row:
                 merged[key] = tip_row[key]

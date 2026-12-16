@@ -527,6 +527,9 @@ class GatewayInboundMixin(
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
             return None
+        # A burst received before /new or /reset can flush after the prompt opens.
+        if _pending_confirm["command"] == "new" and event._received_at < _pending_confirm["created_at"]:
+            return None
         with suppress(Exception):
             from approval.gate import has_blocking_approval
             if has_blocking_approval(_quick_key):

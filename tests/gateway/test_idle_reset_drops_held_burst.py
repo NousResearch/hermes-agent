@@ -113,3 +113,44 @@ async def test_idle_command_after_a_turn_settles_the_held_text(monkeypatch, comm
     await async_wait_until(lambda: all(live.task is None or live.task.done() for live in authority.sessions.values()),
                            timeout=10, what='the drains to exit')
     await asyncio.to_thread(close_stores_under, authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['yes', 'no'])
+async def test_held_text_cannot_answer_a_later_reset(monkeypatch, text):
+    from unittest.mock import AsyncMock
+
+    from approval import slash_confirm
+    from gateway.platforms.base import SendResult
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_ingress_burst import holds_busy_burst
+
+    adapter, authority, running, finish, executed = await _rig(monkeypatch)
+    runner = adapter.gateway_runner
+    assert runner is not None
+    monkeypatch.setattr(runner, '_read_user_config', lambda: {'approvals': {'destructive_slash_confirm': True}})
+    monkeypatch.setattr(adapter, 'send_slash_confirm', AsyncMock(return_value=SendResult(success=True)))
+    source = adapter.build_source(chat_id='dm-42', chat_type='dm', user_id='42')
+    followup = MessageEvent(text=text, source=source, message_id='B')
+    key = adapter._event_session_key(followup)
+    try:
+        await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
+        await asyncio.wait_for(running.wait(), 10)
+        held = asyncio.create_task(adapter.handle_message(followup))
+        await async_wait_until(lambda: holds_busy_burst(adapter, key), timeout=5, what='held text')
+        finish.set()
+        await async_wait_until(lambda: key not in adapter._active_sessions, timeout=5, what='idle')
+        await adapter.handle_message(MessageEvent(text='/reset', source=source, message_id='C'))
+        await async_wait_until(lambda: slash_confirm.get_pending(key), timeout=5, what='reset prompt')
+        assert holds_busy_burst(adapter, key)
+        await asyncio.wait_for(held, _WINDOW + 10)
+        assert slash_confirm.get_pending(key) is not None
+        await async_wait_until(lambda: text in executed, timeout=10, what='held text ran')
+        await adapter.handle_message(MessageEvent(text='/cancel', source=source, message_id='D'))
+        await async_wait_until(lambda: slash_confirm.get_pending(key) is None, timeout=5, what='fresh cancellation')
+    finally:
+        finish.set()
+        slash_confirm.clear(key)
+        await async_wait_until(lambda: all(s.task is None or s.task.done() for s in authority.sessions.values()),
+                               timeout=10, what='drains to exit')
+        await asyncio.to_thread(close_stores_under, authority.persistence.scope.profile_dir)

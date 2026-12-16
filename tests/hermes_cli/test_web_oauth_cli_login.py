@@ -128,6 +128,34 @@ def test_added_account_signs_in_through_the_cli_and_joins_the_pool(cli_app):
 
 
 @pytest.mark.platforms("posix")
+def test_cancel_while_waiting_for_profile_scope_discards_the_new_account(cli_app, monkeypatch):
+    from hermes_cli.web_routers import oauth_cli_login
+    from hermes_cli.web_server_oauth import _oauth_sessions, _oauth_sessions_lock
+    from hermes_cli.web_server_profiles import _profile_scope
+
+    client, name, added = cli_app
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
+    _wait(client, name, sid, lambda s: s.get("auth_url"))
+    with _oauth_sessions_lock:
+        session = _oauth_sessions[sid]
+    waiting = threading.Event()
+
+    def enter_scope(profile):
+        waiting.set()
+        return _profile_scope(profile)
+
+    monkeypatch.setattr(oauth_cli_login, "_profile_scope", enter_scope)
+    with _profile_scope(None):
+        client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "good#code"})
+        assert waiting.wait(timeout=20)
+        assert client.delete(f"/api/providers/oauth/sessions/{sid}").json()["ok"] is True
+
+    wait_until(lambda: session["status"] != "pending", timeout=20.0)
+    assert not added
+    assert not Path(session["_login_dir"]).exists()
+
+
+@pytest.mark.platforms("posix")
 def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
     client, name, added = cli_app
     sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]

@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "codex app-server-Runtime für OpenAI/Codex-Modelle umschalten"
     status-egress: "Status des Docker-Egress-Proxys anzeigen"
     help-pages: "Alle Befehle und Skills durchsuchen (seitenweise)"
+    reload-mcp: "MCP-Server aus der Konfiguration neu laden"
+    reload-skills: "{home}/skills/ erneut nach neuen oder entfernten Skills durchsuchen"
   rewind:
     description: "Zu einem früheren Prompt zurückspulen, um ihn zu bearbeiten & erneut zu senden, oder von dort abzweigen (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Unbekannte Auswahl '{raw}'. /{command} abgebrochen."
     cancelled: "🟡 /{command} abgebrochen. {unchanged}"
     re_enable_hint: "   Erneut aktivieren über `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Abmeldung konnte nicht gespeichert werden — {once_verb} einmalig."
     persist_failed_proceeding: "⚠️  Abmeldung konnte nicht gespeichert werden — wird einmalig fortgesetzt."
     choice_prompt: "Auswahl [1/2/3]: "
     destructive_title: "⚠️  /{command} — zerstört den Konversationszustand"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "Abbrechen"
     choice_cancel_hint: "MCP-Tools unverändert lassen"
     unchanged: "MCP-Tools unverändert."
-    always_msg: "🔒 Künftige /reload mcp-Aufrufe laufen ohne Bestätigung."
-    once_verb: "wird neu geladen"
     reloading: "🔄 MCP-Server werden neu geladen..."
     reconnected: "♻️  Neu verbunden: {names}"
     added: "➕ Hinzugefügt: {names}"

@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "为 OpenAI/Codex 模型开关 codex app-server 运行时"
     status-egress: "显示 Docker 出站代理状态"
     help-pages: "浏览全部命令与技能（分页）"
+    reload-mcp: "从配置重新加载 MCP 服务器"
+    reload-skills: "重新扫描 {home}/skills/ 以发现新增或移除的技能"
   rewind:
     description: "回溯到之前的提示以编辑并重新发送,或从该处分叉 (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 无法识别的选项 '{raw}'。/{command} 已取消。"
     cancelled: "🟡 /{command} 已取消。{unchanged}"
     re_enable_hint: "   可在 config.yaml 中通过 `approvals.{setting}: true` 重新启用。"
-    persist_opt_out_failed: "⚠️  无法保存退出选择——本次{once_verb}一次。"
     persist_failed_proceeding: "⚠️  无法保存退出选择——本次继续执行一次。"
     choice_prompt: "选择 [1/2/3]： "
     destructive_title: "⚠️  /{command}——将销毁对话状态"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "取消"
     choice_cancel_hint: "保持 MCP 工具不变"
     unchanged: "MCP 工具未更改。"
-    always_msg: "🔒 以后的 /reload mcp 调用将无需确认直接执行。"
-    once_verb: "正在重新加载"
     reloading: "🔄 正在重新加载 MCP 服务器..."
     reconnected: "♻️  已重新连接：{names}"
     added: "➕ 已添加：{names}"

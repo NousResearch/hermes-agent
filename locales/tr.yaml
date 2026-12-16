@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
     status-egress: "Docker çıkış proxy durumunu göster"
     help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
+    reload-mcp: "MCP sunucularını yapılandırmadan yeniden yükle"
+    reload-skills: "Yeni veya kaldırılmış skill'ler için {home}/skills/ dizinini yeniden tara"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Tanınmayan seçim '{raw}'. /{command} iptal edildi."
     cancelled: "🟡 /{command} iptal edildi. {unchanged}"
     re_enable_hint: "   config.yaml içinde `approvals.{setting}: true` ile yeniden etkinleştirin."
-    persist_opt_out_failed: "⚠️  Vazgeçme tercihi kalıcı olarak kaydedilemedi — {once_verb} bir kez."
     persist_failed_proceeding: "⚠️  Vazgeçme tercihi kalıcı olarak kaydedilemedi — bir kez devam ediliyor."
     choice_prompt: "Seçim [1/2/3]: "
     destructive_title: "⚠️  /{command} — konuşma durumunu yok eder"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "İptal"
     choice_cancel_hint: "MCP araçlarını olduğu gibi bırak"
     unchanged: "MCP araçları değişmedi."
-    always_msg: "🔒 Bundan sonraki /reload mcp çağrıları onay istenmeden çalışacak."
-    once_verb: "yeniden yükleniyor"
     reloading: "🔄 MCP sunucuları yeniden yükleniyor..."
     reconnected: "♻️  Yeniden bağlanıldı: {names}"
     added: "➕ Eklendi: {names}"

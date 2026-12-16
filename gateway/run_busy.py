@@ -1639,14 +1639,18 @@ class GatewayBusySessionMixin:
             return await self._handle_loop_command(event)
         return t("gateway.busy.reject_loop")
 
-    def _check_slash_access(self, source: SessionSource, canonical_cmd: str) -> Optional[str]:
+    def _check_slash_access(
+        self, source: SessionSource, canonical_cmd: str, *alternatives: str
+    ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
         use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
-        if not policy.enabled or policy.can_run(source.user_id, canonical_cmd):
+        if not policy.enabled or any(
+            policy.can_run(source.user_id, key) for key in (canonical_cmd, *alternatives)
+        ):
             return None
         logger.info(
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
@@ -1666,8 +1670,7 @@ class GatewayBusySessionMixin:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
         decision only: an admitted command then runs through the hooks and its handler as usual."""
         from gateway.slash_access import invocation_keys
-        denials = [self._check_slash_access(source, key) for key in invocation_keys(canonical, args)]
-        return None if None in denials else denials[0]
+        return self._check_slash_access(source, *invocation_keys(canonical, args))
 
     def _same_chat_runs(self, source: SessionSource, own_key: str) -> list[tuple[str, str, str]]:
         """``(key, chat_type, tail)`` for every OTHER running turn in the caller's chat (``tail`` is

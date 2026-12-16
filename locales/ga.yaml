@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
     status-egress: "Taispeáin stádas seachfhreastalaí asraoin Docker"
     help-pages: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
+    reload-mcp: "Athlódáil freastalaithe MCP ón gcumraíocht"
+    reload-skills: "Athscan {home}/skills/ le haghaidh scileanna nua nó bainte"
   rewind:
     description: "Athchas go leid níos luaithe chun í a chur in eagar & a athsheoladh, nó gabhlaigh as sin (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Rogha anaithnid '{raw}'. /{command} cealaithe."
     cancelled: "🟡 /{command} cealaithe. {unchanged}"
     re_enable_hint: "   Athchumasaigh trí `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Níorbh fhéidir an rogha diúltaithe a bhuanú — {once_verb} uair amháin."
     persist_failed_proceeding: "⚠️  Níorbh fhéidir an rogha diúltaithe a bhuanú — ag leanúint ar aghaidh uair amháin."
     choice_prompt: "Rogha [1/2/3]: "
     destructive_title: "⚠️  /{command} — scriosann sé staid an chomhrá"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "Cealaigh"
     choice_cancel_hint: "fág uirlisí MCP gan athrú"
     unchanged: "Uirlisí MCP gan athrú."
-    always_msg: "🔒 Rithfear glaonna /reload mcp amach anseo gan dearbhú."
-    once_verb: "ag athlódáil"
     reloading: "🔄 Ag athlódáil freastalaithe MCP..."
     reconnected: "♻️  Athcheanglaithe: {names}"
     added: "➕ Curtha leis: {names}"

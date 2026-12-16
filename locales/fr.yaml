@@ -1743,6 +1743,8 @@ slash:
     model-runtime: "Activer/désactiver le runtime codex app-server pour les modèles OpenAI/Codex"
     status-egress: "Afficher l'état du proxy de sortie Docker"
     help-pages: "Parcourir toutes les commandes et skills (paginé)"
+    reload-mcp: "Recharger les serveurs MCP depuis la configuration"
+    reload-skills: "Réanalyser {home}/skills/ pour détecter les skills ajoutées ou supprimées"
   rewind:
     description: "Rembobiner jusqu'à un prompt précédent pour le modifier et le renvoyer, ou bifurquer à partir de là (Esc Esc)"
   approve:
@@ -2659,7 +2661,6 @@ cli:
     unrecognized_choice: "🟡 Choix non reconnu '{raw}'. /{command} annulé."
     cancelled: "🟡 /{command} annulé. {unchanged}"
     re_enable_hint: "   Réactivez via `approvals.{setting}: true` dans config.yaml."
-    persist_opt_out_failed: "⚠️  Impossible d'enregistrer la désactivation — {once_verb} une seule fois."
     persist_failed_proceeding: "⚠️  Impossible d'enregistrer la désactivation — on continue une seule fois."
     choice_prompt: "Choix [1/2/3] : "
     destructive_title: "⚠️  /{command} — détruit l'état de la conversation"
@@ -3618,8 +3619,6 @@ cli:
     choice_cancel: "Annuler"
     choice_cancel_hint: "laisser les outils MCP inchangés"
     unchanged: "Outils MCP inchangés."
-    always_msg: "🔒 Les prochains appels /reload mcp s'exécuteront sans confirmation."
-    once_verb: "rechargement"
     reloading: "🔄 Rechargement des serveurs MCP..."
     reconnected: "♻️  Reconnectés : {names}"
     added: "➕ Ajoutés : {names}"

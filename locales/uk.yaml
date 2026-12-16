@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Перемкнути середовище codex app-server для моделей OpenAI/Codex"
     status-egress: "Показати стан вихідного проксі Docker"
     help-pages: "Переглянути всі команди та навички (посторінково)"
+    reload-mcp: "Перезавантажити MCP-сервери з конфігурації"
+    reload-skills: "Пересканувати {home}/skills/ на нові або видалені навички"
   rewind:
     description: "Відкотитися до попереднього запиту, щоб відредагувати й надіслати його знову, або відгалузитися звідти (Esc Esc)"
   approve:
@@ -2398,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Нерозпізнаний вибір '{raw}'. /{command} скасовано."
     cancelled: "🟡 /{command} скасовано. {unchanged}"
     re_enable_hint: "   Увімкнути знову можна через `approvals.{setting}: true` у config.yaml."
-    persist_opt_out_failed: "⚠️  Не вдалося зберегти відмову — {once_verb} один раз."
     persist_failed_proceeding: "⚠️  Не вдалося зберегти відмову — продовжуємо один раз."
     choice_prompt: "Вибір [1/2/3]: "
     destructive_title: "⚠️  /{command} — знищує стан розмови"
@@ -3317,8 +3318,6 @@ cli:
     choice_cancel: "Скасувати"
     choice_cancel_hint: "залишити MCP-інструменти без змін"
     unchanged: "MCP-інструменти без змін."
-    always_msg: "🔒 Наступні виклики /reload mcp виконуватимуться без підтвердження."
-    once_verb: "перезавантаження"
     reloading: "🔄 Перезавантаження MCP-серверів..."
     reconnected: "♻️  Перепідключено: {names}"
     added: "➕ Додано: {names}"

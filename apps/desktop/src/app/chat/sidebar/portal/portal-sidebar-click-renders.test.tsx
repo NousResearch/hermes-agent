@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as api from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -151,6 +152,24 @@ describe('PortalSidebar session click', () => {
     $selectedStoredSessionId.set(null)
     $connection.set(null)
     $gatewayState.set('idle')
+  })
+
+  it('paints Mark as unread before the remote write and rolls back a rejected write', async () => {
+    const pending = Promise.withResolvers<never>()
+    const request = vi.spyOn(api, 'hermesApi').mockReturnValue(pending.promise)
+    const { container } = mount()
+    const mark = () => rowOf(container, SESSIONS[0].id)?.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')
+
+    try {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Session actions: Chat 0' }), { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Mark as unread/ }))
+      expect(mark()).toBe('unread')
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'm0', profile: 'default' }))
+    } finally {
+      pending.reject(new Error('offline'))
+      request.mockRestore()
+      await waitFor(() => expect(mark()).toBe('idle'))
+    }
   })
 
   it('re-renders only the agents a click leaves and lands on, not every agent and chat', () => {

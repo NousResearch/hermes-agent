@@ -9,6 +9,7 @@ import type { ActionResponse } from '@/types/hermes'
 import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
+import { TOOL_OUTPUT_PREVIEW_CHARS } from './sessions'
 
 export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
   return window.hermesDesktop.api<SkillInfo[]>({
@@ -93,9 +94,17 @@ export interface MemorySourceOwner {
 export class ExactTranscriptUnsupportedError extends Error {}
 
 /** The cited chat's own messages, by its exact id on `owner`: never its resume tip, a
- *  continuation or a prefix match. Refuses an older server that ignored `exact`. */
+ *  continuation or a prefix match. Refuses an older server that ignored `exact`. Read as text
+ *  only (bounded tool results, `[image]` for attachments): the source preview shows no media. */
 export async function getExactSessionTranscript(sessionId: string, owner: MemorySourceOwner): Promise<SessionMessage[]> {
-  const query = new URLSearchParams({ exact: 'true', include_compacted: 'true', limit: '200', order: 'latest' })
+  const query = new URLSearchParams({
+    exact: 'true',
+    include_compacted: 'true',
+    inline_images: 'false',
+    limit: '200',
+    order: 'latest',
+    tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
+  })
 
   if (owner.profile) {
     query.set('profile', owner.profile)

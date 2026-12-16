@@ -6,6 +6,7 @@ in ``tools.memory_tool`` and is read lazily."""
 import logging
 import os
 import re
+import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -16,6 +17,7 @@ from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
+_HELD_LOCKS = threading.local()  # lock files this thread already holds (MemoryStore._file_lock)
 
 # Block header prefixes rendered by _render_block; agent/conversation_compression.py
 # matches them to detect a leftover block for an emptied target — keep in lockstep.
@@ -260,10 +262,27 @@ class MemoryStore:
     @contextmanager
     def _file_lock(path: Path):
         """Exclusive lock on a separate .lock file so the memory file itself can
-        still be atomically replaced."""
+        still be atomically replaced. Reentrant per thread: a caller that must check
+        and write as one step (a preference import verifying its reviewed snapshot)
+        holds it around a write that takes it again, where a second flock would block."""
+        lock_path = path.with_suffix(path.suffix + ".lock")
+        held = _HELD_LOCKS.__dict__.setdefault("paths", set())
+        key = str(lock_path.absolute())
+        if key in held:
+            yield
+            return
+        held.add(key)
+        try:
+            with MemoryStore._os_file_lock(lock_path):
+                yield
+        finally:
+            held.discard(key)
+
+    @staticmethod
+    @contextmanager
+    def _os_file_lock(lock_path: Path):
         from tools import memory_tool as _mt  # fcntl/msvcrt live (and are patched) there
         fcntl, msvcrt = _mt.fcntl, _mt.msvcrt
-        lock_path = path.with_suffix(path.suffix + ".lock")
         from hermes_constants import mkdir_under_hermes_home
 
         mkdir_under_hermes_home(lock_path.parent)

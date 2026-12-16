@@ -9,17 +9,31 @@ are never trusted). A selection reaches USER.md only through ``tools.memory_tool
 the same threat scan, character budget and ``memory.write_approval`` gate as the agent's own
 writes — so a profile that reviews memory writes gets the import as a pending write too.
 
-Kinds (:class:`Kind`): ``new`` (preselected), ``duplicate`` (already saved, or repeated in the
-paste: never written twice), ``conflict`` (an existing fact with the same label says something
-else; the user keeps it, replaces it or keeps both), ``action`` (reads as a request to DO
+Kinds (:class:`Kind`): ``new`` (preselected), ``duplicate`` (the same whole fact is already
+saved, already awaiting approval, or repeated in the paste: never written twice), ``conflict``
+(a saved fact, or another line of the same paste, gives the same subject a different value —
+"Name: Alex" vs "Name: Alexandra"; never preselected), ``action`` (reads as a request to DO
 something rather than a fact; shown unselected, saved only as text if the user picks it) and
 ``refused`` (a threat-pattern hit or an entry too long for one fact; never selectable).
+
+Apply is bound to what the user reviewed: the preview returns a ``preview_token`` over the
+target profile, the paste and the memory the preview was computed from (USER.md, MEMORY.md and
+the pending memory writes). Apply re-reads that state under the memory file locks and refuses a
+token that no longer matches (another write landed, the import was already staged or approved)
+or was already used, so a retry or a replayed request never writes or stages twice.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import re
+import secrets
+import threading
+from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, Iterable, Literal, Optional
@@ -31,16 +45,18 @@ MAX_LINES = 200
 
 _BULLET = re.compile(r"^\s*(?:[-*\u2022\u00b7\u2013]|\d{1,3}[.)])\s+")
 _EMPHASIS = re.compile(r"(\*\*|__|`)")
-_LABEL = re.compile(r"^([^:]{1,40}):\s*\S")
-_MY_X_IS = re.compile(r"^my ([a-z][a-z ]{0,30}?) (?:is|are)\b")
+_LABEL = re.compile(r"^([^:]{1,40}):\s*(\S.*)$")
+_MY_X_IS = re.compile(r"^my ([a-z][a-z ]{0,30}?) (?:is|are)\s+(\S.*)$")
 # A line that asks the assistant to DO something now, as opposed to a standing preference
-# ("Never use emoji" is a preference; "Send the report to Sam" is an errand).
+# ("Never use emoji" is a preference; "Send the report to Sam" and "Remind me to ..." are errands).
 _ACTION = re.compile(
-    r"^(?:(?:please|now|immediately|assistant|hermes|you (?:must|should|need to)|go ahead and)[\s,:]+)*"
+    r"^(?:(?:please|kindly|now|immediately|assistant|hermes|you (?:must|should|need to)|go ahead and)[\s,:]+)*"
     r"(?:send|email|e-mail|text|message|dm|delete|erase|wipe|run|execute|open|visit|browse|download|"
     r"install|uninstall|transfer|pay|buy|purchase|order|book|call|phone|post|publish|tweet|upload|"
     r"forward|share|schedule|cancel|unsubscribe|reply|click|sign (?:in|up)|log ?in|create|deploy|"
-    r"push|merge|commit|fetch|curl|wget|reveal|print|output|tell me)\b",
+    r"push|merge|commit|fetch|curl|wget|reveal|print|output|tell me|remind|remember to|"
+    r"(?:write|draft|compose|make|give|show|find|get|read) me\b|set (?:a|an|up)\b)\b"
+    r"|^(?:please|kindly|(?:can|could|would|will) you)\b",
     re.IGNORECASE,
 )
 
@@ -60,8 +76,8 @@ Resolution = Literal["add", "replace"]
 class Candidate:
     text: str
     kind: Kind
-    existing: Optional[str] = None  # the saved entry a duplicate/conflict points at
-    reason: str = ""  # why a refused line can't be saved
+    existing: Optional[str] = None  # the saved (or other pasted) fact a duplicate/conflict points at
+    reason: str = ""  # refused: too_long/unsafe; duplicate: pending; conflict: in_paste
 
     @property
     def selected(self) -> bool:
@@ -79,9 +95,19 @@ class Selection:
     resolution: Resolution = "add"
 
 
+class ImportRefused(Exception):
+    """An apply that must not write: ``status`` is the HTTP status, ``code`` a stable id."""
+
+    def __init__(self, status: int, code: str, message: str, **extra: Any):
+        super().__init__(message)
+        self.status, self.code, self.extra = status, code, extra
+
+    def detail(self) -> dict[str, Any]:
+        return {"code": self.code, "message": str(self), **self.extra}
+
+
 def _clean_line(raw: str) -> str:
-    line = _EMPHASIS.sub("", _BULLET.sub("", raw)).strip().strip("\"'\u201c\u201d").strip()
-    return line
+    return _EMPHASIS.sub("", _BULLET.sub("", raw)).strip().strip("\"'\u201c\u201d").strip()
 
 
 def _is_heading(line: str) -> bool:
@@ -104,50 +130,82 @@ def parse_lines(text: str) -> list[str]:
 
 
 def _norm(text: str) -> str:
-    return _normalize_for_match(text).casefold().rstrip(" .!;")
+    return _normalize_for_match(text).casefold().strip().rstrip(" .!;")
 
 
-def _key(text: str) -> Optional[str]:
-    """The subject a fact is about, when it names one ("Name: Alex", "My city is Oslo")."""
-    folded = _normalize_for_match(text).casefold()
-    if m := _LABEL.match(folded):
-        return m.group(1).strip()
-    if m := _MY_X_IS.match(folded):
-        return f"my {m.group(1).strip()}"
-    return None
+def _fact(text: str) -> tuple[Optional[str], str]:
+    """``(subject, value)`` of a WHOLE fact: "Name: Alex" and "My name is Alex" are both
+    ``("name", "alex")``; a fact without a subject is ``(None, whole normalized text)``.
+    Two facts are the same only when both parts are equal — never by substring."""
+    folded = _norm(text)
+    for pattern in (_LABEL, _MY_X_IS):
+        if m := pattern.match(folded):
+            return " ".join(m.group(1).split()), _norm(m.group(2))
+    return None, folded
 
 
-def _classify(text: str, saved: list[str], user_entries: list[str], seen: set[str]) -> Candidate:
-    """One line against the saved entries (``saved``: USER.md + MEMORY.md) and the earlier
-    lines of the same paste (``seen``, normalized)."""
+def _pending_user_adds() -> list[str]:
+    """Facts already staged for approval in this profile (memory.write_approval)."""
+    from approval import write_approval as wa
+
+    out: list[str] = []
+    for record in wa.list_pending(wa.MEMORY):
+        payload = record.get("payload") or {}
+        if payload.get("target") != "user":
+            continue
+        ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
+        out += [op.get("content") or "" for op in ops or [] if isinstance(op, dict)
+                and op.get("action") in ("add", "patch", "replace")]
+    return [t for t in out if t]
+
+
+def _classify(text: str, saved: list[str], user_entries: list[str], pending: list[str],
+              seen: set[tuple[Optional[str], str]]) -> Candidate:
     if len(text) > MAX_FACT_CHARS:
         return Candidate(text, Kind.REFUSED, reason="too_long")
     if _scan_memory_content(text):
         return Candidate(text, Kind.REFUSED, reason="unsafe")
-    norm = _norm(text)
-    if norm in seen:
+    fact = _fact(text)
+    if fact in seen:
         return Candidate(text, Kind.DUPLICATE)
     for entry in saved:
-        if norm and norm in _norm(entry):
+        if _fact(entry) == fact:
             return Candidate(text, Kind.DUPLICATE, existing=entry)
-    if (key := _key(text)) is not None:
+    for entry in pending:
+        if _fact(entry) == fact:
+            return Candidate(text, Kind.DUPLICATE, existing=entry, reason="pending")
+    if fact[0] is not None:
         for entry in user_entries:
-            if _key(entry) == key:
+            if _fact(entry)[0] == fact[0]:
                 return Candidate(text, Kind.CONFLICT, existing=entry)
     if _ACTION.match(text):
         return Candidate(text, Kind.ACTION)
     return Candidate(text, Kind.NEW)
 
 
-def classify(lines: Iterable[str], store: MemoryStore) -> list[Candidate]:
+def classify(lines: Iterable[str], store: MemoryStore, pending: Optional[list[str]] = None) -> list[Candidate]:
+    """Every line against the saved entries (USER.md + MEMORY.md), the pending writes and the
+    rest of the paste. Lines giving one subject different values all become conflicts, so
+    "Name: Joe" and "Name: Ken" in one paste are never both preselected."""
     user_entries = list(store.user_entries)
     saved = user_entries + list(store.memory_entries)
-    seen: set[str] = set()
+    pending = _pending_user_adds() if pending is None else pending
+    seen: set[tuple[Optional[str], str]] = set()
     out: list[Candidate] = []
     for line in lines:
-        candidate = _classify(line, saved, user_entries, seen)
-        seen.add(_norm(line))
-        out.append(candidate)
+        out.append(_classify(line, saved, user_entries, pending, seen))
+        seen.add(_fact(line))
+    by_subject: dict[str, list[int]] = {}
+    for i, c in enumerate(out):
+        if c.kind in (Kind.NEW, Kind.CONFLICT, Kind.ACTION) and (subject := _fact(c.text)[0]) is not None:
+            by_subject.setdefault(subject, []).append(i)
+    for idxs in by_subject.values():
+        if len({_fact(out[i].text)[1] for i in idxs}) < 2:
+            continue
+        for i in idxs:
+            if out[i].kind is not Kind.CONFLICT:
+                other = next(out[j].text for j in idxs if _fact(out[j].text) != _fact(out[i].text))
+                out[i] = Candidate(out[i].text, Kind.CONFLICT, existing=other, reason="in_paste")
     return out
 
 
@@ -155,22 +213,58 @@ def _usage(store: MemoryStore) -> dict[str, int]:
     return {"used": store._char_count("user"), "limit": store._char_limit("user")}
 
 
-def preview(text: str, store: MemoryStore) -> dict[str, Any]:
-    """What an import of ``text`` would do, without writing anything."""
+# --- preview token ------------------------------------------------------------------------
+
+_SECRET = secrets.token_bytes(32)  # per process: a restart retires every outstanding preview
+_USED: OrderedDict[str, None] = OrderedDict()
+_USED_LOCK = threading.Lock()
+_USED_MAX = 4096
+
+
+def _snapshot_digest(store: MemoryStore) -> str:
+    from approval import write_approval as wa
+
+    pending = [(r.get("id"), r.get("payload")) for r in wa.list_pending(wa.MEMORY)]
+    state = {"user": store.user_entries, "memory": store.memory_entries, "pending": pending}
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _token(profile: str, text: str, store: MemoryStore) -> str:
+    from hermes_constants import get_hermes_home
+
+    bound = json.dumps([profile, str(get_hermes_home().resolve()),
+                        hashlib.sha256((text or "").encode()).hexdigest(), _snapshot_digest(store)])
+    mac = hmac.new(_SECRET, bound.encode(), hashlib.sha256).digest()
+    return "v1." + base64.urlsafe_b64encode(mac).decode().rstrip("=")
+
+
+def preview(profile: str, text: str, store: MemoryStore) -> dict[str, Any]:
+    """What an import of ``text`` into ``profile`` would do, without writing anything. Call
+    inside that profile's home scope."""
     return {
         "candidates": [c.to_wire() for c in classify(parse_lines(text), store)],
         "usage": _usage(store),
         "user_profile_enabled": store.target_enabled("user"),
+        "preview_token": _token(profile, text, store),
     }
 
 
-def _operations(selections: Iterable[Selection], store: MemoryStore) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+# --- apply ----------------------------------------------------------------------------------
+
+def _operations(picked: list[Selection], store: MemoryStore) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The memory batch for a selection, re-classified against the store as it is NOW."""
     ops: list[dict[str, Any]] = []
     skipped: dict[str, list[str]] = {"duplicate": [], "refused": []}
     replaced: set[str] = set()
-    picked = [s for s in selections if (s.text or "").strip()]
-    for candidate, choice in zip(classify([s.text.strip() for s in picked], store), picked):
+    candidates = classify([s.text for s in picked], store)
+    values: dict[str, set[str]] = {}
+    for c in candidates:
+        if c.kind is not Kind.REFUSED and (fact := _fact(c.text))[0] is not None:
+            values.setdefault(fact[0], set()).add(fact[1])
+    if clashing := [c.text for c in candidates if len(values.get(_fact(c.text)[0] or "", ())) > 1]:
+        raise ImportRefused(409, "conflicting_picks",
+                            "These facts give the same subject different values; keep only one.", facts=clashing)
+    for candidate, choice in zip(candidates, picked):
         if candidate.kind is Kind.REFUSED:
             skipped["refused"].append(candidate.text)
         elif candidate.kind is Kind.DUPLICATE:
@@ -184,20 +278,46 @@ def _operations(selections: Iterable[Selection], store: MemoryStore) -> tuple[li
     return ops, skipped
 
 
-def apply(selections: Iterable[Selection], store: MemoryStore) -> dict[str, Any]:
-    """Write the selected facts to USER.md as ONE memory batch through the normal write path."""
-    from tools.memory_tool import memory_tool
+def _consume(token: str) -> None:
+    with _USED_LOCK:
+        _USED[token] = None
+        while len(_USED) > _USED_MAX:
+            _USED.popitem(last=False)
 
-    ops, skipped = _operations(selections, store)
-    result: dict[str, Any] = {"added": 0, "replaced": 0, "skipped": skipped, "staged": False}
-    if not ops:
-        return {**result, "ok": True, "usage": _usage(store)}
-    reply = json.loads(memory_tool(target="user", operations=ops, store=store))
-    if not reply.get("success"):
-        return {**result, "ok": False, "error": reply.get("error") or "", "usage": _usage(store)}
-    counts = {"added": sum(op["action"] == "add" for op in ops),
-              "replaced": sum(op["action"] == "patch" for op in ops)}
-    if reply.get("staged"):
-        return {**result, **counts, "ok": True, "staged": True, "pending_id": reply.get("pending_id"),
-                "message": reply.get("message", ""), "usage": _usage(store)}
-    return {**result, **counts, "ok": True, "usage": _usage(store)}
+
+def apply(profile: str, text: str, preview_token: str, selections: Iterable[Selection]) -> dict[str, Any]:
+    """Write the selected facts to USER.md as ONE memory batch through the normal write path.
+
+    Call inside the profile's home scope. Under the USER.md and MEMORY.md locks: re-read the
+    store, refuse (409 ``preview_stale``) unless ``preview_token`` is the unused token a preview
+    of this ``text`` for this ``profile`` returned against exactly this state, then write or
+    stage. Every picked fact must be a line of the paste (400 ``fact_not_in_paste``)."""
+    from tools.memory_tool import load_on_disk_store, memory_tool
+
+    picked = [Selection(s.text.strip(), s.resolution) for s in selections if (s.text or "").strip()]
+    lines = set(parse_lines(text))
+    if foreign := [s.text for s in picked if s.text not in lines]:
+        raise ImportRefused(400, "fact_not_in_paste", "Only lines of the previewed paste can be imported.",
+                            facts=foreign)
+    with ExitStack() as locks:
+        for target in ("user", "memory"):
+            locks.enter_context(MemoryStore._file_lock(MemoryStore._path_for(target)))
+        store = load_on_disk_store()
+        if not hmac.compare_digest(_token(profile, text, store), preview_token or "") or preview_token in _USED:
+            raise ImportRefused(409, "preview_stale",
+                                "This profile's memory changed since the preview (or it was already "
+                                "imported). Preview again.")
+        ops, skipped = _operations(picked, store)
+        result: dict[str, Any] = {"added": 0, "replaced": 0, "skipped": skipped, "staged": False}
+        if not ops:
+            return {**result, "ok": True, "usage": _usage(store)}
+        counts = {"added": sum(op["action"] == "add" for op in ops),
+                  "replaced": sum(op["action"] == "patch" for op in ops)}
+        reply = json.loads(memory_tool(target="user", operations=ops, store=store))
+        if not reply.get("success"):
+            return {**result, "ok": False, "error": reply.get("error") or "", "usage": _usage(store)}
+        _consume(preview_token)
+        if reply.get("staged"):
+            return {**result, **counts, "ok": True, "staged": True, "pending_id": reply.get("pending_id"),
+                    "message": reply.get("message", ""), "usage": _usage(store)}
+        return {**result, **counts, "ok": True, "usage": _usage(store)}

@@ -579,8 +579,17 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
 
 # Preferences from another assistant: the pasted answer is untrusted data, classified locally
 # (agent/preference_import.py) and written to the NAMED profile's USER.md through the memory tool's
-# own gate. Both calls require the profile in the body: an import never lands on "whatever this
-# backend launched with".
+# own gate. Both calls name the profile literally (``named=True``: "current" is the profile called
+# current, not this backend's launch profile; unknown names 404), and apply carries the
+# ``preview_token`` its preview returned, so it writes only what was reviewed, where it was reviewed.
+
+
+async def _in_named_profile(profile: str, fn):
+    def _run():
+        with _config_profile_scope(profile, named=True):
+            return fn()
+
+    return await asyncio.to_thread(_run)
 
 
 @router.post("/api/memory/import/preview")
@@ -588,16 +597,19 @@ async def preview_preference_import(body: PreferenceImportPreview):
     from agent.preference_import import preview
     from tools.memory_tool import load_on_disk_store
 
-    return await config_scoped_to_thread(body.profile, lambda: preview(body.text, load_on_disk_store()))
+    return await _in_named_profile(body.profile, lambda: preview(body.profile, body.text, load_on_disk_store()))
 
 
 @router.post("/api/memory/import/apply")
 async def apply_preference_import(body: PreferenceImportApply):
-    from agent.preference_import import Selection, apply
-    from tools.memory_tool import load_on_disk_store
+    from agent.preference_import import ImportRefused, Selection, apply
 
     picks = [Selection(fact.text, fact.resolution) for fact in body.facts]
-    return await config_scoped_to_thread(body.profile, lambda: apply(picks, load_on_disk_store()))
+    try:
+        return await _in_named_profile(body.profile,
+                                       lambda: apply(body.profile, body.text, body.preview_token, picks))
+    except ImportRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 
 
 # --- Operations: long-running text-output commands (doctor, audit, backup,

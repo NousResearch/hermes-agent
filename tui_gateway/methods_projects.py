@@ -100,7 +100,7 @@ def _new_chat_context_length() -> int | None:
     from tui_gateway.agent_factory import _resolve_model
     try:
         return _idle_lookup(_load_cfg(), _resolve_model()) or None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-    except Exception:  # health: allow BLE001 -- an unresolvable route previews at the floor, never fails the read
+    except (OSError, ValueError, TypeError, KeyError):  # an unresolvable route previews at the floor
         return None
 
 

@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use hermes_browser::{
     BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpConfig,
-    CdpTransport, ComputerUseTool, DesktopBackend, MouseButton, SessionConfig,
-    VaultPreviewRedactor, Viewport,
+    CdpTransport, ComputerUseTool, DesktopBackend, MAX_DOM_SNAPSHOT_CHARS, MouseButton,
+    SessionConfig, VaultPreviewRedactor, Viewport,
 };
 use hermes_core::{
     ApprovalConfig, ApprovalMode, HermesError, HermesHome, HermesResult, SecretScope, SessionId,
@@ -243,6 +243,86 @@ async fn browser_snapshot_evaluation_and_tabs_redact_nested_secrets() {
     let tabs = execute(&tool, json!({"action": "tabs"}), &ctx).await;
     assert_eq!(tabs["count"], 1);
     assert!(!tabs.to_string().contains("transport-secret-42"));
+}
+
+#[tokio::test]
+async fn browser_snapshot_redacts_before_truncating_across_max_chars_sweep() {
+    const DOM: &str = "prefix MY_SUPER_SECRET_TOKEN_99 VAULT_ONLY_TOKEN_778899 sk-abcdefghijklmnop1234 password=hunter2secret suffix";
+    const EXPECTED_REDACTED: &str =
+        "prefix [REDACTED] [REDACTED] [REDACTED] password=[REDACTED] suffix";
+
+    let directory = TempDir::new().unwrap();
+    let mut ctx_secrets = SecretScope::in_memory();
+    ctx_secrets
+        .set("SNAPSHOT_SECRET", "MY_SUPER_SECRET_TOKEN_99")
+        .unwrap();
+    let mut vault_secrets = SecretScope::in_memory();
+    vault_secrets
+        .set("VAULT_SECRET", "VAULT_ONLY_TOKEN_778899")
+        .unwrap();
+    let ctx = context_with_secrets(directory.path(), ctx_secrets);
+    let transport = Arc::new(MockTransport::new(DOM, json!(null)));
+    let sessions = manager_with_main(transport, ctx.session_id.as_str()).await;
+    let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private())
+        .with_redactor(VaultPreviewRedactor::with_secrets(Arc::new(vault_secrets)));
+
+    let redacted_len = EXPECTED_REDACTED.chars().count();
+    for max_chars in 1..=DOM.chars().count() {
+        let snapshot = execute(
+            &tool,
+            json!({"action": "snapshot", "max_chars": max_chars}),
+            &ctx,
+        )
+        .await;
+        let html = snapshot["html"].as_str().unwrap();
+        let html_len = html.chars().count();
+        assert!(
+            html_len <= max_chars,
+            "max_chars={max_chars} produced {html_len} chars: {html:?}"
+        );
+        for leaked in ["MY_SUPER", "VAULT_ONLY", "sk-abcd", "hunter2"] {
+            assert!(
+                !html.contains(leaked),
+                "max_chars={max_chars} leaked {leaked:?} in {html:?}"
+            );
+        }
+        assert_eq!(
+            snapshot["truncated"].as_bool().unwrap(),
+            max_chars < redacted_len,
+            "max_chars={max_chars}"
+        );
+        if max_chars == DOM.chars().count() {
+            assert_eq!(html, EXPECTED_REDACTED);
+        }
+    }
+}
+
+#[tokio::test]
+async fn browser_snapshot_redacts_secret_straddling_max_dom_snapshot_chars() {
+    let directory = TempDir::new().unwrap();
+    let mut ctx_secrets = SecretScope::in_memory();
+    ctx_secrets
+        .set("BOUNDARY_SECRET", "BOUNDARY_SECRET_TOKEN_42")
+        .unwrap();
+    let ctx = context_with_secrets(directory.path(), ctx_secrets);
+    let padding = "a".repeat(MAX_DOM_SNAPSHOT_CHARS - 20);
+    let suffix = "b".repeat(64);
+    let dom = format!("{padding}BOUNDARY_SECRET_TOKEN_42{suffix}");
+    let transport = Arc::new(MockTransport::new(&dom, json!(null)));
+    let sessions = manager_with_main(transport, ctx.session_id.as_str()).await;
+    let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+
+    let snapshot = execute(
+        &tool,
+        json!({"action": "snapshot", "max_chars": MAX_DOM_SNAPSHOT_CHARS}),
+        &ctx,
+    )
+    .await;
+    let html = snapshot["html"].as_str().unwrap();
+    assert_eq!(snapshot["truncated"], true);
+    assert_eq!(html.chars().count(), MAX_DOM_SNAPSHOT_CHARS);
+    assert!(!html.contains("BOUNDARY_SECRET"));
+    assert!(html.ends_with("\n…[truncated]"));
 }
 
 #[tokio::test]

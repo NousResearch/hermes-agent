@@ -46,6 +46,10 @@ const MAX_FETCH_INTERCEPTIONS_PER_COMMAND: usize = 4_096;
 /// Largest DOM snapshot accepted by the high-level page helpers.
 pub const MAX_DOM_SNAPSHOT_CHARS: usize = 1024 * 1024;
 
+/// JavaScript expression evaluated to capture the serialized page DOM.
+const DOM_SNAPSHOT_EXPRESSION: &str =
+    "document.documentElement ? document.documentElement.outerHTML : ''";
+
 /// Browser executable suggested when Hermes launches or discovers a browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -744,15 +748,16 @@ pub trait CdpTransport: Send + Sync {
     }
 
     /// Return the page DOM truncated to at most `max_chars` Unicode characters.
+    ///
+    /// This low-level helper truncates without redacting secrets; callers that
+    /// expose snapshots to models or users must redact before truncating.
     async fn dom_snapshot(&self, max_chars: usize) -> HermesResult<String> {
         if max_chars == 0 || max_chars > MAX_DOM_SNAPSHOT_CHARS {
             return Err(HermesError::Validation(format!(
                 "DOM snapshot size must be between 1 and {MAX_DOM_SNAPSHOT_CHARS} characters"
             )));
         }
-        let response = self
-            .evaluate_js("document.documentElement ? document.documentElement.outerHTML : ''")
-            .await?;
+        let response = self.evaluate_js(DOM_SNAPSHOT_EXPRESSION).await?;
         let html = evaluation_string(&response)?;
         Ok(truncate_chars(&html, max_chars))
     }
@@ -1655,23 +1660,33 @@ fn validate_coordinate(value: f64, name: &str) -> HermesResult<()> {
     Ok(())
 }
 
-fn truncate_chars(input: &str, maximum: usize) -> String {
+/// Fetch the untruncated page DOM so tool adapters can redact secrets before truncating.
+pub(crate) async fn dom_snapshot_untruncated(transport: &dyn CdpTransport) -> HermesResult<String> {
+    let response = transport.evaluate_js(DOM_SNAPSHOT_EXPRESSION).await?;
+    evaluation_string(&response)
+}
+
+pub(crate) fn truncate_chars_checked(input: &str, maximum: usize) -> (String, bool) {
     const MARKER: &str = "\n…[truncated]";
 
     let count = input.chars().count();
     if count <= maximum {
-        return input.to_owned();
+        return (input.to_owned(), false);
     }
     let marker_len = MARKER.chars().count();
     if maximum <= marker_len {
-        return MARKER.chars().take(maximum).collect();
+        return (MARKER.chars().take(maximum).collect(), true);
     }
     let mut output = input
         .chars()
         .take(maximum.saturating_sub(marker_len))
         .collect::<String>();
     output.push_str(MARKER);
-    output
+    (output, true)
+}
+
+fn truncate_chars(input: &str, maximum: usize) -> String {
+    truncate_chars_checked(input, maximum).0
 }
 
 mod duration_millis {

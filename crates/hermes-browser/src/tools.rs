@@ -10,7 +10,9 @@ use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cdp::{BrowserContextRegistry, CDP_CLOSE_TIMEOUT};
+use crate::cdp::{
+    BrowserContextRegistry, CDP_CLOSE_TIMEOUT, dom_snapshot_untruncated, truncate_chars_checked,
+};
 use crate::{
     BrowserSessionManager, BrowserUrlPolicy, CdpConfig, CdpTransport, DEFAULT_MAX_PAYLOAD_BYTES,
     DialogState, MAX_DOM_SNAPSHOT_CHARS, VaultPreviewRedactor, Viewport,
@@ -255,23 +257,24 @@ impl BrowserTool {
                 "'max_chars' must be between 1 and {MAX_DOM_SNAPSHOT_CHARS}"
             )));
         }
-        let html = self
-            .ensure_transport(ctx.session_id.as_str(), &tab)
-            .await?
-            .dom_snapshot(max_chars)
-            .await?;
-        let truncated = html.contains("…[truncated]");
-        self.redacted_output(
-            json!({
-                "action": "snapshot",
-                "session_id": ctx.session_id.as_str(),
-                "tab": tab,
-                "html": html,
-                "max_chars": max_chars,
-                "truncated": truncated,
-            }),
-            ctx,
-        )
+        let transport = self.ensure_transport(ctx.session_id.as_str(), &tab).await?;
+        // Redact before truncating so neither caller-controlled `max_chars` nor
+        // `MAX_DOM_SNAPSHOT_CHARS` can slice a secret mid-value and bypass matching.
+        let raw_html = dom_snapshot_untruncated(transport.as_ref()).await?;
+        let redacted_html = self.redactor.redact_with_scope(&raw_html, &ctx.secrets);
+        let (html, truncated) = truncate_chars_checked(&redacted_html, max_chars);
+        let session_id = self
+            .redactor
+            .redact_with_scope(ctx.session_id.as_str(), &ctx.secrets);
+        let tab = self.redactor.redact_with_scope(&tab, &ctx.secrets);
+        finish_tool_output(json!({
+            "action": "snapshot",
+            "session_id": session_id,
+            "tab": tab,
+            "html": html,
+            "max_chars": max_chars,
+            "truncated": truncated,
+        }))
     }
 
     async fn screenshot(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {

@@ -103,7 +103,7 @@ def test_named_catalog_and_setup_use_the_same_engine_budget(client, recovery_pro
     monkeypatch.setattr(lm, "_nvidia_smi_facts", dict)
     monkeypatch.setattr(lm, "_engine_too_old", lambda minimum: False)
     monkeypatch.setattr(lm, "_run_download_plan", lambda *args: None)
-    monkeypatch.setattr(lm, "_refresh_runtime", lambda msg: None)
+    monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: False)
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: None)
     monkeypatch.setattr(lm.binaries, "resolve_backend", lambda backend: backend)
     monkeypatch.setattr(lm.binaries, "pinned_tag", lambda backend: "b12969")
@@ -388,6 +388,38 @@ class _FakeRangeOpener:
             }
             return resp
         return _Resp(parent._body)
+
+
+@pytest.mark.parametrize("pause", [False, True])
+def test_catalog_download_restarts_the_selected_engine(client, recovery_profile, monkeypatch, pause):
+    from hermes_cli.web_routers import local_models as lm
+
+    _pin_budget(monkeypatch)
+    events = []
+    attempts = iter((pause, False))
+
+    def download(*args):
+        if next(attempts):
+            raise lm.DownloadPaused()
+
+    def restart(config, force):
+        events.append(config["local_runtime"]["backend"])
+        return object() if events[-1] == "cuda" else None
+
+    monkeypatch.setattr(lm, "_run_download_plan", download)
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: events.append("stop"))
+    monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
+    response = client.post("/api/local-models/download?profile=work", json={"model_id": lm.catalog.CATALOG[0].id})
+    job_id = response.json()["job_id"]
+    status = _poll_job(client, job_id)
+    if pause:
+        assert status["status"] == "paused"
+        assert not events
+        assert client.post("/api/local-models/download/resume", json={"job_id": job_id}).json()["resumed"]
+        status = _poll_job(client, job_id)
+    assert status["status"] == "done"
+    assert events == ["stop", "cuda"]
 
 
 def test_download_unknown_model_404s(client):

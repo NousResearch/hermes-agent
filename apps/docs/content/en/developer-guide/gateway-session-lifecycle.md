@@ -433,6 +433,15 @@ When `get_or_create_session()` encounters `resume_pending=True`:
    and the next restart will retry. The stuck-loop counter handles terminal escalation
    (3 retries → suspended).
 
+The resumed turn's model message is the recovery note from `build_resume_recovery_note()`
+(`gateway/run.py`), the same note a ledger boot resume uses (`crash_resume_message()`).
+A profile's `gateway.resume_recovery_note` replaces its wording (`{reason}`, `{message}`,
+`{calls}`; `render_recovery_note()` in `gateway/run_resume_evidence.py`). Callers resolve
+it for the session's owning profile: `recovery_note_template_for_source()` in the turn
+runner (the owner `auto_resume_interrupted_for_source()` reads), and
+`recovery_note_template_for_authority()` for a managed-worker resume (the store's own
+profile). Unset, empty, invalid or unreadable means the built-in note.
+
 ### Clean Shutdown Marker (`.clean_shutdown`)
 
 Written at the end of a graceful shutdown. On next startup:

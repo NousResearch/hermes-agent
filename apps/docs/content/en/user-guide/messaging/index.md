@@ -1075,6 +1075,27 @@ Scheduled auto-resume for N restart-interrupted session(s)
 
 No configuration is required. If you don't want the heads-up, set `gateway_restart_notification: false` on the platform.
 
+#### Custom recovery note
+
+A resumed turn starts with a recovery note to the model: the turn was interrupted, tools may already have run, inspect state before redoing anything. By default it is the built-in English note. `gateway.resume_recovery_note` replaces it with your own text:
+
+```yaml
+gateway:
+  resume_recovery_note: |-
+    [System note: your last turn was cut short by {reason}. Check what already happened before
+    repeating any action, then finish the task.{calls}]
+```
+
+The text is used as written, with three placeholders filled in:
+
+- `{reason}`: `a gateway restart`, `a gateway shutdown` or `a gateway interruption`.
+- `{message}`: the new message you sent while the turn was pending (empty for an automatic resume). If the text has no `{message}`, your message follows the note on its own paragraph, as with the built-in note.
+- `{calls}`: the list of tool calls of the interrupted turn that have no recorded result (empty when there are none). If the text has no `{calls}` and that list is not empty, it is added at the end of the note.
+
+Anything else in braces stays as typed. The built-in note picks its wording per platform (asking you a question only where someone can answer); a custom note is the same everywhere.
+
+Like `auto_resume_interrupted`, the key is read per profile: the profile's own `config.yaml`, else the launch profile's (the default profile on a multiplexing host), else the built-in note. An empty string or a non-text value, or a `config.yaml` that cannot be read, gives the built-in note. A profile can set `resume_recovery_note: ""` to keep the built-in note when the launch profile sets a custom one.
+
 ### Mobile-friendly progress defaults
 
 Telegram is usually a mobile inbox, so the defaults are tuned for that surface:

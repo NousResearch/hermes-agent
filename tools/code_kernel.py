@@ -78,25 +78,24 @@ def _rooted(root, component):
 
 
 def _capture_pythonpath_block():
-    """The sys.path entries startup derived from PYTHONPATH, captured once: ``[value, components]``
-    in order. sys.path[0] (this runner's directory, prepended after startup) is never part of it,
-    and a component startup deduplicated joins the entry it collapsed into."""
+    """Keep one record per configured component, even when startup deduplicated its path."""
     components = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    if all(os.path.isabs(part) for part in components):
+        return []
     try:
         launch = os.getcwd()
-    except OSError:  # launch dir already gone: nothing was rooted anywhere reachable
+    except OSError:
         return []
-    if not any(not os.path.isabs(component) for component in components):
-        return []  # nothing a cd can move
-    block, slot = [], 1
-    for component in components:
-        value = _rooted(launch, component)
-        owner = next((entry for entry in block if entry[0] == value), None)
-        if owner is not None:
-            owner[1].append(component)
-        elif slot < len(sys.path) and sys.path[slot] == value:
-            block.append([value, [component]])
+    # sys.path[0] is the runner, separate from the staging directory in PYTHONPATH.
+    block, owners, slot = [], {}, 1
+    for part in components:
+        path = _rooted(launch, part)
+        if path not in owners:
+            if slot >= len(sys.path) or sys.path[slot] != path:
+                continue
+            owners[path] = sys.path[slot]
             slot += 1
+        block.append((part, owners[path]))
     return block
 
 
@@ -108,26 +107,25 @@ def _move_to_terminal_cwd(new_cwd):
     os.chdir(new_cwd)
     if not _PYTHONPATH_BLOCK:
         return
-    new_root = os.getcwd()
-    # Each tracked entry is replaced in place by its components' values in the new directory;
-    # everything else (sys.path[0], a cell's own additions) stays. A tracked entry a cell
-    # removed stays removed: it is not recreated.
-    pending, moved, rebuilt = list(_PYTHONPATH_BLOCK), [], sys.path[:1]
-    for entry in sys.path[1:]:
-        owner = next((tracked for tracked in pending if tracked[0] == entry), None)
-        if owner is None:
-            rebuilt.append(entry)
+    root = os.getcwd()
+    # Identify startup strings by identity so a cell's equal-valued additions stay put.
+    slots = {id(entry): i for i, entry in reversed(list(enumerate(sys.path))) if i}
+    moved, owners, replacements = [], {}, {}
+    position = 0
+    for part, entry in _PYTHONPATH_BLOCK:
+        slot = slots.get(id(entry))
+        if slot is None:  # a cell removed this entry
             continue
-        pending.remove(owner)
-        for component in owner[1]:
-            value = _rooted(new_root, component)
-            merged = next((tracked for tracked in moved if tracked[0] == value), None)
-            if merged is not None:
-                merged[1].append(component)
-            else:
-                moved.append([value, [component]])
-                rebuilt.append(value)
-    sys.path[:] = rebuilt
+        replacements.setdefault(slot, [])
+        # A duplicate that becomes distinct belongs after all preceding components,
+        # not necessarily beside the entry it shared in the previous directory.
+        position = max(position, slot)
+        path = _rooted(root, part)
+        if path not in owners:
+            owners[path] = path
+            replacements[position].append(path)
+        moved.append((part, owners[path]))
+    sys.path[:] = [path for i, entry in enumerate(sys.path) for path in replacements.get(i, (entry,))]
     _PYTHONPATH_BLOCK = moved
 
 

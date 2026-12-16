@@ -52,7 +52,7 @@ mod tests {
     use hermes_storage::StateStore;
     use hmac::{Hmac, Mac};
     use serde_json::{Value, json};
-    use sha2::Sha256;
+    use sha2::{Digest, Sha256};
     use tempfile::{TempDir, tempdir};
     use tokio::io::{
         AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf,
@@ -819,6 +819,88 @@ mod tests {
         .await;
         assert_eq!(response.status, 200);
         assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn webhook_stop_stays_durable_during_shutdown_while_other_work_is_rejected() {
+        let fixture = scripted_agent_fixture(&["unused"]);
+        let session_id = SessionId(format!(
+            "webhook-{}",
+            &hex::encode(Sha256::digest(b"webhook:alice"))[..32]
+        ));
+        fixture
+            .agent
+            .ensure_session(&session_id, "webhook")
+            .unwrap();
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"shutdown-stop-pairing").unwrap(),
+        ));
+        let code = pairing.lock().unwrap().issue_code().unwrap();
+        pairing
+            .lock()
+            .unwrap()
+            .pair("webhook", "alice", &code)
+            .unwrap();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(true);
+        let (router, store, _controls) = build_router_for_test_with_options(
+            fixture.agent.clone(),
+            pairing.clone(),
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("shutdown-stop-webhook".to_owned())),
+                store: Some(fixture.store.clone()),
+                shutdown: Some(shutdown_rx),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        let stop = json!({ "sender_id": "alice", "event_id": "shutdown-stop", "text": "/stop" })
+            .to_string();
+        let response = request(
+            router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &stop,
+            &[(
+                "x-hermes-signature",
+                signature("shutdown-stop-webhook", &stop),
+            )],
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(
+            store
+                .session_stop(&session_id)
+                .unwrap()
+                .map(|stop| stop.reason),
+            Some("session stop requested".to_owned())
+        );
+
+        for (event_id, text, sender_id) in [
+            ("shutdown-approve", "/approve session", "alice"),
+            ("shutdown-turn", "hello", "alice"),
+            ("shutdown-pair", "/pair unused-code", "bob"),
+        ] {
+            let body = json!({
+                "sender_id": sender_id,
+                "event_id": event_id,
+                "text": text,
+            })
+            .to_string();
+            let response = request(
+                router.clone(),
+                "POST",
+                "/webhooks/webhook",
+                &body,
+                &[(
+                    "x-hermes-signature",
+                    signature("shutdown-stop-webhook", &body),
+                )],
+            )
+            .await;
+            assert_eq!(response.status, 503, "{text}: {}", response.body);
+        }
+        assert!(!pairing.lock().unwrap().is_authorized("webhook", "bob"));
     }
 
     #[tokio::test]

@@ -77,6 +77,7 @@ pub const FILE_BACKED_ENV_KEYS: &[&str] = &[
 ];
 
 const MAX_SECRET_FILE_BYTES: u64 = 64 * 1024;
+const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Scoped in-memory secret store synchronized with `<HERMES_HOME>/.env`.
 #[derive(Clone)]
@@ -142,18 +143,38 @@ impl SecretScope {
         let mut entries = BTreeMap::new();
         let mut revisions = BTreeMap::new();
         match std::fs::symlink_metadata(&normalized_path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
+            Ok(lmeta) => {
+                if lmeta.file_type().is_symlink() {
                     return Err(HermesError::Security(format!(
                         "refusing symlink .env file: {}",
                         normalized_path.display()
                     )));
                 }
+                if !lmeta.is_file() {
+                    return Err(HermesError::Security(format!(
+                        ".env is not a regular file: {}",
+                        normalized_path.display()
+                    )));
+                }
+                let file = open_env_file(&normalized_path)?;
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(HermesError::Security(format!(
+                        ".env is not a regular file: {}",
+                        normalized_path.display()
+                    )));
+                }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
+                    use std::os::unix::fs::MetadataExt;
 
-                    let mode = meta.permissions().mode() & 0o777;
+                    if (meta.dev(), meta.ino()) != (lmeta.dev(), lmeta.ino()) {
+                        return Err(HermesError::Security(format!(
+                            ".env changed while it was being opened: {}",
+                            normalized_path.display()
+                        )));
+                    }
+                    let mode = meta.mode() & 0o777;
                     if mode & 0o077 != 0 && !allow_insecure_env_perms {
                         return Err(HermesError::Security(format!(
                             ".env permissions are too open (mode {mode:o}); use 0600 or set HERMES_ALLOW_INSECURE_ENV_PERMS=1: {}",
@@ -161,7 +182,24 @@ impl SecretScope {
                         )));
                     }
                 }
-                let raw = Zeroizing::new(std::fs::read_to_string(&normalized_path)?);
+                let mut bytes = Zeroizing::new(Vec::new());
+                (&file)
+                    .take(MAX_ENV_FILE_BYTES + 1)
+                    .read_to_end(&mut bytes)?;
+                if (bytes.len() as u64) > MAX_ENV_FILE_BYTES {
+                    return Err(HermesError::Security(format!(
+                        ".env exceeds the {MAX_ENV_FILE_BYTES}-byte limit: {}",
+                        normalized_path.display()
+                    )));
+                }
+                let raw = Zeroizing::new(String::from_utf8(std::mem::take(&mut *bytes)).map_err(
+                    |_| {
+                        HermesError::Validation(format!(
+                            ".env must contain valid UTF-8: {}",
+                            normalized_path.display()
+                        ))
+                    },
+                )?);
                 for (line_no, line) in raw.lines().enumerate() {
                     let trimmed = line.trim();
                     if let Some(encoded) = trimmed.strip_prefix(SECRET_REVISION_PREFIX) {
@@ -732,6 +770,63 @@ impl SecretStoreProvider for LocalSecretStoreProvider {
     }
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // These Linux architectures use asm-generic O_NOFOLLOW; ARM, AArch64, and
+    // PowerPC retain their architecture-specific value.
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64",
+        target_arch = "s390x"
+    ))]
+    const O_NOFOLLOW: i32 = 0o400_000;
+    #[cfg(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))]
+    const O_NOFOLLOW: i32 = 0o100_000;
+    const O_NONBLOCK: i32 = 0o4_000;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+)))]
+fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 fn reject_symlink_path_or_parent(path: &Path) -> HermesResult<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -1046,6 +1141,23 @@ mod tests {
         })
         .unwrap();
         assert_eq!(overridden.get("OPENAI_API_KEY").unwrap().as_str(), marker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_loader_rejects_fifos_without_blocking() {
+        use std::process::Command;
+
+        use super::{HermesError, SecretScope};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".env");
+        let status = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success());
+
+        let error = SecretScope::load_with_file_env(&path, false, |_| None).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+        assert!(error.to_string().contains("not a regular file"));
     }
 
     #[test]

@@ -12,8 +12,11 @@
 //! the pinned root descriptor, eliminating check-to-open symlink TOCTOU races
 //! and refusing non-regular files (such as FIFOs) without blocking.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs::File;
+use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,9 +39,7 @@ use rustix::fs::{
 #[cfg(unix)]
 use rustix::io::Errno;
 
-#[cfg(unix)]
-use hermes_core::HermesError;
-use hermes_core::HermesResult;
+use hermes_core::{HermesError, HermesResult};
 
 use crate::SecurityViolation;
 
@@ -47,6 +48,9 @@ const MAX_WALK_DEPTH: usize = 256;
 
 /// Maximum attempts when creating a unique sibling temporary file.
 const TEMP_FILE_MAX_ATTEMPTS: usize = 16;
+
+/// Default input-size limit for [`PathPolicy::update_file_atomic`].
+const UPDATE_FILE_DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Maximum retries for a concurrent `openat`/`mkdirat` race on one component.
 #[cfg(unix)]
@@ -404,33 +408,45 @@ impl PathPolicy {
         }
     }
 
-    /// Read an existing confined regular file, transform its contents with
-    /// `transform`, and atomically replace it inside the same pinned parent
-    /// directory.
+    /// Read an existing confined regular file of at most 16 MiB, transform its
+    /// contents with `transform`, and atomically replace it inside the same pinned
+    /// parent directory.
     ///
     /// On Unix, both the read and the atomic replacement share the same verified
-    /// parent descriptor and the target's `(st_dev, st_ino)` identity is checked
-    /// before `renameat`, returning a conflict error if the file was replaced or
-    /// removed concurrently. Returns `(resolved_path, bytes_written)`.
+    /// parent descriptor and the target's seven-field `FileIdentity` (`dev`, `ino`,
+    /// `size`, `mtime`, `mtime_nsec`, `ctime`, `ctime_nsec`) is checked before
+    /// `renameat`, returning a conflict error if the file was replaced, modified,
+    /// or removed concurrently. Returns `(resolved_path, bytes_written)`.
     pub fn update_file_atomic<F>(&self, path: &Path, transform: F) -> HermesResult<(PathBuf, usize)>
+    where
+        F: FnOnce(&Path, &[u8]) -> HermesResult<Vec<u8>>,
+    {
+        self.update_file_atomic_bounded(path, UPDATE_FILE_DEFAULT_MAX_BYTES, transform)
+    }
+
+    /// Bounded variant of [`PathPolicy::update_file_atomic`], rejecting an input
+    /// file larger than `max_bytes` before invoking `transform`.
+    pub fn update_file_atomic_bounded<F>(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        transform: F,
+    ) -> HermesResult<(PathBuf, usize)>
     where
         F: FnOnce(&Path, &[u8]) -> HermesResult<Vec<u8>>,
     {
         #[cfg(unix)]
         {
-            use std::io::Read;
-
             let (stack, file_name, resolved) =
                 self.open_write_parent(path, false, "write target")?;
             let parent_fd = stack
                 .last()
                 .map_or_else(|| self.root_dir.as_fd(), |(_, fd)| fd.as_fd());
-            let mut file = open_regular_file_at(parent_fd, &file_name, &resolved, "write target")?;
+            let file = open_regular_file_at(parent_fd, &file_name, &resolved, "write target")?;
             let stat = fstat(file.as_fd()).map_err(std::io::Error::from)?;
             let expected = file_identity(&stat);
             let mode = Mode::from_raw_mode(stat.st_mode) & (Mode::RWXU | Mode::RWXG | Mode::RWXO);
-            let mut original = Vec::new();
-            file.read_to_end(&mut original)?;
+            let original = read_update_contents(&file, &resolved, max_bytes)?;
 
             // Keep `file` open across `transform` and `renameat` so the kernel
             // cannot recycle its inode number if the entry is unlinked concurrently.
@@ -466,7 +482,8 @@ impl PathPolicy {
                 ))
                 .into());
             }
-            let original = std::fs::read(&resolved)?;
+            let file = File::open(&resolved)?;
+            let original = read_update_contents(&file, &resolved, max_bytes)?;
             let updated = transform(&resolved, &original)?;
             let bytes_written = updated.len();
             atomic_write_fallback(&resolved, &updated, false)?;
@@ -878,6 +895,19 @@ impl PathPolicy {
         }
         out
     }
+}
+
+fn read_update_contents(file: &File, resolved: &Path, max_bytes: u64) -> HermesResult<Vec<u8>> {
+    let mut original = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut original)?;
+    if (original.len() as u64) > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "write target '{}' exceeds the {max_bytes}-byte update limit",
+            resolved.display()
+        )));
+    }
+    Ok(original)
 }
 
 /// Validate basic raw-path invariants before touching the filesystem.

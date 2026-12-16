@@ -332,6 +332,34 @@ impl StateStore {
         Ok(changed > 0)
     }
 
+    /// Mark stale processing webhook claims as failed after a process crash.
+    ///
+    /// At most `WEBHOOK_EVENT_PRUNE_LIMIT` rows are reclaimed per call. Terminal
+    /// failure rows continue to suppress unsafe replay and remain eligible for
+    /// normal TTL pruning and capacity eviction.
+    pub fn reclaim_stale_processing_webhook_events(
+        &self,
+        now_secs: i64,
+        stale_after_secs: i64,
+    ) -> HermesResult<usize> {
+        let cutoff = now_secs.saturating_sub(stale_after_secs.max(0));
+        let prune_limit = usize_to_i64(WEBHOOK_EVENT_PRUNE_LIMIT)?;
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE webhook_events SET status = 'failed', updated_at = ?2
+                 WHERE rowid IN (
+                     SELECT rowid FROM webhook_events
+                     WHERE status = 'processing' AND created_at < ?1
+                     ORDER BY created_at ASC, rowid ASC
+                     LIMIT ?3
+                 )",
+                params![cutoff, now_secs, prune_limit],
+            )
+            .storage()?;
+        Ok(changed)
+    }
+
     /// Release an unstarted processing claim so an admission retry can proceed.
     ///
     /// Completed and failed events are deliberately left untouched.

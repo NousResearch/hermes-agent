@@ -30,6 +30,9 @@ const SEARCH_MAX_HITS: usize = 100;
 /// Maximum size of one file inspected by `search_files`.
 const SEARCH_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Maximum size of one file replaced by `patch_file`.
+const PATCH_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Read a UTF-8 text file with stable line numbers.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadFileTool;
@@ -276,8 +279,9 @@ impl Tool for PatchFileTool {
             );
         }
 
-        let (resolved, bytes_written) = ctx.path_policy.update_file_atomic(
+        let (resolved, bytes_written) = ctx.path_policy.update_file_atomic_bounded(
             Path::new(&requested_path),
+            PATCH_FILE_MAX_BYTES,
             |resolved, raw_bytes| {
                 let original = std::str::from_utf8(raw_bytes).map_err(|_| {
                     HermesError::Io(std::io::Error::new(

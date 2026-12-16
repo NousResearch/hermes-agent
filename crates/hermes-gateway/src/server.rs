@@ -3167,14 +3167,14 @@ async fn dispatch_webhook_message(
             "Webhook event id must be 1-256 non-whitespace bytes without control characters",
         ));
     };
-    if shutdown_requested(state.shutdown.as_ref()) {
-        return Err(error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Gateway is shutting down",
-        ));
-    }
     let text = message.text.as_str();
     if let ControlAction::Pair(code) = control_action(text) {
+        if shutdown_requested(state.shutdown.as_ref()) {
+            return Err(error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Gateway is shutting down",
+            ));
+        }
         if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
             return Ok((StatusCode::OK, json!({ "duplicate": true })));
         }
@@ -3247,6 +3247,14 @@ async fn dispatch_webhook_message(
                 )),
                 Err(error) => Err(hermes_error(&error)),
             };
+        }
+        _ if shutdown_requested(state.shutdown.as_ref()) => {
+            return Err(release_webhook_claim(
+                &state.store,
+                platform,
+                event_id,
+                error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
+            ));
         }
         ControlAction::Approve(choice) => {
             let resolved = state
@@ -3718,6 +3726,12 @@ async fn serve_runtime(
     runtime: Arc<RuntimeState>,
     mut shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
+    let reclaimed = runtime
+        .store
+        .reclaim_stale_processing_webhook_events(Utc::now().timestamp(), 86_400)?;
+    if reclaimed > 0 {
+        tracing::warn!(reclaimed, "reclaimed stale processing webhook events");
+    }
     let controls = Arc::clone(&runtime.controls);
     axum::serve(listener, router_from_runtime(runtime))
         .with_graceful_shutdown(async move {

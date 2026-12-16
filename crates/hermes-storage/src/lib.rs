@@ -533,6 +533,79 @@ mod tests {
     }
 
     #[test]
+    fn schema_v4_upgrades_to_v5() {
+        let directory = test_result(tempdir());
+        let database = directory.path().join("v4-upgrade.db");
+        seed_v3_database(&database);
+        let connection = test_result(Connection::open(&database));
+        test_result(connection.execute_batch(
+            "CREATE TABLE session_stops (
+                 session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                 reason TEXT NOT NULL,
+                 stopped_at TEXT NOT NULL
+             );
+             INSERT INTO schema_version(version) VALUES (4);
+             INSERT INTO session_stops(session_id, reason, stopped_at)
+             VALUES ('v3-kept', 'kept-v4-stop', '2026-01-02T00:00:00Z');",
+        ));
+        let pre_webhook_table: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'webhook_events'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(pre_webhook_table, 0);
+        drop(connection);
+
+        let store = test_result(StateStore::open(&database));
+        let kept_id = SessionId("v3-kept".to_owned());
+        let kept_stop = test_result(store.session_stop(&kept_id));
+        assert_eq!(
+            kept_stop.as_ref().map(|stop| stop.reason.as_str()),
+            Some("kept-v4-stop")
+        );
+        assert_eq!(
+            test_result(store.claim_webhook_event("webhook", "v5-event", 100, 600)),
+            WebhookEventClaim::Claimed
+        );
+        assert!(test_result(store.finish_webhook_event(
+            "webhook",
+            "v5-event",
+            WebhookEventStatus::Completed,
+            101
+        )));
+        drop(store);
+
+        let connection = test_result(Connection::open(&database));
+        let version: i64 = test_result(connection.query_row(
+            "SELECT MAX(version) FROM schema_version",
+            [],
+            |row| row.get(0),
+        ));
+        let webhook_objects: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE name IN ('webhook_events', 'idx_webhook_events_created_at')",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(webhook_objects, 2);
+        drop(connection);
+
+        let store = test_result(StateStore::open(&database));
+        assert_eq!(
+            test_result(store.claim_webhook_event("webhook", "v5-event", 102, 600)),
+            WebhookEventClaim::Duplicate
+        );
+        drop(store);
+        let connection = test_result(Connection::open(&database));
+        let version_rows: i64 =
+            test_result(
+                connection.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0)),
+            );
+        assert_eq!(version_rows, SCHEMA_VERSION);
+    }
+
+    #[test]
     fn large_profiles_use_indexed_recent_pages_without_losing_old_writes() {
         const SESSION_COUNT: i64 = 10_001;
         let directory = test_result(tempdir());
@@ -1490,6 +1563,45 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_claim_webhook_event_allows_only_one_winner() {
+        const THREADS: usize = 8;
+
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("concurrent-webhooks.db");
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::new();
+        for _ in 0..THREADS {
+            let store = StateStore::open(&database).unwrap();
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                store
+                    .claim_webhook_event("webhook", "one-event", 100, 600)
+                    .unwrap()
+            }));
+        }
+        let outcomes = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| **outcome == WebhookEventClaim::Claimed)
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| **outcome == WebhookEventClaim::Duplicate)
+                .count(),
+            THREADS - 1
+        );
+    }
+
+    #[test]
     fn webhook_event_claims_are_durable_terminal_and_explicitly_releasable() {
         let directory = tempdir().unwrap();
         let database = directory.path().join("webhooks.db");
@@ -1572,6 +1684,83 @@ mod tests {
             WebhookEventClaim::Claimed,
             "expired rows are pruned before a bounded retry window"
         );
+    }
+
+    #[test]
+    fn reclaim_stale_processing_webhook_events() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("stale-webhooks.db");
+        let store = StateStore::open(&database).unwrap();
+        for (event_id, created_at) in [
+            ("stale", 100),
+            ("cutoff", 900),
+            ("fresh", 901),
+            ("terminal", 100),
+        ] {
+            assert_eq!(
+                store
+                    .claim_webhook_event("webhook", event_id, created_at, 600)
+                    .unwrap(),
+                WebhookEventClaim::Claimed
+            );
+        }
+        assert!(
+            store
+                .finish_webhook_event("webhook", "terminal", WebhookEventStatus::Completed, 101,)
+                .unwrap()
+        );
+
+        assert_eq!(
+            store
+                .reclaim_stale_processing_webhook_events(1000, 100)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .reclaim_stale_processing_webhook_events(1000, 100)
+                .unwrap(),
+            0
+        );
+        assert!(
+            !store
+                .finish_webhook_event("webhook", "stale", WebhookEventStatus::Completed, 1001)
+                .unwrap()
+        );
+        for event_id in ["cutoff", "fresh"] {
+            assert!(
+                store
+                    .finish_webhook_event("webhook", event_id, WebhookEventStatus::Completed, 1001,)
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            store
+                .claim_webhook_event("webhook", "stale", 699, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        drop(store);
+
+        let connection = Connection::open(&database).unwrap();
+        let stale: (String, i64, i64) = connection
+            .query_row(
+                "SELECT status, created_at, updated_at FROM webhook_events
+                 WHERE platform = 'webhook' AND event_id = 'stale'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stale, ("failed".to_owned(), 100, 1000));
+        let terminal: (String, i64) = connection
+            .query_row(
+                "SELECT status, updated_at FROM webhook_events
+                 WHERE platform = 'webhook' AND event_id = 'terminal'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(terminal, ("completed".to_owned(), 101));
     }
 
     #[test]

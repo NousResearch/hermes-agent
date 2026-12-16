@@ -3,6 +3,7 @@
 use hermes_core::{HermesError, HermesResult};
 
 use crate::CronExpr;
+use crate::expr::MAX_CRON_EXPR_BYTES;
 
 /// Translate a friendly schedule phrase into a canonical five-field cron
 /// expression.
@@ -11,6 +12,11 @@ use crate::CronExpr;
 /// well. Translation is case-insensitive and insensitive to repeated
 /// whitespace. Times use 24-hour `HH:MM` notation.
 pub fn parse_schedule_input(input: &str) -> HermesResult<String> {
+    if input.len() > MAX_CRON_EXPR_BYTES {
+        return Err(validation(format!(
+            "schedule exceeds maximum length of {MAX_CRON_EXPR_BYTES} bytes"
+        )));
+    }
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(validation("schedule must not be empty"));
@@ -315,6 +321,16 @@ mod tests {
         assert_eq!(parse_schedule_input("  0 9 * * 1  ").unwrap(), "0 9 * * 1");
         assert_eq!(parse_schedule_input("@DAILY").unwrap(), "@daily");
         assert_eq!(parse_schedule_input("@annually").unwrap(), "@annually");
+    }
+
+    #[test]
+    fn rejects_oversized_schedule_input() {
+        let oversized = "x".repeat(MAX_CRON_EXPR_BYTES + 1);
+        let error = parse_schedule_input(&oversized).unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Validation(message) if message.contains("maximum length")),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

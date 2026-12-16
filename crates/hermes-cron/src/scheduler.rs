@@ -237,6 +237,9 @@ impl CronScheduler {
         }
         let expression = CronExpr::parse(&schedule)?;
         let now = Utc::now();
+        let next_run_at = expression.next_after(now).ok_or_else(|| {
+            HermesError::Validation("schedule has no future occurrence".to_owned())
+        })?;
         let job = CronJobRecord {
             id: Uuid::new_v4().to_string(),
             name: name.trim().to_owned(),
@@ -245,7 +248,7 @@ impl CronScheduler {
             platform: platform.trim().to_owned(),
             target,
             enabled: true,
-            next_run_at: expression.next_after(now),
+            next_run_at: Some(next_run_at),
             last_run_at: None,
             last_status: None,
             created_at: now,
@@ -956,10 +959,9 @@ fn evaluate_occurrence(
     let next_run_at = expression
         .next_after(reference_now)
         .ok_or_else(|| format!("stored cron schedule has no occurrence after {reference_now}"))?;
-    let following = expression
-        .next_after(scheduled_at)
-        .ok_or_else(|| format!("stored cron schedule has no occurrence after {scheduled_at}"))?;
-    Ok((next_run_at, following <= reference_now))
+    let following = expression.next_after(scheduled_at);
+    let missed = following.is_none_or(|following| following <= reference_now);
+    Ok((next_run_at, missed))
 }
 
 fn advance_time(base: DateTime<Utc>, elapsed: Duration) -> DateTime<Utc> {
@@ -1980,6 +1982,19 @@ mod tests {
         let runs = store.list_cron_runs(&job.id, 10).unwrap();
         assert_eq!(runs[0].status, "failed");
         assert!(runs[0].summary.contains("cancelled"));
+    }
+
+    #[test]
+    fn create_job_rejects_impossible_schedule() {
+        let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        let error = scheduler
+            .create_job("impossible", "0 0 31 2 *", "work", "test", None)
+            .unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Validation(message) if message == "schedule has no future occurrence"),
+            "unexpected error: {error}"
+        );
+        assert!(scheduler.list_jobs().unwrap().is_empty());
     }
 
     #[test]

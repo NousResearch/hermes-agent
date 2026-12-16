@@ -11,6 +11,12 @@ use thiserror::Error;
 #[error("{0}")]
 struct CronValidationError(String);
 
+/// Maximum number of occurrences returned by [`CronExpr::preview_next`].
+pub const MAX_CRON_PREVIEW_COUNT: usize = 1024;
+
+/// Maximum byte length of a cron expression.
+pub const MAX_CRON_EXPR_BYTES: usize = 1024;
+
 /// A parsed UTC cron expression.
 ///
 /// Five-field expressions use the order `minute hour day-of-month month
@@ -57,6 +63,11 @@ impl CronExpr {
     /// All syntax and range failures are returned as
     /// [`HermesError::Validation`].
     pub fn parse(input: &str) -> HermesResult<Self> {
+        if input.len() > MAX_CRON_EXPR_BYTES {
+            return Err(validation(format!(
+                "cron expression exceeds maximum length of {MAX_CRON_EXPR_BYTES} bytes"
+            )));
+        }
         let source = input.trim();
         if source.is_empty() {
             return Err(validation("cron expression must not be empty"));
@@ -118,11 +129,11 @@ impl CronExpr {
 
     /// Find the first occurrence strictly after `after` in UTC.
     ///
-    /// The search is minute-aligned and bounded to four years. Impossible
+    /// The search is minute-aligned and bounded to 96 months. Impossible
     /// dates, occurrences beyond the bound, and chrono's representable range
     /// produce `None`.
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let limit = after.checked_add_months(Months::new(48))?;
+        let limit = after.checked_add_months(Months::new(96))?;
         let mut candidate = start_of_next_minute(after)?;
 
         match &self.schedule {
@@ -158,11 +169,13 @@ impl CronExpr {
         }
     }
 
-    /// Collect up to `count` successive occurrences strictly after `from`.
+    /// Collect successive occurrences strictly after `from`, up to the
+    /// smaller of `count` and [`MAX_CRON_PREVIEW_COUNT`].
     pub fn preview_next(&self, from: DateTime<Utc>, count: usize) -> Vec<DateTime<Utc>> {
-        let mut occurrences = Vec::with_capacity(count);
+        let bounded = count.min(MAX_CRON_PREVIEW_COUNT);
+        let mut occurrences = Vec::with_capacity(bounded);
         let mut cursor = from;
-        while occurrences.len() < count {
+        while occurrences.len() < bounded {
             let Some(next) = self.next_after(cursor) else {
                 break;
             };
@@ -313,14 +326,20 @@ fn parse_number(input: &str, kind: FieldKind, whole_field: &str) -> HermesResult
         return Err(field_error(
             kind,
             whole_field,
-            format!("'{input}' is not an unsigned integer"),
+            format!(
+                "'{}' is not an unsigned integer",
+                sanitize_field_for_error(input)
+            ),
         ));
     }
     input.parse::<u32>().map_err(|_| {
         field_error(
             kind,
             whole_field,
-            format!("'{input}' is not a representable unsigned integer"),
+            format!(
+                "'{}' is not a representable unsigned integer",
+                sanitize_field_for_error(input)
+            ),
         )
     })
 }
@@ -436,9 +455,23 @@ fn field_error(kind: FieldKind, value: &str, reason: impl Into<String>) -> Herme
     validation(format!(
         "invalid {} field '{}': {}",
         kind.label(),
-        value,
+        sanitize_field_for_error(value),
         reason.into()
     ))
+}
+
+fn sanitize_field_for_error(value: &str) -> String {
+    let mut sanitized = String::with_capacity(value.len().min(64));
+    for character in value.chars() {
+        if character.is_control() {
+            continue;
+        }
+        if sanitized.len() + character.len_utf8() > 64 {
+            break;
+        }
+        sanitized.push(character);
+    }
+    sanitized
 }
 
 fn validation(message: impl Into<String>) -> HermesError {
@@ -588,5 +621,45 @@ mod tests {
                 "unexpected error for {source}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn preview_clamps_unbounded_count_for_impossible_schedule() {
+        let expression = CronExpr::parse("0 0 31 2 *").unwrap();
+        let occurrences = expression.preview_next(utc(2026, 1, 1, 0, 0), usize::MAX);
+        assert_eq!(occurrences.len(), 0);
+    }
+
+    #[test]
+    fn next_after_covers_non_leap_century_gap() {
+        let expression = CronExpr::parse("0 0 29 2 *").unwrap();
+        assert_eq!(
+            expression.next_after(utc(2096, 3, 1, 0, 0)),
+            Some(utc(2104, 2, 29, 0, 0))
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_expression() {
+        let oversized = "0".repeat(MAX_CRON_EXPR_BYTES + 1);
+        let error = CronExpr::parse(&oversized).unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Validation(message) if message.contains("maximum length")),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn invalid_field_echo_is_utf8_bounded_and_control_free() {
+        let field = format!("\0\x1b{}", "é".repeat(40));
+        let error = CronExpr::parse(&format!("{field} * * * *")).unwrap_err();
+        let message = error.to_string();
+        let echoed = message
+            .split("invalid minute field '")
+            .nth(1)
+            .and_then(|rest| rest.split("':").next())
+            .unwrap();
+        assert_eq!(echoed.len(), 64);
+        assert!(!message.chars().any(char::is_control));
     }
 }

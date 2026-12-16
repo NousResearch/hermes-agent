@@ -844,10 +844,11 @@ def _activate_skill_dependencies(frontmatter: dict) -> str | None:
         failed_deps = []
         for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
             try:
-                import pm
+                import pm  # health: allow PLC0415 -- optional installer only needed when activating declared deps
 
                 pm.ensure(dep)
             except Exception as exc:
+                logger.debug("Optional skill dependency could not be installed", exc_info=True)
                 failed_deps.append(f"{dep}: {exc}")
         if failed_deps:
             deps_note = (

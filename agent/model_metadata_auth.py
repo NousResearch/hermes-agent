@@ -103,7 +103,7 @@ def _live_credential_source_serves(base_url: str) -> bool:
             return False
         live_url = str(runtime_main_value("base_url") or "")
     except Exception:
-        logger.debug("Live runtime lookup failed; probing %s without a saved key", base_url, exc_info=True)
+        logger.debug("Live runtime lookup failed; probing without a saved key")
         return True
     return not live_url or _same_endpoint(live_url, base_url)
 

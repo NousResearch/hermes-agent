@@ -472,7 +472,7 @@ def _provider_issuer_id(provider) -> Optional[str]:
     failing the public status probe."""
     try:
         issuer_id = provider.issuer_id
-    except Exception:  # third-party property; status must stay up
+    except Exception:  # health: allow BLE001 -- a plugin property must not fail the public probe
         _log.debug("issuer_id of dashboard auth provider %r failed", provider.name, exc_info=True)
         return None
     return issuer_id if isinstance(issuer_id, str) and issuer_id else None

@@ -50,6 +50,7 @@ _CORR_PREFIX = "hermes-"  # marks requests we sent so our own echoes can be igno
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 _AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".opus"}
 _VOICE_TAG_EXTS = {".ogg", ".mp3", ".wav", ".m4a", ".opus"}  # MEDIA: tags sent as voice notes
+_VIDEO_TAG_EXTS = {".mp4", ".webm", ".mov", ".m4v"}  # MEDIA: tags sent as native video messages
 _TEXT_BEARING_TYPES = ("text", "file", "image", "voice", "link", "video")
 _THUMB_URI_PREFIX = "data:image/jpg;base64,"
 _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.PHOTO))  # first match wins
@@ -111,6 +112,24 @@ def _mime_for_ext(ext: str) -> str:
 def _display_name(obj: dict, profile_key: str, default: str = "") -> str:
     """``localDisplayName`` falling back to the nested profile's ``displayName``."""
     return obj.get("localDisplayName", "") or (obj.get(profile_key, {}) or {}).get("displayName", default)
+
+
+def _partition_media_paths(paths: list[str]) -> tuple[list[str], list[str]]:
+    """Split MEDIA-tag candidates into real files and phantoms.
+
+    The MEDIA tag is model-authored text, so a reply that merely *mentions* the syntax — or a
+    model inventing a placeholder — used to reach ``send_document``, return "File not found", and
+    fail a text send that had ALREADY been delivered. The gateway then sent a plain-text fallback
+    copy, and the delivery ledger redelivered the same text twice ("Recovered reply"): five
+    messages where one was meant. Dropping non-files at the source removes the whole cascade.
+    """
+    real: list[str] = []
+    phantom: list[str] = []
+    for path in paths:
+        (real if os.path.isfile(path) else phantom).append(path)
+    if phantom:
+        logger.info("SimpleX: ignoring %d MEDIA tag(s) that are not files: %r", len(phantom), phantom)
+    return real, phantom
 
 
 def _send_cmd(chat_id: str, items: list) -> str:
@@ -702,16 +721,29 @@ class SimplexAdapter(BasePlatformAdapter):
         media_paths = re.findall(r"MEDIA:(\S+)", content)
         if media_paths:
             content = re.sub(r"MEDIA:\S+", "", content).strip()
+            media_paths, _phantom = _partition_media_paths(media_paths)
+        text_sent = False
         if content:
             cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
             await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})
+            text_sent = True
+        failures: list[str] = []
         for path in media_paths:
-            if os.path.splitext(path)[1].lower() in _VOICE_TAG_EXTS:
+            ext = os.path.splitext(path)[1].lower()
+            if ext in _VOICE_TAG_EXTS:
                 media_result = await self.send_voice(chat_id, path)
+            elif ext in _VIDEO_TAG_EXTS:
+                media_result = await self.send_video(chat_id, path)
             else:
                 media_result = await self.send_document(chat_id, path)
             if not media_result.success:
-                return media_result
+                failures.append(f"{path}: {media_result.error}")
+        if failures:
+            logger.warning("SimpleX: %d media attachment(s) failed: %s", len(failures), "; ".join(failures))
+            # A text that already reached the user must NOT be reported as a failed send: that
+            # failure is what arms the plain-text fallback and the duplicate redelivery.
+            if not text_sent:
+                return SendResult(success=False, error=failures[0])
         return SendResult(success=True)
 
     async def list_channels(self) -> Optional[list[dict[str, Any]]]:
@@ -811,23 +843,66 @@ class SimplexAdapter(BasePlatformAdapter):
             logger.warning("SimpleX: failed to prepare image: %s", exc)
             return SendResult(success=False, error=f"Failed to prepare image: {exc}")
         # /_send addresses by numeric ID; /f only accepts display names.
-        item = {"filePath": png_path, "msgContent": {"type": "image", "image": thumb_uri, "text": caption or ""}}
+        item = {"fileSource": {"filePath": png_path}, "msgContent": {"type": "image", "image": thumb_uri, "text": caption or ""}}
         return await self._send_items(chat_id, [item], "Failed to send image")
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None,
                               reply_to: Optional[str] = None, **kwargs) -> SendResult:
         return await self.send_image(chat_id, f"file://{image_path}", caption=caption, **kwargs)
 
+    def _prepare_video(self, file_path: str):
+        """Return ``(thumb_uri, duration_seconds)`` for a video, or ``(None, 0)``.
+
+        SimpleX video messages carry a base64 thumbnail and a duration; without both
+        the daemon rejects the item, so callers fall back to a plain document.
+        """
+        import subprocess
+        import tempfile
+        try:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", file_path],
+                check=True, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            duration = int(float(probe.stdout.decode().strip() or 0))
+        except (FileNotFoundError, subprocess.SubprocessError, ValueError) as exc:
+            logger.warning("SimpleX: ffprobe unavailable for video: %s", exc)
+            return None, 0
+        # Grab a frame a little way in: frame 0 is often black or a fade-in artifact.
+        seek = min(1, max(0, duration // 4))
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp_path = tmp.name
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", str(seek), "-i", file_path,
+                 "-frames:v", "1", "-vf", "scale=128:-2", "-q:v", "5", tmp_path],
+                check=True, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            with open(tmp_path, "rb") as f:
+                thumb_uri = _THUMB_URI_PREFIX + base64.b64encode(f.read()).decode()
+            os.remove(tmp_path)
+        except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
+            logger.warning("SimpleX: could not build video thumbnail: %s", exc)
+            return None, duration
+        return thumb_uri, duration
+
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        """Videos go as file attachments."""
-        return await self.send_document(chat_id, video_path, caption=caption)
+        """Send a video as a native SimpleX video message so the client can play it inline."""
+        if not Path(video_path).exists():
+            return SendResult(success=False, error="File not found")
+        thumb_uri, duration = self._prepare_video(video_path)
+        if not thumb_uri:
+            logger.warning("SimpleX: no thumbnail for %s — falling back to document", video_path)
+            return await self.send_document(chat_id, video_path, caption=caption)
+        item = {"fileSource": {"filePath": video_path},
+                "msgContent": {"type": "video", "image": thumb_uri,
+                               "duration": duration, "text": caption or ""}}
+        return await self._send_items(chat_id, [item], "Failed to send video")
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             filename: Optional[str] = None, **kwargs) -> SendResult:
         if not Path(file_path).exists():
             return SendResult(success=False, error="File not found")
-        item = {"filePath": file_path, "msgContent": {"type": "file", "text": caption or ""}}
+        item = {"fileSource": {"filePath": file_path}, "msgContent": {"type": "file", "text": caption or ""}}
         return await self._send_items(chat_id, [item], "Failed to send document")
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,

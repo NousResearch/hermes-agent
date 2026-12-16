@@ -100,8 +100,9 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
 
     const section = sections.at(-1)
 
-    // A list item that wraps paragraphs is read through those paragraphs.
-    if (!section || SOURCES_HEADING_RE.test(section.title) || (el.tagName === 'LI' && el.querySelector('p'))) {
+    // A loose list item is read through its own paragraphs; a tight one keeps
+    // its bare text even when a nested list under it is loose.
+    if (!section || SOURCES_HEADING_RE.test(section.title) || (el.tagName === 'LI' && el.querySelector(':scope > p'))) {
       continue
     }
 

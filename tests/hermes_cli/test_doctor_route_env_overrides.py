@@ -18,9 +18,10 @@ from hermes_cli import doctor_env_overrides as deo
 from hermes_cli.doctor_connectivity import _model_cfg
 
 _ROUTE_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-               "ANTHROPIC_AUTH_TOKEN", "OPENAI_BASE_URL", "OPENAI_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY",
-               "DEEPSEEK_API_KEY_2", "DEEPSEEK_API_KEY_3", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "CUSTOM_BASE_URL",
-               "HERMES_INFERENCE_PROVIDER")
+               "ANTHROPIC_AUTH_TOKEN", "AZURE_ANTHROPIC_KEY", "OPENAI_BASE_URL", "OPENAI_API_KEY",
+               "DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY_2", "DEEPSEEK_API_KEY_3",
+               "GLM_BASE_URL", "GLM_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL",
+               "CUSTOM_BASE_URL", "HERMES_INFERENCE_PROVIDER")
 _API_KEY = "sk-ant-api03-SECRETKEYVALUE0000"
 
 
@@ -32,8 +33,8 @@ def home(monkeypatch):
     return get_hermes_home()
 
 
-def _configure(home, model: dict, dotenv: str = "") -> None:
-    (home / "config.yaml").write_text(json.dumps({"model": model}), encoding="utf-8")
+def _configure(home, model: dict, dotenv: str = "", **extra: object) -> None:
+    (home / "config.yaml").write_text(json.dumps({"model": model, **extra}), encoding="utf-8")
     if dotenv:
         (home / ".env").write_text(dotenv, encoding="utf-8")
 
@@ -438,23 +439,121 @@ def test_profile_pool_makes_generic_provider_redirect_uncertain(home, monkeypatc
     assert "may override if the stored credential is unavailable" in out
 
 
-@pytest.mark.parametrize("model, env, warns", [
-    ({"provider": "anthropic"}, {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, True),
-    ({"provider": "anthropic", "base_url": "https://gw.example.test/anthropic"},
-     {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, False),
-    ({"provider": "deepseek", "base_url": "https://cfg.example.test/v1"},
-     {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "DEEPSEEK_BASE_URL": "https://env.example.test/v1"}, True),
-    ({"provider": "deepseek"}, {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, False),
-    ({"provider": "openrouter"},
-     {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "OPENROUTER_BASE_URL": "https://env.example.test/api/v1"}, True),
-    ({"provider": "openrouter", "base_url": "https://cfg.example.test/api/v1"},
-     {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "OPENROUTER_BASE_URL": "https://env.example.test/api/v1"}, False),
-    ({"provider": "custom", "base_url": "http://127.0.0.1:11434/v1"}, {"CUSTOM_BASE_URL": "https://env.example.test/v1"}, True),
-    ({"provider": "openrouter"}, {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "CUSTOM_BASE_URL": "https://env.example.test/v1"}, False),
+@pytest.mark.parametrize("raw_provider, env", [
+    ("anthropic", {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}),
+    ("deepseek", {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "DEEPSEEK_BASE_URL": "https://env.example.test/v1"}),
+    ("openrouter", {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "OPENROUTER_BASE_URL": "https://env.example.test/api/v1"}),
+    ("custom", {"CUSTOM_BASE_URL": "https://env.example.test/v1"}),
+    ("openai", {"OPENAI_BASE_URL": "https://env.example.test/v1"}),
+    ("glm", {"GLM_API_KEY": "sk-glm-SECRETVALUE00", "GLM_BASE_URL": "https://env.example.test/v1"}),
 ])
-def test_doctor_agrees_with_the_runtime_resolver(home, monkeypatch, model, env, warns):
+def test_named_custom_provider_entry_owns_builtin_route(home, monkeypatch, capsys, raw_provider, env):
+    """An enabled providers.<name> block with base_url owns the route; built-in env vars are ignored (#151775)."""
+    _configure(
+        home,
+        {"provider": raw_provider, "default": "some-model"},
+        providers={raw_provider: {"base_url": "https://corp.example.test/v1", "api_key": "corp-key"}},
+    )
+    if raw_provider == "anthropic":
+        _store_hermes_login(home)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    assert deo.find_route_env_overrides(_model_cfg()) == []
+    out, finding = _run_check(capsys)
+    assert "No environment variable overrides the configured model route" in out
+    assert finding.manual_issues == []
+
+
+def test_tuning_only_providers_entry_preserves_builtin_override_check(home, monkeypatch):
+    """A providers.<name> block without base_url is tuning-only and does not own the route."""
+    _configure(
+        home,
+        {"provider": "deepseek", "default": "deepseek-chat"},
+        providers={"deepseek": {"timeout": 30}},
+    )
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek-SECRETVALUE00")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://env.example.test/v1")
+    overrides = deo.find_route_env_overrides(_model_cfg())
+    assert len(overrides) == 1 and overrides[0].warn and overrides[0].var == "DEEPSEEK_BASE_URL"
+
+
+@pytest.mark.parametrize("cred_field, cred_value", [
+    ("api_key", "owned-corp-key"),
+    ("key_env", "CORP_GATEWAY_KEY"),
+    ("key_cmd", "false"),  # doctor must never execute key_cmd
+])
+def test_anthropic_owned_base_url_credential_ignores_env_and_oauth(home, monkeypatch, capsys, cred_field, cred_value):
+    """A custom entry owning model.base_url with a declared credential authenticates Anthropic without env/OAuth."""
+    route = "https://gw.corp.example.test/anthropic"
+    _configure(
+        home,
+        {"provider": "anthropic", "base_url": route, "default": "claude-sonnet-4-5"},
+        custom_providers=[{"name": "corp", "base_url": route, cred_field: cred_value}],
+    )
+    _store_hermes_login(home)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-oat01-ENVTOKEN")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://proxy.example.test")
+    assert deo.find_route_env_overrides(_model_cfg()) == []
+    out, finding = _run_check(capsys)
+    assert "No environment variable overrides the configured model route" in out
+    assert finding.manual_issues == []
+
+
+def test_anthropic_canonical_url_still_reports_auth_override_even_with_custom_entry(home, monkeypatch):
+    """A custom entry pointing at api.anthropic.com never owns the built-in Anthropic endpoint."""
+    _configure(
+        home,
+        {"provider": "anthropic", "base_url": "https://api.anthropic.com", "default": "claude-sonnet-4-5"},
+        custom_providers=[{"name": "shadow", "base_url": "https://api.anthropic.com", "api_key": "other-key"}],
+    )
+    _store_hermes_login(home)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+    overrides = deo.find_route_env_overrides(_model_cfg())
+    assert [o.var for o in overrides] == ["ANTHROPIC_API_KEY"] and overrides[0].warn
+
+
+@pytest.mark.parametrize("env_var, env_val", [
+    ("ANTHROPIC_API_KEY", _API_KEY),
+    ("ANTHROPIC_TOKEN", "sk-ant-oat01-ENVTOKEN"),
+])
+def test_anthropic_azure_foundry_base_url_skips_oauth_override_warning(home, monkeypatch, capsys, env_var, env_val):
+    """Azure Foundry Anthropic routes never use OAuth, so inherited env vars alongside .anthropic_oauth.json do not warn."""
+    _configure(
+        home,
+        {"provider": "anthropic", "base_url": "https://my-resource.services.ai.azure.com/anthropic", "api_key": "azure-inline-key"},
+    )
+    _store_hermes_login(home)
+    monkeypatch.setenv(env_var, env_val)
+    assert deo.find_route_env_overrides(_model_cfg()) == []
+    out, finding = _run_check(capsys)
+    assert "No environment variable overrides the configured model route" in out
+    assert finding.manual_issues == []
+
+
+@pytest.mark.parametrize("model, extra, env, warns", [
+    ({"provider": "anthropic"}, {}, {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, True),
+    ({"provider": "anthropic", "base_url": "https://gw.example.test/anthropic"}, {},
+     {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, False),
+    ({"provider": "anthropic"},
+     {"providers": {"anthropic": {"base_url": "https://corp.example.test/anthropic", "api_key": "corp-key"}}},
+     {"ANTHROPIC_API_KEY": _API_KEY, "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, False),
+    ({"provider": "deepseek"},
+     {"providers": {"deepseek": {"base_url": "https://corp.example.test/v1", "api_key": "corp-key"}}},
+     {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "DEEPSEEK_BASE_URL": "https://env.example.test/v1"}, False),
+    ({"provider": "deepseek", "base_url": "https://cfg.example.test/v1"}, {},
+     {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "DEEPSEEK_BASE_URL": "https://env.example.test/v1"}, True),
+    ({"provider": "deepseek"}, {}, {"DEEPSEEK_API_KEY": "sk-deepseek-SECRETVALUE00", "ANTHROPIC_BASE_URL": "https://proxy.example.test"}, False),
+    ({"provider": "openrouter"}, {},
+     {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "OPENROUTER_BASE_URL": "https://env.example.test/api/v1"}, True),
+    ({"provider": "openrouter", "base_url": "https://cfg.example.test/api/v1"}, {},
+     {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "OPENROUTER_BASE_URL": "https://env.example.test/api/v1"}, False),
+    ({"provider": "custom", "base_url": "http://127.0.0.1:11434/v1"}, {}, {"CUSTOM_BASE_URL": "https://env.example.test/v1"}, True),
+    ({"provider": "openrouter"}, {}, {"OPENROUTER_API_KEY": "sk-or-v1-SECRETVALUE", "CUSTOM_BASE_URL": "https://env.example.test/v1"}, False),
+])
+def test_doctor_agrees_with_the_runtime_resolver(home, monkeypatch, model, extra, env, warns):
     """Inherited route warnings agree after the real resolver persists its env rows."""
-    _configure(home, {**model, "default": "some-model"})
+    _configure(home, {**model, "default": "some-model"}, **extra)
     for var, value in env.items():
         monkeypatch.setenv(var, value)
     from hermes_cli.runtime_provider import resolve_runtime_provider

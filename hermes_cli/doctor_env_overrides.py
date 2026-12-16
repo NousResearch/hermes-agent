@@ -34,7 +34,6 @@ refreshing credentials. Borrowed external logins are not inspected (no Keychain 
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -174,9 +173,20 @@ def _stored_could_win(provider: str, env_var: str = "") -> bool:
 def _seeding_key_var(provider: str, names) -> str:
     """First env API-key variable ``_seed_from_env`` turns into a pool row; a source the user suppressed
     with ``hermes auth remove`` seeds none."""
-    from agent.credential_pool import _env_key_var_candidates
+    from agent.credential_pool import PooledCredential, _env_key_var_candidates
     suppressed = _suppressed_sources(provider)
-    entries = [SimpleNamespace(source=row.get("source", "")) for row in _stored_rows(provider)]
+    entries = [
+        PooledCredential(
+            provider=provider,
+            id="",
+            label="",
+            auth_type="",
+            priority=0,
+            source=str(row.get("source") or ""),
+            access_token="",
+        )
+        for row in _stored_rows(provider)
+    ]
     return next((v for v in _env_key_var_candidates(list(names), entries)
                  if _env(v) and f"env:{v}" not in suppressed), "")
 
@@ -185,7 +195,9 @@ def _registry_base_url_override(provider: str, model_cfg: dict) -> EnvOverride |
     """The configured API-key provider's ``base_url_env_var``, when an env-seeded pool row carries it."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     pconfig = PROVIDER_REGISTRY.get(provider)
-    var = getattr(pconfig, "base_url_env_var", "") if pconfig else ""
+    if pconfig is None:
+        return None
+    var = getattr(pconfig, "base_url_env_var", "")
     if not var or pconfig.auth_type != "api_key" or provider in _NO_ENV_ROW_URL:
         return None
     env_url = _env(var).rstrip("/")
@@ -205,9 +217,8 @@ def _registry_base_url_override(provider: str, model_cfg: dict) -> EnvOverride |
 
 def _is_openai_alias(raw_provider: str) -> bool:
     """``provider: openai`` without a ``providers.openai`` entry expands to a custom route first."""
-    from hermes_cli.runtime_provider import _get_named_custom_provider
     from hermes_cli.runtime_provider_custom import _DIRECT_API_BASE_URLS
-    return raw_provider in _DIRECT_API_BASE_URLS and _get_named_custom_provider(raw_provider) is None
+    return raw_provider in _DIRECT_API_BASE_URLS
 
 
 def _openai_alias_override(raw_provider: str, model_cfg: dict) -> EnvOverride | None:
@@ -264,9 +275,29 @@ def _anthropic_env_credential_var() -> str:
     return ""
 
 
-def _anthropic_auth_override() -> EnvOverride | None:
+def _anthropic_cfg_bypasses_env_oauth(model_cfg: dict) -> bool:
+    """Whether ``model.base_url`` delegates Anthropic auth to an owning custom entry or Azure Foundry."""
+    from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential
+    from hermes_cli.runtime_provider import _anthropic_cfg_base_url
+    from utils import base_url_host_matches
+
+    cfg_url = _anthropic_cfg_base_url(model_cfg).rstrip("/")
+    if not cfg_url:
+        return False
+    if base_url_host_matches(cfg_url, "azure.com"):
+        return True
+    if cfg_url.lower() != "https://api.anthropic.com":
+        owner = custom_entry_for_endpoint(cfg_url)
+        if owner is not None and entry_declares_credential(owner[1]):
+            return True
+    return False
+
+
+def _anthropic_auth_override(model_cfg: dict) -> EnvOverride | None:
     """Which env credential Anthropic requests authenticate with, against a stored Hermes OAuth login.
     Claude Code's borrowed login is not read here: on macOS that is a Keychain read doctor must not trigger."""
+    if _anthropic_cfg_bypasses_env_oauth(model_cfg):
+        return None
     var = _anthropic_env_credential_var()
     if not var:
         return None
@@ -294,6 +325,9 @@ def find_route_env_overrides(model_cfg: dict) -> list:
     raw = str(model_cfg.get("provider") or "").strip().lower()
     if not raw or raw == "auto":
         return []  # auto-detection has no configured route to compare against
+    from hermes_cli.runtime_provider import _get_named_custom_provider
+    if _get_named_custom_provider(raw, resolve_credentials=False) is not None:
+        return []  # an enabled providers.<name> entry with base_url owns this route (#151775)
     if _is_openai_alias(raw):
         return [o for o in (_openai_alias_override(raw, model_cfg),) if o is not None]
     if raw in ("openrouter", "custom"):
@@ -302,7 +336,7 @@ def find_route_env_overrides(model_cfg: dict) -> list:
     provider = normalize_provider(raw)
     found = [_registry_base_url_override(provider, model_cfg)]
     if provider == "anthropic":
-        found.append(_anthropic_auth_override())
+        found.append(_anthropic_auth_override(model_cfg))
     return [o for o in found if o is not None]
 
 

@@ -49,7 +49,8 @@ from typing import Any, Iterator, Optional
 from urllib.parse import urlparse
 
 from agent.skill_utils import get_skills_dir, iter_skill_index_files, parse_frontmatter
-from utils import atomic_write_text
+from tools import skill_usage, website_policy
+from utils import atomic_write_text, url_safety
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +167,6 @@ def iter_skill_sources(name: Optional[str] = None) -> Iterator[tuple[str, Path, 
     hub-installed (already covered), bundled/protected (never editable by the agent, so
     a "refresh it with /learn" hint would be wrong) nor external (owned elsewhere).
     """
-    from tools import skill_usage
-
     root = get_skills_dir()
     if not root.is_dir():
         return
@@ -206,12 +205,10 @@ def load_state() -> dict[str, Any]:
 
 def save_state(state: dict[str, Any]) -> bool:
     """Write the baselines atomically under the same cross-process lock the usage sidecar uses."""
-    from tools.skill_usage import skill_file_lock
-
     path = state_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with skill_file_lock(path.with_suffix(".json.lock")):
+        with skill_usage.skill_file_lock(path.with_suffix(".json.lock")):
             atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False),
                               tmp_prefix=".source_state_")
         return True
@@ -256,26 +253,20 @@ def _policy_redirect_guard(response: Any) -> None:
     *policy*: a public URL 302ing to a blocklisted domain would otherwise be followed and
     read. Same shape as ``tools/vision_tools._ssrf_redirect_guard``, for a sync client.
     """
-    from utils.url_safety import redirect_target_from_response
-    from tools.website_policy import check_website_access
-
-    target = redirect_target_from_response(response)
+    target = url_safety.redirect_target_from_response(response)
     if not target:
         return
-    blocked = check_website_access(target)
+    blocked = website_policy.check_website_access(target)
     if blocked:
         raise SourceRedirectBlocked(
             blocked.get("message", f"redirect to {target} blocked by website policy"))
 
 
 def _check_url(url: str, baseline: dict[str, Any], retrieved: Optional[str]) -> tuple[str, str, Optional[dict[str, Any]]]:
-    from utils.url_safety import create_ssrf_safe_client, is_safe_url
-    from tools.website_policy import check_website_access
-
-    blocked = check_website_access(url)
+    blocked = website_policy.check_website_access(url)
     if blocked:
         return "skipped", blocked.get("message", "blocked by website policy"), None
-    if not is_safe_url(url):
+    if not url_safety.is_safe_url(url):
         return "skipped", "url is not permitted by the URL safety policy", None
 
     known = isinstance(baseline.get("hash"), str) and bool(baseline["hash"])
@@ -291,8 +282,8 @@ def _check_url(url: str, baseline: dict[str, Any], retrieved: Optional[str]) -> 
             headers["If-Modified-Since"] = baseline["last_modified"]
 
     try:
-        with create_ssrf_safe_client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True,
-                                     event_hooks={"response": [_policy_redirect_guard]}) as client:
+        with url_safety.create_ssrf_safe_client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True,
+                                                event_hooks={"response": [_policy_redirect_guard]}) as client:
             with client.stream("GET", url, headers=headers) as response:
                 if response.status_code == 304:
                     return "unchanged", "not modified since the last check", {
@@ -384,13 +375,10 @@ def _check_repo(value: str, revision: Optional[str]) -> tuple[str, str, Optional
         # `git ls-remote` would otherwise be an egress path around the two policies every
         # other fetch in Hermes obeys: policy first (a blocklisted host), then safety (an
         # internal address such as a cloud metadata endpoint).
-        from utils.url_safety import is_safe_url
-        from tools.website_policy import check_website_access
-
-        blocked = check_website_access(value)
+        blocked = website_policy.check_website_access(value)
         if blocked:
             return "skipped", blocked.get("message", "blocked by website policy"), None
-        if not is_safe_url(value):
+        if not url_safety.is_safe_url(value):
             return "skipped", "repository url is not permitted by the URL safety policy", None
     head = _ls_remote_head(target)
     if head is None:
@@ -501,8 +489,6 @@ def source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
     verdict of the last ``hermes skills check`` — loading a skill never fetches anything,
     so a source the user can no longer reach is reported, never re-read.
     """
-    from tools import skill_usage
-
     entries = read_sources(skill_dir)
     if not entries or skill_usage.is_hub_installed(skill_name) or skill_usage.is_bundled(skill_name) \
             or skill_usage.is_protected_builtin(skill_name):

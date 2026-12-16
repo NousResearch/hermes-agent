@@ -31,7 +31,7 @@ PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
 
 def end_turn_on_expired_deadline(
     agent: Any, assistant_message: Any, finish_reason: str, *, messages: list, conversation_history: Any,
-    api_call_count: int,
+    api_call_count: int, effective_task_id: Any,
 ) -> dict[str, Any]:
     """``incomplete`` + ``reasoning_deadline_exceeded``: end the turn with ONE request. Repeating ``"24h"`` does
     not renew the cutoff, so the generic incomplete-continuation path would only burn identical requests.
@@ -47,6 +47,7 @@ def end_turn_on_expired_deadline(
     logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)
     if not agent.quiet_mode:
         agent._vprint(f"{agent.log_prefix}{PERSISTENT_DEADLINE_EXPIRED_NOTICE}", force=True)
+    agent._cleanup_task_resources(effective_task_id)
     agent._persist_session(messages, conversation_history)
     final = f"{partial_text}\n\n{PERSISTENT_DEADLINE_EXPIRED_NOTICE}" if partial_text else PERSISTENT_DEADLINE_EXPIRED_NOTICE
     return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED)
@@ -264,7 +265,7 @@ def normalize_model_response(
     if agent.api_mode == "codex_responses" and finish_reason == REASONING_DEADLINE_EXCEEDED:
         return _verdict("return", end_turn_on_expired_deadline(
             agent, assistant_message, finish_reason, messages=messages,
-            conversation_history=conversation_history, api_call_count=api_call_count,
+            conversation_history=conversation_history, api_call_count=api_call_count, effective_task_id=effective_task_id,
         ))
     if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
         _codex_result = continue_codex_incomplete(

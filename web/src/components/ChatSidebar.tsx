@@ -199,22 +199,27 @@ export function ChatSidebar({
   // session is how the running chat adopts it; we confirm before discarding it).
   const [pendingReloadModel, setPendingReloadModel] = useState<string | null>(null)
 
+  const modelRequest = useRef(0)
   const refreshEffectiveModel = useCallback(() => {
+    const generation = ++modelRequest.current
+    setPersistentOffered(false)
     void api
       .getModelInfo(profile)
       .then(r => {
+        if (generation !== modelRequest.current) return
         if (r?.model) setEffectiveModel(String(r.model))
         setSupportsReasoning(!!r?.capabilities?.supports_reasoning)
         // GPT-6.3 Astra Persistent: offered only when the catalog marks this
         // route `persistent_reasoning` (backend signal, never the slug).
         const model = String(r?.model ?? '')
         const provider = String(r?.provider ?? '')
-        setPersistentOffered(false)
         if (model && provider) {
           void api
             .getModelOptions(profile)
-            .then(options => setPersistentOffered(persistentOfferedIn(options, provider, model)))
-            .catch(() => setPersistentOffered(false))
+            .then(options => {
+              if (generation === modelRequest.current) setPersistentOffered(persistentOfferedIn(options, provider, model))
+            })
+            .catch(() => {}) // Unavailable until the current request confirms support.
         }
         // Bump so ReasoningPicker re-reads the saved effort for the new model.
         setModelRefreshKey(k => k + 1)
@@ -572,6 +577,9 @@ export function ChatSidebar({
   // (a profile/channel switch bumps `version`).
   useEffect(() => {
     refreshEffectiveModel()
+    return () => {
+      modelRequest.current += 1
+    }
   }, [refreshEffectiveModel, version])
 
   const reconnect = useCallback(() => {

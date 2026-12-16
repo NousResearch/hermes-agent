@@ -169,18 +169,19 @@ def test_expired_deadline_ends_the_turn_without_continuation(monkeypatch):
     def _no_continue(*a, **k):
         raise AssertionError("expired deadline must not reach the incomplete-continuation path")
     monkeypatch.setattr(intake, "continue_codex_incomplete", _no_continue)
-    persisted = []
+    persisted, cleaned = [], []
     agent = NS(
         api_mode="codex_responses", log_prefix="", quiet_mode=True, _codex_incomplete_retries=2,
         _codex_reasoning_only_streak=1,
         _build_assistant_message=lambda m, fr: {"role": "assistant", "content": m.content, "finish_reason": fr,
                                                 "codex_reasoning_items": m.codex_reasoning_items},
-        _persist_session=lambda msgs, hist: persisted.append(len(msgs)),
+        _persist_session=lambda msgs, hist: persisted.append(len(msgs)), _cleanup_task_resources=cleaned.append,
     )
     am = NS(content="half done", codex_reasoning_items=[{"type": "reasoning_deadline"}])
     messages: list = [{"role": "user", "content": "go"}]
     result = intake.end_turn_on_expired_deadline(agent, am, "reasoning_deadline_exceeded", messages=messages,
-                                                 conversation_history=None, api_call_count=1)
+                                                 conversation_history=None, api_call_count=1, effective_task_id="task-1")
+    assert cleaned == ["task-1"]
     assert result["partial"] and not result["completed"]
     assert result["error"] == "reasoning_deadline_exceeded"
     assert "half done" in result["final_response"] and "deadline" in result["final_response"]

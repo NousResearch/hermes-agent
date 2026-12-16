@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod paths;
 pub mod secrets;
 pub mod types;
+pub mod yaml;
 
 pub use config::{
     ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig, DisplayConfig,
@@ -33,6 +34,7 @@ pub use types::{
     AgentEvent, ApprovalChoice, Message, Role, SessionId, SessionMetadata, ThemeName, TokenUsage,
     ToolCall,
 };
+pub use yaml::reject_yaml_aliases;
 
 /// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

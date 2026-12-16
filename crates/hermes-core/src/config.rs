@@ -608,6 +608,7 @@ impl HermesConfig {
         if raw.trim().is_empty() {
             return Ok(Self::default());
         }
+        crate::yaml::reject_yaml_aliases(&raw)?;
         let cfg: Self = serde_yaml_ng::from_str(&raw)?;
         cfg.validate()?;
         Ok(cfg)
@@ -947,5 +948,37 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".yaml.tmp."))
             .collect();
         assert_eq!(leftovers.len(), 0);
+    }
+
+    #[test]
+    fn config_load_rejects_yaml_aliases_and_allows_quoted_punctuation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for bad in [
+            "provider: &p openai\nmodel: *p\n",
+            "base: &a\n  provider: openai\n<<: *a\n",
+            "items: [&a x, *a]\n",
+            "map: {k: &a x, v: *a}\n",
+            "extra: [a:\"]\nanchor: &x 1\nalias: *x\nz: [b:\"]\n",
+            "extra: [a:\"]\n<<: *x\nz: [b:\"]\n",
+            "explicit: {?:&x}\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(
+                matches!(HermesConfig::load(&path), Err(HermesError::Security(_))),
+                "expected Security error for config YAML:\n{bad}"
+            );
+        }
+
+        let good = "# *not_an_alias &also_not\nprovider: openai\nmodel: \"gpt-4o\"\nbase_url: \"https://api.example.invalid/v1?a=1&b=2\"\npersonality: \"a * b and *.rs\"\n";
+        std::fs::write(&path, good).unwrap();
+        let loaded = HermesConfig::load(&path).unwrap();
+        assert_eq!(loaded.provider, "openai");
+        assert_eq!(loaded.model, "gpt-4o");
+        assert_eq!(
+            loaded.base_url.as_deref(),
+            Some("https://api.example.invalid/v1?a=1&b=2")
+        );
+        assert_eq!(loaded.personality, "a * b and *.rs");
     }
 }

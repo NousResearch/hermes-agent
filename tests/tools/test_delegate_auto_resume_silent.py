@@ -576,6 +576,22 @@ def _no_commits(path):
         conn.close()
 
 
+def test_a_pruned_unit_does_not_leave_a_child_owed_on_every_disabled_tick(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    _sql(parent, "DELETE FROM async_delegations WHERE delegation_id=?", (unit,))
+    _turn_off()
+    assert tick(_scheduler(parent, []), capacity=0) == []
+    record = _db_rows(parent)[sid][2]
+    assert record["auto_gave_up"] and "no completion route" in record["auto_note"]
+    with _no_commits(_store_path(parent)):
+        assert tick(_scheduler(parent, []), capacity=0) == []
+    assert _ledger(parent, f"{unit}:auto:{sid}") is None
+    assert _events(unit) == []
+
+
 def test_a_disabled_tick_with_nothing_owed_never_writes_the_store(tmp_path):
     from agent.subagents.auto_resume import tick
     _enable()

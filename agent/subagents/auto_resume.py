@@ -382,7 +382,7 @@ def _verdict(record: dict[str, Any], now: float) -> tuple[str, Any]:
     """``(kind, payload)``: ``wait``, ``never`` (note), ``give_up`` (reason: a promised record's one terminal
     failure), ``supersede`` (note) or ``run`` (its async ledger row)."""
     if record.get("auto_gave_up"):
-        return "wait", None  # its terminal failure was delivered; nothing more to do
+        return "wait", None
     promised = bool(record.get("auto_promised"))
     if record.get("expired"):
         return "give_up", EXPIRED  # _candidates reads an expired record only while it is owed its report
@@ -471,9 +471,7 @@ def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]
 
 
 def _give_up(record: dict[str, Any], reason: str) -> bool:
-    """A promised record will not be resumed: ONE write transaction marks it and records its one failed completion
-    as its own pending ledger row (:func:`gave_up_delegation_id`), so a crash on either side of the commit leaves
-    the report replayable (restart replay, orphan sweep) and never doubled; then the in-memory copy is queued."""
+    """Mark the promised stop and, if its route still exists, record the failure before offering it."""
     from gateway.status import get_process_start_time
     from persistence import DelegationId
     from persistence.authority.subagents import GaveUpCompletion, GiveUpOutcome
@@ -490,8 +488,9 @@ def _give_up(record: dict[str, Any], reason: str) -> bool:
                     unit_id=DelegationId(str(unit_id)), unit_updated_at=row["updated_at"],
                     event=redact_completion_event(evt), result=redact_child_result(result), owner_pid=os.getpid(),
                     owner_started_at=get_process_start_time(os.getpid()))
-            # A cancel since the tick read it cleared the debt: nothing to report.
-            outcome = ledger.give_up_auto_resume(subagent_id=sid, reason=reason, completion=completion)
+            outcome = ledger.give_up_auto_resume(
+                subagent_id=sid, reason=reason if completion else f"{reason}; no completion route",
+                completion=completion, missing_unit_id=unit_id if row is None else None)
             if outcome == GiveUpOutcome.RECORDED:
                 return evt
             if outcome == GiveUpOutcome.NO_ROUTE:
@@ -500,7 +499,7 @@ def _give_up(record: dict[str, Any], reason: str) -> bool:
                 return None
         return None
     evt = _write(do)
-    if evt is False:  # pruning keeps a waiting child's unit row: only a nested or joined child has none
+    if evt is False:
         logger.info("Subagent %s gave up on automatic resume (%s) but has no completion route", sid, reason)
     if not evt:
         return False

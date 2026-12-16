@@ -274,8 +274,7 @@ def auto_update_notifications(home: Path, config_get: Callable | None = None) ->
     from agent.safe_worker_policy import worker_config_snapshot
     from hermes_yaml import YAMLError
     from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
-    from hermes_cli.managed_scope import load_managed_config
-    from hermes_cli.config_store import ConfigStore, OnReadError
+    from hermes_cli.config_effective import load_policy_config
 
     log = logging.getLogger(__name__)
     try:
@@ -283,10 +282,11 @@ def auto_update_notifications(home: Path, config_get: Callable | None = None) ->
             # A frozen session snapshot cannot establish the current profile preference.
             if user_config_ignored() or worker_config_snapshot() is not None:
                 return "off"
-            # A merged read alone treats broken managed policy as absent.
-            load_managed_config(strict=True)
-            config = ConfigStore.for_home(home).read(on_error=OnReadError.RAISE, readonly=True, backup=False)
-            value = config["plugins"]["auto_update_notifications"]
+            config = load_policy_config(home)
+            plugins = config.get("plugins", {})
+            if not isinstance(plugins, dict):
+                raise TypeError("plugins must be a mapping")
+            value = plugins.get("auto_update_notifications", "all")
         else:
             value = config_get("plugins", "auto_update_notifications")
             if value is None:

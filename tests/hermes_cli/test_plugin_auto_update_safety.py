@@ -282,6 +282,61 @@ def test_unreadable_policy_never_releases_pending_update_details(tmp_path, monke
     assert len(claim_kept_notices()) == 4
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("layer", ["profile", "managed"])
+def test_dangling_policy_link_holds_updates_until_restored(tmp_path, monkeypatch, maintenance_tick, layer):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)
+    target = tmp_path / "policy.yaml"
+    target.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    folder = managed if layer == "managed" else tmp_path
+    (folder / "config.yaml").symlink_to(target)
+    assert claim_kept_notices() == []
+    target.unlink()
+    assert keep_startup_notice("unrelated")
+    assert claim_kept_notices() == ["unrelated"]
+    target.write_text("plugins: {auto_update_notifications: actionable}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 3
+    target.write_text("plugins: {auto_update_notifications: all}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 1
+    assert claim_kept_notices() == []
+
+
+def test_managed_policy_edit_during_claim_does_not_release_updates(tmp_path, monkeypatch, maintenance_tick):
+    from hermes_cli import managed_scope
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)
+    config = managed / "config.yaml"
+    config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    load = managed_scope.load_managed_config
+
+    def edit_after_read(**kwargs):
+        policy = load(**kwargs)
+        if policy:
+            config.write_text("plugins: [broken", encoding="utf-8")
+        return policy
+
+    assert keep_startup_notice("unrelated")
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_scope, "load_managed_config", edit_after_read)
+        assert claim_kept_notices() == ["unrelated"]
+    assert config.read_text(encoding="utf-8-sig") == "plugins: [broken"
+    assert claim_kept_notices() == []
+    config.unlink()
+    assert len(claim_kept_notices()) == 4
+    assert claim_kept_notices() == []
+
+
 def test_pending_failure_waits_for_a_claim_with_current_policy(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from agent import safe_worker_policy

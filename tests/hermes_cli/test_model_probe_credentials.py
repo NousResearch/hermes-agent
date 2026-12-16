@@ -247,6 +247,23 @@ def test_a_credential_pool_owning_the_endpoint_beats_the_model_block_on_every_pr
     assert set(keys.values()) == {"pool-key-5678"}, keys
 
 
+def test_pool_lookup_failure_keeps_endpoint_and_error_out_of_debug_log(monkeypatch, caplog):
+    from hermes_cli import runtime_provider
+    from hermes_cli.runtime_provider_custom import main_endpoint_key_for
+
+    def unreadable(*args, **kwargs):
+        raise OSError("private-store-detail")
+
+    monkeypatch.setattr(runtime_provider, "custom_provider_pool_key_candidates", unreadable)
+    url = "https://example.invalid/v1?token=private-endpoint-detail"
+    model = {"provider": "custom", "base_url": url, "api_key": "model-fallback"}
+    with caplog.at_level("DEBUG", logger="hermes_cli.runtime_provider"):
+        assert main_endpoint_key_for(model, url) == "model-fallback"
+    assert "Custom pool lookup" in caplog.text
+    assert "private-endpoint-detail" not in caplog.text
+    assert "private-store-detail" not in caplog.text
+
+
 def test_an_unavailable_config_backend_leaves_the_vision_probe_keyless(keyed, monkeypatch):
     """Resolving the endpoint's credential reads config; the backend's outage is a SystemExit on
     purpose, so it must not escape an optional probe and abort the image turn."""

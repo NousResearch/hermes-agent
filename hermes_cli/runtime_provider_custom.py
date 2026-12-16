@@ -807,8 +807,8 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         scope = {} if frozen is None else {"config": frozen}
         raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
         owner = _owning_entry(rp, base_url, provider_name)
-    except Exception:  # an unreadable config or auth store leaves the route to its config credential
-        logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
+    except Exception:  # health: allow BLE001 -- preserve config fallback; tracebacks can repeat endpoint secrets
+        logger.debug("Custom pool lookup failed")
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))

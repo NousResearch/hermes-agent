@@ -321,10 +321,8 @@ export function refChipLabel(type: string, id: string): string {
   return id.replace(/^\.\//, '') || id
 }
 
-/** Opens the referenced session the way a sidebar ⌘-click would: jump to it if
- *  it's already a tile/main, otherwise open a stacked tab (never steals main
- *  from under the chat you're reading). Lazy-imports so the composer's rich
- *  editor can pull this module in without booting the profile/REST stack. */
+/** Opens the referenced session like a sidebar ⌘-click. Lazy-imports so the
+ *  composer's rich editor can load without booting the profile/REST stack. */
 export function openSessionRef(value: string) {
   const { sessionId } = parseSessionRefValue(value)
 
@@ -333,8 +331,7 @@ export function openSessionRef(value: string) {
   }
 
   triggerHaptic('selection')
-  // The `tab` intent routes nothing; the visit entry uses the registered live router.
-  void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, () => undefined, 'tab'))
+  void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, null, 'tab'))
 }
 
 /** What activating a directive of a given kind does. The single source of truth
@@ -373,7 +370,7 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
 
 /** A `@session:<profile>/<id>` reference in the user transcript (directive
  *  segments), rendered as a chip like the other composer refs. Clicking it
- *  opens the session as a tab. */
+ *  opens the referenced chat. */
 export const SessionRefChip: FC<{
   label?: string
   value: string

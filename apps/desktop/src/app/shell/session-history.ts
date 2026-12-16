@@ -56,11 +56,15 @@ export type SessionHistoryNavigate = (to: string, options?: { replace?: boolean;
  * The window's live router navigator, registered by `useSessionHistoryReplay`.
  *
  * A visit is a state-only entry on the CURRENT route, so recording one never needs the caller's
- * router handle. Sidebar modifier/middle clicks, the row action menu and inline session refs open a
- * tab from outside the router and pass a no-op navigator; without this fallback their focus left no
- * history entry at all, so Back skipped the tab they had just opened.
+ * router handle. Sidebar gestures, row actions and session references can all
+ * open chats outside the router. Without this fallback, Back skipped those visits.
  */
 let liveNavigate: SessionHistoryNavigate | null = null
+
+/** Session links also need this router to replace main when tab stacking is disabled. */
+export function sessionHistoryNavigator(): SessionHistoryNavigate | null {
+  return liveNavigate
+}
 
 function registerSessionHistoryNavigate(navigate: SessionHistoryNavigate): () => void {
   liveNavigate = navigate
@@ -140,12 +144,14 @@ function historyState(): Record<string, unknown> {
  * is the chat the window was working in before the click — re-selecting it is not a visit.
  */
 export function noteSessionVisit(
-  navigate: SessionHistoryNavigate,
+  navigate: SessionHistoryNavigate | null,
   sessionId: string,
   scope: SessionTileWorkspaceScope,
   focus: { before: null | string; focused: 'main' | 'tile' | null }
 ): boolean {
-  if (!sessionId || sessionId === focus.before) {
+  const target = liveNavigate ?? navigate
+
+  if (!target || !sessionId || sessionId === focus.before) {
     return false
   }
 
@@ -158,7 +164,6 @@ export function noteSessionVisit(
   }
 
   const state = historyState()
-  const target = liveNavigate ?? navigate
 
   if (focus.focused === 'main') {
     // A page hides the route's chat, so the page entry itself is what Back must return to.

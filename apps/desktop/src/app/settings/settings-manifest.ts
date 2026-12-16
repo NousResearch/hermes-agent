@@ -225,6 +225,7 @@ export const SETTINGS_MANIFEST = {
         return { label, description }
       }
     },
+    sessionTabs: appearanceSetting('window-layout', ['session', 'chat', 'tabs', 'sidebar', 'middle click'], 'sessionTabs'),
     tabStrip: {
       ...appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
       // Portal decides its built-in zone strips itself; only classic exposes this global default.

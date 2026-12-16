@@ -37,6 +37,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { middleClickHandlers } from '@/lib/middle-click'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -53,8 +54,10 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
+import { canOpenSessionWindow } from '@/store/windows'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
@@ -309,7 +312,8 @@ function storedRowClickMutations(
 
 /** Provisional drafts only front their own tab; stored chats keep the classic shortcuts. */
 function activateSessionRow(input: {
-  event: MouseEvent<HTMLElement>
+  /** A middle-button gesture has no left-click event. */
+  event?: MouseEvent<HTMLElement>
   navigate: OpenSessionNavigate
   onArchive?: () => void
   onPin?: () => void
@@ -317,10 +321,11 @@ function activateSessionRow(input: {
   row: SessionInfo
   surface: ListSurface
 }): void {
-  // The window intent already falls back to a tab without a standalone window bridge.
-  const action = input.row.provisional ? 'resume' : resolveSessionRowClick(input.event, { canOpenWindow: true })
+  const action = input.event
+    ? resolveSessionRowClick(input.event, { canOpenWindow: canOpenSessionWindow() })
+    : 'newTab'
 
-  if (action === 'pin' || action === 'archive') {
+  if (!input.row.provisional && input.event && (action === 'pin' || action === 'archive')) {
     input.event.preventDefault()
     input.event.stopPropagation()
 
@@ -345,7 +350,7 @@ function activateSessionRow(input: {
     return
   }
 
-  if (action === 'newTab' || action === 'newWindow') {
+  if (action === 'newWindow' || (action === 'newTab' && $sessionTabsEnabled.get())) {
     openSession(input.row.id, input.navigate, action === 'newWindow' ? 'window' : 'tab', {
       workspaceMode: 'sessions',
       ownerRoute: sessionOwnerRouteFromRow(input.row)
@@ -781,22 +786,23 @@ function StoredSessionRow({
     </span>
   )
 
+  const activate = (event?: MouseEvent<HTMLElement>) =>
+    activateSessionRow({
+      event,
+      navigate,
+      ...storedRowClickMutations(ambiguous, actions.onArchive, pin.click),
+      onResumeSession: props.onResumeSession,
+      row,
+      surface
+    })
+
   const button = (
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
       data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event =>
-        activateSessionRow({
-          event,
-          navigate,
-          ...storedRowClickMutations(ambiguous, actions.onArchive, pin.click),
-          onResumeSession: props.onResumeSession,
-          row,
-          surface
-        })
-      }
+      onClick={activate}
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -864,6 +870,7 @@ function StoredSessionRow({
         aria-describedby={popoverOpenHere ? popoverId : undefined}
         aria-label={rowAccessibleName}
         className="portal-session-open"
+        {...middleClickHandlers(activate)}
         onBlur={() => {
           setBranchTipOpen(false)
 

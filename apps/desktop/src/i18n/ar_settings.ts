@@ -444,6 +444,9 @@ export const arSettings = {
       embedsAlways: 'دائما',
       embedsOff: 'إيقاف',
       embedsReset: count => `إعادة تعيين ${count} ${count === 1 ? 'خدمة مسموح بها' : 'خدمة مسموح بها'}`,
+      sessionTabsTitle: 'فتح المحادثات في علامات تبويب',
+      sessionTabsDesc:
+        'افتح علامة تبويب جديدة بزر + في الشريط الجانبي أو بالنقر مع Ctrl/⌘ أو بزر الفأرة الأوسط على محادثة. عطّل الخيار لاستخدام المحادثة الرئيسية.',
       resumeLastSessionTitle: 'إعادة فتح آخر محادثة عند التشغيل',
       resumeLastSessionDesc: 'متابعة من حيث توقفت عند بدء التطبيق. أوقفه للبدء دائمًا بمحادثة جديدة.',
       product: 'مبسط',

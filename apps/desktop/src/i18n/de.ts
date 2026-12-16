@@ -1117,6 +1117,9 @@ export const deOverrides = {
       sessionDensityCompact: 'Kompakt',
       sessionDensityComfortable: 'Komfortabel',
       sessionDensityDetailed: 'Detailreich',
+      sessionTabsTitle: 'Chats in Tabs öffnen',
+      sessionTabsDesc:
+        'Öffne mit + in der Seitenleiste, Strg/⌘-Klick oder Mittelklick auf einen Chat einen neuen Tab. Schalte die Option aus, um den Hauptchat zu verwenden.',
       tabStripTitle: 'Tab-Leiste',
       tabStripDesc:
         'Zeigt Tabs über einer Zone. Blendet sie automatisch aus, wenn eine Zone nur einen einzelnen Bereich enthält.',

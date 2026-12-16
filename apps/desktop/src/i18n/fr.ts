@@ -1124,6 +1124,9 @@ export const frOverrides = {
       sessionDensityCompact: 'Compacte',
       sessionDensityComfortable: 'Confortable',
       sessionDensityDetailed: 'Détaillée',
+      sessionTabsTitle: 'Ouvrir les discussions dans des onglets',
+      sessionTabsDesc:
+        'Le bouton + de la barre latérale, le clic avec Ctrl/⌘ et le clic du milieu ouvrent un nouvel onglet. Désactivez cette option pour réutiliser la discussion principale.',
       tabStripTitle: "Barre d'onglets",
       tabStripDesc:
         "Affiche les onglets au-dessus d'une zone. Le mode automatique les masque lorsqu'une zone ne contient qu'un seul panneau.",

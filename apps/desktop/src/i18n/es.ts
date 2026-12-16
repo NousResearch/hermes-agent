@@ -1121,6 +1121,9 @@ export const esOverrides = {
       sessionDensityCompact: 'Compacta',
       sessionDensityComfortable: 'Cómoda',
       sessionDensityDetailed: 'Detallada',
+      sessionTabsTitle: 'Abrir chats en pestañas',
+      sessionTabsDesc:
+        'Usa una pestaña nueva al pulsar + en la barra lateral o al hacer clic con Ctrl/⌘ o con el botón central en un chat. Desactívalo para usar el chat principal.',
       tabStripTitle: 'Barra de pestañas',
       tabStripDesc:
         'Muestra pestañas encima de una zona. Auto las oculta si hay un solo panel, salvo que haya otra zona de chat o de mosaico abierta.',

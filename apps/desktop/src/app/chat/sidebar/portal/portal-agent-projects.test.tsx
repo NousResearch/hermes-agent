@@ -38,6 +38,7 @@ import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -198,6 +199,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setSessionTabsEnabled(true)
   $contextMenu.set(null)
   cleanup()
   previewInterfaceMode(null)
@@ -506,6 +508,19 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
 
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it.each([false, true])('uses main for the project + when tabs are disabled (Ctrl = %s)', ctrlKey => {
+    setSessionTabsEnabled(false)
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }), { ctrlKey })
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
     expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
   })
 

@@ -18,6 +18,10 @@ class TestConvertTableToBullets:
             assert f"• Flags: {flags}" in rendered
             assert "• Status: KEEP" in rendered
 
+            # A later inline-code cell must not claim the glued closer (Greptile on #170904).
+            rendered = convert_table_to_bullets(f"| Flags | Code |\n| --- | --- |\n| plain | ok |\n| {flags} | `x` |")
+            assert "• Code: `x`" in rendered and f"**{flags}**" in rendered
+
         labeled = ("| Flags | Status |\n| --- | --- |\n"
                    "| Sam`ll attend | we`ll see | ok |\n| Two | plain | KEEP |")
         assert "• Status: KEEP" in convert_table_to_bullets(labeled)

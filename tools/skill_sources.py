@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -60,6 +61,11 @@ STATE_VERSION = 1
 HTTP_TIMEOUT_SECONDS = 10.0
 MAX_BODY_BYTES = 2 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 15
+HASH_CHUNK_BYTES = 1024 * 1024
+# A local source is opened without blocking and never as a controlling terminal: a
+# recorded path that is a FIFO or a device must not hang a skill load or a check.
+_LOCAL_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) \
+    | getattr(os, "O_BINARY", 0)
 _SOURCE_KINDS = ("url", "repo", "path")
 _HTTP_SCHEMES = ("http", "https")
 # Repository URLs we can check without a credential dance or an interactive prompt.
@@ -390,17 +396,47 @@ def _check_repo(value: str, revision: Optional[str]) -> tuple[str, str, Optional
     return "changed", f"new commits since the recorded revision (HEAD {head[:12]}, recorded {revision[:12]})", None
 
 
+class _NotARegularFile(OSError):
+    """The recorded path exists but is a directory, FIFO, socket or device."""
+
+
+def _read_local_source(path: Path, *, hash_it: bool) -> Optional[str]:
+    """Open a local source the way a check may: regular files only, never blocking.
+
+    Returns the streamed SHA-256 when *hash_it*, else None after proving the file is a
+    readable regular file (enough to report revoked access without reading anything).
+    Raises ``FileNotFoundError``, ``_NotARegularFile`` or another ``OSError``.
+    """
+    # stat first so a FIFO or device is refused before it is ever opened; fstat after
+    # opening closes the window where the path is swapped between the two.
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise _NotARegularFile("not a regular file")
+    fd = os.open(path, _LOCAL_OPEN_FLAGS)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _NotARegularFile("not a regular file")
+        if not hash_it:
+            return None
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, HASH_CHUNK_BYTES):
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def _check_path(value: str, baseline: dict[str, Any], retrieved: Optional[str]) -> tuple[str, str, Optional[dict[str, Any]]]:
     path = Path(os.path.expanduser(value))
     if not path.is_absolute():
         return "skipped", "path is not absolute after expanding ~", None
     try:
-        data = path.read_bytes() if path.is_file() else None
+        digest = _read_local_source(path, hash_it=True)
+    except FileNotFoundError:
+        return "unreachable", "file does not exist", None
+    except _NotARegularFile:
+        return "unreachable", "not a regular file", None
     except OSError as exc:
         return "unreachable", f"{type(exc).__name__}: {exc}"[:200], None
-    if data is None:
-        return "unreachable", "file does not exist", None
-    digest = _digest(data)
     known = isinstance(baseline.get("hash"), str) and bool(baseline["hash"])
     fresh = {"hash": digest, "retrieved": retrieved, "checked_at": _now_iso()}
     if not known:
@@ -474,18 +510,21 @@ def _local_path_status(entry: dict[str, Any], baseline: dict[str, Any]) -> Optio
     path = Path(os.path.expanduser(entry["value"]))
     if not path.is_absolute():
         return None
+    # Without a baseline for this revision no hash can tell a change, so the file is only
+    # opened (revoked access still reads as unreachable), never read through.
+    known = isinstance(baseline.get("hash"), str) and bool(baseline["hash"]) \
+        and baseline.get("retrieved") == entry.get("retrieved")
     try:
-        data = path.read_bytes()
+        digest = _read_local_source(path, hash_it=known)
     except OSError:
         return "unreachable"
-    known = isinstance(baseline.get("hash"), str) and baseline.get("retrieved") == entry.get("retrieved")
-    return "changed" if known and baseline["hash"] != _digest(data) else None
+    return "changed" if known and baseline["hash"] != digest else None
 
 
 def source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
     """A one-paragraph warning for ``skill_view`` when a recorded source is stale, else None.
 
-    Local files are re-hashed (cheap, read-only); ``url`` and ``repo`` sources report the
+    Local regular files are re-hashed when a baseline exists (streamed, read-only); ``url`` and ``repo`` sources report the
     verdict of the last ``hermes skills check`` — loading a skill never fetches anything,
     so a source the user can no longer reach is reported, never re-read.
     """

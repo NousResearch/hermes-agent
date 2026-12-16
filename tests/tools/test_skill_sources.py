@@ -114,7 +114,8 @@ def site():
 
 
 def git(*args, cwd=None):
-    completed = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    completed = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", check=True)
     return completed.stdout.strip()
 
 
@@ -282,14 +283,14 @@ class TestUrlSources:
         url, _handler, _server = site
         allow_private_urls(monkeypatch)
         skill_dir = write_skill("docs-skill", url_block(url))
-        skill_md_before = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        skill_md_before = (skill_dir / "SKILL.md").read_text(encoding="utf-8-sig")
 
         skill_sources.check_sources()
 
         state = skill_sources.load_state()
         assert f"url:{url}" in state["sources"]["docs-skill"]
         assert skill_sources.state_path().name == ".source_state.json"
-        assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == skill_md_before
+        assert (skill_dir / "SKILL.md").read_text(encoding="utf-8-sig") == skill_md_before
 
 
 # ── path sources ────────────────────────────────────────────────────────────
@@ -319,6 +320,57 @@ class TestPathSources:
         write_skill("notes-skill", "    sources:\n      - path: notes.md\n")
         rows = skill_sources.check_sources()
         assert [row["status"] for row in rows] == ["skipped"]
+
+    @pytest.mark.platforms("posix")
+    def test_a_fifo_or_directory_source_is_unreachable_without_hanging(self, tmp_path):
+        """A recorded path that is not a regular file must never block a check or a load."""
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        write_skill("notes-skill", f"    sources:\n      - path: {fifo}\n      - path: {tmp_path}\n")
+        skill_dir = skill_sources.get_skills_dir() / "notes-skill"
+        out = {}
+
+        def run():
+            out["rows"] = skill_sources.check_sources()
+            out["note"] = skill_sources.source_note("notes-skill", skill_dir)
+
+        worker = Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "reading a FIFO source blocked"
+        assert [(row["status"], row["detail"]) for row in out["rows"]] == [
+            ("unreachable", "not a regular file")] * 2
+        assert "could not be read" in out["note"]
+
+    @pytest.mark.platforms("posix")
+    def test_loading_without_a_baseline_reads_nothing_but_still_flags_revoked_access(self, tmp_path):
+        """No baseline means no hash can tell a change: the file is opened, not read through."""
+        proc_io = Path("/proc/self/io")
+        if not proc_io.exists():
+            pytest.skip("needs /proc/self/io to count bytes read")
+        large, revoked = tmp_path / "large.md", tmp_path / "revoked.md"
+        with open(large, "wb") as handle:
+            handle.truncate(64 * 1024 * 1024)  # sparse: costs no disk, still 64 MiB to read
+        revoked.write_text("secret\n", encoding="utf-8")
+        skill_dir = write_skill("notes-skill", f"    sources:\n      - path: {large}\n"
+                                               f"      - path: {revoked}\n")
+
+        def bytes_read() -> int:
+            fields = dict(line.split(": ") for line in proc_io.read_text(encoding="utf-8-sig").splitlines())
+            return int(fields["rchar"])
+
+        revoked.chmod(0)
+        try:
+            if os.access(revoked, os.R_OK):
+                pytest.skip("running as a user that ignores file modes")
+            before = bytes_read()
+            note = skill_sources.source_note("notes-skill", skill_dir)
+            read = bytes_read() - before
+        finally:
+            revoked.chmod(0o600)
+        assert read < 4 * 1024 * 1024, f"a source with no baseline was read through on load ({read} bytes)"
+        assert note is not None and f"{revoked} could not be read" in note
+        assert str(large) not in note
 
 
 # ── repo sources ────────────────────────────────────────────────────────────

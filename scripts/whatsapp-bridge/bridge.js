@@ -439,7 +439,9 @@ async function confirmPasskeyCode(code, signal) {
 
 async function startSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-  const version = await getWAVersion();
+  // LOCAL PIN (2026-12-01): Baileys master still serves 2.3000.1043857760, which WhatsApp rejects with 405.
+  // Matches upstream Baileys PR #2939. Remove when Hermes/Baileys ships the bump.
+  const version = [2, 3000, 1056633114] || await getWAVersion();
 
   sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -1006,7 +1008,53 @@ app.post('/edit', async (req, res) => {
   }
 });
 
-// Send media (image, video, document) natively
+// React to a message with one emoji (empty emoji retracts it). Baileys needs the target
+// message key: an omitted messageId means "the newest message the USER sent in this chat",
+// never our own message, and an explicit messageId may name a message we did not remember
+// (retractions after a restart) with `fromMe` saying whose it is.
+app.post('/react', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+
+  const { chatId, emoji, messageId, fromMe } = req.body || {};
+  if (!chatId) {
+    return res.status(400).json({ error: 'chatId is required' });
+  }
+  const text = typeof emoji === 'string' ? emoji : '';
+
+  try {
+    let stored = null;
+    let key;
+    if (messageId) {
+      stored = messageStore.get(messageId);
+      key = {
+        id: messageId,
+        remoteJid: stored?.key?.remoteJid || chatId,
+        fromMe: stored?.key ? Boolean(stored.key.fromMe) : fromMe === true,
+      };
+      if (stored?.key?.participant) key.participant = stored.key.participant;
+    } else {
+      stored = messageStore.lastFor(chatId, { fromMe: false });
+      if (!stored?.key?.id) {
+        return res.status(404).json({ error: `No message from the user in ${chatId} to react to` });
+      }
+      key = {
+        id: stored.key.id,
+        remoteJid: stored.key.remoteJid || chatId,
+        fromMe: Boolean(stored.key.fromMe),
+      };
+      if (stored.key.participant) key.participant = stored.key.participant;
+    }
+
+    const sent = await sendWithTimeout(chatId, { react: { text, key } });
+    trackSentMessageId(sent);
+    res.json({ success: true, chatId, messageId: key.id, fromMe: key.fromMe, emoji: text });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/send-media', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
@@ -1153,6 +1201,46 @@ app.post('/send-location', async (req, res) => {
   }
 });
 
+// LOCAL PATCH (leaddesk, Dec 1 2026): join a group from an invite link.
+// Upstream request: NousResearch/hermes-agent#80081. Re-apply after `hermes update`.
+function parseInviteCode(invite) {
+  const raw = String(invite || '').trim();
+  const m = raw.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]+)/);
+  const code = m ? m[1] : raw;
+  return /^[A-Za-z0-9]{10,40}$/.test(code) ? code : null;
+}
+
+// Preview a group from its invite link without joining
+app.post('/group-info', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+  const code = parseInviteCode(req.body?.invite);
+  if (!code) return res.status(400).json({ error: 'valid invite link or code required' });
+  try {
+    const info = await sock.groupGetInviteInfo(code);
+    res.json({ success: true, id: info?.id, subject: info?.subject, size: info?.size ?? info?.participants?.length, owner: info?.owner });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Join a group from its invite link; returns the group JID
+app.post('/join-group', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+  const code = parseInviteCode(req.body?.invite);
+  if (!code) return res.status(400).json({ error: 'valid invite link or code required' });
+  try {
+    const jid = await sock.groupAcceptInvite(code);
+    console.log(`[bridge] joined group via invite: ${jid}`);
+    res.json({ success: true, chatId: jid });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // Typing indicator
 app.post('/typing', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
@@ -1229,7 +1317,7 @@ app.get('/health', (req, res) => {
     sendReadReceipts: SEND_READ_RECEIPTS,
     // path.resolve, not realpath: the adapter compares against os.path.abspath, which keeps symlinks.
     session: path.resolve(SESSION_DIR),
-    capabilities: { outboundMentions: true },
+    capabilities: { outboundMentions: true, reactions: true },
   });
 });
 

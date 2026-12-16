@@ -33,8 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    completed_callbacks, get_provider, list_providers,
-    list_session_providers, native_flow)
+    completed_callbacks, get_provider, list_session_providers, native_flow)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
@@ -47,9 +46,9 @@ from hermes_cli.dashboard_auth.login_page import (
     render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
     render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
-from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_entries
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_entries, list_provider_entries
 from hermes_cli.dashboard_auth.request_utils import (
-    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
+    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path, keyed_identity)
 from hermes_cli.web_server_surface import private_launch, surface
 
 _log = logging.getLogger(__name__)
@@ -251,10 +250,17 @@ def _complete_login(request: Request, provider: str, session: Session, *, broker
     return _externalize_post_login_target(landing, _prefix(request)), False
 
 
+# PKCE cookie fields Hermes owns: the callback dispatches on ``provider`` and trusts ``next`` and
+# ``broker``. A provider's own segments never supply them, so a provider serialising its own name
+# (which may differ from its registry key) cannot redirect the callback to another registration.
+_HERMES_PKCE_FIELDS = frozenset({"provider", "next", "broker"})
+
+
 def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool, extra_pkce: dict[str, str]):
     """Run ``start_login`` and 302 to the IDP with the PKCE cookie set. That cookie is the only
     server-controlled channel surviving the round trip (IDPs echo back only code+state), so it
-    carries the provider's registry key *name* plus ``extra_pkce``."""
+    carries the provider's registry key *name* plus ``extra_pkce``, over whatever the provider's
+    own payload says for those fields."""
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:
@@ -262,8 +268,9 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
             _login_failure(request, name, "provider_unreachable")
         raise _http(503, f"Provider unreachable: {e}")
     resp = RedirectResponse(url=ls.redirect_url, status_code=302)
-    pkce = _provider_pkce_segments(ls.cookie_payload)
-    pkce.setdefault("provider", name)
+    pkce = {key: value for key, value in _provider_pkce_segments(ls.cookie_payload).items()
+            if key not in _HERMES_PKCE_FIELDS}
+    pkce["provider"] = name
     pkce.update(extra_pkce)
     _set_pkce(resp, request, pkce)
     return resp
@@ -482,9 +489,9 @@ async def auth_callback(
         _login_failure(request, provider_name, "state_mismatch")
         raise _http(400, "OAuth state mismatch (CSRF check failed)")
     try:
-        session = p.complete_login(
+        session = keyed_identity(p.complete_login(
             code=code, state=state, code_verifier=parts.get("verifier", ""),
-            redirect_uri=_redirect_uri(request))
+            redirect_uri=_redirect_uri(request)), provider_name)
     except InvalidCodeError as e:
         _login_failure(request, provider_name, "invalid_code")
         raise _http(400, f"Invalid code: {e}")
@@ -599,7 +606,8 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
         raise _http(400, "This native sign-in was started for a different provider; "
                          "use that provider's form or restart sign-in.")
     try:
-        session = p.complete_password_login(username=body.username, password=body.password)
+        session = keyed_identity(
+            p.complete_password_login(username=body.username, password=body.password), body.provider)
     except InvalidCredentialsError:
         _login_failure(request, body.provider, "invalid_credentials")
         raise _http(401, "Invalid credentials")
@@ -624,14 +632,14 @@ async def auth_logout(request: Request):
     at, rt = read_session_cookies(request, webapp_sign_in.cookie_gateway(request))
     # Best-effort revoke on every provider; failures logged, never raised. The access token too:
     # a long-TTL one outlives the refresh token and its cookie.
-    for provider in list_providers() if at or rt else ():
+    for name, provider in list_provider_entries() if at or rt else ():
         try:
             if rt:
                 provider.revoke_session(refresh_token=rt)
             if at:
                 provider.revoke_access_session(access_token=at)
         except Exception as e:
-            _log.warning("dashboard-auth: revoke on %r failed: %s", provider.name, e)
+            _log.warning("dashboard-auth: revoke on %r failed: %s", name, e)
     if rt:
         # After the revoke: a refresh that starts later is refused by the provider, an earlier one
         # in flight is barred from caching, and a cached rotation of this login is dropped.
@@ -744,11 +752,10 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
             {"error": "session_expired",
              "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
 
-    def _audit_unreachable(provider) -> None:
+    def _audit_unreachable(name: str) -> None:
         # Same audit record the cookie gate writes (``middleware._attempt_refresh``): without it
         # an IdP outage on this route reached only agent.log and the audit trail showed nothing.
-        _audit(request, AuditEvent.REFRESH_FAILURE, provider=provider.name,
-               reason="provider_unreachable")
+        _audit(request, AuditEvent.REFRESH_FAILURE, provider=name, reason="provider_unreachable")
 
     try:
         # Off the event loop: the provider call is synchronous network I/O and a slow IdP

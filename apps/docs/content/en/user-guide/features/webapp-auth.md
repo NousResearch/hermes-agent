@@ -506,6 +506,8 @@ Multiple providers can be registered side by side; `/login` lists all of them so
 Hermes reads your provider's `name` once, when it registers the provider. It must be a non-empty string, and that string stays the provider's name for as long as it is registered, even if `name` later answers something else:
 
 - `/login`, `/api/auth/providers` and `/api/status` show it, and sign-in dispatches on it.
+- The sign-in round trip returns to the provider that started it. Hermes writes the provider name, the post-login target and the native-app handle into its PKCE cookie itself; the same fields in your `start_login` payload are ignored.
+- The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it.
 - If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
 
 Important provider hooks and flags:

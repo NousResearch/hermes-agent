@@ -526,10 +526,14 @@ def _resolve_chat_argv(
     argv, cwd = _make_tui_argv(PROJECT_ROOT / "ui-tui", tui_dev=False)
     # Secrets kept — the spawned agent needs provider creds.  An explicit profile
     # scope overrides HERMES_HOME before config is bridged into the env.  A chat for
-    # another profile gets none of the launch profile's secrets: it loads its own.
-    from terminal_backends.local import build_subprocess_env
-    foreign = profile_dir is not None and not is_process_home(profile_dir)
-    env = build_subprocess_env(scrub_secrets=foreign, inherit_profile_home=True)
+    # another profile is Hermes for that profile and loads its own .env and sources:
+    # it gets none of the launch profile's residue or credentials.  Its TERMINAL_*
+    # exports are settled below, by the launch config's ownership.
+    from terminal_backends.local import build_subprocess_env, hermes_subprocess_env, strip_launch_profile_env
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
+    if profile_dir is not None and not is_process_home(profile_dir):
+        terminal = {key: value for key, value in env.items() if key.startswith("TERMINAL_")}
+        env = hermes_subprocess_env(base_env={**strip_launch_profile_env(env, profile_dir, routed=True), **terminal})
     if profile_dir is not None:
         env["HERMES_HOME"] = str(profile_dir)
     try:

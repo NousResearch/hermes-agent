@@ -306,7 +306,8 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
             body = "(no change)" if old == payload else "(only line endings change)"
     elif body is None:
         body = payload
-    body = sanitize_display_text(body)
+    # Redact BEFORE cutting: a secret sliced by the cut loses the prefix or ``KEY=`` that identifies it.
+    body = redact_approval_display(sanitize_display_text(body))
     cap = _PROTECTED_PREVIEW_MAX_CHARS
     if len(body) > cap:
         half = cap // 2

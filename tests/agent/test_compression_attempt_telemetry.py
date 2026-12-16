@@ -8,7 +8,7 @@ import pytest
 
 from agent.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
 from agent.context_compressor import ContextCompressor
-from tests.fakes.fake_llm_provider import Text
+from tests.fakes.fake_llm_provider import Error, Text
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -147,6 +147,7 @@ def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
 
     payload = _extract_telemetry(caplog)
     assert payload["aux_prompt_tokens"] is not None
+    assert payload["summary_output_chars"] == len(compressor._previous_summary)
     # Current main intentionally omits max_tokens from the aux summary call
     # (the summary budget is prompt-level guidance only), so no output
     # reservation is recorded.
@@ -158,6 +159,46 @@ def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
     raw_log = json.dumps(payload)
     assert "TOPSECRET_TRANSCRIPT_TEXT" not in raw_log
     assert "SANITIZED SUMMARY" not in raw_log
+
+
+def test_summary_output_chars_tracks_each_augmented_body_then_resets(fake_llm):
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    compressor.tail_token_budget = 10
+    compressor._session_id = "telemetry"
+    messages = _messages("inspect agent/example.py")
+    attempts = []
+    for raw in ("First 摘要", "Second summary with more detail"):
+        fake_llm.push_aux(Text(raw))
+        messages = compressor.compress(messages, force=True)
+        body = compressor._previous_summary
+        assert raw in body and "agent/example.py" in body and "session_search(" in body
+        assert any(compressor._with_summary_prefix(body) in m["content"] for m in messages)
+        attempts.append((compressor._last_compression_telemetry, len(body)))
+        messages.extend(_messages()[1:])
+
+    fake_llm.set_aux_responder(lambda _req: Error(404, "model not found"))
+    compressor.compress(messages, force=True)
+    assert compressor._last_summary_fallback_used
+    assert compressor._last_compression_telemetry["summary_output_chars"] is None
+    for telemetry, size in attempts:
+        assert telemetry["summary_output_chars"] == size
+        assert "摘要" not in json.dumps(telemetry, ensure_ascii=False)
+
+
+def test_rolled_back_prepared_summary_has_no_output_size(caplog):
+    from agent.conversation_compression_telemetry import _emit_compression_attempt_telemetry
+
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    attempt = compressor._begin_compression_telemetry(current_tokens=75_000)
+    attempt.update(prepared_summary=True, summary_output_chars=1234)
+    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        _emit_compression_attempt_telemetry(
+            _Agent(compressor), started_at=time.monotonic(), commit_status="aborted",
+            split_status="not_applicable", attempt_seed=attempt, history_rewritten=False,
+        )
+    payload = _extract_telemetry(caplog)
+    assert payload["prepared_summary"] is True
+    assert "summary_output_chars" not in payload
 
 
 def test_aux_call_telemetry_records_content_free_phase_timings():

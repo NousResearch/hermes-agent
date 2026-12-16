@@ -10,15 +10,23 @@ the window, recording which keys the export carries. A leg whose backend has no 
     just desktop-rig shoot scripts/desktop_rig/scenarios/usage_spend_window.py \\
         --expect "main.has_custom=False" --expect "head.has_custom=True" --expect "head.window_requests=10" \\
         --expect "head.export_private_hits=[]"
+
+Set ``USAGE_WINDOW_VIDEO=<dir>`` to also record each leg's screencast frames under ``<dir>/<leg>``.
 """
 
 import json
+import os
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
+# Only choices a user can click: the boot splash can cover a mounted Settings page, so each match
+# must also be the element hit at its own centre.
 PERIOD_OPTIONS = """[...document.querySelectorAll('[role="radio"], [role="tab"], button')]
-  .filter(e => e.getBoundingClientRect().width > 0 && /^(7d|30d|90d|Custom)$/.test(e.innerText.trim()))
+  .filter(e => { const r = e.getBoundingClientRect();
+    return r.width > 0 && /^(7d|30d|90d|Custom)$/.test(e.innerText.trim())
+      && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) })
   .map(e => e.innerText.trim())"""
 TABLE_ROWS = """[...document.querySelectorAll('[data-testid="usage-spend-window"] tbody tr')]
   .map(r => [...r.querySelectorAll('td')].map(c => c.innerText.trim()))"""
@@ -76,13 +84,25 @@ def _seed(home) -> None:
 
 
 def run(leg):
+    video = os.environ.get("USAGE_WINDOW_VIDEO")
+    if video:
+        leg.start_video(Path(video) / leg.name)
+    try:
+        _drive(leg, leg.hold if video else time.sleep)
+    finally:
+        if video:
+            leg.record("video_frames", str(leg.stop_video()))
+
+
+def _drive(leg, pause):
     leg.goto("/settings?tab=usage")
-    leg.wait_for(f"{PERIOD_OPTIONS}.length > 0", 60, "the period choices")
+    leg.wait_for(f"{PERIOD_OPTIONS}.length > 0", 180, "the period choices, unobstructed")
     options = leg.eval(PERIOD_OPTIONS)
     leg.record("period_options", options)
     leg.record("has_custom", "Custom" in options)
     if "Custom" not in options:
-        time.sleep(2)
+        pause(2)
+        leg.wait_for(f"{PERIOD_OPTIONS}.length === {len(options)}", 60, "the period choices before the shot")
         leg.shot("usage-periods")
         return
     _seed(leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes")
@@ -98,13 +118,13 @@ def run(leg):
     leg.record("table", rows)
     leg.record("window_requests", int(rows[-1][1]))
     leg.record("unrecorded", leg.dom_text('[data-testid="usage-window-unrecorded"]'))
-    time.sleep(1)
+    pause(1)
     leg.shot("usage-custom-window")
     leg.click(selector='[aria-label="Provider"]')
     leg.click("anthropic")
     leg.wait_for(f"{TABLE_ROWS}.length === 4 && {TABLE_ROWS}[3][1] === '2'", 30, "the provider filter")
     leg.record("anthropic_total", leg.eval(TABLE_ROWS)[-1])
-    time.sleep(1)
+    pause(1)
     leg.shot("usage-custom-provider")
     leg.eval(CAPTURE_EXPORT)
     leg.click("Export")

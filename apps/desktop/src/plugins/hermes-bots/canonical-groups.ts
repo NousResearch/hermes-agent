@@ -378,7 +378,11 @@ export function canonicalGroupRoster(
 
     if (pin) {
       const base = baseHandle(member)
-      const rivals = members.filter(other => other !== member && baseHandle(other).toLowerCase() === base.toLowerCase())
+      // A peer's handle is also its member id, so a renamed local member still owns its profile id.
+      const key = base.toLowerCase()
+      const rivals = members.filter(other => other !== member && (
+        baseHandle(other).toLowerCase() === key || (isLocal(other) && memberProfile(other).toLowerCase() === key)
+      ))
       const suffixed = rivals.length ? `${base}-${connectionSuffix(member, rivals)}` : base
       peerHandles.set(member, boundedHandle(suffixed, pin.profile))
     }

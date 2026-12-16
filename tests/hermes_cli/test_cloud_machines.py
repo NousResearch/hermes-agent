@@ -421,6 +421,35 @@ def test_sign_out_during_inflight_relist_prevents_resurrection_via_list_if_stale
     assert _rows(home) == {}
     assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "This device"
 
+def test_a_slow_login_refresh_never_holds_the_saved_connections_read(gateway, portal, monkeypatch):
+    """GET /api/gateway-connections answers inside its first-read deadline while the install token
+    is still being refreshed; the discovery then finishes in the background."""
+    from hermes_cli.cloud_agents import accounts, machines, state
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    started, release = threading.Event(), threading.Event()
+    real_install_session = accounts.install_session
+
+    def slow_login(*, fresh=False):
+        started.set()
+        assert release.wait(10)
+        return real_install_session(fresh=fresh)
+
+    monkeypatch.setattr(accounts, "install_session", slow_login)
+    watch = time.monotonic()
+    listed = http.get("/api/gateway-connections")
+    held = time.monotonic() - watch
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["connections"]] == ["local"]
+    assert started.is_set()  # the read left a discovery running, it did not skip one
+    assert held < machines.SNAPSHOT_WAIT_S + 0.75
+
+    release.set()  # the deferred discovery still reconciles the Cloud machines into the store
+    machines._discovery.join(10)
+    state.store.wait_relists(10)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [

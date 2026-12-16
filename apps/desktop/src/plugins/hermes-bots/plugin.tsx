@@ -46,12 +46,14 @@ import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
   $lastRoster,
+  botFriendlyNames,
   botHandle,
   botMentionTag,
   botSelectionKey,
   cachedUnionRoster,
   claimDefaultHandles,
   isActiveRosterBot,
+  mentionNameForms,
   migrateBotMeta,
   primeRoster,
   resolveRosterMentions
@@ -144,8 +146,17 @@ function buildOfferMentionTags(offered: RosterRow[]): {
   const tagCounts = new Map<string, number>()
 
   for (const profile of offered) {
-    const key = tagFor(profile).toLowerCase()
-    tagCounts.set(key, (tagCounts.get(key) || 0) + 1)
+    // Submit matches every alias a row carries (its name, its handle, its friendly names), so a
+    // tag the picker offers must count the same forms — not just the one it chose to show.
+    const forms = new Set([
+      String(profile.name || '').toLowerCase(),
+      botHandle(profile.name, profile).toLowerCase(),
+      ...botFriendlyNames(profile).flatMap(mentionNameForms)
+    ])
+
+    for (const key of forms) {
+      tagCounts.set(key, (tagCounts.get(key) || 0) + 1)
+    }
   }
 
   return { tagCounts, tagFor }

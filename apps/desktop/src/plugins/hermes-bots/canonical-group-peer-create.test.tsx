@@ -229,6 +229,18 @@ it('refuses a roster whose Bots would share a handle or id even after naming the
   expect('roster' in seated && seated.roster[1]).toMatchObject({ member_id: 'hermes', handle: 'hermes', display_name: 'Reviewer · Mac Mini' })
 })
 
+it('keeps a peer machine name distinct from a renamed local member id', () => {
+  const members = durableGroupChatMembers([
+    { name: 'coder', title: 'Alice', connectionId: 'local' },
+    peerRosterRow('mini', 'Coder')
+  ])
+  const result = canonicalGroupRoster(route, members, pin)
+  expect(result).toMatchObject({ roster: [
+    { member_id: 'coder', handle: 'alice' },
+    { profile: 'default', target: { kind: 'peer' } }
+  ] })
+})
+
 it('disambiguates colliding local friendly or machine handles instead of refusing group creation', () => {
   const onSpark = durableGroupChatMembers([
     { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },

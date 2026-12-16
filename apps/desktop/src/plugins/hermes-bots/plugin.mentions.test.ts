@@ -227,6 +227,21 @@ describe('Bot Chat reset guard', () => {
 })
 
 describe('@-mention completions', () => {
+  it.each([
+    { connectionId: 'local', connectionLabel: 'Spark', name: 'default' },
+    { connectionId: 'mini', connectionLabel: 'Spark', name: 'default', remoteSource: true, title: 'Lucy' }
+  ])('round-trips a profile tag also claimed by a machine on $connectionId', async machine => {
+    const { provide, handler } = await contributions({
+      focused: 'writer',
+      profiles: [
+        machine,
+        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+      ]
+    })
+    const item = provide('').find(row => row.insert.startsWith('@spark'))!
+    expect((await handler({ text: item.insert })).text).toContain('agent profile "spark"')
+  })
+
   it('offers the remote @name-device handle from the suffixed cache entry', async () => {
     const { provide } = await contributions()
 

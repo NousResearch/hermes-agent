@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import threading
 import time
 from dataclasses import replace
 from typing import Any, Optional
@@ -43,6 +44,10 @@ SNAPSHOT_WAIT_S = 1.0
 #: The longest a caller waits on a re-list it needs the answer of (one portal listing).
 RELIST_WAIT_S = 20.0
 _SCOPE_MESSAGE = SCOPE_MESSAGE
+#: The first-read discovery running for the saved-connections store (one at a time; a concurrent
+#: read joins it instead of starting a second login resolution).
+_discovery_lock = threading.Lock()
+_discovery: Optional[threading.Thread] = None
 
 
 def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Session] = None) -> None:
@@ -164,10 +169,42 @@ def list_if_stale(app_state: Any = None) -> None:
     call and lets go of stale rows. Listings are single-flight per account; only a never-listed
     account waits for its answer (:data:`SNAPSHOT_WAIT_S`) — a stale one refreshes in the
     background. *app_state* is the serving app's state (its public URL is part of self identity).
+
+    The whole discovery — the login refresh that resolves the bearer included — runs behind one
+    :data:`SNAPSHOT_WAIT_S` deadline: an expired token's refresh can take the auth request's full
+    timeout, and that must not hold the saved connections already on disk.
     """
+    # A Webapp read can be the first caller: sign-out detaches at once, since it makes no portal
+    # call, and the rest of the discovery runs behind the deadline below.
+    global _discovery
     with accounts.default_scope():
         if accounts.install_signed_out():
             _settle_install(None)  # sign-out detaches stale rows and restores "This device"
+            return
+    with _discovery_lock:
+        worker = _discovery
+        if worker is None or not worker.is_alive():
+            worker = spawn_context_thread(lambda: _reconcile(app_state), name="cloud-machines-first-read")
+            _discovery = worker
+            worker.start()
+    worker.join(SNAPSHOT_WAIT_S)  # past the deadline the discovery finishes in the background
+
+
+def _reconcile(app_state: Any) -> None:
+    """One read's discovery off the request thread: a failure is logged, never raised."""
+    try:
+        _discover(app_state)
+    except Exception:  # a Cloud refresh never breaks the saved connections it feeds
+        logger.warning("Hermes Cloud machines were not reconciled for the connections read",
+                       exc_info=True)
+
+
+def _discover(app_state: Any) -> None:
+    """Resolve the install login, then start (waiting at most :data:`SNAPSHOT_WAIT_S` for a
+    never-listed account) the re-list that feeds the store."""
+    with accounts.default_scope():
+        if accounts.install_signed_out():
+            _settle_install(None)  # signed out while this discovery waited to run
             return
         pending: list[tuple[Account, Session, bool]] = []
         for account, session in accounts.sessions():

@@ -251,55 +251,61 @@ async def test_kanban_run_concurrent_retries_converge_and_distinct_tasks_do_not_
     assert r1["result"]["session_id"] == r2["result"]["session_id"]
 
     # 2) A slow policy read on tid1 retry must not block an unrelated task tid2.
+    sid1 = r1["result"]["session_id"]
     entered_tid1 = threading.Event()
     release_tid1 = threading.Event()
-    real_saved = session_kanban._saved_kanban_receipt if hasattr(session_kanban, "_saved_kanban_receipt") else None
-    if real_saved is not None:
-        def gated_saved(s, sid):
-            if tid1 in str(sid):
-                entered_tid1.set()
-                release_tid1.wait(5.0)
-            return real_saved(s, sid)
-        monkeypatch.setattr(session_kanban, "_saved_kanban_receipt", gated_saved)
+    real_saved = session_kanban._saved_kanban_receipt
 
+    def gated_saved(s, sid):
+        if sid == sid1:
+            entered_tid1.set()
+            release_tid1.wait(5.0)
+        return real_saved(s, sid)
+
+    monkeypatch.setattr(session_kanban, "_saved_kanban_receipt", gated_saved)
+
+    t1 = None
     try:
-        if real_saved is not None:
-            t1 = asyncio.create_task(
-                owner.dispatch(
-                    {
-                        "id": 12,
-                        "method": "kanban.run",
-                        "params": {
-                            "board": board,
-                            "task_id": tid1,
-                            "run_id": run1,
-                            "claim_lock": lock1,
-                            "db": str(db_path),
-                        },
-                    }
-                )
+        t1 = asyncio.create_task(
+            owner.dispatch(
+                {
+                    "id": 12,
+                    "method": "kanban.run",
+                    "params": {
+                        "board": board,
+                        "task_id": tid1,
+                        "run_id": run1,
+                        "claim_lock": lock1,
+                        "db": str(db_path),
+                    },
+                }
             )
-            await asyncio.to_thread(entered_tid1.wait, 5.0)
-            r_other = await asyncio.wait_for(
-                owner.dispatch(
-                    {
-                        "id": 13,
-                        "method": "kanban.run",
-                        "params": {
-                            "board": board,
-                            "task_id": tid2,
-                            "run_id": run2,
-                            "claim_lock": lock2,
-                            "db": str(db_path),
-                        },
-                    }
-                ),
-                timeout=10.0,
-            )
-            assert "result" in r_other, r_other
-            release_tid1.set()
-            assert "result" in await asyncio.wait_for(t1, timeout=10.0)
+        )
+        assert await asyncio.to_thread(entered_tid1.wait, 5.0), "tid1 retry did not reach _saved_kanban_receipt gate"
+        r_other = await asyncio.wait_for(
+            owner.dispatch(
+                {
+                    "id": 13,
+                    "method": "kanban.run",
+                    "params": {
+                        "board": board,
+                        "task_id": tid2,
+                        "run_id": run2,
+                        "claim_lock": lock2,
+                        "db": str(db_path),
+                    },
+                }
+            ),
+            timeout=10.0,
+        )
+        assert "result" in r_other, r_other
+        assert r_other["result"]["session_id"] != sid1
+        assert not t1.done(), "tid1 should still be blocked while tid2 finished concurrently"
+        release_tid1.set()
+        assert "result" in await asyncio.wait_for(t1, timeout=10.0)
     finally:
         release_tid1.set()
+        if t1 is not None and not t1.done():
+            t1.cancel()
         await owner.close()
         store.close_all_db_handles()

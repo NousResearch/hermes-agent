@@ -164,7 +164,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const shellExec = useCallback(
     (cmd: string, destination = captureDestination(), item?: QueueItem) => {
       const focused = () => isCurrentDestination(destination)
-      appendMessage({ role: 'user', text: `!${cmd}` })
+      appendMessage({ role: 'user', text: `!${cmd}`, userSource: 'shell' })
       patchUiState({ busy: true, status: 'running…' })
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd, session_id: destination.sid })

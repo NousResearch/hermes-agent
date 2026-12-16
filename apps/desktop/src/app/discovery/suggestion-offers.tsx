@@ -1,10 +1,11 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { offerSchedule, VISIBLE_OFFER_LIMIT, visibleOffers } from '@/lib/suggestion-offers'
+import { $freshDraftKey } from '@/store/composer'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
   $offerTombstones,
@@ -45,10 +46,20 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   const [notice, setNotice] = useState('')
   const connectionId = owner?.connectionId
   const profile = owner?.profile
+  const draftKey = useStore($freshDraftKey)
+  const view = useRef(0)
+
+  useLayoutEffect(() => {
+    setBusy(null)
+    setNotice('')
+    setAll(false)
+
+    return () => {
+      view.current++
+    }
+  }, [connectionId, profile, target, draftKey])
 
   useEffect(() => {
-    setNotice('')
-
     if (profile === undefined) {
       return
     }
@@ -74,10 +85,24 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   }
 
   const accept = async (offer: CronSuggestion) => {
+    const started = view.current
+    const current = () => {
+      const focused = $focusedAgentOwner.get()
+      return (
+        started === view.current &&
+        draftKey === $freshDraftKey.get() &&
+        focused &&
+        offerOwnerKey(focused) === state.owner
+      )
+    }
     setBusy(offer.id)
 
     try {
       const result = await acceptSuggestionOffer(owner, offer.id)
+
+      if (!current()) {
+        return
+      }
 
       if (result?.kind === 'step') {
         requestComposerInsert(result.draft, { target })
@@ -87,14 +112,22 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
         setNotice(copy.scheduled(offer.title))
       }
     } catch {
-      setNotice(copy.acceptFailed)
+      if (current()) {
+        setNotice(copy.acceptFailed)
+      }
     } finally {
-      setBusy(null)
+      if (started === view.current) {
+        setBusy(null)
+      }
     }
   }
 
   const dismiss = async (offer: CronSuggestion) => {
-    setNotice((await dismissSuggestionOffer(owner, offer.id)) ? '' : copy.dismissFailed)
+    const started = view.current
+    const dismissed = await dismissSuggestionOffer(owner, offer.id)
+    if (started === view.current) {
+      setNotice(dismissed ? '' : copy.dismissFailed)
+    }
   }
 
   return (

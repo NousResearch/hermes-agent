@@ -115,7 +115,9 @@ export async function dismissSuggestionOffer(
     return false
   }
 
-  void refreshSuggestionOffers(owner, api)
+  if ($suggestionOffers.get().owner === offerOwnerKey(owner)) {
+    void refreshSuggestionOffers(owner, api)
+  }
 
   return true
 }
@@ -142,6 +144,9 @@ export async function acceptSuggestionOffer(
     const result = await api.accept(owner, id)
 
     setTombstone(key, true)
+    if ($suggestionOffers.get().owner !== offerOwnerKey(owner)) {
+      return null
+    }
     void refreshSuggestionOffers(owner, api)
 
     return result.kind === 'step' && !result.opened ? null : result

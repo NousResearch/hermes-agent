@@ -215,6 +215,27 @@ async def test_relay_message_read_after_stop_survives_fence_during_prepare(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_rewritten_relay_stop_keeps_its_read_order(tmp_path, monkeypatch):
+    from gateway.relay.ws_transport import _event_from_wire
+    from gateway.session_ingress_context import relay_callback
+    from gateway.session_authority import route_order
+
+    async def rewrite(**_kwargs):
+        return {"action": "rewrite", "text": "/stop"}
+
+    _hook(rewrite)
+    async with _relay(tmp_path, monkeypatch) as (adapter, _, _, authority, _tasks):
+        event = _event_from_wire(_inbound("command", text="/stop now"))
+        with relay_callback(adapter._transport, event):
+            later = next(route_order)
+            rewritten = await authority.runner._hm_pre_gateway_dispatch_hook(event, event.source)
+            assert rewritten.text == "/stop"
+            key = authority.runner._session_key_for_source(event.source)
+            await authority.runner._hm_stop_owner_turn(key, arrival=getattr(rewritten, "_relay_arrival", None))
+            authority.check_relay_arrival(key, later)
+
+
+@pytest.mark.asyncio
 async def test_passthrough_read_before_stop_but_decoded_after_is_fenced(tmp_path, monkeypatch):
     from gateway.relay.ws_transport import WebSocketRelayTransport, _event_from_wire
     from gateway.session_ingress_context import relay_passthrough_event

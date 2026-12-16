@@ -99,6 +99,8 @@ def carry_callback(event, rewritten):
     for bound_var in (_callback, _relay_callback):
         bound = bound_var.get()
         if bound is not None and bound[1] is event and rewritten.source is event.source:
+            if bound_var is _relay_callback:
+                rewritten._relay_arrival = event._relay_arrival
             bound_var.set((bound[0], rewritten, *bound[2:]))
 
 

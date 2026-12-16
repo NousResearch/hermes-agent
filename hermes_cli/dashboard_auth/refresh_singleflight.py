@@ -124,13 +124,13 @@ def refresh_session_coalesced(
     (``scan_session_providers`` semantics, so callers keep their 503-not-relogin handling).
     Synchronous and network-bound: async callers run it in a threadpool.
     """
-    def _call(provider: DashboardAuthProvider):
-        session = _refresh_provider(provider, token)
+    def _call(entry):
+        session = _refresh_provider(entry.provider, token)
         if session is None:
             if on_rejected is not None:
-                on_rejected(provider)
+                on_rejected(entry.provider)
             return None
-        return session, provider.name
+        return session, entry.name  # the registry key, which later requests hint and dispatch on
 
     return scan_session_providers(
         provider_hint, _call, phase=phase, log=log, on_unreachable=on_unreachable)

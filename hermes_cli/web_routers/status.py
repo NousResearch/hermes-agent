@@ -443,8 +443,8 @@ def _auth_registrations() -> dict[str, Any]:
     ``provider.name``: a provider whose name later reports another provider's must not appear twice
     in one field and under its own key in the other."""
     try:
-        from hermes_cli.dashboard_auth.registry import _registry
-        return _registry.merged()
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
+        return {entry.name: entry.provider for entry in list_provider_entries()}
     except Exception:  # health: allow BLE001 -- early startup: the registry is not importable yet
         return {}
 

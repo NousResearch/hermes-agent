@@ -126,6 +126,10 @@ def stage_surface_switch_note(agent: Any, prompt: str, conversation_history: Any
     if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
         return False
     reply = getattr(agent, "_reply_surface", None)
+    # A spoken reply can carry an ordinary client stamp. Don't tell it to read out
+    # file paths or consume the switch the next typed turn still needs.
+    if isinstance(reply, str) and getattr(agent, "_spoken_reply_pending", False) is True:
+        return False
     current = reply if isinstance(reply, str) else str(getattr(agent, "platform", "") or "").strip()
     if not current:
         return False

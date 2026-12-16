@@ -27,7 +27,7 @@ from persistence.authority.coordination import (
     DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_RETENTION_SECONDS,
     TURN_LEASE_SWEEP_GRACE_SECONDS, DelegationRecord, DelegationRecovery, DeliveryState, FinishedDelegationRow,
     HandoffState, HandoffStatus, InflightDelegation, OrphanCompletion, OwnerStamp, PendingCompletion, PendingHandoff,
-    RecordedOwner,
+    RecordedOwner, cancelled_delegation_payload,
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 from process_identity import holder_process_is_dead
@@ -89,6 +89,15 @@ def _claim_lease_row(conn, table: str, key_col: str, key: str, holder: str, now:
     return owner is not None and owner["holder"] == holder, reclaimed_holder
 
 
+def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_error=None):
+    """Resolve delivery under the same write lock as the outcome, including for a stale boot plan."""
+    row = conn.execute("SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
+    if row and row[0] == DeliveryState.DROPPED:
+        delivery = DeliveryState.DROPPED
+        event, result = cancelled_delegation_payload(event, result, cancelled_error)
+    return json.dumps(event), json.dumps(result), delivery
+
+
 # The in-memory offer of each returned completion stays with the caller.
 def _replay_pending(conn, rows, now: float) -> tuple[PendingCompletion, ...]:
     """Each pending ``(delegation_id, event_json, completed_at, dispatched_at)`` row as a completion to offer, or
@@ -146,6 +155,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def _ledger_read(self, read):
         """``read(conn)`` on a read connection with the ledgers' lock wait."""
         with self._store.holder()._read_ctx_with_timeout(LEDGER_PATIENCE_S) as conn:
+            return read(conn)
+
+    def _ledger_probe_read(self, read):
+        """``read(conn)`` on a read connection keeping the handle's own lock wait (no table setup)."""
+        with self._store.holder()._read_ctx() as conn:
             return read(conn)
 
     def _ledger_setup(self, step) -> None:
@@ -504,36 +518,37 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # (every child of the unit waits on a promised automatic resume) is recorded but never offered.
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float,
                                      event: JsonValue, result: JsonValue,
-                                     delivery: Literal["pending", "delivered"] = "pending") -> None:
+                                     delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
         now = time.time()
         def _do(conn):
-            conn.execute("""UPDATE async_delegations SET state=?, completed_at=?, updated_at=?,
+            payload = _completion_payload(conn, delegation_id, event, result, delivery)
+            cursor = conn.execute("""UPDATE async_delegations SET state=?, completed_at=?, updated_at=?,
                    event_json=?, result_json=?, delivery_state=?
-                   WHERE delegation_id=?""",
-                (state, completed_at, now,
-                 json.dumps(event), json.dumps(result), delivery, delegation_id))
+                   WHERE delegation_id=?""", (state, completed_at, now, *payload, delegation_id))
+            return DeliveryState(payload[2]) if cursor.rowcount else None
         with translated():
-            self._ledger_write(_do)
+            return self._ledger_write(_do)
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> Optional[DeliveryState]:
         """Merge one finished child of a still-running unit into the stored partial by ``task_index``; the caller
         redacts ``entry``, and the stored partial holds only entries redacted that way."""
         if not isinstance(entry, Mapping):
             raise AuthorityRefusal("invalid_params", field="entry")
         def _do(conn):
-            row = conn.execute("SELECT result_json FROM async_delegations WHERE delegation_id=? AND state='running'",
+            row = conn.execute("SELECT result_json, delivery_state FROM async_delegations WHERE delegation_id=? AND state='running'",
                                (delegation_id,)).fetchone()
             if row is None:
-                return
+                return None
             partial = json.loads(row[0] or "{}") or {}
             results = [r for r in partial.get("results") or [] if r.get("task_index") != entry.get("task_index")]
             results.append(dict(entry))
             conn.execute("UPDATE async_delegations SET result_json=?, updated_at=? WHERE delegation_id=? AND state='running'",
                          (json.dumps({"results": results, "partial": True}), time.time(), delegation_id))
+            return DeliveryState(row[1])
         with translated():
-            self._ledger_write(_do)
+            return self._ledger_write(_do)
 
     # Each recovery lands only while its row keeps the state and ``updated_at`` the caller read, after the subagent
     # records still held by their dead owners; the caller probes owners and builds each record and event outside the
@@ -549,9 +564,10 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 cursor = conn.execute("""UPDATE async_delegations SET state='unknown', completed_at=?,
                        updated_at=?, event_json=?, result_json=?, delivery_state=?
                        WHERE delegation_id=? AND state=? AND updated_at=?""",
-                    (recovery.completed_at, now, json.dumps(recovery.event), json.dumps(recovery.result),
-                     recovery.delivery, recovery.delegation_id, recovery.expected_state,
-                     recovery.expected_updated_at))
+                    (recovery.completed_at, now,
+                     *_completion_payload(conn, recovery.delegation_id, recovery.event, recovery.result,
+                                          recovery.delivery, recovery.cancelled_error),
+                     recovery.delegation_id, recovery.expected_state, recovery.expected_updated_at))
                 recovered += cursor.rowcount
             return recovered
         with translated():

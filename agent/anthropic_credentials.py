@@ -11,7 +11,6 @@ re-reads them on every ``load_pool()``, so a failed write here is a failed refre
 
 import base64
 import contextlib
-import functools
 import hashlib
 import json
 import logging
@@ -385,10 +384,11 @@ def read_claude_code_credentials() -> Optional[dict[str, Any]]:
     non-expired one (Claude Code 2.1.x refreshes one source but not the other), else the later ``expiresAt`` so a
     refresh uses the freshest refreshToken. ~/.claude.json primaryApiKey is deliberately excluded.
 
-    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false`` is enforced here:
-    every resolver, pool seed/sync and 401 refresher then sees "no Claude Code login" and never touches the file."""
-    from agent.credential_sources import adopt_external_logins_enabled
-    if not adopt_external_logins_enabled():
+    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false`` and a provider plugin
+    serving this login are enforced here: every resolver, pool seed/sync and 401 refresher then sees "no Claude
+    Code login" and never touches the file."""
+    from agent.credential_sources import adopt_claude_code_login_enabled
+    if not adopt_claude_code_login_enabled():
         return None
     kc_creds = _read_claude_code_credentials_from_keychain()
     file_creds = _read_claude_code_credentials_from_file()
@@ -779,7 +779,7 @@ def _mirror_claude_code_credentials_to_keychain(
 # ── Resolution ──
 
 
-def _resolve_claude_code_token_from_credentials(creds: Optional[dict[str, Any]] = None) -> Optional[str]:
+def _resolve_claude_code_token_from_credentials(creds: Optional[dict[str, Any]] = None, *, refresh: bool = True) -> Optional[str]:
     """Resolve a token from Claude Code credential files, refreshing if needed."""
     creds = creds or read_claude_code_credentials()
     if not creds:
@@ -791,6 +791,8 @@ def _resolve_claude_code_token_from_credentials(creds: Optional[dict[str, Any]] 
     if is_claude_code_token_valid(creds):
         logger.debug("Using Claude Code credentials (auto-detected)")
         return creds["accessToken"]
+    if not refresh:
+        return None
     logger.debug("Claude Code credentials expired — attempting refresh")
     refreshed = _refresh_oauth_token(creds)
     if not refreshed:
@@ -798,12 +800,12 @@ def _resolve_claude_code_token_from_credentials(creds: Optional[dict[str, Any]] 
     return refreshed or None
 
 
-def _prefer_refreshable_claude_code_token(env_token: str, creds: Optional[dict[str, Any]]) -> Optional[str]:
+def _prefer_refreshable_claude_code_token(env_token: str, creds: Optional[dict[str, Any]], claude_token) -> Optional[str]:
     """Prefer refreshable Claude Code creds over a static env OAuth token: Hermes historically persisted setup tokens
     into ANTHROPIC_TOKEN, and that static token would otherwise win before the refreshable file is inspected."""
     if not (env_token and _is_oauth_token(env_token) and isinstance(creds, dict) and creds.get("refreshToken")):
         return None
-    resolved = _resolve_claude_code_token_from_credentials(creds)
+    resolved = claude_token(creds)
     if resolved and resolved != env_token:
         logger.debug("Preferring Claude Code credential file over static env OAuth token so refresh can proceed")
         return resolved
@@ -815,11 +817,18 @@ def _resolve_anthropic_pool_token(*, skip_borrowed: bool = False) -> Optional[st
     refresh=False`` (never ``select()``) so diagnostic call sites (account_usage, ``hermes models``) never mutate
     auth.json or hit the network; refresh-on-expiry belongs to the API call path's pool recovery."""
     try:
-        from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
+        from agent.credential_pool import load_pool
         entries, _pending = load_pool("anthropic")._available_entries(clear_expired=False, refresh=False)
     except Exception:
         logger.debug("Failed to read Anthropic credential_pool", exc_info=True)
         return None
+    return _anthropic_pool_token_from_entries(entries, skip_borrowed=skip_borrowed)
+
+
+def _anthropic_pool_token_from_entries(entries: list[Any], *, skip_borrowed: bool) -> Optional[str]:
+    """Choose the same unspent OAuth login for a runtime resolution and a read-only cache lookup."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+
     for entry in entries:
         if skip_borrowed and entry.source == "claude_code":
             continue
@@ -882,20 +891,17 @@ def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
 
     With *model*, a token the credential pool has benched for that model resolves to ``None``
     instead of being handed straight back to the caller that just saw it rate-limited."""
-    _read_creds = functools.cache(read_claude_code_credentials)  # read the file at most once per resolve
+    token = select_anthropic_fallback(lambda: _resolve_anthropic_pool_token(skip_borrowed=True),
+                                      _resolve_claude_code_token_from_credentials)
+    return _available_anthropic_token(token, model)
+
+
+def select_anthropic_fallback(pool_token, claude_token) -> Optional[str]:
+    """Shared fallback order; callers supply either runtime or read-only credential access."""
     token = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
     if token:
-        return _available_anthropic_token(
-            _prefer_refreshable_claude_code_token(token, _read_creds()) or token, model,
-        )
-    api_key = _first_env("ANTHROPIC_API_KEY")  # an explicit API key must not be shadowed by discovered OAuth creds
-    if api_key:
-        return _available_anthropic_token(api_key, model)
-    # The pool's claude_code row mirrors the same externally owned refresh grant.
-    return _available_anthropic_token(
-        _resolve_anthropic_pool_token(skip_borrowed=True) or _resolve_claude_code_token_from_credentials(_read_creds()),
-        model,
-    )
+        return _prefer_refreshable_claude_code_token(token, read_claude_code_credentials(), claude_token) or token
+    return _first_env("ANTHROPIC_API_KEY") or pool_token() or claude_token(read_claude_code_credentials())
 
 
 def native_anthropic_fallback_token(base_url: Any, *, model: Optional[str] = None) -> str:

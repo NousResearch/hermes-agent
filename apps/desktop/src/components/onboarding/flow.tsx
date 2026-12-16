@@ -9,20 +9,27 @@ import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
   cancelOnboardingFlow,
+  type CliLoginFlow,
+  closeManualOnboarding,
   copyDeviceCode,
   copyExternalCommand,
   type OnboardingContext,
   type OnboardingFlow,
   type OnboardingSignedIn,
   recheckExternalSignin,
+  reopenCliSignInPage,
+  retryFailedSignIn,
+  setCliSignInCode,
   setOnboardingCode,
   setOnboardingModel,
+  startCliSignIn,
   startManualOnboarding,
-  startProviderOAuth,
+  submitCliSignInCode,
   submitOnboardingCode
 } from '@/store/onboarding'
 import type { OAuthProvider } from '@/types/hermes'
@@ -87,7 +94,7 @@ export function FlowPanel({
             {t.onboarding.useApiKeyInstead}
           </Button>
           {failedProvider ? (
-            <Button onClick={() => void startProviderOAuth(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
+            <Button onClick={() => void retryFailedSignIn(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
           ) : null}
         </div>
       </div>
@@ -118,6 +125,12 @@ export function FlowPanel({
         </FlowFooter>
       </Step>
     )
+  }
+
+  const cliStep = cliSignInStep(flow, ctx, title, t)
+
+  if (cliStep) {
+    return cliStep
   }
 
   if (flow.status === 'external_pending') {
@@ -158,6 +171,123 @@ export function FlowPanel({
           {t.onboarding.waitingAuthorize}
         </span>
         <CancelBtn size="sm" />
+      </FlowFooter>
+    </Step>
+  )
+}
+
+/** The steps of a CLI provider sign-in Hermes runs itself (`cli_login` on the card); null for any other flow. */
+function cliSignInStep(
+  flow: OnboardingFlow,
+  ctx: OnboardingContext,
+  title: string,
+  t: ReturnType<typeof useI18n>['t']
+): React.ReactNode {
+  if (flow.status === 'cli_login') {
+    return <CliSignInPanel ctx={ctx} flow={flow} title={title} />
+  }
+
+  if (flow.status === 'cli_account_done') {
+    const c = t.onboarding.cliSignIn
+
+    return (
+      <Step title={flow.account === 'new' ? c.accountAddedTitle : c.signedInAgainTitle}>
+        <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-done">
+          {flow.account === 'new' ? c.accountAdded(title) : c.signedInAgain(title)}
+        </p>
+        <FlowFooter>
+          <Button onClick={closeManualOnboarding}>{t.common.done}</Button>
+        </FlowFooter>
+      </Step>
+    )
+  }
+
+  if (flow.status === 'external_pending' && flow.provider.cli_login) {
+    const c = t.onboarding.cliSignIn
+
+    return (
+      <Step title={t.onboarding.signInWith(title)}>
+        <p className="text-sm text-muted-foreground">{c.intro}</p>
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none">{c.runYourself}</summary>
+          <div className="mt-2 grid gap-2">
+            <CodeBlock
+              copied={flow.copied}
+              onCopy={() => void copyExternalCommand()}
+              text={flow.provider.cli_command}
+            />
+            <Button className="justify-self-end" onClick={() => void recheckExternalSignin(ctx)} variant="outline">
+              {t.onboarding.signedIn}
+            </Button>
+          </div>
+        </details>
+        <FlowFooter
+          left={
+            flow.provider.docs_url ? (
+              <DocsLink href={flow.provider.docs_url}>{t.onboarding.docs(title)}</DocsLink>
+            ) : null
+          }
+        >
+          <CancelBtn />
+          <Button data-slot="cli-sign-in-start" onClick={() => void startCliSignIn(flow.provider, ctx)}>
+            {c.startButton}
+          </Button>
+        </FlowFooter>
+      </Step>
+    )
+  }
+
+  return null
+}
+
+function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: CliLoginFlow; title: string }) {
+  const { t } = useI18n()
+  const c = t.onboarding.cliSignIn
+  const submit = () => void submitCliSignInCode(ctx)
+
+  return (
+    <Step title={t.onboarding.signInWith(title)}>
+      <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-status">
+        {flow.opened ? c.opened : c.starting}
+      </p>
+      {flow.opened ? (
+        <label className="grid gap-1.5 text-xs text-muted-foreground">
+          {c.codeLabel}
+          <Input
+            disabled={flow.submitting}
+            onChange={e => setCliSignInCode(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+            placeholder={c.codePlaceholder}
+            value={flow.code}
+          />
+        </label>
+      ) : null}
+      {flow.message ? (
+        <p className="flex items-center gap-1.5 text-xs text-destructive" data-slot="cli-sign-in-message">
+          <ErrorIcon className="shrink-0" size="0.75rem" />
+          {flow.message}
+        </p>
+      ) : null}
+      <FlowFooter
+        left={
+          flow.opened ? (
+            <Button onClick={() => void reopenCliSignInPage()} size="inline" variant="text">
+              <ExternalLink className="size-3" />
+              {c.reopen}
+            </Button>
+          ) : null
+        }
+      >
+        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="size-3 animate-spin" />
+          {c.waiting}
+        </span>
+        <CancelBtn size="sm" />
+        {flow.opened ? (
+          <Button disabled={!flow.code.trim() || flow.submitting} onClick={submit} size="sm">
+            {t.common.continue}
+          </Button>
+        ) : null}
       </FlowFooter>
     </Step>
   )
@@ -440,7 +570,13 @@ function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
 export function DocsLink({ children, href }: { children: React.ReactNode; href: string }) {
   return (
     <Button asChild size="xs" variant="text">
-      <a href={href} rel="noreferrer" target="_blank">
+      <a
+        href={href}
+        onAuxClick={event => handleExternalAnchorAuxClick(event, href)}
+        onClick={event => handleExternalAnchorClick(event, href)}
+        rel="noreferrer"
+        target="_blank"
+      >
         <ExternalLink className="size-3" />
         {children}
       </a>

@@ -15,6 +15,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
+import { machineReachable, machineRowFactsNow } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
@@ -65,7 +66,7 @@ function useOpenAgent(owner: string | null) {
     const state =
       agent.connectionId === (activeConnection ?? owner)
         ? $gatewayState.get()
-        : $fleetRoster.get()?.sources.find(source => source.connectionId === agent.connectionId)?.reachable
+        : machineReachable(agent.connectionId, $fleetRoster.get(), machineRowFactsNow(agent.connectionId))
 
     if (state === 'closed' || state === 'error' || state === false) {
       recordIaAction('ia.gateway.offline_agent')

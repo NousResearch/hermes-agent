@@ -742,6 +742,22 @@
 
 /* ── Make it beautiful: the artworks (18695:18095) ── */
 
+/* The picker's title, note and action sit outside the fieldset: a disabled fieldset disables its own
+   buttons, and the hint must stay crisp while only the cards dim. */
+:root[data-shell='portal'] .discovery-artworks-block {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  min-inline-size: 0;
+}
+
+:root[data-shell='portal'] .discovery-artworks-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding-inline: var(--discovery-welcome-inset);
+}
+
 :root[data-shell='portal'] .discovery-artworks {
   display: flex;
   flex-direction: column;
@@ -750,11 +766,47 @@
   min-inline-size: 0;
 }
 
-:root[data-shell='portal'] .discovery-artworks > legend {
-  /* A legend lays out outside the fieldset's flow; floated, it is the first item like a heading. */
-  float: inline-start;
-  inline-size: 100%;
-  padding-inline: var(--discovery-welcome-inset);
+/* Why the cards are unavailable, in the same calm ink as the heading, with its one-click way back. */
+:root[data-shell='portal'] .discovery-artworks-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] .discovery-artworks-reset {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  font: inherit;
+  font-weight: var(--portal-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .discovery-artworks-reset:hover {
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .discovery-artworks-reset:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-outset);
+}
+
+/* A custom skin paints its own background, so the artwork cards stay visible as a disabled preview;
+   only the strip dims, and the cards stop reading as pickable targets. */
+:root[data-shell='portal'] .discovery-artworks[data-disabled='true'] .discovery-artworks-track {
+  opacity: 0.45;
+}
+
+:root[data-shell='portal'] .discovery-artworks[data-disabled='true'] .discovery-artwork {
+  cursor: not-allowed;
 }
 
 /* The cards run the stage's whole width, the first 20px into the column, and fade off both of the

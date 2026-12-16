@@ -450,6 +450,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
   }
 
+  /** Opaque identity of this open dial. Each connect gets its own readiness promise,
+   * even when a client, registry id or tunnel URL is reused for another backend. */
+  get socketIdentity(): object | null {
+    return this.connectionState === 'open' ? this.readiness.promise : null
+  }
+
   /** The session wire this connection negotiated; null until its readiness settles. */
   get sessionWire(): GatewaySessionWire | null {
     return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null
@@ -634,7 +640,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     params = this.routeCanonicalParams(method, params)
 
-    params = await this.attachForRequest(method, params, deadline, signal)
+    // Attached already (every turn after a chat's first): no await, so the frame leaves in the
+    // caller's task instead of behind the render its optimistic UI just scheduled.
+    params = this.needsAttach(method, params)
+      ? await this.attachForRequest(method, params, deadline, signal)
+      : this.attachedParams(method, params)
     this.requireConnectionGeneration(generation)
     // The attach may have identified the named launch profile behind an
     // implicit route. Its revision and generation are cached under that owner.
@@ -779,6 +789,30 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
+  private attachParent(method: string, params: Record<string, unknown>): unknown {
+    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+  }
+
+  private needsAttach(method: string, params: Record<string, unknown>): boolean {
+    const sid = typeof params.session_id === 'string' ? params.session_id : null
+    const parent = this.attachParent(method, params)
+
+    return Boolean(
+      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
+        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+    )
+  }
+
+  // A session named by a transcript segment is addressed by the owner id its resume returned.
+  private attachedParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    const sid = typeof params.session_id === 'string' ? params.session_id : null
+
+    const owner =
+      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+
+    return owner ? { ...params, session_id: owner } : params
+  }
+
   private async attachForRequest(
     method: string,
     params: Record<string, unknown>,
@@ -804,18 +838,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
       await resume(sid)
     }
 
-    const parent = PARENT_ATTACH_REQUIRED.has(method)
-      ? (params.parent_session_id ?? params.session_id ?? params.session_key)
-      : null
+    const parent = this.attachParent(method, params)
 
     if (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile)) {
       await resume(parent)
     }
 
-    const owner =
-      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
-
-    return owner ? { ...params, session_id: owner } : params
+    return this.attachedParams(method, params)
   }
 
   private adoptAttachedSnapshot(
@@ -857,6 +886,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
     super({
       ...options,
+      replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
@@ -1042,7 +1072,13 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
-  if (method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
+  // A transfer poll must not share an unpinned request for the same mutable connection ID.
+  if (
+    method !== 'GET' ||
+    resolved.body !== undefined ||
+    resolved.upload !== undefined ||
+    resolved.expectedTransferUrl !== undefined
+  ) {
     return transport<T>(resolved)
   }
 

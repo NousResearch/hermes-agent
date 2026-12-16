@@ -185,19 +185,19 @@ def _prune_durable_records() -> None:
         store.coordination.prune_delegation_ledger()
 
 
-def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> None:
+def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> Optional[str]:
     """*delivery* ``delivered``: a unit whose every child waits on a promised automatic resume is recorded but never
     offered (restart recovery must not resurrect it)."""
     event, result = redact_completion_event(event), redact_child_result(result)
     if remote := worker_ledger():
         return remote.complete(event, result, delivery)
     with _DB_LOCK, _ledger() as store:
-        store.coordination.record_delegation_completion(
+        return store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
 
 
-def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
+def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str]:
     """Durably record ONE finished child of a still-running multi-child unit on the unit's own row, so a crash before
     the unit joins loses only the children that had not finished. Stored in ``result_json`` (overwritten by the real
     result at finalize); ``recover_abandoned_delegations`` replays it. Best-effort: a failed write costs recovery
@@ -211,7 +211,7 @@ def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
         return remote.child(delegation_id, entry)
     try:
         with _DB_LOCK, _ledger() as store:
-            store.coordination.record_unit_child(delegation_id=delegation_id, entry=entry)
+            return store.coordination.record_unit_child(delegation_id=delegation_id, entry=entry)
     except Exception:
         logger.warning("Async delegation %s: could not record finished child %s", delegation_id, entry.get("task_index"), exc_info=True)
 
@@ -283,6 +283,7 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
             error = (f"Delegation owner exited before the unit finished; {done}/{len(recovered_results)} child "
                      "results were recorded and are included below, the rest are unknown.")
+        cancelled_error = error + " Parent session stopped."
         diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
         # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
         # continue or re-dispatch from the event alone instead of opening files (#116000).
@@ -320,7 +321,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         event, result = redact_completion_event(event), redact_child_result(result)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
-            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending"))
+            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending",
+            cancelled_error=cancelled_error))
     return recoveries, promised_ids
 
 
@@ -1031,14 +1033,14 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
     from agent.subagents.auto_resume import waiting_on_resume
     waiting = [r for r in children if waiting_on_resume(r)]
     silent = bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
-    if waiting and not silent:  # a mixed unit: the promised child reads as waiting, not failed
-        result = {**result, "results": [{**r, "status": "waiting_to_resume"} if r in waiting else r
-                                        for r in children]}
     dispatched_at = record.get("dispatched_at") or time.time()
     completed_at = record.get("completed_at") or time.time()
     if is_batch:
+        # Only the notice projects a promise as waiting. Keep the original outcome if a session stop wins.
+        if waiting and not silent:
+            children = [{**r, "status": "waiting_to_resume"} if r in waiting else r for r in children]
         payload = {
-            "is_batch": True, "results": result.get("results") or [],
+            "is_batch": True, "results": children,
             "live_transcripts": result.get("live_transcripts"), "error": result.get("error"),
             "total_duration_seconds": result.get("total_duration_seconds"),
             **({"group": result["group"]} if result.get("group") is not None else {})}
@@ -1082,7 +1084,8 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         return
     evt, result, silent = completion_event(record, result, status)
     try:
-        _persist_completion(evt, result, delivery="delivered" if silent else "pending")
+        if _persist_completion(evt, result, delivery="delivered" if silent else "pending") == "dropped":
+            return
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
                      "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
@@ -1354,14 +1357,15 @@ def interrupt_for_session(
 ) -> int:
     """Signal running async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
-    targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
-    # Its children already waiting to resume must not wake up after the person stopped or closed it.
+    # Cancel pending resumes before reading the live runs. A child that starts during cancellation
+    # is already registered, so the interrupt can still reach it.
     from agent.subagents.auto_resume import supersede_for_session
     try:
         supersede_for_session(session_key=session_key, origin_ui_session_id=origin_ui_session_id,
                               parent_session_id=parent_session_id, reason=reason)
     except Exception:  # health: allow BLE001 -- the interrupt itself must still run
         logger.warning("could not cancel automatic resumes for an ending session", exc_info=True)
+    targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
     return _interrupt_records(
         targets, "interrupt_for_session", reason, "Interrupted %d async delegation(s) for ending session (%s)")
 

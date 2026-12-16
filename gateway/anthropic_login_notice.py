@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from agent.i18n import t
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger("gateway.run")
 
@@ -48,20 +48,26 @@ def _target(platform, home) -> str:
     return f"{platform.value}:{home.chat_id}:{home.thread_id or ''}"
 
 
-def _delivered_today(home: Path, login: str, day: str) -> frozenset:
+def _deliveries(home: Path, day: str) -> dict[str, list[str]]:
     try:
         seen = json.loads((home / _MARKER_NAME).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return frozenset()
-    if not isinstance(seen, dict) or seen.get("login_obtained_at") != login or seen.get("day") != day:
-        return frozenset()
-    return frozenset(str(target) for target in seen.get("delivered") or ())
+        return {}
+    if not isinstance(seen, dict) or seen.get("day") != day:
+        return {}
+    deliveries = seen.get("by_login")
+    if isinstance(deliveries, dict):
+        return {key: values for key, values in deliveries.items() if isinstance(values, list)}
+    # The previous marker tracked only the most recent login.
+    login, delivered = seen.get("login_obtained_at"), seen.get("delivered")
+    return {login: delivered} if isinstance(login, str) and isinstance(delivered, list) else {}
 
 
 def mark_sent(notice: LoginNotice, delivered: set) -> None:
     from utils import atomic_json_write
-    atomic_json_write(notice.home / _MARKER_NAME, {
-        "login_obtained_at": notice.login_obtained_at, "day": notice.day, "delivered": sorted(delivered)})
+    deliveries = _deliveries(notice.home, notice.day)
+    deliveries[notice.login_obtained_at] = sorted(delivered)
+    atomic_json_write(notice.home / _MARKER_NAME, {"day": notice.day, "by_login": deliveries})
 
 
 def due_notices(runner: Any) -> list[LoginNotice]:
@@ -83,10 +89,11 @@ def due_notices(runner: Any) -> list[LoginNotice]:
                 if login.age_seconds < gateway_warn_after_days() * 86400:
                     continue
                 obtained_at = str(login.obtained_at)
+                delivered = _deliveries(home, day).get(obtained_at, [])
                 notices.append(LoginNotice(
                     None if name == primary else name, home, obtained_at, day, notice_message(login),
-                    _delivered_today(home, obtained_at, day)))
-        except Exception:  # health: allow BLE001 -- one profile's unreadable store must not stop the others
+                    frozenset(str(target) for target in delivered)))
+        except (ConfigBackendUnavailable, Exception):  # health: allow BLE001 -- one profile's unreadable store must not stop the others
             logger.warning("Anthropic login-age check failed for profile %r", name, exc_info=True)
     return notices
 
@@ -103,7 +110,7 @@ async def send_anthropic_login_notices(runner: Any) -> None:
     for notice in notices:
         try:
             await _deliver(runner, notice, targets)
-        except Exception:  # health: allow BLE001 -- one profile's failed delivery or marker write must not skip the rest
+        except (ConfigBackendUnavailable, Exception):  # health: allow BLE001 -- one profile's failed delivery or marker write must not skip the rest
             logger.warning("Anthropic login-age notice failed for profile %s", notice.profile or "default", exc_info=True)
 
 

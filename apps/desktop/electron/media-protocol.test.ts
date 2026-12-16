@@ -303,6 +303,19 @@ describe('createMediaProtocolHandler', () => {
     expect(url.searchParams.get('profile')).toBe('research')
   })
 
+  it('forwards the clip\'s session so the gateway resolves a session-relative path (#167008)', async () => {
+    const deps = dependencies()
+
+    await createMediaProtocolHandler(deps)(
+      request('hermes-media://remote/attachments%2Fvoice.m4a?connectionId=cloud&sessionId=sess-phone')
+    )
+
+    const url = new URL(vi.mocked(deps.fetchRemote).mock.calls[0][0])
+
+    expect(url.searchParams.get('path')).toBe('attachments/voice.m4a')
+    expect(url.searchParams.get('session_id')).toBe('sess-phone')
+  })
+
   it('preserves explicit HEAD requests through the token-auth remote proxy', async () => {
     const fetchRemote = vi.fn(async (..._args: unknown[]) => new Response(null, { status: 200 }))
 

@@ -102,3 +102,30 @@ def test_observed_context_native_image_turn_keeps_pre_wrap_list_without_matching
     runner._run_conversation_with_approval(Agent(), [], "earlier group chatter", override, None)
 
     assert captured["persist_user_message"] == native_message
+
+
+def test_skipped_clip_path_note_reaches_the_persisted_row(monkeypatch):
+    """A clip that could not be attached natively runs as a path note before the text; the clean
+    persisted row must keep that note, or the saved turn loses every trace of the attachment."""
+    note = ("[The user sent a video attachment: 'clip.mp4'. It is saved at: /h/clip.mp4. Its content is not inlined here.]"
+            "\n[Not attached natively: clip.mp4: ffmpeg is not installed, so the clip could not be prepared]")
+    captured = {}
+
+    class Agent:
+        def run_conversation(self, message, **kwargs):
+            captured["persist_user_message"] = kwargs.get("persist_user_message")
+            return {"final_response": "done"}
+
+    ctx = TurnContext(
+        message="Which words appear?",
+        session_id="session-1",
+        session_key="local:session-1",
+        source=SimpleNamespace(user_id="user-1", user_name="Example", is_bot=False),
+    )
+    runner = object.__new__(TurnRunner)
+    runner._ctx = ctx
+    monkeypatch.setattr(runner, "_native_image_run_message", lambda: f"{note}\n\nWhich words appear?")
+
+    runner._run_conversation_with_approval(Agent(), [], "earlier group chatter", "Which words appear?", None)
+
+    assert captured["persist_user_message"] == f"{note}\n\nWhich words appear?"

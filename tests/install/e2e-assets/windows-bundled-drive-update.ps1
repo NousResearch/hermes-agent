@@ -15,6 +15,8 @@
 #      updates-overlay: "A new version of Hermes is ready. Update now and
 #      Windows will finish it for you."). Names matched case-insensitively
 #      on 'update' for the button the app owns; NEVER an internal apply call.
+#      A rail row that only opens the update dialog is followed by that
+#      dialog's own confirm (Invoke-UpdateTrigger in windows-uia-buttons.ps1).
 #   3. when the OS App Installer confirmation window appears, click its
 #      Update/Install button (UpdateSettings OnLaunch ShowPrompt=false means
 #      it usually does NOT appear; tolerate both), then Yes on the metered-
@@ -30,17 +32,18 @@ param(
     [Parameter(Mandatory = $true)][int]$OldProcessId,
     [Parameter(Mandatory = $true)][string]$ProofDir,
     [string]$ResultPath = "",
-    # How long to keep looking for the in-app button (the app may still be
-    # booting its backend when the driver starts).
-    [int]$ButtonTimeoutSec = 300,
+    # How long to keep looking for the in-app button. The OLD chat has already
+    # passed, so the UI is up; healthy legs find it in ~12 s on x64 and arm64.
+    [int]$ButtonTimeoutSec = 90,
     # How long to wait for the App Installer confirmation dialog, if the OS
     # shows one at all.
     [int]$ConfirmTimeoutSec = 120,
     # How long after that click to watch for App Installer's metered-connection warning, which
     # it shows only on a metered network.
     [int]$MeteredWarningTimeoutSec = 20,
-    # How long to wait for the app processes to exit after the click.
-    [int]$ExitTimeoutSec = 600
+    # How long to wait for the app processes to exit after the click. NEW is published after
+    # OLD's chat, so the app stages it after the check and only then quits (arm64: ~3.5 min).
+    [int]$ExitTimeoutSec = 420
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,40 +101,28 @@ Write-Host "[uia] waiting for the $ProcessName window and its Update now button 
 $pids = Get-AppPids
 if ($pids.Count -eq 0) { throw "no $ProcessName process is running - the install phase must leave the OLD app running" }
 
-$deadline = (Get-Date).AddSeconds($ButtonTimeoutSec)
-$clicked = $null
 $lastNavigation = ''
-while ((Get-Date) -lt $deadline -and -not $clicked) {
-    $pids = Get-AppPids
-    $win = Find-AppWindow -Pids $pids
-    if ($win) {
-        $hit = Find-InvokableButton -Root $win -Patterns @(
-            '^Restart to update',     # en: pre-staged packaged update ready for instant restart
-            '^Update now',            # en: the packaged overlay's primary action
-            'Update Hermes',          # en settings: About surface
-            '^Update$'
-        )
-        if ($hit) {
-            Save-Shot "01-before-update-click"
-            Write-Host "  [uia] clicking button '$($hit.Name)'"
-            if (Invoke-Button $hit.Element) { $clicked = $hit } else { Write-Host "  [uia] invoke pattern unavailable; retrying" }
-        } else {
-            # Use the visible settings flow; never call the updater bridge.
-            $navigation = Find-InvokableButton -Root $win -Patterns (Get-UpdateNavigationPatterns)
-            if ($navigation) {
-                if ($navigation.Name -cne $lastNavigation) { Write-Host "  [uia] navigating: '$($navigation.Name)'" }
-                $lastNavigation = $navigation.Name
-                [void](Invoke-Button $navigation.Element)
-            }
-        }
-    }
-    if (-not $clicked) { Start-Sleep -Seconds 3 }
-}
-if (-not $clicked) {
+$shots = 0
+$clicks = @(Invoke-UpdateTrigger -TimeoutSec $ButtonTimeoutSec -GetWindow { Find-AppWindow -Pids (Get-AppPids) } -Press {
+        param($hit)
+        $script:shots++
+        Save-Shot ("01-before-update-click-{0}" -f $script:shots)
+        Write-Host "  [uia] clicking button '$($hit.Name)'"
+        $ok = Invoke-Button $hit.Element
+        if (-not $ok) { Write-Host "  [uia] invoke pattern unavailable; retrying" }
+        $ok
+    } -Navigate {
+        param($navigation)
+        if ($navigation.Name -cne $script:lastNavigation) { Write-Host "  [uia] navigating: '$($navigation.Name)'" }
+        $script:lastNavigation = $navigation.Name
+        [void](Invoke-Button $navigation.Element)
+    })
+if ($clicks.Count -eq 0) {
     Save-Shot "zz-no-update-button"
     throw "never found an invokable Update button in the $ProcessName UI after $ButtonTimeoutSec s"
 }
-Write-Host "  [uia] in-app update trigger clicked: $($clicked.Name)"
+$clicked = @{ Name = $clicks[-1] }
+Write-Host "  [uia] in-app update trigger clicked: $($clicks -join ' -> ')"
 
 # 2. the OS App Installer confirmation, if the OS shows one -------------------
 
@@ -159,13 +150,13 @@ while ((Get-Date) -lt $eDeadline) {
     if ((Get-AppPids).Count -eq 0) {
         Save-Shot "04-app-exited"
         Write-Host "  [uia] OLD app exited for the package swap"
-        @{ ok = $true; clicked = $clicked.Name; appInstallerConfirmed = [bool]$confirmed; appInstallerPressed = $pressed; exited = $true } |
+        @{ ok = $true; clicked = $clicked.Name; clicks = $clicks; appInstallerConfirmed = [bool]$confirmed; appInstallerPressed = $pressed; exited = $true } |
             ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
         exit 0
     }
     Start-Sleep -Seconds 5
 }
 Save-Shot "zz-app-never-exited"
-@{ ok = $false; clicked = $clicked.Name; appInstallerConfirmed = [bool]$confirmed; appInstallerPressed = $pressed; exited = $false } |
+@{ ok = $false; clicked = $clicked.Name; clicks = $clicks; appInstallerConfirmed = [bool]$confirmed; appInstallerPressed = $pressed; exited = $false } |
     ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
 throw "the $ProcessName process never exited after the update trigger ($ExitTimeoutSec s) - a surviving process would hold package files during the swap"

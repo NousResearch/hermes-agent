@@ -165,3 +165,72 @@ def test_auth_status_prints_the_age_and_the_unknown_fallback(tmp_path, monkeypat
     auth_commands.auth_status_command(SimpleNamespace(provider="anthropic"))
     out = capsys.readouterr().out
     assert "oauth login: unknown age" in out
+
+
+def test_age_observation_only_counts_live_owned_logins_and_leaves_the_store_untouched(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    _write_pool(home,
+                _row(id="inactive", last_status="dead", login_obtained_at=_days_ago(31)),
+                _row(id="external", source="env:hermes_pkce", login_obtained_at=_days_ago(28)),
+                _row(id="current", login_obtained_at=_days_ago(3)))
+    original = (home / "auth.json").read_bytes()
+
+    lines = anthropic_login_age.login_age_lines()
+
+    assert len(lines) == 1
+    assert lines[0].startswith("3 days old")
+    assert (home / "auth.json").read_bytes() == original
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_invalid_numeric_threshold_uses_default(value):
+    assert anthropic_login_age.warn_after_days({"auth": {"oauth_warn_after_days": value}}) == 21
+
+
+def test_login_age_uses_the_current_singleton_without_seeding_the_pool(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n", encoding="utf-8")
+    singleton = home / ".anthropic_oauth.json"
+    singleton.write_text(json.dumps({"accessToken": "sample", "loginObtainedAt": _days_ago(22)}), encoding="utf-8")
+
+    assert anthropic_login_age.login_age_lines()[0].startswith("22 days old")
+    assert not (home / "auth.json").exists()
+
+    _write_pool(home, _row(source="hermes_pkce", login_obtained_at=_days_ago(30)))
+    singleton.write_text("{}", encoding="utf-8")
+    assert anthropic_login_age.login_age_lines() == []
+
+
+def test_replacing_a_seeded_login_with_an_undated_one_clears_the_stale_age(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n", encoding="utf-8")
+    _write_pool(home, _row(source="hermes_pkce", login_obtained_at=STAMP))
+    (home / ".anthropic_oauth.json").write_text(json.dumps({"accessToken": "replacement"}), encoding="utf-8")
+
+    entry = next(e for e in load_pool("anthropic").entries() if e.source == "hermes_pkce")
+    assert entry.login_obtained_at is None
+    assert "login_obtained_at" not in entry.to_dict()
+
+
+def test_age_hint_names_the_owning_profile(tmp_path, monkeypatch):
+    import hermes_constants
+
+    home = tmp_path / "profiles" / "example"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
+    _write_pool(home, _row(login_obtained_at=_days_ago(22)))
+    command = "hermes -p example auth add anthropic --type oauth"
+    assert command in anthropic_login_age.login_age_lines()[-1]
+    login = anthropic_login_age.oldest_login()
+    assert login is not None
+    assert command in anthropic_login_age.notice_message(login)
+
+
+def test_importing_an_existing_qwen_login_does_not_date_it_as_new(monkeypatch):
+    spec = auth_commands._OAUTH_ADD_SPECS["qwen-oauth"]
+    monkeypatch.setitem(auth_commands._OAUTH_ADD_SPECS, "qwen-oauth", replace(
+        spec, login=lambda args: {"api_key": "sample"}))
+    pool = SimpleNamespace(entries=list, add_entry=lambda entry: entry)
+    entry = auth_commands._add_credential(SimpleNamespace(label=None), "qwen-oauth", pool, AUTH_TYPE_OAUTH)
+    assert entry.login_obtained_at is None

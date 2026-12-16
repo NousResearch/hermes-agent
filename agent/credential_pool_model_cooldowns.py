@@ -17,26 +17,13 @@ from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_fields,
-    transient_bench_seconds,
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.credential_sources import claude_code_row_off
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
-
-# Cooldowns before retrying an exhausted credential. Transient 401s cool down
-# briefly so single-key setups recover; a 429 that says an allowance is spent (402, billing or
-# quota wording) and other failures take an hour; a throttle that names no reset backs off
-# briefly (``credential_pool_errors.TRANSIENT_BACKOFF_SECONDS``, #18697).
-# Provider-supplied reset_at timestamps override these defaults.
-EXHAUSTED_TTL_401_SECONDS = 5 * 60
-EXHAUSTED_TTL_429_SECONDS = 60 * 60
-EXHAUSTED_TTL_DEFAULT_SECONDS = 60 * 60
-# When the offending key is the sole non-DEAD entry, an hour-long bench means
-# an hour of hard failures. Throttles (429/403/5xx) reset in seconds, so a sole
-# credential cools down briefly instead.
-EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS = 60
 
 # Claude subscription plan windows. A plan 429 carries ``anthropic-ratelimit-unified-status: rejected``
 # and names the refusing window in ``anthropic-ratelimit-unified-representative-claim``. ``five_hour``
@@ -78,21 +65,28 @@ def usage_allowance_spent(error_context: Optional[dict[str, Any]]) -> bool:
         t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS)
 
 
-def first_429_rotates(error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str]) -> bool:
+def first_429_rotates(
+    error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
+) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
     provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
     one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model))
+        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
 
 
-def _idle_sibling(pool: Any, failed: Any, model: Optional[str]) -> bool:
-    """Another entry, on a different key, that is neither benched nor cooling down for *model*."""
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED
+def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:
+    """Check the swap's endpoint constraint before rotation benches the failed key."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, credential_pool_entry_serves_endpoint
     failed_id, failed_key = getattr(failed, "id", None), getattr(failed, "runtime_api_key", None)
+    # Selection can resync logins and persist pruned rows. This retry decision only needs a snapshot.
     return any(
-        e.id != failed_id and e.runtime_api_key != failed_key
-        and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED) and model_cooldown_until(e, model) is None
+        e.id != failed_id and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
+        and model_cooldown_until(e, model) is None
+        and (key := e.runtime_api_key) and key != failed_key
+        and (e.auth_type != AUTH_TYPE_OAUTH or (e.access_token or "").strip())
+        and not claude_code_row_off(pool.provider, e)
+        and credential_pool_entry_serves_endpoint(e, base_url)
         for e in pool.entries())
 
 
@@ -209,66 +203,6 @@ def merge_row_model_cooldowns(
     return {**merged, "model_cooldowns": cooldowns, **({"model_cooldown_kinds": kinds} if kinds else {})}, False
 
 
-def _exhausted_ttl(
-    error_code: Optional[int],
-    *,
-    sole_credential: bool = False,
-    failure_reason: Optional[str] = None,
-    cooldown_kind: Optional[str] = None,
-    transient_strikes: Any = None,
-) -> int:
-    """Return cooldown seconds based on the HTTP status that caused exhaustion.
-
-    *sole_credential*: the pool has nothing to rotate to, so transient
-    throttles (429 and the catch-all default covering 403/5xx/unknown) are
-    capped to a brief cooldown; 401 keeps its own already-short TTL.
-
-    *failure_reason* is the classifier verdict: an OpenRouter ``key limit
-    exceeded`` and an xAI spending block both arrive as 403 but are billing,
-    and a 60s retry on a spent account just re-fails. Billing keeps the full
-    bench regardless of status; 402 is billing by definition.
-    Unverified billing (#82154) gets the short cooldown regardless of pool
-    size (the credential may be healthy), unless the status is a true 402.
-
-    *cooldown_kind* ``transient`` (a throttle that named no reset) backs off by repeat count
-    (*transient_strikes*) instead of the hour, still capped for a sole credential; ``quota`` keeps
-    the hour. A kindless row (written before kinds were recorded) keeps the status table.
-    """
-    from agent.credential_pool import FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED
-
-    if error_code == 401:
-        return EXHAUSTED_TTL_401_SECONDS
-    if cooldown_kind == COOLDOWN_KIND_TRANSIENT:
-        brief = transient_bench_seconds(transient_strikes)
-        return min(brief, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) if sole_credential else brief
-    base = EXHAUSTED_TTL_429_SECONDS if error_code == 429 else EXHAUSTED_TTL_DEFAULT_SECONDS
-    if failure_reason == FAILURE_REASON_BILLING_UNVERIFIED and error_code != 402:
-        return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
-    is_billing = error_code == 402 or failure_reason == FAILURE_REASON_BILLING
-    if sole_credential and not is_billing:
-        return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
-    return base
-
-
-def _exhausted_until(entry: PooledCredential, *, sole_credential: bool = False) -> Optional[float]:
-    from agent.credential_pool import STATUS_EXHAUSTED
-
-    if entry.last_status != STATUS_EXHAUSTED:
-        return None
-    reset_at = _parse_absolute_timestamp(entry.last_error_reset_at)
-    if reset_at is not None:
-        return reset_at
-    if entry.last_status_at:
-        return entry.last_status_at + _exhausted_ttl(
-            entry.last_error_code,
-            sole_credential=sole_credential,
-            failure_reason=entry.failure_reason,
-            cooldown_kind=entry.cooldown_kind,
-            transient_strikes=entry.transient_strikes,
-        )
-    return None
-
-
 class CredentialPoolModelCooldownMixin:
     def token_is_blocked(self, token: str, *, model: Optional[str] = None) -> bool:
         """Whether a pool cooldown blocks *token* for *model*: a cooldown on that model, or a
@@ -278,6 +212,8 @@ class CredentialPoolModelCooldownMixin:
         selecting it from the pool (env / borrowed credentials). Tokens the
         pool does not know fail open: no row can attribute a cooldown to them.
         """
+        from agent.credential_pool import _exhausted_until
+
         now = time.time()
         with self._lock:
             sole = self._is_sole_credential()
@@ -292,6 +228,8 @@ class CredentialPoolModelCooldownMixin:
     def token_account_reset(self, token: str) -> Optional[float]:
         """When the latest credential-wide 429 bench on *token* ends (a spent plan window refuses
         every model until then), or ``None`` when none is active."""
+        from agent.credential_pool import _exhausted_until
+
         now = time.time()
         with self._lock:
             sole = self._is_sole_credential()
@@ -332,7 +270,7 @@ class CredentialPoolModelCooldownMixin:
         would otherwise be re-selected for the very model that just failed.
         Caller holds the lock.
         """
-        from agent.credential_pool import _normalize_error_context
+        from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
         strike = None
@@ -365,7 +303,7 @@ class CredentialPoolModelCooldownMixin:
         ends. Entitlement benches (a year: the plan lacks the model) aren't windows that reset, so
         they're left out. Read-only: never clears or persists a cooldown.
         """
-        from agent.credential_pool import STATUS_DEAD
+        from agent.credential_pool import STATUS_DEAD, _exhausted_until
 
         now = time.time()
         with self._lock:

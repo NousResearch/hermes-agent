@@ -57,6 +57,11 @@ def _env_ref_lookup(name: str) -> Optional[str]:
     return ss.get_secret(name)
 
 
+def env_snapshot_current(snapshot: Mapping[str, Any]) -> bool:
+    """Whether every ``${VAR}`` recorded in *snapshot* still resolves to the same value."""
+    return all(_env_ref_lookup(k) == v for k, v in snapshot.items())
+
+
 def one_override_scope_per_read(read: _F) -> _F:
     """Run a whole config read (expansion, env snapshot, cache-hit check) under one
     ``override_scope_read``: a served profile's secret scope is built once per read, not per ref."""

@@ -68,7 +68,7 @@ def test_an_old_login_warns_once_a_day_and_a_young_one_stays_silent(tmp_path, mo
     assert "hermes auth add anthropic --type oauth" in message
     assert "Refresh token expired" in message
     marker = json.loads((tmp_path / "anthropic_login_notice.json").read_text(encoding="utf-8"))
-    assert marker["delivered"] == ["telegram:999:"]
+    assert list(marker["by_login"].values()) == [["telegram:999:"]]
 
 
 def test_a_login_without_a_recorded_time_is_never_warned(tmp_path, monkeypatch) -> None:
@@ -83,6 +83,22 @@ def test_a_login_without_a_recorded_time_is_never_warned(tmp_path, monkeypatch) 
     assert not (tmp_path / "anthropic_login_notice.json").exists()
 
 
+def test_switching_back_to_an_already_warned_login_does_not_repeat_the_notice(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner = _Runner(tmp_path)
+    _write_login(tmp_path, days_ago=30)
+    first = (tmp_path / "auth.json").read_bytes()
+    asyncio.run(send_anthropic_login_notices(runner))
+    _write_login(tmp_path, days_ago=22)
+    asyncio.run(send_anthropic_login_notices(runner))
+    (tmp_path / "auth.json").write_bytes(first)
+    asyncio.run(send_anthropic_login_notices(runner))
+
+    assert len(runner.sent) == 2
+    assert "30 days old" in runner.sent[0]
+    assert "22 days old" in runner.sent[1]
+
+
 @pytest.mark.parametrize(("warn_after", "expect_warning"), [(21, True), (30, False)])
 def test_the_configured_threshold_decides_the_warning(tmp_path, monkeypatch, warn_after, expect_warning) -> None:
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -94,3 +110,38 @@ def test_the_configured_threshold_decides_the_warning(tmp_path, monkeypatch, war
     asyncio.run(send_anthropic_login_notices(runner))
 
     assert (len(runner.sent) == 1) is expect_warning
+
+
+def test_profile_without_its_own_login_does_not_repeat_the_root_warning(tmp_path, monkeypatch):
+    import hermes_constants
+
+    child = tmp_path / "profiles" / "other"
+    child.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(child))
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
+    _write_login(tmp_path, days_ago=22)
+    runner = _Runner(child)
+
+    asyncio.run(send_anthropic_login_notices(runner))
+
+    assert runner.sent == []
+    assert not (child / "anthropic_login_notice.json").exists()
+    assert not (child / "auth.json").exists()
+
+
+def test_a_config_outage_skips_the_profile_instead_of_stopping_housekeeping(tmp_path, monkeypatch):
+    from hermes_cli import config_effective
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable(*args, **kwargs):
+        raise ConfigBackendUnavailable("offline")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_login(tmp_path, days_ago=22)
+    runner = _Runner(tmp_path)
+    monkeypatch.setattr(config_effective, "load_user_config_effective", unavailable)
+
+    asyncio.run(send_anthropic_login_notices(runner))
+
+    assert runner.sent == []
+    assert not (tmp_path / "anthropic_login_notice.json").exists()

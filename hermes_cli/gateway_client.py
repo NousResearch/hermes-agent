@@ -173,10 +173,16 @@ def put_behind(events, item):
         events.put_nowait(item)
 
 
+def cli_reply_surface(client):
+    """Interactive CLI only: old gateways reject ordinary surface names."""
+    return {"surface": "cli"} if getattr(client, "reply_surface_supported", False) is True else {}
+
+
 class GatewayClient:
     def __init__(self, websocket):
         self.websocket = websocket
         self.events = EventQueue(maxsize=4096)
+        self.reply_surface_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -190,6 +196,10 @@ class GatewayClient:
             and any(not future.done() for future in self.pending.values()))
 
     async def _deliver(self, frame, size):
+        event = frame.get("params")
+        if frame.get("method") == "event" and isinstance(event, dict) and event.get("type") == "gateway.ready":
+            payload = event.get("payload")
+            self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
         self.events.hold(frame, size)
         if self._read_on():
             return
@@ -292,12 +302,14 @@ def private_control_query(home: Path, request: bytes, timeout: float = 5) -> byt
 
 # An owner that predates ``restart_wait`` refuses the unknown parameter with exactly this answer.
 _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
+# ``TicketStore.mint`` refusing a profile the owner does not serve.
+_BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
                     refuse_restart_wait=False, via=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
-    from hermes_cli.gateway_runtime_discovery import _identify_response
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
     home = control_home_for(home, endpoint)
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
@@ -317,6 +329,11 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
             del params[name]
         answer = private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
+    reply = json.loads(answer.split(b"\n", 1)[0])
+    if isinstance(reply, dict) and reply.get("error") == _BINDING_REJECTED:
+        # The owner does not serve this profile (a parked or standalone one): its final answer,
+        # never a restarting owner's reset reply, so no caller re-ensures the owner over it.
+        raise DiscoveryError("ticket_binding_rejected")
     grant = _identify_response(answer)
     if any(grant.get(k) != v for k, v in {
         "profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "runtime_protocol": 1,

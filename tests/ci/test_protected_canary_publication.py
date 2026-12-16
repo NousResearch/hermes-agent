@@ -43,10 +43,19 @@ def _version(tag: str) -> str:
     from hermes_cli.update_channel import release_version
 
     return release_version(tag) or ""
+RECORD_STEP = "Record macOS release metadata"
+
+
+def record_steps(job):
+    """The macOS leg's own metadata record step (it runs on the Mac, before the stage step)."""
+    return [step for step in job["steps"] if step.get("name") == RECORD_STEP]
+
+
 def stage_script(target, mode):
-    """The tag/commit receipt stage of the native build leg for *target*."""
+    """The tag/commit receipt stage of the native build leg for *target*, after its record step."""
     jobs = workflow_jobs()
-    return stage_step(jobs[native_builds(jobs)[(target, mode)]])["run"]
+    job = jobs[native_builds(jobs)[(target, mode)]]
+    return "\n".join([*(step["run"] for step in record_steps(job)), stage_step(job)["run"]])
 
 
 @pytest.fixture
@@ -235,6 +244,8 @@ def test_darwin_channel_record_and_all_macos_record_steps_provision_ruamel(canar
         for _target, _mode, job_id in darwin_legs
         for channel in (False, True)
     }
+    covered_steps |= {(job_id, step["name"]) for _target, _mode, job_id in darwin_legs
+                      for step in record_steps(jobs[job_id])}
     claim_stager_jobs = set(commit_claim_stagers(jobs).values())
     all_macos_record_steps = {
         (job_id, step.get("name", ""))

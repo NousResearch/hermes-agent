@@ -302,14 +302,22 @@ def _skill_scaffold_projection(content_text: str) -> str:
 
 def _expand_skill_invocation_for_replay(text: str, task_id: str) -> str:
     """Inverse of :func:`_skill_scaffold_projection`: rewind/regenerate hands back the projected invocation,
-    and re-running it verbatim would drop the skill. Unchanged when not resolvable."""
+    and re-running it verbatim would drop the skill. Unchanged when not resolvable, and when a meeting skill
+    cannot first mark the session it is replayed into (*task_id*, the session key; fail closed)."""
     head, _, arg = (text or "").strip().partition(" ")
     if not head.startswith("/"):
         return text
     try:
-        from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
+        from agent.skill_commands import (build_skill_invocation_message, get_interactive_skill_commands,
+                                          resolve_skill_command_key)
+        from tui_gateway.agent_factory import meeting_preload_cleared
         cmd_key = resolve_skill_command_key(head.lstrip("/"), interactive=True)
-        return text if cmd_key is None else (build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text)
+        if cmd_key is None:
+            return text
+        loaded_name = (get_interactive_skill_commands().get(cmd_key) or {}).get("name") or cmd_key.lstrip("/")
+        if not meeting_preload_cleared(task_id, [loaded_name]):
+            return text
+        return build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text
     except Exception:  # a skill that no longer resolves must not break the rewind
         logger.debug("skill re-expansion failed for replay", exc_info=True)
         return text

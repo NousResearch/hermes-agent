@@ -144,6 +144,7 @@ async def run_task(connection, params):
                     run_id=task.current_run_id)
     from gateway.session_runtime_workers import tracked_write
     await tracked_write(authority, admit_claim)
+    await _mark_meeting_card(authority, store, ref.session_id, context['skills'])
     await connection.resume(ref, {})
     # Finite like the `chat -q` worker it replaced: nobody can answer an approval or clarify in a
     # card (approvals.single_query_mode applies). Never unattended: that is `-z`'s auto-approval.
@@ -163,6 +164,28 @@ async def run_task(connection, params):
     receipt = await authority.submit(connection.actor, Submission(request_id, ref, payload, 'queue'),
                                      _kanban_card=card)
     return {'session_id': ref.session_id, 'receipt': asdict(receipt)}
+
+
+async def _mark_meeting_card(authority, store, session_id, skills):
+    """Tag the card's own session meeting-derived before a meeting skill among the card's skills (the
+    loader's canonical names, never typed text) is served: the worker's store reads tags from the owner
+    but cannot write them, so the owner writes it here, off its loop. Fails closed (WORK-043)."""
+    if not skills:
+        return
+    from agent.skill_commands import build_preloaded_skills_prompt
+    from tools.meeting_ingest import loads_meeting_skill, mark_session
+    loaded = (await asyncio.to_thread(build_preloaded_skills_prompt, list(skills), task_id=session_id))[1]
+    if not loads_meeting_skill(loaded):
+        return
+    import logging
+    from functools import partial
+    from gateway.session_runtime_workers import tracked_write
+    try:
+        await tracked_write(authority, partial(mark_session, session_id, store=store))
+    except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked card session never runs
+        logging.getLogger(__name__).warning('Kanban card %s withheld: meeting skill could not be tagged: %s',
+                                            session_id, exc)
+        raise AuthorityRefusal('storage_unavailable') from exc
 
 
 def bind_worker_context(frame):
@@ -436,6 +459,10 @@ def _run_task_turns(agent, frame, history, context):
     skills, loaded, missing = build_preloaded_skills_prompt(context['skills'], task_id=agent.session_id)
     if missing and not loaded:
         raise ValueError('kanban_skills_unavailable')
+    from tui_gateway.agent_factory import meeting_preload_cleared
+    # A card's meeting skill marks the task's own session first (WORK-043); unmarkable = no turn at all.
+    if not meeting_preload_cleared(agent.session_id, loaded, agent=agent):
+        raise ValueError('kanban_meeting_skill_unmarked')
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 

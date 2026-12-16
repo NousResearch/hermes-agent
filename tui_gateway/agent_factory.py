@@ -636,16 +636,44 @@ def _rederive_per_model_route(model: str, runtime: dict) -> None:
     runtime["base_url"] = normalize_opencode_base_url(provider, api_mode, runtime.get("base_url"))
 
 
-def _startup_system_prompt(cfg: dict, task_id: str) -> str:
-    """Config ephemeral system prompt + HERMES_TUI_SKILLS preload block. Hard-fails only when EVERY requested
-    skill is missing (cli.py parity): a typo'd name must not auto-block the Kanban task."""
+def meeting_preload_cleared(session_id: str | None, loaded_names, *, agent=None) -> bool:
+    """True unless *loaded_names* (the loader's canonical names, never typed text) include a meeting skill
+    and *session_id* could not be marked meeting-derived first (``tools.meeting_ingest``, WORK-043). Shared by
+    every TUI/Kanban path that renders skill content without ``skill_view``. With *agent* its row is
+    materialized and its own store is written; else the profile store. Any failure is False (fail closed)."""
+    from tools.meeting_ingest import loads_meeting_skill, mark_session
+    if not loads_meeting_skill(loaded_names):
+        return True
+    try:
+        if not session_id:
+            raise LookupError("no saved session to mark")
+        store = None
+        if agent is not None:
+            if callable(ensure := getattr(agent, "_ensure_db_session", None)):
+                ensure()
+            from agent.agent_init_session import agent_interface
+            store = agent_interface(agent) or getattr(agent, "_session_db", None)
+        mark_session(session_id, store=store)
+    except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+        import logging as _logging  # usable before server.register binds this module's globals (Kanban workers)
+        _logging.getLogger(__name__).warning("Meeting skill withheld: session %s could not be marked as "
+                                             "meeting-derived: %s", session_id, exc)
+        return False
+    return True
+
+
+def _startup_system_prompt(cfg: dict, task_id: str, withhold: set[str] | None = None) -> tuple[str, list[str]]:
+    """Config ephemeral system prompt + HERMES_TUI_SKILLS preload block, and the loaded skill names.
+    Hard-fails only when EVERY requested skill is missing (cli.py parity): a typo'd name must not
+    auto-block the Kanban task. *withhold* names resolve as loaded but render no block."""
     from hermes_cli.personality import resolve_ephemeral_system_prompt
     system_prompt = resolve_ephemeral_system_prompt(cfg)
     startup_skills = _parse_tui_skills_env()
     if not startup_skills:
-        return system_prompt
+        return system_prompt, []
     from agent.skill_commands import build_preloaded_skills_prompt, format_missing_skills
-    skills_prompt, loaded_skills, missing_skills = build_preloaded_skills_prompt(startup_skills, task_id=task_id)
+    skills_prompt, loaded_skills, missing_skills = build_preloaded_skills_prompt(
+        startup_skills, task_id=task_id, excluded_loaded_names=withhold)
     if missing_skills:
         if not loaded_skills:
             raise ValueError(format_missing_skills(missing_skills))
@@ -653,7 +681,7 @@ def _startup_system_prompt(cfg: dict, task_id: str) -> str:
                        format_missing_skills(missing_skills), ", ".join(loaded_skills))
     if skills_prompt:
         system_prompt = "\n\n".join(part for part in (system_prompt, skills_prompt) if part).strip()
-    return system_prompt
+    return system_prompt, loaded_skills
 
 
 def _make_agent(
@@ -678,7 +706,7 @@ def _make_agent(
     # Load hooks alongside the same profile config used to construct this agent.
     from agent.shell_hooks import register_from_config
     register_from_config(cfg)
-    system_prompt = _startup_system_prompt(cfg, session_id or key)
+    system_prompt, preloaded_skills = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
     _pr = _load_provider_routing()
@@ -722,6 +750,11 @@ def _make_agent(
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)
+    if not meeting_preload_cleared(agent.session_id, preloaded_skills, agent=agent):
+        # No turn has run yet: re-render without the meeting skills before the prompt is ever sent.
+        from tools.meeting_ingest import loads_meeting_skill
+        withheld = {name for name in preloaded_skills if loads_meeting_skill([name])}
+        agent.ephemeral_system_prompt = _startup_system_prompt(cfg, session_id or key, withhold=withheld)[0] or None
     if fallback_notice:
         # Emitted once at the start of the next turn via _emit_pending_fallback_notice -> status_callback.
         agent._pending_fallback_notice = fallback_notice

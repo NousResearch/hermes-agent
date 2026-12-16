@@ -402,3 +402,129 @@ def test_in_flight_warming_observes_lifecycle_and_respects_policy_epoch(chat, mo
     monkeypatch.setattr("agent.prompt_cache_routes.warming_rule", lambda *a, **kw: "write-on-hit")
     assert warmer.start_in_flight(payload) == "learned: write-on-hit"
     assert status(ctx) == {"managed": True, "next_warm_at": None, "reason": "expiring"}
+
+
+@pytest.mark.parametrize("mutation, expected", [
+    ({"model": "claude-opus-4-6"}, "unknown"),
+    ({"model": "gpt-5.4", "api_mode": "codex_responses"}, "unsupported"),
+    ({"api_mode": "codex_responses"}, "unsupported"),
+    ({"model": "claude-opus-4-6", "_use_prompt_caching": False}, "disabled"),
+    ({"_cache_disabled": True}, "disabled"),
+])
+def test_in_place_model_switch_while_scheduled_reconciles_route_and_clears_run(chat, mutation, expected):
+    agent, ctx = chat
+    agent.compression_enabled = True
+    assert _arm(agent) is None
+    warmer = agent._prompt_cache_warmer
+    assert status(ctx)["reason"] == "scheduled"
+
+    for key, value in mutation.items():
+        setattr(agent, key, value)
+
+    _fire(warmer)
+    assert agent._anthropic_client.calls == []
+    assert warmer._run is None
+    assert status(ctx) == {"managed": False, "next_warm_at": None, "reason": expected}
+    if "model" in mutation:
+        assert warmer.edge_decision().offload == "due"
+    else:
+        assert warmer.edge_decision(now=time.time() + 3600).offload == "due"
+
+
+@pytest.mark.parametrize("mutation, expected", [
+    ({"model": "claude-opus-4-6"}, "unknown"),
+    ({"model": "gpt-5.4", "api_mode": "codex_responses"}, "unsupported"),
+    ({"api_mode": "codex_responses"}, "unsupported"),
+    ({"model": "claude-opus-4-6", "_use_prompt_caching": False}, "disabled"),
+    ({"_cache_disabled": True}, "disabled"),
+])
+def test_in_place_model_switch_while_refreshing_clears_run_and_unblocks_offload(chat, monkeypatch, mutation, expected):
+    agent, ctx = chat
+    agent.compression_enabled = True
+    entered, finish = threading.Event(), threading.Event()
+    miss = SimpleNamespace(usage=_Usage(0, 1, 0, 120000), content=[], stop_reason="max_tokens")
+
+    def blocked(**kwargs):
+        entered.set()
+        assert finish.wait(5)
+        return miss
+
+    monkeypatch.setattr(agent._anthropic_client.messages, "create", blocked)
+    assert _arm(agent) is None
+    warmer = agent._prompt_cache_warmer
+    warmer._miss_streak = (lifecycle.REAL_MISSES_TO_STOP - 1, lifecycle.REAL_MISSES_TO_STOP - 1)
+    run = warmer._run
+    run.timer.cancel()
+    thread = threading.Thread(target=warmer._refresh, args=(run,))
+    thread.start()
+    try:
+        assert entered.wait(5)
+        assert status(ctx) == {"managed": True, "next_warm_at": None, "reason": "refreshing"}
+        for key, value in mutation.items():
+            setattr(agent, key, value)
+    finally:
+        finish.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert warmer._run is None
+    assert status(ctx) == {"managed": False, "next_warm_at": None, "reason": expected}
+    assert not warmer.warming_disabled
+    assert warmer._miss_streak == (lifecycle.REAL_MISSES_TO_STOP - 1, lifecycle.REAL_MISSES_TO_STOP - 1)
+    if "model" in mutation:
+        assert warmer.edge_decision().offload == "due"
+    else:
+        assert warmer.edge_decision(now=time.time() + 3600).offload == "due"
+
+
+def test_in_flight_late_miss_after_first_request_start_preserves_same_turn_accounting(chat, monkeypatch):
+    from agent.prompt_cache_clock import record_attempt_sent
+
+    agent, ctx = chat
+    entered, finish = threading.Event(), threading.Event()
+    miss = SimpleNamespace(usage=_Usage(0, 1, 0, 120000), content=[], stop_reason="max_tokens")
+
+    def blocked(**kwargs):
+        entered.set()
+        assert finish.wait(5)
+        return miss
+
+    monkeypatch.setattr(agent._anthropic_client.messages, "create", blocked)
+    warmer = lifecycle.get_prompt_cache_warmer(agent)
+    warmer._miss_streak = (lifecycle.REAL_MISSES_TO_STOP - 1, lifecycle.REAL_MISSES_TO_STOP - 1)
+    payload = _request()
+    payload["messages"][0]["content"][0]["text"] = "PREFIX " * 6000
+    record_attempt_sent(agent, payload)
+    assert warmer.start_in_flight(payload) is None
+    assert warmer._budget is None
+    run = warmer._run
+    run.timer.cancel()
+    thread = threading.Thread(target=warmer._refresh, args=(run,))
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # First reply of the turn arrives and creates warmer._budget for the same turn.
+        assert _arm(agent, payload) is None
+        assert warmer._budget is not None and warmer._budget is not run.budget
+    finally:
+        finish.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert warmer.warming_disabled
+    assert warmer._budget.ended
+    assert warmer._run is None
+    assert status(ctx) == {"managed": True, "next_warm_at": None, "reason": "expiring"}
+
+
+def test_live_warmer_reclaims_observation_after_eviction(chat):
+    from agent.prompt_cache_lifecycle.observation import observations
+
+    agent, ctx = chat
+    assert _arm(agent) is None
+    warmer = agent._prompt_cache_warmer
+    assert status(ctx)["reason"] == "scheduled"
+    observations.clear((warmer._home_key, "s"))
+    assert status(ctx) == {"managed": False, "next_warm_at": None, "reason": "unavailable"}
+    assert _arm(agent) is None
+    assert status(ctx)["reason"] == "scheduled"

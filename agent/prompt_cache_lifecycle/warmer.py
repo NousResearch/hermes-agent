@@ -229,7 +229,8 @@ class PromptCacheWarmer:
         if previous.route and previous.route != fingerprint:
             self._policy_epoch += 1
             self._observation = replace(previous, route=fingerprint, reason="unknown", next_warm_at=None, ended=False)
-            observations.update(self._observation_key, self._observation)
+            if self._observation_key is not None:
+                observations.update(self._observation_key, self._observation)
         agent = self.agent
         mode = getattr(agent, "api_mode", None)
         if getattr(agent, "_cache_disabled", False) or (
@@ -249,7 +250,7 @@ class PromptCacheWarmer:
 
     def _begin_observation(self) -> None:
         key = (self._home_key, getattr(self.agent, "session_id", None) or "")
-        if key != self._observation_key:
+        if key != self._observation_key or not observations.has_owner(key, self._observation_owner):
             self._observation_key = key
             self._observation = observations.claim(key, self._observation_owner)
         fingerprint = self._route_fingerprint()
@@ -491,7 +492,6 @@ class PromptCacheWarmer:
 
     def cancel(self, reason: str = "inactive") -> None:
         with self._lock:
-            self._reconcile_observation_route()
             self._stop(reason, lifecycle=True)
 
     def _carry_ended_budget(self) -> None:
@@ -582,8 +582,10 @@ class PromptCacheWarmer:
             self._inactive_reason = reason
             if observation is not None:
                 self._observe(observation)
-            elif self._observation.reason in {"scheduled", "refreshing", "expiring"}:
-                self._observe("expiring")
+            else:
+                self._reconcile_observation_route()
+                if self._observation.reason in {"scheduled", "refreshing", "expiring"}:
+                    self._observe("expiring")
         return reason
 
     def _stop_if_current(self, run: _Run, reason: str) -> None:
@@ -627,9 +629,14 @@ class PromptCacheWarmer:
                 # A late miss after the next reply replaced its run: the user turn's budget is over all the
                 # same, so decide step 2/3 now on the prompt the turn holds (its own run, or the clock).
                 current = self._run
-                if current is not None and current.budget is run.budget:
+                if current is not None and (
+                        current.budget is run.budget
+                        or (run.awaiting_reply and current.budget.turn == run.budget.turn)):
                     self._end_budget(current, reason, due_at=due_at)
-                elif current is None and self._budget is run.budget:
+                elif current is None and self._budget is not None and (
+                        self._budget is run.budget
+                        or (run.awaiting_reply and self._budget.turn == run.budget.turn)):
+                    self._budget.ended = True
                     self._carry_ended_budget()
                 return
             spent = _Spent(due_at, run.ttl_s, run.witness)
@@ -640,7 +647,13 @@ class PromptCacheWarmer:
         """Why ``run`` no longer replays the live prefix, or None. Caller holds ``self._lock``."""
         from agent.prompt_cache_clock import context_witness
 
-        if not run.is_current() or context_witness(self.agent) != run.witness:
+        agent = self.agent
+        if (not run.is_current()
+                or context_witness(agent) != run.witness
+                or getattr(agent, "api_mode", None) != run.api_mode
+                or getattr(agent, "_cache_disabled", False)
+                or getattr(agent, "_skip_prompt_cache_warming", False)
+                or (run.api_mode == "anthropic_messages" and getattr(agent, "_use_prompt_caching", True) is False)):
             return "conversation context changed"
         return None
 
@@ -714,7 +727,11 @@ class PromptCacheWarmer:
             if decision.economics_available and not decision.within_miss and not self._booked_on_run(run):
                 with self._lock:
                     if self._run is run:  # the idle budget's money is spent: step 2/3 decides now
-                        self._end_budget(run, decision.stop_reason, due_at=run.next_warm_at)
+                        stale = self._stale_reason(run)
+                        if stale is not None:
+                            self._stop(stale)
+                        else:
+                            self._end_budget(run, decision.stop_reason, due_at=run.next_warm_at)
                 return
             self._stop_if_current(run, decision.stop_reason)
             return
@@ -746,12 +763,23 @@ class PromptCacheWarmer:
         Accounting above remains attributed to the request that actually incurred the cost.
         """
         b = run.billing
-        same_turn = (self._run is run) or (self._budget is run.budget)
+        same_turn = (
+            (self._run is run)
+            or (self._budget is run.budget)
+            or (run.awaiting_reply and self._budget is not None and self._budget.turn == run.budget.turn)
+        )
         if not same_turn or getattr(self.agent, "_session_reset_epoch", 0) != b["reset_epoch"]:
+            self._stop_if_current(run, "conversation context changed")
             return
-        if run.policy_epoch != self._policy_epoch or getattr(self.agent, "api_mode", None) != run.api_mode:
+        if (run.policy_epoch != self._policy_epoch
+                or getattr(self.agent, "api_mode", None) != run.api_mode
+                or getattr(self.agent, "_cache_disabled", False)
+                or getattr(self.agent, "_skip_prompt_cache_warming", False)
+                or (run.api_mode == "anthropic_messages" and getattr(self.agent, "_use_prompt_caching", True) is False)):
+            self._stop_if_current(run, "conversation context changed")
             return
         if any(getattr(self.agent, name, "") != b[name] for name in ("provider", "base_url", "model")):
+            self._stop_if_current(run, "conversation context changed")
             return
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)

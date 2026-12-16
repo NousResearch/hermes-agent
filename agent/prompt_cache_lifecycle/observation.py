@@ -49,6 +49,11 @@ class WarmObservations:
                 self._entries.popitem(last=False)
             return item
 
+    def has_owner(self, key: tuple[str, str], owner: object) -> bool:
+        with self._lock:
+            current = self._entries.get(key)
+            return current is not None and current.owner is owner
+
     def update(self, key: tuple[str, str], item: Observation) -> None:
         with self._lock:
             current = self._entries.get(key)

@@ -20,6 +20,7 @@ from typing import Optional
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from pathlib import Path
 from typing import Optional
+from hermes_cli.profile_env import is_process_home
 from hermes_cli.pty_session import PtySessionRegistry
 
 # Same logger the code used before extraction (record parity).
@@ -524,12 +525,13 @@ def _resolve_chat_argv(
 
     argv, cwd = _make_tui_argv(PROJECT_ROOT / "ui-tui", tui_dev=False)
     # Secrets kept — the spawned agent needs provider creds.  An explicit profile
-    # scope overrides HERMES_HOME before config is bridged into the env; a chat for
-    # another profile gets that profile's secrets, never the launch profile's.
-    from terminal_backends.local import build_subprocess_env, served_profile_child_env
-    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
+    # scope overrides HERMES_HOME before config is bridged into the env.  A chat for
+    # another profile gets none of the launch profile's secrets: it loads its own.
+    from terminal_backends.local import build_subprocess_env
+    foreign = profile_dir is not None and not is_process_home(profile_dir)
+    env = build_subprocess_env(scrub_secrets=foreign, inherit_profile_home=True)
     if profile_dir is not None:
-        env = served_profile_child_env(base=env, target_home=profile_dir, inherit_credentials=True)
+        env["HERMES_HOME"] = str(profile_dir)
     try:
         from hermes_cli.config import (
             apply_terminal_config_to_env, read_raw_config, terminal_config_owned_env_vars)

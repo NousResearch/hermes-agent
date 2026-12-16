@@ -78,7 +78,7 @@ def _acp_supported(command: str, args: list[str]) -> bool | None:
             # GBK/CP932 locales.
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_build_subprocess_env(),  # the env the ACP child gets
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):

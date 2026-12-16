@@ -7,6 +7,8 @@ Journey detail checks each source for access when it is opened.
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 from agent.learning_graph import _memory_cards, memory_node_id
 from agent.learning_mutations import delete_node, edit_node, node_detail
@@ -157,11 +159,9 @@ def test_a_read_spilled_by_the_turn_budget_counts_and_a_relative_read_before_a_c
     assert paths == [str(big), str(tmp_path / "later.txt")]
 
 
-def test_open_time_checks_only_host_files_and_reports_a_blocked_directory(tmp_path, monkeypatch):
+@pytest.mark.platforms("posix")
+def test_open_time_reports_a_blocked_directory(tmp_path):
     import os
-
-    import pytest
-    from tools import terminal_tool
 
     if os.geteuid() == 0:
         pytest.skip("root ignores directory permissions")
@@ -169,17 +169,22 @@ def test_open_time_checks_only_host_files_and_reports_a_blocked_directory(tmp_pa
     locked.mkdir()
     (locked / "plan.txt").write_text("Plan\n", encoding="utf-8")
     _save("chat-a", _turn("remember the plan", str(locked / "plan.txt")), "The plan is set.")
-    host_copy = tmp_path / "workspace.txt"
-    host_copy.write_text("unrelated host file\n", encoding="utf-8")
-    monkeypatch.setattr(terminal_tool, "_planned_backends", lambda task_id: frozenset({"docker"}))
-    _save("chat-a", _turn("remember the sandbox note", str(host_copy)), "The sandbox note is kept.")
-
     locked.chmod(0)
     try:
         plan = _source_of("The plan is set.")["source"]["sources"][-1]
     finally:
         locked.chmod(0o700)
     assert plan == {"kind": "file", "path": str(locked / "plan.txt"), "available": False, "reason": "no_access"}
+
+
+def test_remote_file_is_not_checked_on_the_host(tmp_path, monkeypatch):
+    from tools import terminal_tool
+
+    host_copy = tmp_path / "workspace.txt"
+    host_copy.write_text("unrelated host file\n", encoding="utf-8")
+    monkeypatch.setattr(terminal_tool, "_planned_backends", lambda task_id: frozenset({"docker"}))
+    _save("chat-a", _turn("remember the sandbox note", str(host_copy)), "The sandbox note is kept.")
+
     sandboxed = _source_of("The sandbox note is kept.")["source"]["sources"][-1]
     assert sandboxed == {"kind": "file", "path": str(host_copy), "available": False,
                          "reason": "remote", "backend": "docker"}

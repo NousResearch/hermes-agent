@@ -85,6 +85,27 @@ def test_driver_signature_still_rejects_unrecognised_team(monkeypatch):
         cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
 
 
+def test_team_mismatch_error_explains_unsigned_flag_scope(monkeypatch):
+    # The team-mismatch error used to tell the reader to set allow_unsigned_driver, but that flag
+    # only applies to unsigned/ad-hoc builds — the advice could never resolve the error it was
+    # attached to (#171280). The message must state the flag's real scope and the ways out, and
+    # the flag must NOT change the outcome for a bundle signed by an unrecognised team.
+    _patch_codesign(monkeypatch, _codesign_proc(team_id="DEVTEAM001"))
+    monkeypatch.setattr(
+        cua_backend,
+        "_computer_use_cfg",
+        lambda: {"allow_unsigned_driver": True},
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
+
+    message = str(excinfo.value)
+    assert "signed by team" in message
+    assert "does not apply" in message
+    assert "TeamIdentifier=not set" in message
+
+
 def test_driver_signature_still_requires_exact_bundle_identifier(monkeypatch):
     _patch_codesign(
         monkeypatch,

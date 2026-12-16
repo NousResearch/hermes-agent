@@ -43,9 +43,9 @@ def _resolve_cua_driver_app_path(driver_cmd: str) -> Optional[str]:
 def _validate_cua_driver_app_signature(app_path: str) -> None:
     """Fail closed unless *app_path* is the genuinely-signed CuaDriver.app. ``/usr/bin/open`` hands LaunchServices
     whatever bundle sits at the path, so ``codesign -dv`` must report EXACTLY ``Identifier=com.trycua.driver`` and
-    an expected TeamIdentifier. ``TeamIdentifier=not set`` (ad-hoc dev builds) is allowed only with
-    ``computer_use.allow_unsigned_driver: true``. Raises RuntimeError on any mismatch or when codesign is
-    unavailable/fails."""
+    an expected TeamIdentifier. ``computer_use.allow_unsigned_driver: true`` relaxes the team check only for
+    unsigned/ad-hoc builds (``TeamIdentifier=not set``); it never allows a bundle signed by an unrecognised team.
+    Raises RuntimeError on any mismatch or when codesign is unavailable/fails."""
     codesign = shutil.which("codesign")
     if not codesign:
         raise RuntimeError("codesign is required to verify CuaDriver.app before launching it.")
@@ -64,8 +64,10 @@ def _validate_cua_driver_app_signature(app_path: str) -> None:
     if team in _CUA_DRIVER_TEAM_IDS or (team in ("", "not set") and _cb()._computer_use_cfg().get("allow_unsigned_driver") is True):
         return
     raise RuntimeError(f"CuaDriver.app at {app_path} is signed by team {team!r}, expected one of {_CUA_DRIVER_TEAM_IDS!r}; "
-                       "refusing to launch it. (Set computer_use.allow_unsigned_driver: true in config.yaml only for "
-                       "local unsigned driver builds.)")
+                       "refusing to launch it. computer_use.allow_unsigned_driver does not apply to this case: it "
+                       "only covers unsigned/ad-hoc builds (TeamIdentifier=not set), never a bundle signed by an "
+                       "unrecognised team. Use an officially-signed driver build, or re-sign your local build "
+                       "ad-hoc (codesign --force --sign - <CuaDriver.app>) and set computer_use.allow_unsigned_driver: true.")
 
 def _embedded_daemon_spawn_command(driver_cmd: str, serve_args: list[str], *, platform: str,
                                    app_path: Optional[str] = None) -> list[str]:

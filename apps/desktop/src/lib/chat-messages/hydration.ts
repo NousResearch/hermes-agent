@@ -111,7 +111,7 @@ function persistedMediaRefs(text: string) {
     .join('')
     .trim()
 
-  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:

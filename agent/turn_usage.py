@@ -75,6 +75,20 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
     store.usage.queue_usage(session_id, delta)
 
 
+def cost_columns(cost_result: Any, extra_estimate: Optional[float] = None) -> dict[str, Any]:
+    """A call's stored cost fields. ``estimated_cost_usd`` is always the best known total (so session sums
+    stay complete); ``actual_cost_usd`` carries the provider-reported figure only when it covers the whole
+    call, with status ``actual``. *extra_estimate* (MoA advisors, priced at their own catalog rates) makes
+    a reported aggregator charge part of an estimate. An unpriced call stores None, never 0."""
+    amount = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    status = cost_result.status
+    if extra_estimate is not None:
+        amount = (amount or 0.0) + extra_estimate
+        status = "estimated" if status == "actual" else status
+    return {"estimated_cost_usd": amount, "actual_cost_usd": amount if status == "actual" else None,
+            "cost_status": status, "cost_source": cost_result.source}
+
+
 @dataclass
 class ResponseUsageOutcome:
     """``compression_attempts`` is the (possibly rearmed-to-zero) budget counter;
@@ -326,19 +340,19 @@ def record_response_usage(
     )
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
-    # token counts.
-    _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    # token counts. A charge the provider reported also lands in actual_cost_usd.
+    _moa_cost = None
     if _moa_ref_cost is not None:
         try:
             _moa_cost = float(_moa_ref_cost)
         except (TypeError, ValueError):  # pragma: no cover - defensive
             _moa_cost = None
-        if _moa_cost is not None:
-            _cost_delta = (_cost_delta or 0.0) + _moa_cost
+    _cost = cost_columns(cost_result, _moa_cost)
+    _cost_delta = _cost["estimated_cost_usd"]
     if _cost_delta is not None:
         with session_totals_lock(agent):
             agent.session_estimated_cost_usd += _cost_delta
-    agent.session_cost_status = cost_result.status
+    agent.session_cost_status = _cost["cost_status"]
     agent.session_cost_source = cost_result.source
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
@@ -358,9 +372,7 @@ def record_response_usage(
                 cache_read_tokens=canonical_usage.cache_read_tokens,
                 cache_write_tokens=canonical_usage.cache_write_tokens,
                 reasoning_tokens=canonical_usage.reasoning_tokens,
-                estimated_cost_usd=_cost_delta,
-                cost_status=cost_result.status,
-                cost_source=cost_result.source,
+                **_cost,
                 billing_provider=agent.provider,
                 billing_base_url=agent.base_url,
                 billing_mode="subscription_included"

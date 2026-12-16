@@ -332,10 +332,13 @@ class InsightsEngine:
         for s in sessions:
             model = s.get("model") or ""
             estimated, status = _estimate_cost(s)
+            # A stored provider-reported charge is the bill: a route with no catalog entry is priced, not unknown.
+            if s.get("actual_cost_usd") is not None and s.get("cost_status") == "actual":
+                estimated, status = float(s.get("estimated_cost_usd") or s["actual_cost_usd"]), "actual"
             total_cost += estimated
             actual_cost += s.get("actual_cost_usd") or 0.0
             status_counts[status] += 1
-            known = has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
+            known = status == "actual" or has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
             (models_with_pricing if known else models_without_pricing).add(_short_model(model))
         if models:
             total_cost = sum(float(m.get("cost") or 0.0) for m in models)
@@ -510,12 +513,28 @@ class InsightsEngine:
         return [f"  {title}", "  " + "─" * 56]
 
     @staticmethod
-    def _cost_lines(o: dict, templates: tuple) -> list[str]:
-        """One formatted line per non-zero cost bucket (estimated, included, unknown)."""
+    def _cost_total(o: dict) -> str:
+        """The priced total, worded by what backs it: catalog estimate, provider-reported charges, or a mix;
+        marked partial when sessions without any price sit outside it (never folded in as $0)."""
+        total, reported = o.get("estimated_cost", 0.0), o.get("actual_cost", 0.0) or 0.0
+        if total <= 0:
+            return ""
+        if reported <= 0:
+            text = f"{_fmt_est_cost(total)} estimated"
+        elif reported >= total - 1e-9:
+            text = f"{_fmt_est_cost(total).lstrip('~')} provider-reported"
+        else:
+            text = f"{_fmt_est_cost(total)} ({_fmt_est_cost(reported).lstrip('~')} provider-reported, rest estimated)"
+        if unknown := o.get("unknown_cost_sessions", 0):
+            text += f" (partial: {unknown} unpriced session(s) not counted)"
+        return text
+
+    @classmethod
+    def _cost_lines(cls, o: dict, templates: tuple) -> list[str]:
+        """One formatted line per non-zero cost bucket (priced total, included, unknown)."""
         # Cost breakdown — surface the three buckets so subscription-included and unknown-cost sessions are
         # visible instead of silently collapsing to $0. See #77223.
-        est_cost = o.get("estimated_cost", 0.0)
-        values = (_fmt_est_cost(est_cost) if est_cost > 0 else "", o.get("included_cost_sessions", 0), o.get("unknown_cost_sessions", 0))
+        values = (cls._cost_total(o), o.get("included_cost_sessions", 0), o.get("unknown_cost_sessions", 0))
         return [tpl.format(v) for tpl, v in zip(templates, values) if v]
 
     def format_terminal(self, report: dict) -> str:
@@ -551,7 +570,7 @@ class InsightsEngine:
             lines.append(f"  Active time:       ~{format_duration_compact(o['total_hours'] * 3600):<11}  Avg session:     ~{format_duration_compact(o['avg_session_duration'])}")
         lines += [f"  Avg msgs/session:  {o['avg_messages_per_session']:.1f}", ""]
         # Cost buckets: show included/unknown sessions instead of collapsing to $0.
-        cost_lines = self._cost_lines(o, ("  Estimated:          {}", "  Included:           {} session(s) (subscription — no provider invoice)",
+        cost_lines = self._cost_lines(o, ("  Total:              {}", "  Included:           {} session(s) (subscription — no provider invoice)",
                                           "  Unknown:            {} session(s) (no pricing data)"))
         if cost_lines:
             lines += self._section("💰 Cost") + cost_lines + [""]
@@ -637,7 +656,7 @@ class InsightsEngine:
         if o["total_hours"] > 0:
             lines.append(f"**Active time:** ~{format_duration_compact(o['total_hours'] * 3600)} | **Avg session:** ~{format_duration_compact(o['avg_session_duration'])}")
         lines.append("")
-        cost_parts = self._cost_lines(o, ("{} estimated", "{} included (subscription)", "{} unknown"))
+        cost_parts = self._cost_lines(o, ("{}", "{} included (subscription)", "{} unknown"))
         if cost_parts:
             lines += [f"**Cost:** {' | '.join(cost_parts)}", ""]
         if report["models"]:

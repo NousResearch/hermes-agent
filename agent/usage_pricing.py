@@ -798,6 +798,29 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
 
 
+def _usd(value: Any) -> Optional[Decimal]:
+    """A finite non-negative USD figure from a wire value, else None (bools and strings are not money)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    amount = Decimal(str(value))
+    return amount if amount.is_finite() and amount >= _ZERO else None
+
+
+def reported_route_cost(usage: CanonicalUsage, route: BillingRoute) -> Optional[CostResult]:
+    """The charge an OpenRouter response itself reports (``usage.cost``, plus the upstream inference
+    cost it bills a BYOK key separately), as an ``actual`` result; None when the response names none.
+    A reported figure is the bill, so it wins over any catalog estimate and needs no catalog at all."""
+    raw = usage.raw_usage if isinstance(usage.raw_usage, dict) else None
+    if route.provider != "openrouter" or raw is None or (amount := _usd(raw.get("cost"))) is None:
+        return None
+    details = raw.get("cost_details")
+    details = details if isinstance(details, dict) else {}
+    if raw.get("is_byok") is True and (upstream := _usd(details.get("upstream_inference_cost"))) is not None:
+        amount += upstream
+    return CostResult(amount_usd=amount, status="actual", source="provider_cost_api",
+                      label=format_cost_label(amount).lstrip("~"), notes=("reported by the provider on the response",))
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
     base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -808,6 +831,8 @@ def estimate_usage_cost(
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
+    if (reported := reported_route_cost(usage, route)) is not None:
+        return reported
     if route.billing_mode == "subscription_included":
         return CostResult(
             amount_usd=_ZERO, status="included", source="none", label="included",

@@ -910,14 +910,13 @@ class PromptCacheWarmer:
                     self._add_to_session_totals(canonical, amount)
             clock = self._fold_clock(run, canonical, sent_at, message)
             if getattr(agent, "_session_db", None) is not None and b["session_id"]:
-                from agent.turn_usage import queue_usage
+                from agent.turn_usage import cost_columns, queue_usage
                 queue_usage(
                     agent, b["session_id"], b["source"],
                     input_tokens=canonical.input_tokens, output_tokens=canonical.output_tokens,
                     cache_read_tokens=canonical.cache_read_tokens,
                     cache_write_tokens=canonical.cache_write_tokens,
-                    reasoning_tokens=canonical.reasoning_tokens, estimated_cost_usd=amount,
-                    cost_status=cost.status, cost_source=cost.source,
+                    reasoning_tokens=canonical.reasoning_tokens, **cost_columns(cost),
                     billing_provider=b["provider"], billing_base_url=b["base_url"],
                     billing_mode="subscription_included" if cost.status == "included" else None,
                     model=b["model"], api_call_count=1, task="cache_warm", **clock,

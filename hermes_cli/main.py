@@ -256,7 +256,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
@@ -1526,15 +1526,13 @@ def cmd_chat(args):
     _read_query_file(args)
 
     safe_mode = getattr(args, "safe_mode", False)
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "model": args.model,
         "reasoning": getattr(args, "reasoning", None),
         "toolsets": args.toolsets,
         "query": args.query,
         "oneshot": bool(getattr(args, "oneshot_exit", False)),
-        "run_budget": getattr(args, "run_budget", None),
-        "max_budget_usd": getattr(args, "max_budget_usd", None),
-        "require_pricing": getattr(args, "require_pricing", False) or None,
+        **{key: getattr(args, key, None) for key in ("run_budget", "max_budget_usd", "require_pricing")},
         "output_format": getattr(args, "output_format", "text"),
         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
         "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,

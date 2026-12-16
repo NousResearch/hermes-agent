@@ -1502,6 +1502,7 @@ class _LoopState:
     # contract (error/partial/compression_exhausted) (#98722).
     _compression_timeout_exhausted: bool = False
     _turn_exit_reason: str = "unknown"  # diagnostic: why the loop ended
+    spend_ceiling_report: Optional[dict[str, Any]] = None  # set when the invocation's spend ceiling ended it
     # Answer held back by a verification gate (best user-facing result if the continuation
     # exhausts the budget) and whether it was streamed as interim; ``_response_was_previewed``
     # is set ONLY if it becomes the final response (#65919).
@@ -1602,18 +1603,25 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
 
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
-    return finalize_turn(agent, **{
+    result = finalize_turn(agent, **{
         name: getattr(s, name)
         for name in inspect.signature(finalize_turn).parameters if name != "agent"
     })
-
-
-def _spend_ceiling_result(agent: Any, s: _LoopState, stop: tuple[str, str, dict[str, Any]]) -> dict[str, Any]:
-    """Finalize a turn the invocation's spend ceiling stopped before its next model call."""
-    s._turn_exit_reason, s.final_response, report = stop
-    result = _finalize_from_state(agent, s)
-    result["spend_ceiling"], result["completed"] = report, False
+    if s.spend_ceiling_report is not None:  # stopped by the invocation's spend ceiling, not completed
+        result["spend_ceiling"], result["completed"] = s.spend_ceiling_report, False
     return result
+
+
+def _may_call_model(agent: Any, s: _LoopState) -> bool:
+    """The loop's gate for one more model call: ``allows_another_model_call``, unless this
+    invocation's spend ceiling (agent/spend_ceiling.py) stops the turn first. The stop becomes the
+    turn's final response and exit reason; ``_finalize_from_state`` attaches its report."""
+    if not allows_another_model_call(agent, s.api_call_count):
+        return False
+    stop = stop_before_call(agent, s.api_call_count)
+    if stop is not None:
+        s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
+    return stop is None
 
 
 def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optional[dict[str, Any]]:
@@ -1746,9 +1754,7 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
-        if (_spend_stop := stop_before_call(agent, s.api_call_count)) is not None:
-            return _spend_ceiling_result(agent, s, _spend_stop)
+    while _prelude_action != "break" and _may_call_model(agent, s):
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)

@@ -3,8 +3,10 @@
 The ceiling binds one process's agent, never the profile: two CI jobs under one profile each carry
 their own. It reads the agent's own metering (``session_estimated_cost_usd`` / ``session_cost_status``,
 kept by agent/turn_usage.py), checks before every model call, and never changes the model to stay
-under it. ``strict`` refuses a route whose pricing is unknown before the first call, and stops a run
-whose metering turns unknown, instead of spending without a measurable ceiling.
+under it. ``strict`` refuses, before every request, a route whose pricing is unknown (a fallback or a
+model switch can move the route mid-turn) and a run whose latest response went unmetered (no usage, or
+no price), instead of spending without a measurable ceiling. The loop's call gate and the transport's
+per-attempt hook (agent/turn_api_call.py) both ask ``stop_before_call``.
 """
 
 from __future__ import annotations
@@ -38,12 +40,23 @@ def bind(agent: Any, ceiling_usd: Optional[float], strict: bool) -> None:
     agent.spend_ceiling_usd = ceiling_usd
     agent.spend_ceiling_strict = bool(strict and ceiling_usd is not None)
     agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0)
+    agent.spend_ceiling_base_calls = int(getattr(agent, "session_api_calls", 0) or 0)
 
 
 def _route_has_pricing(agent: Any) -> bool:
     from agent.usage_pricing import has_known_pricing
     return has_known_pricing(getattr(agent, "model", "") or "", provider=getattr(agent, "provider", None),
                              base_url=getattr(agent, "base_url", None), api_key=getattr(agent, "api_key", None))
+
+
+def _unmetered_cause(agent: Any, status: Any) -> Optional[str]:
+    """Why the next request cannot be metered, else None. The route is checked before every request,
+    never only the first: the route answering now may not be the one that was checked. A response
+    this invocation already got must have been priced: an earlier priced one never stands in for it."""
+    if not _route_has_pricing(agent):
+        return "route_unpriced"
+    responded = int(getattr(agent, "session_api_calls", 0) or 0) > int(getattr(agent, "spend_ceiling_base_calls", 0) or 0)
+    return "response_unmetered" if responded and status == "unknown" else None
 
 
 def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str, dict[str, Any]]]:
@@ -56,12 +69,12 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     status = getattr(agent, "session_cost_status", "unknown")
     report = {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
               "cost_status": status, "model": getattr(agent, "model", None)}
-    if getattr(agent, "spend_ceiling_strict", False):
-        unpriced = not _route_has_pricing(agent) if api_call_count == 0 else status == "unknown"
-        if unpriced:
-            report["stop"] = "unpriced"
-            return (UNPRICED_EXIT_REASON, f"Spend ceiling ${ceiling:.2f} requires pricing, but no price is known "
-                    f"for {report['model']}; no further model call was made.", report)
+    if getattr(agent, "spend_ceiling_strict", False) and (cause := _unmetered_cause(agent, status)):
+        report["stop"], report["cause"] = "unpriced", cause
+        why = (f"no price is known for {report['model']}" if cause == "route_unpriced"
+               else "the last model response could not be metered (no usage or no price)")
+        return (UNPRICED_EXIT_REASON, f"Spend ceiling ${ceiling:.2f} requires pricing, but {why}; "
+                "no further model call was made.", report)
     if spent >= ceiling:
         report["stop"] = "ceiling"
         report["overshoot_usd"] = round(spent - ceiling, 6)

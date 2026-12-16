@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.spend_ceiling import stop_before_call
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
 
@@ -42,6 +43,9 @@ class ApiCallVerdict:
     response: Any
     thinking_spinner: Any
     interrupted: Any
+    final_response: Any = None
+    _turn_exit_reason: Any = None
+    spend_ceiling_report: Any = None
 
 
 def _should_stream(agent: Any) -> bool:
@@ -74,7 +78,8 @@ def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
     api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
-    interrupted: Any,
+    interrupted: Any, final_response: Any = None, _turn_exit_reason: Any = None,
+    spend_ceiling_report: Any = None,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
@@ -82,8 +87,18 @@ def perform_api_call(
     def _verdict(action: str) -> ApiCallVerdict:
         return ApiCallVerdict(
             action=action, response=response, thinking_spinner=thinking_spinner,
-            interrupted=interrupted,
+            interrupted=interrupted, final_response=final_response,
+            _turn_exit_reason=_turn_exit_reason, spend_ceiling_report=spend_ceiling_report,
         )
+
+    # Every attempt, retries included: a fallback or model switch inside the retry loop moves the
+    # route after the loop's call gate checked it. Stop with the ceiling's report and hand the
+    # attempt back to that gate (a refunded restart), which ends the turn before any request.
+    stop = stop_before_call(agent, api_call_count)
+    if stop is not None:
+        _turn_exit_reason, final_response, spend_ceiling_report = stop
+        _retry.restart_with_rebuilt_messages = True
+        return _verdict("break")
 
     # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
     agent._api_turn_trace = bind_turn_trace(agent)  # None for a child conversation

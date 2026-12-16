@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import estimate_usage_cost, normalize_usage, resolve_billing_route, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -141,6 +141,13 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _usage_less_cost_status(agent: Any) -> tuple[str, str]:
+    """``(status, source)`` of a response that reported no usage."""
+    route = resolve_billing_route(getattr(agent, "model", "") or "", provider=getattr(agent, "provider", None),
+                                  base_url=getattr(agent, "base_url", None))
+    return ("included", "none") if route.billing_mode == "subscription_included" else ("unknown", "none")
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -163,6 +170,9 @@ def record_response_usage(
         _note_usage_less = getattr(compressor, "note_usage_less_response", None)
         if callable(_note_usage_less):
             _note_usage_less()
+        # This response's cost is unknown (a subscription route's is included): an earlier priced
+        # response must not stand in for it.
+        agent.session_cost_status, agent.session_cost_source = _usage_less_cost_status(agent)
         logger.info(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,

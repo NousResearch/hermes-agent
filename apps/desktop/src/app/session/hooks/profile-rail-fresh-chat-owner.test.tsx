@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
+import { useFreshSessionRequest } from '@/app/contrib/wiring-effects'
 import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { getSession } from '@/hermes'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -354,6 +355,8 @@ function Harness({
 
   const { submitText } = promptActions
   const { createBackendSessionForSend } = sessionActions
+  // The chat controller serves each rail switch's fresh draft, as in production.
+  useFreshSessionRequest(sessionActions.startFreshSessionDraft)
 
   useEffect(() => {
     onReady({

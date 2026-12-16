@@ -289,13 +289,14 @@ export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
-export const rotateFreshDraftKey = (): string => {
-  const key = createFreshDraftKey()
+export const activateFreshDraftKey = (key: string): string => {
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
 
   return key
 }
+
+export const rotateFreshDraftKey = (): string => activateFreshDraftKey(createFreshDraftKey())
 
 // A draft key belongs to a fresh-chat lifecycle when it is the legacy shared
 // bucket or one of its per-instance successors (`__new__:<uuid>`, #66662).

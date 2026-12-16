@@ -91,6 +91,7 @@ async function loadFresh() {
     hookMod,
     registryMod,
     gatewayMod,
+    dialedModeMod,
     primaryRouteMod,
     switchMod,
     liveSyncMod,
@@ -105,6 +106,7 @@ async function loadFresh() {
     import('./use-first-run-onboarding'),
     import('@/store/connection-registry-state'),
     import('@/store/gateway'),
+    import('@/store/gateway-dialed-mode'),
     import('@/store/gateway-primary-route'),
     import('@/store/gateway-switch'),
     import('@/store/live-sync'),
@@ -128,6 +130,7 @@ async function loadFresh() {
 
   return {
     focus: focusMod,
+    dialedMode: dialedModeMod,
     gateway: gatewayMod,
     hook: hookMod,
     intro: introMod,
@@ -611,7 +614,7 @@ describe('useFirstRunOnboarding', () => {
   ])(
     'trusts the dialed socket over the registry kind and a stamped mode for %s on a local-entry remote override',
     async (_label, stampedMode) => {
-      const { gateway, hook, presence, registry, session, states } = await loadFresh()
+      const { dialedMode, gateway, hook, presence, registry, session, states } = await loadFresh()
       const backend = makeBackend({ eligible: false, run: false })
       const localPrimary = makeConnection('local', 'local')
       const overrideBackend = makeConnection('remote', 'local', 'work')
@@ -624,7 +627,7 @@ describe('useFirstRunOnboarding', () => {
         getGatewayWsUrlFor: vi.fn(async () => overrideBackend.wsUrl)
       })
       await gateway.ensureGatewayForAgent('local', 'work')
-      expect(gateway.dialedGatewayModeFor('local', 'work')).toBe('remote')
+      expect(dialedMode.dialedGatewayModeFor('local', 'work')).toBe('remote')
       states.$sessionTiles.set([
         {
           ownerRoute: { connectionId: 'local', mode: stampedMode, profile: 'work' },

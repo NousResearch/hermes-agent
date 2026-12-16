@@ -37,7 +37,7 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
-import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -53,7 +53,6 @@ import {
   ensureGatewayAgent,
   ensureGatewayProfile,
   invalidateNewChatIntent,
-  isLegacyNewChatProfile,
   normalizeProfileKey,
   resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
@@ -72,7 +71,6 @@ import {
   ownerLookupSessionRows,
   resolveComposerSessionKey,
   restoreComposerModelSelection,
-  rotateFreshDraftKey,
   sessionPinId,
   setActiveSessionId,
   setActiveSessionStoredIdRotation,
@@ -137,6 +135,7 @@ import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResul
 
 import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
+import { captureFreshDraftSendOwner, freshDraftSendEndpointMoved, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
 import {
   pinStoredSessionForOwner,
   releaseStoredSessionPins,
@@ -152,14 +151,15 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { retireDismissedFreshDrafts, serveFreshDraftKey } from './fresh-draft-handoff'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
   buildNewSessionTileCreate,
-  buildSendSessionCreate,
   createGatewaySessionForSend,
   createNewSessionTile,
+  prepareFreshDraftSend,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -203,7 +203,7 @@ import {
   resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
-import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
+import { closeCreatedSession, createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
@@ -273,9 +273,9 @@ export function useSessionActions({
   const coldDisplayReadsRef = useRef(new Map<string, symbol>())
   const branchCreateFlightsRef = useRef(new Map<string, Promise<SessionCreateResponse>>())
 
-  // Stored id we just created/forked and navigated to. creatingSessionRef stays
-  // true until routedSessionId + selection both agree on this id — clearing via
-  // setTimeout(0) let use-route-resume resume the stale route as "stuck" (#66057).
+  useEffect(() => retireDismissedFreshDrafts(), [])
+
+  // Keep creatingSessionRef set until both route and selection reach this id; a timer allowed stale resumes (#66057).
   const pendingCreatedStoredSessionIdRef = useRef<string | null>(null)
   // Route id at the moment we armed pending (often the stale previous session).
   // Distinguishes "router still lagging on A" from "user navigated to C".
@@ -475,7 +475,7 @@ export function useSessionActions({
         : undefined
 
       if (draftOptions.rotateFreshDraftKey !== false) {
-        rotateFreshDraftKey()
+        serveFreshDraftKey(draftOptions.resumeOwnerDraft)
       }
 
       resetViewSync()
@@ -551,35 +551,32 @@ export function useSessionActions({
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
       const createIntent = (createIntentRef.current ??= randomUuid())
+      const startingOwner = captureFreshDraftSendOwner()
 
       creatingSessionRef.current = true
 
       try {
-        // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
-        // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
-        const cwd = resolveFreshDraftCwd()
+        const { capturedRoute, capturedProfile, preparation } = prepareFreshDraftSend(createIntent)
+        const { params, pendingProject } = await preparation
 
-        // The EXACT owner for this create: an explicit agent route, else the
-        // (registry source, profile) pair the draft was made on. Read ONCE at
-        // the send linearization point and threaded through the create RPC,
-        // the owner hint, the optimistic row and the failure cleanup, so the
-        // profile-rail path (selectProfile clears $newChatRoute) can no longer
-        // reduce the owner to a bare profile name that later RPCs dial on a
-        // different socket than the one that minted the runtime.
-        const capturedRoute = resolveNewChatOwnerRoute()
-        const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
-        const { params, pendingProject } = await buildSendSessionCreate(
-          cwd,
-          capturedRoute,
-          capturedProfile,
-          isLegacyNewChatProfile(capturedProfile),
-          createIntent
-        )
+        // A switch re-pinned the owner (or its fresh draft is not served yet):
+        // these words belong to the previous draft. Mint nothing; the caller
+        // gives the draft back.
+        if (freshDraftSendOwnerMoved(startingOwner)) {
+          return null
+        }
+
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
             })
           : () => undefined
+
+        if (freshDraftSendOwnerMoved(startingOwner)) {
+          releaseCreateLease()
+
+          return null
+        }
 
         let created: SessionCreateResponse
         let stored: null | string
@@ -617,13 +614,16 @@ export function useSessionActions({
         // genuine user switch retargets selection AND route synchronously
         // anyway. submitTargetStoredId is the just-created stored session, so
         // our own upcoming re-home onto it never reads as drift.
-        const drift = sessionContextDrift({
-          startRouteToken: startingRouteToken,
-          nowRouteToken: getRouteToken(),
-          startSelectedStoredId: startingStoredSessionId,
-          nowSelectedStoredId: selectedStoredSessionIdRef.current,
-          submitTargetStoredId: stored
-        })
+        // A dial that moved the draft's owner to another endpoint during the create orphans it
+        // too: the words were typed for the endpoint it left.
+        const drift =
+          sessionContextDrift({
+            startRouteToken: startingRouteToken,
+            nowRouteToken: getRouteToken(),
+            startSelectedStoredId: startingStoredSessionId,
+            nowSelectedStoredId: selectedStoredSessionIdRef.current,
+            submitTargetStoredId: stored
+          }) ?? (freshDraftSendEndpointMoved(startingOwner) ? 'fresh-draft-endpoint' : null)
 
         if (drift) {
           console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
@@ -631,13 +631,13 @@ export function useSessionActions({
           // Close on the backend that minted the session: the ambient socket
           // is a different machine/profile for a routed create and would
           // 4001 while the orphan lives on (and later ws-orphan-reaps) there.
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          // A door redial already dropped the minting socket, so its backend
+          // reaps the orphan; the profile's socket now reaches the new endpoint.
+          if (!freshDraftSendEndpointMoved(startingOwner)) {
+            await closeCreatedSession(capturedRoute, capturedProfile, requestGateway, created.session_id).catch(
+              () => undefined
+            )
+          }
 
           if (stored) {
             releaseSessionOwnerHold(stored)
@@ -1006,13 +1006,9 @@ export function useSessionActions({
         }
 
         if (!stored) {
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(capturedRoute, legacyOwnerProfile, requestGateway, created.session_id).catch(
+            () => undefined
+          )
           notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
           return

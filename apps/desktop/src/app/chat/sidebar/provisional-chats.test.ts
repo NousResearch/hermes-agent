@@ -6,8 +6,10 @@ import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
+  $connection,
   $sessions,
   $unlistedSessionOwnerRows,
   rotateFreshDraftKey,
@@ -34,6 +36,8 @@ import {
 const LABEL = 'Untitled chat'
 
 const reset = () => {
+  setPrimaryGatewayConnectionId(null)
+  $connection.set(null)
   setFreshDraftReady(false)
   $workspaceIsPage.set(false)
   $newChatRoute.set(null)
@@ -220,6 +224,57 @@ describe('provisional new-chat rows (HADESK-587)', () => {
     const { result } = renderHook(() => useProvisionalChats())
 
     expect(result.current).toMatchObject([{ connection_id: 'remote-x', profile: 'default' }])
+  })
+
+  // Two machines both serving `default`: the profile never changes across the
+  // switch, so a row keyed on the profile alone stays filed under the machine
+  // the user just left (a Studio box draft highlighted from This device).
+  it('refiles its row when the owner moves machines under the same profile', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'studio-box', profile: 'default' })
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+
+    act(() => $newChatRoute.set({ connectionId: 'local', profile: 'default' }))
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+
+    act(() => {
+      $newChatRoute.set(null)
+      $newChatProfile.set('default')
+      $newChatConnectionId.set('studio-box')
+    })
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+
+    act(() => $newChatConnectionId.set('local'))
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+  })
+
+  // No pick at all: the ambient owner is the registry's active source, which
+  // is not an atom. Switching machines while both serve `default` must still
+  // refile the row, exactly as the canonical resolver reports it.
+  it('follows the ambient machine switch under the same profile', () => {
+    setFreshDraftReady(true)
+    setPrimaryGatewayConnectionId('studio-box', 'remote')
+    $connection.set({ connectionId: 'studio-box' } as never)
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'studio-box' }])
+
+    act(() => {
+      setPrimaryGatewayConnectionId('local', 'local')
+      $connection.set({ connectionId: 'local' } as never)
+    })
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'local' }])
+
+    // A primary reconnect can publish the route before the descriptor changes.
+    act(() => setPrimaryGatewayConnectionId('studio-box', 'remote'))
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'studio-box' }])
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
   })
 })
 

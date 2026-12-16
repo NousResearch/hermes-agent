@@ -24,6 +24,7 @@ import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
+import { noteProfileDoorDial } from '@/store/fresh-draft-owners'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { publishActiveConnection, publishRider, republishPrimaryConnection } from '@/store/gateway-active-connection'
 import {
@@ -252,30 +253,17 @@ export function setPrimaryGatewayConnectionId(
   }
 }
 
-/**
- * Mode of the socket this window already dialed for `(connectionId, profile)`,
- * following gatewayForProfile's precedence: the primary socket when it serves
- * that profile, else a secondary's own descriptor. Null until one is dialed.
- */
-export function dialedGatewayModeFor(connectionId: null | string, profile: string): 'local' | 'remote' | null {
-  const id = String(connectionId ?? '').trim() || null
-  const key = normKey(profile)
-
-  const primary = $primaryGatewayRoute.get()
-
-  if (key === g.primaryProfile && (!id || id === primary.connectionId) && primary.mode) {
-    return primary.mode
-  }
-
-  const mode = g.secondaries.get(registryBackendScopeKey(id, key))?.connection?.mode
-
-  return mode === 'local' || mode === 'remote' ? mode : null
-}
-
 /** Publish the registry source owned by the window primary socket: the connection it now dials for. */
-export function setPrimaryGatewayConnection(connection: GatewayDialTarget | null, profile?: string): void {
+export function setPrimaryGatewayConnection(
+  connection: (GatewayDialTarget & { baseUrl?: string }) | null,
+  profile?: string
+): void {
   g.primaryDialTarget = connection
   setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile)
+  // A primary serving a profile through its own door moves that door's drafts like a secondary dial.
+  if (connection) {
+    noteProfileDoorDial(connection.connectionId, normKey(profile ?? connection.profile ?? g.primaryProfile), connection.baseUrl)
+  }
 }
 
 function traceAgentRoute(scope: string, via: string): void {
@@ -570,6 +558,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
           )
 
     entry.connection = conn
+
+    // A profile door that now reaches another endpoint drops its drafts before this socket opens.
+    noteProfileDoorDial(entry.connectionId, normKey(entry.profile), conn?.baseUrl)
 
     const wsDeps =
       entry.connectionId && desktop.getGatewayWsUrlFor

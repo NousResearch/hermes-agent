@@ -29,6 +29,15 @@ import {
   requestPreservedDraftReconcile
 } from '@/store/draft-url-sync'
 import {
+  forgetFreshDraftsForOwner,
+  freshDraftEndpointGeneration,
+  freshDraftOwnerKey,
+  nextFreshDraftKey,
+  parkFreshDraft,
+  PROFILE_DOOR_DRAFT_SOURCE,
+  setFreshDraftCurrentOwnerReader
+} from '@/store/fresh-draft-owners'
+import {
   $gateway,
   activeGatewayConnectionId,
   activeGatewayProfileKey,
@@ -38,7 +47,11 @@ import {
   openGatewayForProfile
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
-import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
+import {
+  $profileRemoteOverrides,
+  notifyRemoteOverrideAuthFailure,
+  readProfileDoorDestinations
+} from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -380,7 +393,8 @@ export const $newChatConnectionId = atom<null | string>(null)
 // A saved null default explicitly chooses the legacy profile door even while
 // a remote source is still active. Ordinary profile picks retain their existing
 // source policy; only this pinned intent suppresses the ambient fallback.
-let legacyNewChatProfile: null | string = null
+// An atom (not a module variable) so a subscribed owner snapshot sees the pin.
+export const $legacyNewChatProfile = atom<null | string>(null)
 
 // Bumped by every new-chat owner intent (each one captures its source). Async
 // work that re-homes the draft late compares it to tell a newer intent from
@@ -406,7 +420,7 @@ export function invalidateNewChatIntent(): void {
  *  pick, see profilePickConnectionId) pass the source that door uses. */
 export function captureNewChatSource(connectionId: null | string = activeGatewayConnectionId()): void {
   invalidateNewChatIntent()
-  legacyNewChatProfile = null
+  $legacyNewChatProfile.set(null)
   $newChatConnectionId.set(connectionId)
 }
 
@@ -415,15 +429,19 @@ export function pinLegacyNewChatProfile(profile: string): void {
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   captureNewChatSource(null)
-  legacyNewChatProfile = target
+  $legacyNewChatProfile.set(target)
 }
 
 export function isLegacyNewChatProfile(profile: string): boolean {
+  return legacyPinHolds(newChatOwnerSnapshot(), profile)
+}
+
+function legacyPinHolds(snapshot: NewChatOwnerSnapshot, profile: string): boolean {
   return (
-    legacyNewChatProfile === normalizeProfileKey(profile) &&
-    $newChatProfile.get() === legacyNewChatProfile &&
-    $newChatRoute.get() === null &&
-    $newChatConnectionId.get() === null
+    snapshot.legacyProfile === normalizeProfileKey(profile) &&
+    snapshot.newChatProfile === snapshot.legacyProfile &&
+    snapshot.route === null &&
+    snapshot.newChatConnection === null
   )
 }
 
@@ -440,16 +458,16 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * Keep Default on `local` so This-device home stays on This device.
  */
 function profilePickConnectionId(profile?: string): null | string {
-  const connectionId = activeGatewayConnectionId()
+  return pickConnectionOn(activeGatewayConnectionId(), profile ?? $newChatProfile.get())
+}
 
+function pickConnectionOn(connectionId: null | string, profile: null | string): null | string {
   if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
   }
 
   if (connectionId === LOCAL_CONNECTION_ID) {
-    const key = normalizeProfileKey(profile ?? $newChatProfile.get())
-
-    return key === 'default' ? LOCAL_CONNECTION_ID : null
+    return normalizeProfileKey(profile) === 'default' ? LOCAL_CONNECTION_ID : null
   }
 
   return null
@@ -466,22 +484,58 @@ function profilePickConnectionId(profile?: string): null | string {
  * the same registry entry. A legacy profile-only activation yields null.
  */
 export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute | null {
-  const explicit = $newChatRoute.get()
+  return resolveNewChatOwnerRouteFrom(newChatOwnerSnapshot(), forProfile)
+}
+
+/** Every value `resolveNewChatOwnerRoute` decides from. */
+export interface NewChatOwnerSnapshot {
+  /** The registry source the user is looking at (`activeGatewayConnectionId`). */
+  activeConnection: null | string
+  activeProfile: string
+  /** The profile a saved null default pinned to the legacy door (`pinLegacyNewChatProfile`). */
+  legacyProfile: null | string
+  /** The source captured with the profile pick. */
+  newChatConnection: null | string
+  newChatProfile: null | string
+  /** An explicit agent route. */
+  route: AgentProfileRoute | null
+}
+
+/** The live values the new-chat owner resolves from. */
+export function newChatOwnerSnapshot(): NewChatOwnerSnapshot {
+  return {
+    activeConnection: activeGatewayConnectionId(),
+    activeProfile: $activeGatewayProfile.get(),
+    legacyProfile: $legacyNewChatProfile.get(),
+    newChatConnection: $newChatConnectionId.get(),
+    newChatProfile: $newChatProfile.get(),
+    route: $newChatRoute.get()
+  }
+}
+
+/** The new-chat owner policy over a snapshot: the one home of its rules.
+ *  Pure, so a React caller passing subscribed values recomputes whenever any
+ *  of them moves (a machine switch that keeps the profile included). */
+export function resolveNewChatOwnerRouteFrom(
+  snapshot: NewChatOwnerSnapshot,
+  forProfile?: string
+): AgentProfileRoute | null {
+  const explicit = snapshot.route
 
   if (explicit && (!forProfile || normalizeProfileKey(explicit.profile) === normalizeProfileKey(forProfile))) {
     return explicit
   }
 
-  const intentProfile = forProfile ? normalizeProfileKey(forProfile) : $newChatProfile.get()
+  const intentProfile = forProfile ? normalizeProfileKey(forProfile) : snapshot.newChatProfile
 
-  if (intentProfile && isLegacyNewChatProfile(intentProfile)) {
+  if (intentProfile && legacyPinHolds(snapshot, intentProfile)) {
     return null
   }
 
   const connectionId = (
     (intentProfile
-      ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      ? (snapshot.newChatConnection ?? pickConnectionOn(snapshot.activeConnection, intentProfile))
+      : snapshot.activeConnection) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -490,7 +544,68 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || snapshot.activeProfile)
+  }
+}
+
+// Draft-owner source for a new chat on the profile-only door (PROFILE_DOOR_DRAFT_SOURCE: a named
+// This-device pick, a pinned legacy default, a v1 primary): no registry identity, yet a stable owner. Kept apart from
+// `local::<profile>` because this door may resolve to the profile's own remote override.
+
+function draftOwnerKey(route: AgentProfileRoute | null, profile: string): string {
+  return route
+    ? freshDraftOwnerKey(route.connectionId, normalizeProfileKey(route.profile))
+    : freshDraftOwnerKey(PROFILE_DOOR_DRAFT_SOURCE, normalizeProfileKey(profile))
+}
+
+/** `<connection>::<profile>` of the new chat on screen: whom its draft belongs to right now. */
+export function newChatOwnerKey(): null | string {
+  return draftOwnerKey(resolveNewChatOwnerRoute(), $newChatProfile.get() || $activeGatewayProfile.get())
+}
+
+setFreshDraftCurrentOwnerReader(newChatOwnerKey)
+
+/** The draft owner a profile pick of `target` lands on (selectProfile's pins, before it sets them). */
+function profilePickDraftOwnerKey(target: string): string {
+  const connectionId = profilePickConnectionId(target)
+
+  return draftOwnerKey(connectionId ? { connectionId, profile: target } : null, target)
+}
+
+// The destination each named profile's door resolved to on its last successful read: its own
+// remote override URL, or '' (this device), with the owner's dial generation at that read. A
+// profile's first read only records it.
+const profileDoorDestinations = new Map<string, { destination: string; generation: number }>()
+
+// A profile's own remote override was re-pointed, added or removed: its door now reaches another
+// endpoint, so a draft typed on that door must not come back there (the door twin of a registry
+// connection edit). Only two successful reads disagreeing count: a failed read or a profile the
+// refresh skipped is unknown and keeps the draft. Explicit `local::<profile>` drafts never take
+// the override and stay. A dial that moved the door since the previous read already dropped the
+// old endpoint's drafts; what is on screen now was typed after it, so the read only records.
+$profileRemoteOverrides.listen(() => {
+  for (const [name, destination] of readProfileDoorDestinations()) {
+    const profile = normalizeProfileKey(name)
+    const owner = draftOwnerKey(null, profile)
+    const previous = profileDoorDestinations.get(profile)
+
+    if (previous?.destination === destination) {
+      continue
+    }
+
+    const generation = freshDraftEndpointGeneration(owner)
+    profileDoorDestinations.set(profile, { destination, generation })
+
+    if (previous && previous.generation === generation) {
+      forgetFreshDraftsForOwner(owner, newChatOwnerKey())
+    }
+  }
+})
+
+/** A switch is leaving the new chat on screen: park its draft for the owner it was typed for. */
+export function parkLeavingNewChat(): void {
+  if (!$activeSessionId.get() && !$selectedStoredSessionId.get()) {
+    parkFreshDraft(newChatOwnerKey())
   }
 }
 
@@ -513,9 +628,15 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
+export interface FreshSessionRequestOptions {
+  preserveRoute?: boolean
+  /** `<connection>::<profile>` a switch lands on: resume the new-chat draft parked for it. */
+  resumeOwnerDraft?: string
+}
 
-export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
+export const $freshSessionRequestOptions = atom<FreshSessionRequestOptions>({})
+
+export function requestFreshSession(options: FreshSessionRequestOptions = {}): void {
   invalidateNewChatIntent()
   $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
@@ -1133,11 +1254,30 @@ export function selectProfile(name: string): void {
   const target = normalizeProfileKey(name)
   // Switching profiles (or coming back from the all-profiles browse view) starts
   // fresh; re-tapping the profile you're already in leaves your session be.
-  const switching = $showAllProfiles.get() || target !== normalizeProfileKey($activeGatewayProfile.get())
+  // A new chat on screen belongs to its draft owner, not the gateway: while an
+  // earlier pick is still activating, the gateway is behind the draft, so
+  // pressing the gateway's profile must still move the draft (decided before
+  // the pins below change the owner).
+  // A new chat already owned by the pick's owner is not left: a repeated press
+  // (⌘N again while the first pick dials, or Retry after a failed one) must
+  // keep the draft on screen, not park it and rotate to a blank one.
+  const onNewChat = !$activeSessionId.get() && !$selectedStoredSessionId.get()
+
+  const switching =
+    $showAllProfiles.get() ||
+    (onNewChat
+      ? newChatOwnerKey() !== profilePickDraftOwnerKey(target)
+      : target !== normalizeProfileKey($activeGatewayProfile.get()))
   $showAllProfiles.set(false)
   // Until this switch lands the window has not moved, so New session keeps the
   // default meanwhile (and after a failure) instead of the profile it may never reach.
   const commitPick = beginProfilePick()
+
+  // Leaving a new chat for another profile keeps its draft for the owner it was typed for.
+  if (switching) {
+    parkLeavingNewChat()
+  }
+
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1148,7 +1288,9 @@ export function selectProfile(name: string): void {
 
   if (switching) {
     leaveForeignProjectScope(target)
-    requestFreshSession()
+    // Coming back to a profile resumes the new-chat draft parked for it there.
+    const resumeOwnerDraft = newChatOwnerKey()
+    requestFreshSession(resumeOwnerDraft ? { resumeOwnerDraft } : {})
   }
 
   // A profile with a remote override can fail to activate because the remote
@@ -1351,10 +1493,38 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
+// A failed pick hands the new chat back to the preserved owner. The words on
+// screen were typed for the pick's owner: park them there and put the
+// preserved owner's own draft (parked when the pick left it) back on screen,
+// so Enter never sends them to an owner they were not typed for. Only the
+// draft key moves: the failed pick's Retry and intent stay as they are.
+function rollBackFailedDraftPick(owner: AgentProfileRoute): void {
+  parkLeavingNewChat()
+  restorePreservedDraftOwner(owner)
+  nextFreshDraftKey(newChatOwnerKey() ?? undefined)
+  requestPreservedDraftReconcile()
+}
+
+// Retry of a rolled-back pick hands the new chat back to the pick's owner the
+// same way: park the restored owner's draft and resume the one parked for the
+// pick, so a Retry that lands never sends the restored owner's words there.
+function resumeRetriedDraftPick(target: string, connectionId: null | string): void {
+  parkLeavingNewChat()
+  $newChatProfile.set(target)
+  $newChatRoute.set(null)
+  $newChatConnectionId.set(connectionId)
+  nextFreshDraftKey(newChatOwnerKey() ?? undefined)
+}
+
 export function newSessionInProfile(name: string): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
+
+  if (preservedDraftOwner) {
+    parkLeavingNewChat()
+  }
+
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
@@ -1362,6 +1532,8 @@ export function newSessionInProfile(name: string): void {
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
   const connectionId = pickConnectionId ?? LOCAL_CONNECTION_ID
+  // A failure handed the draft back to the preserved owner; the next Retry takes it back.
+  let rolledBack = false
   // #81094: surface the failed dial instead of failing silently.
   runRailSwitch(
     target,
@@ -1378,12 +1550,17 @@ export function newSessionInProfile(name: string): void {
     },
     () => {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
-        restorePreservedDraftOwner(preservedDraftOwner)
-        requestPreservedDraftReconcile()
+        rollBackFailedDraftPick(preservedDraftOwner)
+        rolledBack = true
       }
     },
     () => {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        if (rolledBack) {
+          rolledBack = false
+          resumeRetriedDraftPick(target, pickConnectionId)
+        }
+
         beginPendingDraftPick(intent)
       }
     },
@@ -1419,6 +1596,11 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
+
+  if (preservedDraftOwner) {
+    parkLeavingNewChat()
+  }
+
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
@@ -1454,8 +1636,7 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
       }
 
       if (preservedDraftOwner) {
-        restorePreservedDraftOwner(preservedDraftOwner)
-        requestPreservedDraftReconcile()
+        rollBackFailedDraftPick(preservedDraftOwner)
       }
 
       notifyError(error, `Failed to open profile "${captured.profile}"`)

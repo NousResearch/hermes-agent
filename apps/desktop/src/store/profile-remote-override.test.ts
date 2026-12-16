@@ -83,6 +83,27 @@ describe('refreshProfileRemoteOverrides', () => {
 
     expect(Object.keys($profileRemoteOverrides.get())).toEqual(['work'])
   })
+
+  it('keeps a known override through a failed read, an empty list or a slower older read', async () => {
+    const work = { host: 'work.example.com', url: 'https://work.example.com' }
+    getConnectionConfig.mockResolvedValue({ mode: 'remote', remoteUrl: work.url })
+    await refreshProfileRemoteOverrides(['work'])
+
+    getConnectionConfig.mockRejectedValue(new Error('bridge unavailable'))
+    await refreshProfileRemoteOverrides(['work'])
+    await refreshProfileRemoteOverrides([])
+    expect($profileRemoteOverrides.get()).toEqual({ work })
+
+    // An older read that resolves after a newer one never lands over it.
+    let finishOld!: (value: unknown) => void
+    getConnectionConfig.mockImplementationOnce(() => new Promise(resolve => (finishOld = resolve)))
+    const older = refreshProfileRemoteOverrides(['work'])
+    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+    await refreshProfileRemoteOverrides(['work'])
+    finishOld({ mode: 'remote', remoteUrl: work.url })
+    await older
+    expect($profileRemoteOverrides.get()).toEqual({})
+  })
 })
 
 describe('notifyRemoteOverrideAuthFailure', () => {

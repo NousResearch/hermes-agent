@@ -12,6 +12,7 @@ import type { BusyInputMode } from '@/store/busy-input-mode'
 import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
+  draftKey,
   freezeComposerTransportPayload,
   isFreshDraftScope,
   takeSessionDraft
@@ -160,8 +161,11 @@ export function useComposerSubmit({
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
-  // only while the same session still owns the visible composer; a late reject
-  // must not publish an old session's text into the newly focused one.
+  // only while the same draft still owns the visible composer; a late reject
+  // must not publish an old draft's text into the newly focused one. Every
+  // settle-time stash, clear and repaint addresses the concrete bucket captured
+  // at Enter: a fresh chat's `null` would resolve to whichever fresh draft is
+  // current by then (another profile's, after a switch).
   // `target` carries an explicit destination (a canonical queue admission).
   const dispatchSubmit = (
     text: string,
@@ -177,7 +181,9 @@ export function useComposerSubmit({
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
 
-    let restoreScope = submittedScope
+    // The bucket this send left (a fresh chat's own `__new__:<uuid>` key, never "the current one").
+    const ownedScope = draftKey(target?.storedSessionId ?? draftScopeRef.current)
+    let restoreScope = ownedScope
     const submittedAttachments = attachments ?? []
 
     let outgoing: OutgoingSend | undefined
@@ -204,14 +210,14 @@ export function useComposerSubmit({
     // chain must not take the words with it (see composer-outbox).
     outgoing = displayKind
       ? undefined
-      : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
+      : journalOutgoingSend(ownedScope, draftRetry(submissionId, text, submittedAttachments))
 
     const restore = () => {
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
 
-      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+      if (draftKey(draftScopeRef.current) === restoreScope) {
         loadIntoComposer(text, submittedAttachments)
       }
     }
@@ -241,10 +247,10 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (stashStillHoldsSent(ownedScope, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
+          stashAt(ownedScope, '', [])
         }
       })
       .catch(rejected)
@@ -751,6 +757,8 @@ export function useComposerSubmit({
     clearDraft()
 
     const submittedScope = activeQueueSessionKeyRef.current
+    // The concrete draft the words left, so a late refusal restores there and repaints only while it is shown.
+    const steeredDraft = draftKey(draftScopeRef.current)
 
     // The draft is already cleared, so a refused or failed redirect must keep
     // the only copy (#68927): the canonical gateway queue when the server owns
@@ -763,8 +771,11 @@ export function useComposerSubmit({
 
     const keep = () => {
       if (!activeQueueSessionKey) {
-        loadIntoComposer(frozen.displayText, [])
-        stashAt(submittedScope, frozen.displayText, [])
+        stashAt(steeredDraft, frozen.displayText, [])
+
+        if (draftKey(draftScopeRef.current) === steeredDraft) {
+          loadIntoComposer(frozen.displayText, [])
+        }
       } else if (canonical) {
         // `fromQueue` skips the submit-side freeze, so hand it the frozen transport.
         dispatchSubmit(frozen.transportText, [], undefined, {

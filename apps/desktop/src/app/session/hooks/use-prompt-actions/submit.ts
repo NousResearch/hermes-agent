@@ -53,6 +53,12 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
 import type { ClientSessionState } from '../../../types'
+import {
+  captureFreshDraftSendOwner,
+  freshDraftRefusal,
+  freshDraftSendRefused,
+  refuseCreatedDraftDispatch
+} from '../../fresh-draft-send-guard'
 import { routeTargetFromToken, sessionContextDrift } from '../session-context-drift'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
@@ -507,8 +513,35 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
+function submitAttachments(options: SubmitTextOptions | undefined, scope: NonNullable<SubmitPromptDeps['scope']>) {
+  // A draft restore can leave holes. Filter once before building the title and transport.
+  const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
+    Boolean(a)
+  )
+
+  return { attachments, titlePreview: firstTitlePreview(attachments) }
+}
+
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+function terminalBubbleText(override: string | undefined, frozen: ReturnType<typeof freezeComposerTransportPayload>) {
+  return !override && frozen.displayText !== frozen.transportText ? frozen.displayText : override
+}
+
+function hasAllTerminalSelections(frozen: ReturnType<typeof freezeComposerTransportPayload>): boolean {
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return false
+  }
+
+  return true
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -534,18 +567,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
     async (rawText: string, options?: SubmitTextOptions) => {
       // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
       const enteredAt = Date.now()
+      // The draft (and its owner pins) these words were typed on, for a new-chat create below.
+      const startingDraftOwner = captureFreshDraftSendOwner()
       const usingComposerAttachments = !options?.attachments
 
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
-
-      const titlePreview = firstTitlePreview(attachments)
+      const { attachments, titlePreview } = submitAttachments(options, scope)
 
       // Freeze `@terminal:` chips into transport text before send. Queue drains
       // already carry frozen transport (tokens stripped at enqueue) — never
@@ -557,21 +583,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       if (!options?.fromQueue) {
         const frozen = freezeComposerTransportPayload(rawText)
 
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
+        if (!hasAllTerminalSelections(frozen)) {
           return false
         }
 
         transportRaw = frozen.transportText
 
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+        bubbleOverride = terminalBubbleText(bubbleOverride, frozen)
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
@@ -1196,6 +1214,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const createSessionForSubmit = async (): Promise<false | string> => {
         let createdId: null | string
 
+        // A profile switch re-pinned the new-chat owner before its fresh draft
+        // was served (or during this send's awaits): these words belong to the
+        // previous draft. No create, no toast; the composer gets them back.
+        if (freshDraftSendRefused(startingDraftOwner, options?.submission_id)) {
+          console.warn('[submit-drift-abort]', 'fresh-draft-owner', { phase: 'pre-create' })
+
+          return abortForSessionSwitch(null)
+        }
+
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
@@ -1221,7 +1248,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // createBackendSessionForSend returns null when the user switched
           // sessions mid-create (it closes the orphaned session itself) —
           // abort silently. Anything else is a real failure worth a toast.
-          const createNullDrift = sessionDriftReason()
+          const createNullDrift = sessionDriftReason() ?? freshDraftRefusal(startingDraftOwner, options?.submission_id)
 
           if (createNullDrift) {
             console.warn('[submit-drift-abort]', createNullDrift, { phase: 'post-create-null' })
@@ -1299,6 +1326,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return createdId
       }
 
+      const createdForDraft = !sessionId
       if (!sessionId) {
         const createdRuntimeId = await createSessionForSubmit()
 
@@ -1402,7 +1430,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
         if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
 
-        if (sessionDriftReason()) {
+        // A new chat's owner dialed another endpoint since Enter: its words stay off that one.
+        if (sessionDriftReason() || refuseCreatedDraftDispatch(startingDraftOwner, createdForDraft, options?.submission_id)) {
           return abortForSessionSwitch(liveSessionId)
         }
 

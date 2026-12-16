@@ -3,6 +3,7 @@ import { randomUuid } from '@hermes/shared'
 import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   $pendingPortalProjectForNewChat,
@@ -13,7 +14,14 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import type { AgentProfileRoute } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  $newChatProfile,
+  type AgentProfileRoute,
+  isLegacyNewChatProfile,
+  normalizeProfileKey,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
 
@@ -24,6 +32,23 @@ export interface PreparedPendingProjectCreate {
   sendOwner: AgentSidebarOwner
   requestedProjectId?: string
   droppedByOlderBackend: boolean
+}
+
+// Capture the exact route and the folder before the first await. The create,
+// owner hint and failure cleanup must all refer to that same machine and profile.
+export function prepareFreshDraftSend(createIntent: string) {
+  const cwd = resolveFreshDraftCwd()
+  const capturedRoute = resolveNewChatOwnerRoute()
+  const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
+  const preparation = buildSendSessionCreate(
+    cwd,
+    capturedRoute,
+    capturedProfile,
+    isLegacyNewChatProfile(capturedProfile),
+    createIntent
+  )
+
+  return { capturedRoute, capturedProfile, preparation }
 }
 
 export function preparePendingProjectForCreate(
@@ -157,10 +182,7 @@ export function createGatewaySessionForSend(
   })
 }
 
-export function settlePendingProjectAfterCreate(
-  prepared: PreparedPendingProjectCreate | null,
-  stored: string
-): void {
+export function settlePendingProjectAfterCreate(prepared: PreparedPendingProjectCreate | null, stored: string): void {
   if (!prepared?.pending) {
     return
   }

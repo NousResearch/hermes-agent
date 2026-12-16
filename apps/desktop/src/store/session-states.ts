@@ -46,7 +46,8 @@ import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './c
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
-import { dialedGatewayModeFor } from './gateway'
+import { retireDeletedProfileDrafts } from './fresh-draft-owners'
+import { dialedGatewayModeFor } from './gateway-dialed-mode'
 import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
@@ -2572,6 +2573,7 @@ export function dropTilesForProfile(
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
   }
+  retireDeletedProfileDrafts(droppedOwner.connectionId || LOCAL_CONNECTION_ID, droppedOwner.profile)
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
@@ -2588,11 +2590,7 @@ export function dropTilesForProfile(
     if (routeProfile) {
       // Source-scoped delete: the route's desktop profile name, backend target,
       // and connection must all agree with the tile's owner route.
-      if (ownerProfile !== routeProfile) {
-        return false
-      }
-
-      if (routeTarget && ownerTarget !== routeTarget) {
+      if (ownerProfile !== routeProfile || (routeTarget && ownerTarget !== routeTarget)) {
         return false
       }
 

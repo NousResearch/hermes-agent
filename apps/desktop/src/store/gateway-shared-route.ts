@@ -1,5 +1,6 @@
 import type { HermesConnection } from '@/global'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { noteProfileDoorDial } from '@/store/fresh-draft-owners'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { normKey } from '@/store/gateway-socket-entry'
@@ -40,7 +41,12 @@ export async function sharedPrimaryConnection(profile: string): Promise<HermesCo
     `Timed out resolving the shared-primary route for profile "${profile}"`
   )
 
-  return conn?.sharedPrimary === true ? conn : null
+  if (!conn?.sharedPrimary) {
+    return null
+  }
+
+  noteProfileDoorDial(null, normKey(profile), conn.baseUrl)
+  return conn
 }
 
 // Scopes whose last route resolution rode the primary socket (shared primary /

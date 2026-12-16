@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { newSessionSplitTarget } from '@/app/chat/sidebar/simplified-new-session-model'
+import { useFreshSessionRequest } from '@/app/contrib/wiring-effects'
 import type { DesktopProfileRoute } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
@@ -61,8 +62,8 @@ function mountActions() {
   const navigate = vi.fn()
   const state = createClientSessionState()
 
-  const result = renderHook(() =>
-    useSessionActions({
+  const result = renderHook(() => {
+    const actions = useSessionActions({
       activeSessionId: 'existing-runtime',
       activeSessionIdRef: ref<string | null>('existing-runtime'),
       busyRef: ref(false),
@@ -81,7 +82,12 @@ function mountActions() {
       syncSessionStateToView: vi.fn(),
       updateSessionState: () => state
     })
-  )
+
+    // The chat controller serves each pick's fresh draft, as in production.
+    useFreshSessionRequest(actions.startFreshSessionDraft)
+
+    return actions
+  })
 
   return { ...result, navigate, requestGateway }
 }

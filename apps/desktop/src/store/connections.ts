@@ -32,8 +32,10 @@ import {
   currentNewChatIntent,
   ensureGatewayAgent,
   isLegacyNewChatProfile,
+  newChatOwnerKey,
   normalizeProfileKey,
   openGatewayAgent,
+  parkLeavingNewChat,
   pinLegacyNewChatProfile,
   refreshActiveProfile,
   requestFreshSession
@@ -189,7 +191,8 @@ function rehomeNewChatDraft(
   profile: string,
   keepExplicitRoute = false,
   connectionId?: string,
-  preserveRoute = false
+  preserveRoute = false,
+  resumeOwnerDraft?: string
 ): void {
   $newChatProfile.set(profile)
 
@@ -198,7 +201,7 @@ function rehomeNewChatDraft(
   }
 
   captureNewChatSource(connectionId)
-  requestFreshSession({ preserveRoute })
+  requestFreshSession(resumeOwnerDraft ? { preserveRoute, resumeOwnerDraft } : { preserveRoute })
 }
 
 // Returns what puts the current draft back (an explicit agent route and a
@@ -278,8 +281,15 @@ function undoDraftRehome(rehome: DraftRehome): void {
     return
   }
 
+  // The failed pick's draft stays parked for its own owner; the restored owner gets theirs back.
+  parkLeavingNewChat()
   rehome.restore()
-  requestFreshSession({ preserveRoute: rehome.preserveRoute })
+  const resumeOwnerDraft = newChatOwnerKey()
+  requestFreshSession(
+    resumeOwnerDraft
+      ? { preserveRoute: rehome.preserveRoute, resumeOwnerDraft }
+      : { preserveRoute: rehome.preserveRoute }
+  )
   rehome.undoneAs = currentNewChatIntent()
 }
 
@@ -823,10 +833,14 @@ export async function selectConnection(connectionId: string, options: SelectConn
     if (noNewerDraftIntent(draftIntent, ahead)) {
       // The open runtime belongs to the gateway being left; unbind it now, not
       // when the fresh draft renders, so nothing pairs it with the target.
+      // Leaving a new chat: park its draft under the owner it was opened for (a pick ahead may
+      // already show its own draft), so switching back resumes it.
+      parkLeavingNewChat()
+
       setActiveSessionId(null)
       setSelectedStoredSessionId(null)
       const restore = draftBeforePick(ahead)
-      rehomeNewChatDraft(targetProfile, restoreOnBoot, connectionId, options.preserveRoute)
+      rehomeNewChatDraft(targetProfile, restoreOnBoot, connectionId, options.preserveRoute, targetKey)
 
       const rehome: DraftRehome = {
         intent: currentNewChatIntent(),

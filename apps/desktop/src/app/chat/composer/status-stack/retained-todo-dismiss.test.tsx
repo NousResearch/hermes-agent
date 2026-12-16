@@ -61,6 +61,17 @@ it('keeps a dismissed checklist hidden when its old snapshot is restored again',
   expect(screen.queryByRole('button', { name: /Previous tasks/ })).toBeNull()
 })
 
+it('keeps dismissed tasks hidden on cold resume before the runtime is bound', () => {
+  restoreSessionTodosFromSnapshot('stored', snapshot, false)
+  dismissRetainedTodos('stored')
+  clearSessionTodos('stored')
+
+  restoreSessionTodosFromSnapshot('owner', snapshot, false, 'stored')
+  render(stack())
+
+  expect(screen.queryByRole('button', { name: /Previous tasks/ })).toBeNull()
+})
+
 it('shows a new checklist after the agent writes a strictly newer revision', () => {
   restoreSessionTodosFromSnapshot('owner', snapshot, false)
   render(stack())

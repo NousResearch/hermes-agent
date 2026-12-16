@@ -103,16 +103,14 @@ function readRetainedTodoDismissals(): RetainedTodoDismissals {
   ) as RetainedTodoDismissals
 }
 
-function retainedTodoScopeIds(sid: string): string[] {
-  const storedId = $storedIdByRuntime.get()[sid] ?? sid
-
+function retainedTodoScopeIds(sid: string, storedId = $storedIdByRuntime.get()[sid] ?? sid): string[] {
   return lineageAliases(storedId, $sessions.get())
 }
 
-function retainedTodoDismissedAt(sid: string): number | undefined {
+function retainedTodoDismissedAt(sid: string, storedId?: string): number | undefined {
   const dismissals = readRetainedTodoDismissals()
 
-  return retainedTodoScopeIds(sid).reduce<number | undefined>(
+  return retainedTodoScopeIds(sid, storedId).reduce<number | undefined>(
     (latest, id) => (dismissals[id] == null ? latest : Math.max(latest ?? 0, dismissals[id])),
     undefined
   )
@@ -146,12 +144,12 @@ function acceptRevision(sid: string, revision?: null | number): boolean {
   return true
 }
 
-function retainSessionTodos(sid: string, todos: TodoItem[]) {
+function retainSessionTodos(sid: string, todos: TodoItem[], storedId?: string) {
   const current = $retainedTodosBySession.get()
 
   if (todos.length) {
     const revision = $todoRevisionsBySession.get()[sid]
-    const dismissedAt = retainedTodoDismissedAt(sid)
+    const dismissedAt = retainedTodoDismissedAt(sid, storedId)
 
     if (revision != null && dismissedAt != null && revision <= dismissedAt) {
       if (sid in current) {
@@ -196,7 +194,7 @@ export function dismissRetainedTodos(sid: string): void {
   retainSessionTodos(sid, [])
 }
 
-export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number) {
+export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number, storedId?: string) {
   if (!sid) {
     return
   }
@@ -207,7 +205,7 @@ export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null 
 
   // An unversioned tool.start is optimistic, not a durable result.
   if (revision != null) {
-    retainSessionTodos(sid, todos)
+    retainSessionTodos(sid, todos, storedId)
   }
 
   clearTimers.cancel(sid)
@@ -274,7 +272,7 @@ export function clearActiveSessionTodos(sid: string) {
 /** Apply a session.resume/activate or todo.updated full snapshot. Idle
  * sessions keep the existing stale-active guard; running sessions restore the
  * active plan because the backend has proved that turn is still live. */
-export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown, running: boolean) {
+export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown, running: boolean, storedId?: string) {
   const todos = parseTodos(snapshot)
 
   if (!sid || todos === null) {
@@ -293,10 +291,10 @@ export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown, 
   const visible = running ? todos : todosForHydration(todos)
 
   if (visible !== null) {
-    setSessionTodos(sid, visible, revision)
+    setSessionTodos(sid, visible, revision, storedId)
   } else if (acceptRevision(sid, revision)) {
     if (revision != null) {
-      retainSessionTodos(sid, todos)
+      retainSessionTodos(sid, todos, storedId)
     }
 
     dropSessionTodos(sid, false)

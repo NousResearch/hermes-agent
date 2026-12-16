@@ -2069,13 +2069,14 @@ export function useSessionActions({
           )
         )
 
-        restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
+        restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning, storedSessionId)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {
           restoreSessionTodosFromSnapshot(
             resumed.session_id,
             latestSessionTodoSnapshot(prefetchedTranscriptMessages),
-            false
+            false,
+            storedSessionId
           )
         }
 

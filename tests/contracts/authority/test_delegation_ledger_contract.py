@@ -9,6 +9,7 @@ import pytest
 
 from persistence import DelegationId, SessionId
 from persistence.authority.coordination import (
+    DELEGATION_CLAIM_STALE_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
     DelegationRecord,
     DelegationRecovery,
@@ -171,16 +172,23 @@ def test_orphan_candidates_name_their_rows_and_a_lost_copy_is_swept_whatever_its
     assert coord.get_delegation(delegation_id=kept).delivery_state is DeliveryState.PENDING
 
 
-def test_orphan_sweep_drops_a_row_whose_owner_died_holding_the_last_attempt(backend, scope_a, clock):
+@pytest.mark.parametrize("recovery", ["orphan_sweep", "startup_claim"])
+def test_recovery_drops_a_row_whose_owner_died_holding_the_last_attempt(backend, scope_a, clock, recovery):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-last")
     complete(coord, did)
     for attempt in range(DELEGATION_MAX_DELIVERY_ATTEMPTS):
         assert coord.claim_delivery(delegation_id=did, claim_id=f"c{attempt}") is True
-        clock[0] += 301
-    assert coord.get_delegation(delegation_id=did).delivery_attempts == DELEGATION_MAX_DELIVERY_ATTEMPTS
-    assert coord.sweep_orphaned_completions(now=clock[0], dead_owners=DEAD) == ()
-    assert coord.get_delegation(delegation_id=did).delivery_state is DeliveryState.DROPPED
+        clock[0] += DELEGATION_CLAIM_STALE_SECONDS + 1
+    if recovery == "orphan_sweep":
+        assert coord.sweep_orphaned_completions(now=clock[0], dead_owners=DEAD) == ()
+    else:
+        (offer,) = coord.take_replayable_completions()
+        assert coord.claim_delivery(delegation_id=offer.delegation_id, claim_id="restart") is False
+    row = coord.get_delegation(delegation_id=did)
+    assert (row.delivery_state, row.delivery_attempts) == (DeliveryState.DROPPED, DELEGATION_MAX_DELIVERY_ATTEMPTS)
+    assert row.result == {"status": "completed"}
+    assert coord.take_replayable_completions() == ()
 
 
 def test_orphan_offers_read_what_the_sweep_returns_without_its_drops(backend, scope_a, clock):

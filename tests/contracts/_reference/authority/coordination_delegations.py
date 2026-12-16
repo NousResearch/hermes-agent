@@ -36,6 +36,7 @@ from persistence.authority.coordination import (
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
+from ..workers.delegations import _claim_pending_delivery
 from ..workers.delegations import _dispatch_row
 
 logger = logging.getLogger(__name__)
@@ -242,12 +243,7 @@ class DelegationLedger:
         row = self._ledger().get(str(delegation_id))
         if row is None:
             return True
-        claimed_at = row["delivery_claimed_at"]
-        if row["delivery_state"] != DeliveryState.PENDING or not (
-                row["delivery_claim"] is None or (claimed_at is not None and claimed_at < now - DELEGATION_CLAIM_STALE_SECONDS)):
-            return False
-        row.update(delivery_claim=claim_id, delivery_claimed_at=now, delivery_attempts=row["delivery_attempts"] + 1, updated_at=now)
-        return True
+        return _claim_pending_delivery(row, claim_id, now)
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         row = self._claimed(delegation_id, claim_id)

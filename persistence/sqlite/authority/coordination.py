@@ -140,6 +140,22 @@ def _exhausted_warning(delegation_id: str) -> None:
                                delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
 
 
+def _claim_pending_delivery(conn, delegation_id: str, claim_id: str, attempts: int, now: float) -> bool:
+    spent = attempts >= DELEGATION_MAX_DELIVERY_ATTEMPTS
+    if spent:
+        values = (DeliveryState.DROPPED, None, None, attempts)
+    else:
+        values = (DeliveryState.PENDING, claim_id, now, attempts + 1)
+    changed = conn.execute("""UPDATE async_delegations SET delivery_state=?, delivery_claim=?,
+                  delivery_claimed_at=?, delivery_attempts=?, updated_at=?
+           WHERE delegation_id=? AND delivery_state='pending'
+             AND (delivery_claim IS NULL OR delivery_claimed_at < ?)""",
+        (*values, now, delegation_id, now - DELEGATION_CLAIM_STALE_SECONDS)).rowcount
+    if changed and spent:
+        _exhausted_warning(delegation_id)
+    return changed == 1 and not spent
+
+
 class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs):
     """Compression lock, turn lease, hygiene streak, handoffs and the two ledgers of the bound profile's
     ``state.db``, the delegation ledger with its subagent records. The ledger verbs run through the registered writer
@@ -629,20 +645,14 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             """UPDATE async_delegations SET delivery_state='delivered', delivered_at=?, updated_at=?
                WHERE delegation_id=? AND delivery_state!='delivered'""", (now, now, delegation_id))
 
-    # Claim a pending completion for delivery (a stale claim is taken over); each claim spends one attempt.
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         now = time.time()
         def _do(conn):
             row = conn.execute(
-                "SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
+                "SELECT delivery_attempts FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
             if row is None:
                 return True  # legacy event created before durable dispatch
-            cur = conn.execute("""UPDATE async_delegations SET delivery_claim=?, delivery_claimed_at=?,
-                          delivery_attempts=delivery_attempts+1, updated_at=?
-                   WHERE delegation_id=? AND delivery_state='pending'
-                     AND (delivery_claim IS NULL OR delivery_claimed_at < ?)""",
-                (claim_id, now, now, delegation_id, now - DELEGATION_CLAIM_STALE_SECONDS))
-            return cur.rowcount == 1
+            return _claim_pending_delivery(conn, delegation_id, claim_id, row[0], now)
         with translated():
             return self._ledger_write(_do)
 

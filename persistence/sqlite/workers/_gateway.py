@@ -23,6 +23,7 @@ from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
+from ..authority.coordination import _claim_pending_delivery
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import compact_terminal_receipts, descendant_range
 
@@ -288,7 +289,8 @@ def _read(holder, conn, session_id, payload, *, execution_id):
         {'result': json.loads(row['result_json']) if row['result_json'] else None}}
 
 
-# ``delegation.claim``: claim a finished delegation's pending delivery; each claim spends one attempt.
+# ``delegation.claim``: claim a finished delegation's pending delivery; each claim spends one attempt, and with
+# none left the delivery is dropped.
 def _claim(holder, conn, session_id, payload, *, execution_id):
     _shape(payload, {'delegation_id', 'claim_id'})
     row = _owned(conn, session_id, execution_id, payload['delegation_id'])
@@ -296,11 +298,8 @@ def _claim(holder, conn, session_id, payload, *, execution_id):
     now = time.time()
     if row['state'] == 'running':
         return {'value': False}
-    changed = conn.execute('''UPDATE async_delegations SET delivery_claim=?,delivery_claimed_at=?,
-        delivery_attempts=delivery_attempts+1,updated_at=? WHERE delegation_id=? AND delivery_state='pending'
-        AND (delivery_claim IS NULL OR delivery_claimed_at < ?)''',
-        (payload['claim_id'], now, now, payload['delegation_id'], now - 300)).rowcount
-    return {'value': changed == 1}
+    return {'value': _claim_pending_delivery(conn, payload['delegation_id'], payload['claim_id'],
+                                              row['delivery_attempts'], now)}
 
 
 # The ``delegation.ack``, ``drop``, ``defer`` and ``release`` updates of a claimed delivery.

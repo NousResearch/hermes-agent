@@ -152,6 +152,18 @@ def _read(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return {"value": {key: row[key] for key in _VIEW_FIELDS} | {"result": copy.deepcopy(row["result"])}}
 
 
+def _claim_pending_delivery(row: dict[str, Any], claim_id: str, now: float) -> bool:
+    claimed_at = row["delivery_claimed_at"]
+    if row["delivery_state"] != "pending" or not (
+            row["delivery_claim"] is None or (claimed_at is not None and claimed_at < now - DELEGATION_CLAIM_STALE_SECONDS)):
+        return False
+    if row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
+        row.update(delivery_state="dropped", delivery_claim=None, delivery_claimed_at=None, updated_at=now)
+        return False
+    row.update(delivery_claim=claim_id, delivery_claimed_at=now, delivery_attempts=row["delivery_attempts"] + 1, updated_at=now)
+    return True
+
+
 def _claim(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     _shape(payload, {"delegation_id", "claim_id"})
     row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], payload["delegation_id"])
@@ -159,10 +171,7 @@ def _claim(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     if row["state"] == "running":
         return {"value": False}
-    if row["delivery_state"] != "pending" or not (row["delivery_claim"] is None or row["delivery_claimed_at"] < now - DELEGATION_CLAIM_STALE_SECONDS):
-        return {"value": False}
-    row.update(delivery_claim=payload["claim_id"], delivery_claimed_at=now, delivery_attempts=row["delivery_attempts"] + 1, updated_at=now)
-    return {"value": True}
+    return {"value": _claim_pending_delivery(row, payload["claim_id"], now)}
 
 
 def _ack(row: dict[str, Any], now: float) -> None:

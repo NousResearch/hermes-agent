@@ -205,7 +205,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     const prev = inputRef.current
     inputRef.current = typeof next === 'function' ? next(prev) : next
 
-    if (!inputRef.current.startsWith(prev) || !inputRef.current) {
+    // A continuation moves the line into inputBuf; the draft is still live.
+    if (inputRef.current ? !inputRef.current.startsWith(prev) : !inputBufRef.current.length) {
       draftLife.current++
     }
 

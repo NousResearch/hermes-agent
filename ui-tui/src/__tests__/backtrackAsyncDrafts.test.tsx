@@ -271,7 +271,7 @@ describe('an armed edit through the real submit path', () => {
     return harness
   }
 
-  it.each([false, true])('Enter waits for every image and respects cancellation (cancel: %s)', async cancel => {
+  it.each(['send', 'cancel', 'continue'])('Enter during restore respects the draft action: %s', async mode => {
     const releases: Array<() => void> = []
     const content = 'question\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]'
 
@@ -287,19 +287,32 @@ describe('an armed edit through the real submit path', () => {
     browse.onEdit(browse.targets[0]!)
     await settle()
     expect(composer().state.input).toBe('question')
-    await submit().submit(composer().state.input)
+    if (mode === 'continue') {
+      composer().actions.setInput('question\\')
+      await settle()
+      await submit().submit(composer().state.input)
+      await settle()
+      expect(composer().state.inputBuf).toEqual(['question'])
+    } else {
+      await submit().submit(composer().state.input)
+    }
+
     releases[0]!()
     await settle()
     expect(gw.request.mock.calls.map(([method]: string[]) => method)).not.toContain('session.mutate')
     expect(send).not.toHaveBeenCalled()
-    if (cancel) {
+    if (mode === 'cancel') {
       $pendingRewind.set(null)
     }
 
     releases[1]!()
     await settle()
-    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(cancel ? 0 : 1)
-    if (cancel) {
+    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(mode === 'send' ? 1 : 0)
+    if (mode === 'continue') {
+      expect(composer().refs.tokensRef.current.map(token => token.kind)).toEqual(['image', 'image'])
+    }
+
+    if (mode !== 'send') {
       expect(send).not.toHaveBeenCalled()
 
       return

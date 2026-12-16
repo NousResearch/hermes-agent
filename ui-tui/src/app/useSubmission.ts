@@ -538,10 +538,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   const submit = useCallback(
     (value: string) => {
-      if (!/^[/!]/.test(value.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
-        return
-      }
-
       if (composerState.completions.length) {
         const row = composerState.completions[composerState.compIdx]
 
@@ -597,7 +593,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.setInput('')
       }
 
-      dispatchSubmission([...composerState.inputBuf, value].join('\n'))
+      const full = [...composerState.inputBuf, value].join('\n')
+
+      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
+      dispatchSubmission(full)
     },
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )

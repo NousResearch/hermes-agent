@@ -429,6 +429,20 @@ impl GatewayApprovalBroker {
         inner.pending.len()
     }
 
+    /// Number of currently parked approval requests belonging to `session_id`.
+    pub fn pending_count_for_session(&self, session_id: &str) -> usize {
+        let inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        usize::from(
+            inner
+                .pending
+                .get(session_id)
+                .is_some_and(|(_, tx)| !tx.is_closed()),
+        )
+    }
+
     async fn park(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
         let key = request.session_id.to_string();
         let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);

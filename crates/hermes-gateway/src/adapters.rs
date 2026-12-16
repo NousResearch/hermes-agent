@@ -62,6 +62,10 @@ const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 /// Maximum response-body preview included in transport errors.
 const MAX_ERROR_BODY_CHARS: usize = 512;
 
+/// Maximum UTF-8 byte length retained in sanitized Telegram error descriptions
+/// and logged diagnostic messages.
+pub(crate) const MAX_SANITIZED_ERROR_BYTES: usize = 512;
+
 /// A message received from a chat platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundMessage {
@@ -421,13 +425,24 @@ impl TelegramAdapter {
                 "telegram bot token must not be empty".to_owned(),
             ));
         }
-        if bot_token.chars().any(char::is_control) {
+        if !is_valid_telegram_bot_token(bot_token.as_str()) {
             return Err(HermesError::Validation(
-                "telegram bot token must not contain control characters".to_owned(),
+                "telegram bot token must match '<digits>:<secret>' using ASCII letters, digits, '_' or '-'"
+                    .to_owned(),
             ));
         }
 
         let api_base = normalize_endpoint(api_base, allow_private)?;
+        if !allow_private
+            && !api_base
+                .get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        {
+            return Err(HermesError::Validation(
+                "telegram API base URL must use https:// when private endpoints are disallowed"
+                    .to_owned(),
+            ));
+        }
         let api_base = api_base.trim_end_matches('/').to_owned();
         Ok(Self {
             bot_token,
@@ -1185,8 +1200,15 @@ where
     R: serde::de::DeserializeOwned,
     B: Serialize + ?Sized,
 {
-    let result =
-        telegram_api_post_inner(target, allow_private, payload, operation, long_poll_secs).await;
+    let result = telegram_api_post_inner(
+        target,
+        allow_private,
+        payload,
+        operation,
+        long_poll_secs,
+        bot_token,
+    )
+    .await;
     result.map_err(|error| redact_telegram_error(error, bot_token))
 }
 
@@ -1196,6 +1218,7 @@ async fn telegram_api_post_inner<R, B>(
     payload: &B,
     operation: &str,
     long_poll_secs: u16,
+    bot_token: &str,
 ) -> HermesResult<R>
 where
     R: serde::de::DeserializeOwned,
@@ -1219,7 +1242,8 @@ where
     let body = read_telegram_body(response, operation).await?;
     if !status.is_success() {
         let preview = String::from_utf8_lossy(&body);
-        let preview: String = preview.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        let scrubbed = scrub_telegram_text(&preview, bot_token);
+        let preview = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
         return Err(HermesError::Provider(format!(
             "Telegram {operation} returned HTTP {status}: {preview}"
         )));
@@ -1230,14 +1254,16 @@ where
         ))
     })?;
     if !envelope.ok {
+        let raw_description = envelope
+            .description
+            .unwrap_or_else(|| "Bot API rejected the request".to_owned());
+        let scrubbed = scrub_telegram_text(&raw_description, bot_token);
+        let description = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
         return Err(HermesError::Provider(format!(
-            "Telegram {operation} failed (code {}): {}",
+            "Telegram {operation} failed (code {}): {description}",
             envelope
                 .error_code
                 .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
-            envelope
-                .description
-                .unwrap_or_else(|| "Bot API rejected the request".to_owned())
         )));
     }
     envelope.result.ok_or_else(|| {
@@ -1296,31 +1322,86 @@ async fn read_telegram_body(
     Ok(bytes)
 }
 
-fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
-    fn scrub(text: String, token: &str) -> String {
-        if token.is_empty() {
-            text
+fn is_valid_telegram_bot_token(token: &str) -> bool {
+    let Some((bot_id, secret)) = token.split_once(':') else {
+        return false;
+    };
+    !bot_id.is_empty()
+        && bot_id.bytes().all(|byte| byte.is_ascii_digit())
+        && !secret.is_empty()
+        && secret
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn percent_encode_token(token: &str, uppercase: bool) -> String {
+    let mut encoded = String::with_capacity(token.len());
+    for byte in token.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else if uppercase {
+            let _ = fmt::Write::write_fmt(&mut encoded, format_args!("%{byte:02X}"));
         } else {
-            text.replace(token, "[REDACTED]")
+            let _ = fmt::Write::write_fmt(&mut encoded, format_args!("%{byte:02x}"));
         }
     }
+    encoded
+}
+
+fn scrub_telegram_text(text: &str, token: &str) -> String {
+    let replaced = if token.is_empty() {
+        text.to_owned()
+    } else {
+        let upper = percent_encode_token(token, true);
+        let lower = percent_encode_token(token, false);
+        let mut out = text.replace(token, "[REDACTED]");
+        if upper != token {
+            out = out.replace(&upper, "[REDACTED]");
+        }
+        if lower != token && lower != upper {
+            out = out.replace(&lower, "[REDACTED]");
+        }
+        out
+    };
+    Redactor::redact_text(&replaced, None)
+}
+
+/// Strip control characters (`\r`, `\n`, `\t` -> `' '`; drop other controls)
+/// and truncate UTF-8 safely to at most `max_bytes` bytes.
+pub(crate) fn sanitize_error_text(text: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_bytes));
+    for ch in text.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => continue,
+            c => c,
+        };
+        if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(mapped);
+    }
+    out
+}
+
+fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
+    let scrub = |message: String| scrub_telegram_text(&message, token);
     match error {
-        HermesError::Config(message) => HermesError::Config(scrub(message, token)),
-        HermesError::Io(error) => HermesError::Io(std::io::Error::new(
-            error.kind(),
-            scrub(error.to_string(), token),
-        )),
-        HermesError::Serialization(message) => HermesError::Serialization(scrub(message, token)),
-        HermesError::NotFound(message) => HermesError::NotFound(scrub(message, token)),
-        HermesError::Security(message) => HermesError::Security(scrub(message, token)),
-        HermesError::Provider(message) => HermesError::Provider(scrub(message, token)),
-        HermesError::Tool(message) => HermesError::Tool(scrub(message, token)),
-        HermesError::Storage(message) => HermesError::Storage(scrub(message, token)),
-        HermesError::Conflict(message) => HermesError::Conflict(scrub(message, token)),
-        HermesError::Protocol(message) => HermesError::Protocol(scrub(message, token)),
-        HermesError::Validation(message) => HermesError::Validation(scrub(message, token)),
-        HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message, token)),
-        HermesError::Timeout(message) => HermesError::Timeout(scrub(message, token)),
+        HermesError::Config(message) => HermesError::Config(scrub(message)),
+        HermesError::Io(error) => {
+            HermesError::Io(std::io::Error::new(error.kind(), scrub(error.to_string())))
+        }
+        HermesError::Serialization(message) => HermesError::Serialization(scrub(message)),
+        HermesError::NotFound(message) => HermesError::NotFound(scrub(message)),
+        HermesError::Security(message) => HermesError::Security(scrub(message)),
+        HermesError::Provider(message) => HermesError::Provider(scrub(message)),
+        HermesError::Tool(message) => HermesError::Tool(scrub(message)),
+        HermesError::Storage(message) => HermesError::Storage(scrub(message)),
+        HermesError::Conflict(message) => HermesError::Conflict(scrub(message)),
+        HermesError::Protocol(message) => HermesError::Protocol(scrub(message)),
+        HermesError::Validation(message) => HermesError::Validation(scrub(message)),
+        HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message)),
+        HermesError::Timeout(message) => HermesError::Timeout(scrub(message)),
     }
 }
 
@@ -1373,5 +1454,88 @@ mod tests {
                 .unwrap();
         assert_eq!(recovered, 99);
         assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[test]
+    fn telegram_adapter_rejects_plaintext_http_and_malformed_bot_tokens() {
+        use super::TelegramAdapter;
+
+        assert!(
+            TelegramAdapter::with_api_base(
+                "123456:valid_Token-9",
+                "http://api.telegram.org",
+                "pairing-key"
+            )
+            .is_err()
+        );
+        assert!(
+            TelegramAdapter::with_api_base(
+                "123456:valid_Token-9",
+                "https://api.telegram.org",
+                "pairing-key"
+            )
+            .is_ok()
+        );
+        assert!(
+            TelegramAdapter::with_loopback_api_base(
+                "123456:valid_Token-9",
+                "http://127.0.0.1:8080",
+                "pairing-key"
+            )
+            .is_ok()
+        );
+
+        for bad_token in [
+            "",
+            "   ",
+            "no-colon",
+            ":secret",
+            "123:",
+            "abc:secret",
+            "123:a/b",
+            "123:a?x=1",
+            "123:a#frag",
+            "123:a b",
+            " 123:abc",
+            "123:abc\n",
+            "123:abc\x1b",
+            "123:a:b",
+        ] {
+            let err = TelegramAdapter::with_api_base(
+                bad_token,
+                "https://api.telegram.org",
+                "pairing-key",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "token={bad_token:?} -> {err:?}"
+            );
+            if !bad_token.trim().is_empty() {
+                assert!(!err.to_string().contains(bad_token));
+            }
+        }
+    }
+
+    #[test]
+    fn redact_telegram_error_scrubs_literal_and_percent_encoded_tokens_and_secrets() {
+        use super::{MAX_SANITIZED_ERROR_BYTES, redact_telegram_error, sanitize_error_text};
+
+        let token = "123456:AbC_def-789";
+        let raw = format!(
+            "raw={token} upper=123456%3AAbC_def-789 lower=123456%3aAbC_def-789 key=sk-1234567890abcdef1234"
+        );
+        let scrubbed = redact_telegram_error(HermesError::Provider(raw), token).to_string();
+        assert!(!scrubbed.contains(token), "{scrubbed}");
+        assert!(!scrubbed.contains("123456%3AAbC_def-789"), "{scrubbed}");
+        assert!(!scrubbed.contains("123456%3aAbC_def-789"), "{scrubbed}");
+        assert!(!scrubbed.contains("sk-1234567890abcdef1234"), "{scrubbed}");
+        assert!(scrubbed.contains("[REDACTED]"));
+
+        let dirty = format!("line1\r\n\tline2\x00\x1b[31mred {}", "é".repeat(400));
+        let clean = sanitize_error_text(&dirty, MAX_SANITIZED_ERROR_BYTES);
+        assert!(clean.len() <= MAX_SANITIZED_ERROR_BYTES);
+        assert!(!clean.chars().any(char::is_control));
+        assert!(clean.starts_with("line1   line2[31mred "));
     }
 }

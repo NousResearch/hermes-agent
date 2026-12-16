@@ -13,13 +13,14 @@ use std::time::Duration;
 
 use hermes_agent::AIAgent;
 use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult, SessionId};
-use hermes_security::{PairingGate, PathPolicy};
+use hermes_security::{PairingGate, PathPolicy, Redactor};
 use hermes_storage::StateStore;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::adapters::{
-    TELEGRAM_PLATFORM, TelegramAdapter, TelegramIncomingMessage, TelegramUpdate,
+    MAX_SANITIZED_ERROR_BYTES, TELEGRAM_PLATFORM, TelegramAdapter, TelegramIncomingMessage,
+    TelegramUpdate, sanitize_error_text,
 };
 use crate::guard::SessionTurnCoordinator;
 use crate::server::{
@@ -809,7 +810,7 @@ impl OffsetWriteLock {
                 )
             {
                 tracing::warn!(
-                    %error,
+                    error = %format_safe_log_error(&error),
                     "Telegram offset committed, but parent directory sync failed"
                 );
             }
@@ -1041,13 +1042,13 @@ impl TelegramPoller {
             let _stop_guard = stop_guard;
             let (offset_lock, mut offset) = if let Some(path) = self.config.offset_path.clone() {
                 if let Err(error) = load_persisted_offset_async(path.clone()).await {
-                    tracing::error!(%error, "failed to load persisted Telegram offset");
+                    tracing::error!(error = %format_safe_log_error(&error), "failed to load persisted Telegram offset");
                     return Err(error);
                 }
                 match acquire_offset_lock_async(path).await {
                     Ok((lock, current)) => (Some(lock), current),
                     Err(error) => {
-                        tracing::error!(%error, "failed to acquire exclusive Telegram offset lock");
+                        tracing::error!(error = %format_safe_log_error(&error), "failed to acquire exclusive Telegram offset lock");
                         return Err(error);
                     }
                 }
@@ -1072,7 +1073,7 @@ impl TelegramPoller {
                         () = wait_for_shutdown(&mut shutdown) => break None,
                         completed = tasks.join_next(), if !tasks.is_empty() => {
                             if let Some(Err(error)) = completed {
-                                tracing::warn!(%error, "Telegram update task failed");
+                                tracing::warn!(error = %format_safe_log_error(&error), "Telegram update task failed");
                             }
                             self.drain_pending_chats(&mut pending_chats, &mut tasks);
                         }
@@ -1138,7 +1139,7 @@ impl TelegramPoller {
                                 self.health.record_failure();
                                 let delay = jittered_backoff(backoff, max_backoff);
                                 tracing::error!(
-                                    %error,
+                                    error = %format_safe_log_error(&error),
                                     next_offset = next,
                                     backoff_ms = delay.as_millis(),
                                     "failed to persist Telegram offset; deferring batch"
@@ -1175,7 +1176,7 @@ impl TelegramPoller {
                     Err(error) => {
                         self.health.record_failure();
                         let delay = jittered_backoff(backoff, max_backoff);
-                        tracing::warn!(%error, backoff_ms = delay.as_millis(), "Telegram polling failed; retrying");
+                        tracing::warn!(error = %format_safe_log_error(&error), backoff_ms = delay.as_millis(), "Telegram polling failed; retrying");
                         if sleep_or_shutdown(delay, &mut shutdown).await {
                             break;
                         }
@@ -1212,7 +1213,7 @@ impl TelegramPoller {
         tasks.spawn(async move {
             let _permit = permit;
             if let Err(error) = worker.process_update(&update).await {
-                tracing::warn!(%error, "Telegram control update failed");
+                tracing::warn!(error = %format_safe_log_error(&error), "Telegram control update failed");
             }
         });
     }
@@ -1258,7 +1259,7 @@ impl TelegramPoller {
             let _guard = guard;
             let _permit = permit;
             if let Err(error) = worker.process_update(&update).await {
-                tracing::warn!(%error, chat_id = chat, "Telegram /new reset failed");
+                tracing::warn!(error = %format_safe_log_error(&error), chat_id = chat, "Telegram /new reset failed");
             }
         });
     }
@@ -1315,7 +1316,7 @@ impl TelegramPoller {
                     .send_chunked(&chat_id, "Pairing accepted. You may now use Hermes.")
                     .await
                 {
-                    tracing::warn!(%error, "Telegram pairing confirmation failed");
+                    tracing::warn!(error = %format_safe_log_error(&error), "Telegram pairing confirmation failed");
                 }
             });
         }
@@ -1438,7 +1439,7 @@ impl TelegramPoller {
     async fn process_chat_queue(&self, chat: i64, mut receiver: mpsc::Receiver<TelegramUpdate>) {
         while let Some(update) = receiver.recv().await {
             if let Err(error) = self.process_update(&update).await {
-                tracing::warn!(%error, chat_id = chat, "Telegram turn update failed");
+                tracing::warn!(error = %format_safe_log_error(&error), chat_id = chat, "Telegram turn update failed");
             }
             let queue_empty = {
                 let mut queues = match self.chat_queues.lock() {
@@ -1499,6 +1500,9 @@ impl TelegramPoller {
                 message_id = message.message_id,
                 "Telegram bot message dropped"
             );
+            return false;
+        }
+        if !has_valid_message_ids(message, sender.id) {
             return false;
         }
         if self.config.reject_forwarded && message.is_forwarded() {
@@ -1649,7 +1653,7 @@ impl TelegramPoller {
         let Some(user) = message.from.as_ref() else {
             return false;
         };
-        if user.is_bot {
+        if user.is_bot || user.id <= 0 || message.chat.id != user.id {
             return false;
         }
         let Some((_, code)) = self
@@ -1729,17 +1733,27 @@ impl TelegramPoller {
             .as_str()
             .strip_prefix("telegram-")
             .unwrap_or(session_id.as_str());
-        let messages = self
-            .store
-            .get_session(session_id)?
-            .map_or(0, |session| session.message_count);
-        self.store.check_ready()?;
+        let store = Arc::clone(&self.store);
+        let query_session = session_id.clone();
+        let messages = tokio::task::spawn_blocking(move || {
+            let messages = store
+                .get_session(&query_session)?
+                .map_or(0, |session| session.message_count);
+            store.check_ready()?;
+            Ok::<_, HermesError>(messages)
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram status query task failed: {error}"))
+        })??;
+        let pending = self
+            .approval_broker
+            .pending_count_for_session(session_id.as_str());
         self.adapter
             .send_chunked(
                 chat_id,
                 &format!(
-                    "Hermes status: ok\nSQLite: ready\nSession: {session_id}\nMessages: {messages}\nPending approvals: {}\nMCP/tools: ready",
-                    self.approval_broker.pending_count()
+                    "Hermes status: ok\nSQLite: ready\nSession: {session_id}\nMessages: {messages}\nPending approvals: {pending}\nMCP/tools: ready",
                 ),
             )
             .await
@@ -1955,7 +1969,7 @@ impl TelegramPoller {
         match result {
             Ok(output) => self.adapter.send_chunked(chat_id, &output.content).await,
             Err(error) => {
-                tracing::warn!(%error, "Telegram agent turn failed");
+                tracing::warn!(error = %format_safe_log_error(&error), "Telegram agent turn failed");
                 self.adapter
                     .send_chunked(chat_id, "The Hermes turn failed safely; please retry.")
                     .await
@@ -2179,7 +2193,7 @@ async fn forward_telegram_approvals(
             );
             if let Err(error) = adapter.send_chunked(&chat_id, &message).await {
                 tracing::warn!(
-                    %error,
+                    error = %format_safe_log_error(&error),
                     chat_id = %chat_id,
                     session_id = session_id.as_str(),
                     call_id = %crate::server::sanitize_audit_identifier(&call_id),
@@ -2192,6 +2206,41 @@ async fn forward_telegram_approvals(
             }
         }
     }
+}
+
+fn has_valid_message_ids(message: &TelegramIncomingMessage, sender_id: i64) -> bool {
+    if sender_id <= 0 {
+        tracing::warn!(
+            chat_id = message.chat.id,
+            sender_id,
+            message_id = message.message_id,
+            "Telegram message with non-positive sender ID dropped"
+        );
+        return false;
+    }
+    if message.chat.id == 0 {
+        tracing::warn!(
+            sender_id,
+            message_id = message.message_id,
+            "Telegram message with zero chat ID dropped"
+        );
+        return false;
+    }
+    if message.is_private_chat() && message.chat.id != sender_id {
+        tracing::warn!(
+            chat_id = message.chat.id,
+            sender_id,
+            message_id = message.message_id,
+            "Telegram private message with mismatched chat and sender ID dropped"
+        );
+        return false;
+    }
+    true
+}
+
+fn format_safe_log_error(error: &dyn std::fmt::Display) -> String {
+    let redacted = Redactor::redact_text(&error.to_string(), None);
+    sanitize_error_text(&redacted, MAX_SANITIZED_ERROR_BYTES)
 }
 
 async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -2219,7 +2268,7 @@ mod tests {
     use super::*;
     use crate::adapters::{TelegramChat, TelegramUser};
 
-    const TEST_TOKEN: &str = "synthetic-telegram-token-738291";
+    const TEST_TOKEN: &str = "738291:synthetic_telegram_token_738291";
     type BeforeGetUpdates = Box<dyn FnOnce() + Send>;
 
     #[test]
@@ -2335,6 +2384,7 @@ mod tests {
         oversized: Arc<AtomicBool>,
         get_updates_failures: Arc<AtomicUsize>,
         send_message_failures: Arc<AtomicUsize>,
+        api_error_description: Arc<Mutex<Option<String>>>,
         before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
     }
 
@@ -2402,6 +2452,14 @@ mod tests {
                     .is_ok());
         if should_fail {
             return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        if let Some(description) = api.api_error_description.lock().unwrap().take() {
+            return Json(json!({
+                "ok": false,
+                "error_code": 400,
+                "description": description,
+            }))
+            .into_response();
         }
         let result = if method == "getUpdates" {
             api.updates
@@ -2721,7 +2779,7 @@ mod tests {
         let base = json!({
             "message_id": 1,
             "from": {"id": 42, "is_bot": false},
-            "chat": {"id": 7, "type": "private"},
+            "chat": {"id": 42, "type": "private"},
             "text": "untrusted input"
         });
         let cases = [
@@ -2777,7 +2835,7 @@ mod tests {
         assert_eq!(fixture.api.sent_texts().len(), 0);
         assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 0);
 
-        let mut private = update(4, 42, 7, "hello");
+        let mut private = update(4, 42, 42, "hello");
         private.message.as_mut().unwrap().chat.chat_type = Some("private".to_owned());
         assert!(private.message.as_ref().unwrap().is_private_chat());
         fixture.poller.process_update(&private).await.unwrap();
@@ -2792,12 +2850,12 @@ mod tests {
         assert!(
             !fixture
                 .poller
-                .should_admit_update(&update(1, 51, 7, "/pair"))
+                .should_admit_update(&update(1, 51, 51, "/pair"))
         );
         assert!(
             !fixture
                 .poller
-                .should_admit_update(&update(2, 51, 7, "/pair   "))
+                .should_admit_update(&update(2, 51, 51, "/pair   "))
         );
         for i in 3..=7 {
             let _ = fixture
@@ -2820,12 +2878,12 @@ mod tests {
         assert!(
             !fixture
                 .poller
-                .should_admit_update(&update(8, 51, 7, "/pair 12345678"))
+                .should_admit_update(&update(8, 51, 51, "/pair 12345678"))
         );
         assert!(
             fixture
                 .poller
-                .should_admit_update(&update(8, 52, 8, "/pair 12345678"))
+                .should_admit_update(&update(8, 52, 52, "/pair 12345678"))
         );
         assert!(
             !fixture
@@ -2837,7 +2895,7 @@ mod tests {
         let fresh_code = fixture.pairing.lock().unwrap().issue_code().unwrap();
         fixture
             .poller
-            .process_update(&update(10, 52, 8, &format!("/pair {fresh_code}")))
+            .process_update(&update(10, 52, 52, &format!("/pair {fresh_code}")))
             .await
             .unwrap();
         assert!(
@@ -2885,7 +2943,7 @@ mod tests {
         assert!(
             !strict
                 .poller
-                .should_admit_update(&update(9, 77, 9, "hello"))
+                .should_admit_update(&update(9, 77, 77, "hello"))
         );
     }
 
@@ -2903,7 +2961,7 @@ mod tests {
         for update_id in 1..=5 {
             fixture
                 .poller
-                .process_update(&update(update_id, 51, 7, "/pair definitely-wrong"))
+                .process_update(&update(update_id, 51, 51, "/pair definitely-wrong"))
                 .await
                 .unwrap();
         }
@@ -2936,8 +2994,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(1, 99, 7, "hello"),
-            update(2, 99, 7, "/stop")
+            update(1, 99, 99, "hello"),
+            update(2, 99, 99, "/stop")
         ]));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let poller = Arc::clone(&fixture.poller);
@@ -3027,22 +3085,26 @@ mod tests {
 
     #[tokio::test]
     async fn allowlist_and_chat_policy_are_fail_closed() {
-        let fixture = Fixture::new("42", "-100").await;
+        let mut fixture = Fixture::new("42", "-100").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
         fixture
             .poller
-            .process_update(&update(1, 42, -100, "hello"))
+            .process_update(&group_update(1, 42, -100, "hello"))
             .await
             .unwrap();
         assert_eq!(fixture.api.sent_texts(), vec!["mock agent reply"]);
 
         fixture
             .poller
-            .process_update(&update(2, 99, -100, "/status"))
+            .process_update(&group_update(2, 99, -100, "/status"))
             .await
             .unwrap();
         fixture
             .poller
-            .process_update(&update(3, 42, -200, "/status"))
+            .process_update(&group_update(3, 42, -200, "/status"))
             .await
             .unwrap();
         assert_eq!(fixture.api.sent_texts().len(), 1);
@@ -3051,11 +3113,11 @@ mod tests {
 
     #[tokio::test]
     async fn pair_redemption_admits_sender_without_an_allowlist() {
-        let fixture = Fixture::new("", "-100").await;
+        let fixture = Fixture::new("", "51,52").await;
         let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
         fixture
             .poller
-            .process_update(&update(1, 51, -100, &format!("/pair {code}")))
+            .process_update(&update(1, 51, 51, &format!("/pair {code}")))
             .await
             .unwrap();
         assert!(
@@ -3067,7 +3129,7 @@ mod tests {
         );
         fixture
             .poller
-            .process_update(&update(2, 51, -100, "hello"))
+            .process_update(&update(2, 51, 51, "hello"))
             .await
             .unwrap();
         assert!(
@@ -3080,7 +3142,7 @@ mod tests {
 
         fixture
             .poller
-            .process_update(&update(3, 52, -100, "/help"))
+            .process_update(&update(3, 52, 52, "/help"))
             .await
             .unwrap();
         assert_eq!(fixture.api.sent_texts().len(), 2);
@@ -3217,7 +3279,7 @@ mod tests {
         let fixture = Fixture::new("42", "").await;
         fixture
             .poller
-            .process_update(&update(1, 42, 7, "/status"))
+            .process_update(&update(1, 42, 42, "/status"))
             .await
             .unwrap();
         assert!(
@@ -3230,35 +3292,35 @@ mod tests {
 
         fixture
             .poller
-            .process_update(&update(2, 42, 7, "hello"))
+            .process_update(&update(2, 42, 42, "hello"))
             .await
             .unwrap();
         fixture
             .poller
-            .process_update(&update(3, 42, 7, "/new"))
+            .process_update(&update(3, 42, 42, "/new"))
             .await
             .unwrap();
         let messages = fixture
             .store
-            .load_messages(&SessionId("telegram-7".to_owned()))
+            .load_messages(&SessionId("telegram-42".to_owned()))
             .unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, hermes_core::Role::System);
 
-        let approved = fixture.broker.register("telegram-7");
+        let approved = fixture.broker.register("telegram-42");
         fixture
             .poller
-            .process_update(&update(4, 42, 7, "/approve telegram-7"))
+            .process_update(&update(4, 42, 42, "/approve telegram-42"))
             .await
             .unwrap();
         assert_eq!(approved.await.unwrap(), ApprovalChoice::ApproveOnce);
         fixture
             .broker
-            .associate_call_id("approval-deny", "telegram-7");
-        let denied = fixture.broker.register("telegram-7");
+            .associate_call_id("approval-deny", "telegram-42");
+        let denied = fixture.broker.register("telegram-42");
         fixture
             .poller
-            .process_update(&update(5, 42, 7, "/deny approval-deny"))
+            .process_update(&update(5, 42, 42, "/deny approval-deny"))
             .await
             .unwrap();
         assert_eq!(denied.await.unwrap(), ApprovalChoice::Deny);
@@ -3266,7 +3328,11 @@ mod tests {
 
     #[tokio::test]
     async fn approvals_are_scoped_to_their_telegram_chat_and_aliases() {
-        let fixture = Fixture::new("42", "").await;
+        let mut fixture = Fixture::new("42", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
         let chat_b = fixture.broker.register("telegram-8");
         fixture
             .broker
@@ -3281,7 +3347,7 @@ mod tests {
         ] {
             fixture
                 .poller
-                .process_update(&update(
+                .process_update(&group_update(
                     update_id,
                     42,
                     7,
@@ -3298,7 +3364,7 @@ mod tests {
 
         fixture
             .poller
-            .process_update(&update(14, 42, 8, "/approve chat-b-call"))
+            .process_update(&group_update(14, 42, 8, "/approve chat-b-call"))
             .await
             .unwrap();
         assert_eq!(chat_b.await.unwrap(), ApprovalChoice::ApproveOnce);
@@ -3307,7 +3373,7 @@ mod tests {
         let own_session = fixture.broker.register("telegram-8");
         fixture
             .poller
-            .process_update(&update(15, 42, 8, "/approve telegram-8"))
+            .process_update(&group_update(15, 42, 8, "/approve telegram-8"))
             .await
             .unwrap();
         assert_eq!(own_session.await.unwrap(), ApprovalChoice::ApproveOnce);
@@ -3333,7 +3399,7 @@ mod tests {
         let poller = Arc::clone(&fixture.poller);
         let turn = tokio::spawn(async move {
             poller
-                .process_update(&update(20, 42, 7, "needs approval"))
+                .process_update(&update(20, 42, 42, "needs approval"))
                 .await
         });
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -3343,11 +3409,13 @@ mod tests {
         })
         .await
         .unwrap();
-        fixture.broker.associate_call_id("reset-call", "telegram-7");
+        fixture
+            .broker
+            .associate_call_id("reset-call", "telegram-42");
 
         tokio::time::timeout(
             Duration::from_secs(1),
-            fixture.poller.process_update(&update(21, 42, 7, "/new")),
+            fixture.poller.process_update(&update(21, 42, 42, "/new")),
         )
         .await
         .unwrap()
@@ -3360,7 +3428,7 @@ mod tests {
         assert!(denied.load(Ordering::SeqCst));
         assert_eq!(fixture.broker.pending_count(), 0);
         assert!(!fixture.broker.respond_for_session(
-            "telegram-7",
+            "telegram-42",
             "reset-call",
             ApprovalChoice::ApproveOnce
         ));
@@ -3383,12 +3451,12 @@ mod tests {
         let prompts = Arc::clone(&agent.prompts);
         let release_first = agent.release_first.clone();
         let fixture = Fixture::with_agent("42", "", agent).await;
-        let approved = fixture.broker.register("telegram-7");
-        fixture.broker.associate_call_id("live-call", "telegram-7");
+        let approved = fixture.broker.register("telegram-42");
+        fixture.broker.associate_call_id("live-call", "telegram-42");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(30, 42, 7, "first"),
-            update(31, 42, 7, "second"),
-            update(32, 42, 7, "/approve live-call")
+            update(30, 42, 42, "first"),
+            update(31, 42, 42, "second"),
+            update(32, 42, 42, "/approve live-call")
         ]));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let poller = Arc::clone(&fixture.poller);
@@ -3437,11 +3505,15 @@ mod tests {
             release_first,
         });
         let prompts = Arc::clone(&agent.prompts);
-        let fixture = Fixture::with_agent("42", "", agent).await;
+        let mut fixture = Fixture::with_agent("42", "", agent).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
         let initial_updates: Vec<TelegramUpdate> = (1..=MAX_UPDATE_TASKS)
             .map(|index| {
                 let id = i64::try_from(index).unwrap();
-                update(id, 42, id, "first")
+                group_update(id, 42, id, "first")
             })
             .collect();
         fixture
@@ -3467,9 +3539,9 @@ mod tests {
         // even though chat 33 cannot acquire a chat worker permit.
         let approved = fixture.broker.register("telegram-98");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(100, 42, 98, "/approve telegram-98"),
-            update(101, 42, 33, "first"),
-            update(102, 42, 99, "/stop")
+            group_update(100, 42, 98, "/approve telegram-98"),
+            group_update(101, 42, 33, "first"),
+            group_update(102, 42, 99, "/stop")
         ]));
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), approved)
@@ -3496,8 +3568,8 @@ mod tests {
         // A later batch must retain the same guarantee while chat 33 remains parked.
         let later_approval = fixture.broker.register("telegram-97");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(103, 42, 99, "/stop"),
-            update(104, 42, 97, "/approve telegram-97")
+            group_update(103, 42, 99, "/stop"),
+            group_update(104, 42, 97, "/approve telegram-97")
         ]));
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), later_approval)
@@ -3543,7 +3615,7 @@ mod tests {
         });
         let prompts = Arc::clone(&agent.prompts);
         let fixture = Fixture::with_agent("42", "", agent).await;
-        fixture.api.push_update(&update(40, 42, 7, "first"));
+        fixture.api.push_update(&update(40, 42, 42, "first"));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let poller = Arc::clone(&fixture.poller);
         let run = tokio::spawn(async move { poller.run(shutdown_rx).await });
@@ -3559,8 +3631,8 @@ mod tests {
         // Queue a follow-up turn and /stop together while "first" is still blocked.
         // /stop must bypass the per-chat queue and interrupt "first" out-of-band.
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(41, 42, 7, "second"),
-            update(42, 42, 7, "/stop")
+            update(41, 42, 42, "second"),
+            update(42, 42, 42, "/stop")
         ]));
 
         wait_for_texts(&fixture.api, 3).await;
@@ -3586,7 +3658,11 @@ mod tests {
             broker: Arc::clone(&broker),
             denied: Arc::clone(&denied),
         });
-        let fixture = Fixture::with_agent_and_broker("42", "7", agent, broker).await;
+        let mut fixture = Fixture::with_agent_and_broker("42", "7", agent, broker).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
         let session_id = SessionId("telegram-7".to_owned());
         let now = chrono::Utc::now();
         let session = hermes_core::SessionMetadata {
@@ -3611,7 +3687,7 @@ mod tests {
         let poller = Arc::clone(&fixture.poller);
         let turn = tokio::spawn(async move {
             poller
-                .process_update(&update(50, 42, 7, "needs approval"))
+                .process_update(&group_update(50, 42, 7, "needs approval"))
                 .await
         });
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -3625,12 +3701,12 @@ mod tests {
         // Unauthorized sender and disallowed chat cannot stop the active turn.
         fixture
             .poller
-            .process_update(&update(51, 99, 7, "/stop"))
+            .process_update(&group_update(51, 99, 7, "/stop"))
             .await
             .unwrap();
         fixture
             .poller
-            .process_update(&update(52, 42, 8, "/stop"))
+            .process_update(&group_update(52, 42, 8, "/stop"))
             .await
             .unwrap();
         assert_eq!(fixture.broker.pending_count(), 1);
@@ -3639,7 +3715,7 @@ mod tests {
         // Unexpected arguments fail closed as an invalid operator command.
         fixture
             .poller
-            .process_update(&update(53, 42, 7, "/stop extra"))
+            .process_update(&group_update(53, 42, 7, "/stop extra"))
             .await
             .unwrap();
         assert_eq!(fixture.broker.pending_count(), 1);
@@ -3651,7 +3727,9 @@ mod tests {
         // Authorized /stop cancels the parked turn and preserves the session.
         tokio::time::timeout(
             Duration::from_secs(1),
-            fixture.poller.process_update(&update(54, 42, 7, "/stop")),
+            fixture
+                .poller
+                .process_update(&group_update(54, 42, 7, "/stop")),
         )
         .await
         .unwrap()
@@ -3677,7 +3755,7 @@ mod tests {
         // Stopping an idle chat reports that no active turn is running.
         fixture
             .poller
-            .process_update(&update(55, 42, 7, "/stop"))
+            .process_update(&group_update(55, 42, 7, "/stop"))
             .await
             .unwrap();
         assert_eq!(
@@ -3726,8 +3804,8 @@ mod tests {
             .join("state")
             .join("telegram_offset");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(10, 42, 7, "first"),
-            update(11, 42, 7, "second")
+            update(10, 42, 42, "first"),
+            update(11, 42, 42, "second")
         ]));
         let first_poller = fixture.poller_with_offset_path(offset_path.clone());
         first_poller.validate_offset_store().await.unwrap();
@@ -3757,9 +3835,9 @@ mod tests {
 
         let previous_poll_count = fixture.api.poll_offsets().len();
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(10, 42, 7, "replayed-ten"),
-            update(11, 42, 7, "replayed-eleven"),
-            update(12, 42, 7, "fresh-twelve")
+            update(10, 42, 42, "replayed-ten"),
+            update(11, 42, 42, "replayed-eleven"),
+            update(12, 42, 42, "fresh-twelve")
         ]));
         let second_poller = fixture.poller_with_offset_path(offset_path.clone());
         second_poller.validate_offset_store().await.unwrap();
@@ -3788,8 +3866,8 @@ mod tests {
         let (fixture, prompts) = recording_fixture().await;
         let offset_path = fixture.directory.path().join("duplicate-offset");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(20, 42, 7, "first-twenty"),
-            update(20, 42, 7, "duplicate-twenty")
+            update(20, 42, 42, "first-twenty"),
+            update(20, 42, 42, "duplicate-twenty")
         ]));
         let poller = fixture.poller_with_offset_path(offset_path.clone());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -3811,8 +3889,8 @@ mod tests {
         let (fixture, prompts) = recording_fixture().await;
         let offset_path = fixture.directory.path().join("out-of-order-offset");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(22, 42, 7, "twenty-two"),
-            update(21, 42, 7, "twenty-one")
+            update(22, 42, 42, "twenty-two"),
+            update(21, 42, 42, "twenty-one")
         ]));
         let poller = fixture.poller_with_offset_path(offset_path.clone());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -3895,7 +3973,7 @@ mod tests {
         for _ in 0..64 {
             fixture
                 .api
-                .push_update(&update(12, 42, 7, "must-not-execute"));
+                .push_update(&update(12, 42, 42, "must-not-execute"));
         }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
@@ -3916,8 +3994,8 @@ mod tests {
     #[tokio::test]
     async fn polling_offsets_are_monotonic_and_shutdown_is_graceful() {
         let fixture = Fixture::new("42", "").await;
-        fixture.api.push_update(&update(7, 42, 7, "/help"));
-        fixture.api.push_update(&update(8, 99, 7, "denied"));
+        fixture.api.push_update(&update(7, 42, 42, "/help"));
+        fixture.api.push_update(&update(8, 99, 99, "denied"));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let worker = Arc::clone(&fixture.poller);
         let task = tokio::spawn(async move { worker.run(shutdown_rx).await });
@@ -4076,7 +4154,7 @@ mod tests {
         }));
         fixture
             .api
-            .push_update(&update(12, 42, 7, "must-not-execute"));
+            .push_update(&update(12, 42, 42, "must-not-execute"));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
 
@@ -4137,7 +4215,7 @@ mod tests {
             fixture.api.updates.lock().unwrap().push_back(json!([update(
                 30,
                 42,
-                7,
+                42,
                 "still-deferred"
             )]));
         }
@@ -4178,10 +4256,10 @@ mod tests {
         let (fixture, prompts) = recording_fixture().await;
         let offset_path = fixture.directory.path().join("range-offset");
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(-5, 42, 7, "neg-five"),
-            update(-1, 42, 7, "neg-one"),
-            update(i64::MAX, 42, 7, "max-id"),
-            update(5, 42, 7, "valid-five")
+            update(-5, 42, 42, "neg-five"),
+            update(-1, 42, 42, "neg-one"),
+            update(i64::MAX, 42, 42, "max-id"),
+            update(5, 42, 42, "valid-five")
         ]));
         let poller = fixture.poller_with_offset_path(offset_path.clone());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -4227,10 +4305,14 @@ mod tests {
                 .as_str()
                 .to_owned();
             assert_eq!(allowed_chats, "7,-100");
-            let fixture = Fixture::new("42", &allowed_chats).await;
+            let mut fixture = Fixture::new("42", &allowed_chats).await;
+            Arc::get_mut(&mut fixture.poller)
+                .unwrap()
+                .config
+                .private_only = false;
             fixture
                 .poller
-                .process_update(&update(1, 42, 8, "hello"))
+                .process_update(&group_update(1, 42, 8, "hello"))
                 .await
                 .unwrap();
             assert_eq!(fixture.api.sent_texts().len(), 0);
@@ -4238,7 +4320,7 @@ mod tests {
 
             fixture
                 .poller
-                .process_update(&update(2, 42, 7, "hello"))
+                .process_update(&group_update(2, 42, 7, "hello"))
                 .await
                 .unwrap();
             assert_eq!(fixture.api.sent_texts().len(), 1);
@@ -4354,7 +4436,7 @@ mod tests {
         let via_bot_json = json!({
             "message_id": 2,
             "from": {"id": 51, "is_bot": false},
-            "chat": {"id": 7, "type": "private"},
+            "chat": {"id": 51, "type": "private"},
             "via_bot": {"id": 999, "is_bot": true},
             "text": format!("/pair {code}")
         });
@@ -4389,7 +4471,7 @@ mod tests {
             .unwrap()
             .config
             .private_only = false;
-        let mut via_auth = update(3, 42, 7, "hello from inline bot");
+        let mut via_auth = update(3, 42, 42, "hello from inline bot");
         via_auth.message.as_mut().unwrap().via_bot = Some(json!({"id": 999, "is_bot": true}));
         assert!(!auth_fixture.poller.should_admit_update(&via_auth));
         auth_fixture.poller.process_update(&via_auth).await.unwrap();
@@ -4482,10 +4564,14 @@ mod tests {
             other_started: other_tx,
             release_wedged: release_tx.clone(),
         });
-        let fixture = Fixture::with_agent("42", "", agent).await;
+        let mut fixture = Fixture::with_agent("42", "", agent).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
         fixture.api.updates.lock().unwrap().push_back(json!([
-            update(1, 42, 10, "wedge"),
-            update(2, 42, 20, "active-other")
+            group_update(1, 42, 10, "wedge"),
+            group_update(2, 42, 20, "active-other")
         ]));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let poller = Arc::clone(&fixture.poller);
@@ -4501,9 +4587,9 @@ mod tests {
             .unwrap();
 
         let mut flood: Vec<TelegramUpdate> = (0..(MAX_OOB_TASKS + 8))
-            .map(|idx| update(100 + i64::try_from(idx).unwrap(), 42, 10, "/new"))
+            .map(|idx| group_update(100 + i64::try_from(idx).unwrap(), 42, 10, "/new"))
             .collect();
-        flood.push(update(500, 42, 20, "/stop"));
+        flood.push(group_update(500, 42, 20, "/stop"));
         fixture.api.updates.lock().unwrap().push_back(json!(flood));
 
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -4857,6 +4943,8 @@ mod tests {
             cancelled: Arc::clone(&cancelled),
         });
         let fixture = Fixture::with_agent("42", "", blocking).await;
+        let mut poller_config = fixture.poller.config.clone();
+        poller_config.private_only = false;
         let poller = Arc::new(
             TelegramPoller::new_for_test(
                 Arc::clone(&fixture.adapter),
@@ -4864,7 +4952,7 @@ mod tests {
                 Arc::clone(&fixture.store),
                 Arc::clone(&fixture.pairing),
                 Arc::clone(&fixture.broker),
-                fixture.poller.config.clone(),
+                poller_config,
             )
             .with_turn_controls(state.turn_controls())
             .with_coordinator(Arc::clone(&coordinator)),
@@ -4872,10 +4960,11 @@ mod tests {
 
         // 1) HTTP/WS runtime cancelling cancels an active Telegram turn.
         let turn_poller = Arc::clone(&poller);
-        let turn_task =
-            tokio::spawn(
-                async move { turn_poller.process_update(&update(1, 42, 7, "park")).await },
-            );
+        let turn_task = tokio::spawn(async move {
+            turn_poller
+                .process_update(&group_update(1, 42, 7, "park"))
+                .await
+        });
         tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
             .await
             .unwrap()
@@ -4893,7 +4982,7 @@ mod tests {
             .begin(SessionId("telegram-8".to_owned()))
             .unwrap();
         poller
-            .process_update(&update(2, 42, 8, "/stop"))
+            .process_update(&group_update(2, 42, 8, "/stop"))
             .await
             .unwrap();
         assert!(*http_cancel_rx.borrow());
@@ -4918,5 +5007,127 @@ mod tests {
         assert!(coordinator.begin_turn("telegram-9").is_err());
         assert!(coordinator.finish_turn_for_generation("telegram-9", gen2));
         assert!(coordinator.begin_turn("telegram-9").is_ok());
+    }
+
+    #[tokio::test]
+    async fn api_envelope_description_is_scrubbed_stripped_and_truncated() {
+        let fixture = Fixture::new("42", "").await;
+        let encoded_upper = TEST_TOKEN.replace(':', "%3A");
+        let encoded_lower = TEST_TOKEN.replace(':', "%3a");
+        let description = format!(
+            "Bad Request:\r\n\t{TEST_TOKEN} {encoded_upper} {encoded_lower} sk-abcdef1234567890abcd \x07{}",
+            "é".repeat(400)
+        );
+        *fixture.api.api_error_description.lock().unwrap() = Some(description);
+        let error = fixture
+            .adapter
+            .get_updates(None, 0)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(TEST_TOKEN), "{error}");
+        assert!(!error.contains(&encoded_upper), "{error}");
+        assert!(!error.contains(&encoded_lower), "{error}");
+        assert!(!error.contains("sk-abcdef1234567890abcd"), "{error}");
+        assert!(!error.chars().any(char::is_control), "{error:?}");
+        let desc_part = error.split_once("): ").map_or(error.as_str(), |(_, d)| d);
+        assert!(
+            desc_part.len() <= MAX_SANITIZED_ERROR_BYTES,
+            "description len {} exceeded {}",
+            desc_part.len(),
+            MAX_SANITIZED_ERROR_BYTES
+        );
+    }
+
+    #[tokio::test]
+    async fn send_status_scopes_pending_approvals_to_the_requesting_session() {
+        let fixture = Fixture::new("42", "").await;
+        let _other_chat = fixture.broker.register("telegram-99");
+        let _ws_session = fixture.broker.register("ws-session-1");
+        assert_eq!(fixture.broker.pending_count(), 2);
+
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "/status"))
+            .await
+            .unwrap();
+        let texts = fixture.api.sent_texts();
+        assert!(
+            texts.last().unwrap().contains("Pending approvals: 0"),
+            "{texts:?}"
+        );
+
+        let _own_chat = fixture.broker.register("telegram-42");
+        fixture
+            .poller
+            .process_update(&update(2, 42, 42, "/status"))
+            .await
+            .unwrap();
+        let texts = fixture.api.sent_texts();
+        assert!(
+            texts.last().unwrap().contains("Pending approvals: 1"),
+            "{texts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn id_sanity_checks_reject_invalid_sender_chat_and_private_mismatch() {
+        let mut fixture = Fixture::new("", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .extend(["42".to_owned(), "0".to_owned(), "-5".to_owned()]);
+        let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+
+        let bad_cases = [
+            group_update(1, 0, -100, "zero sender"),
+            group_update(2, -5, -100, "negative sender"),
+            group_update(3, 42, 0, "zero chat"),
+            update(4, 42, 7, "private chat/sender mismatch"),
+            update(5, 42, -100, "private negative chat"),
+            update(6, 51, 52, &format!("/pair {code}")),
+            update(7, 0, 0, &format!("/pair {code}")),
+        ];
+        for bad in &bad_cases {
+            assert!(
+                !fixture.poller.should_admit_update(bad),
+                "unexpectedly admitted {bad:?}"
+            );
+            fixture.poller.process_update(bad).await.unwrap();
+        }
+        assert!(!fixture.poller.evaluate_pair(
+            bad_cases[5].message.as_ref().unwrap(),
+            &format!("/pair {code}")
+        ));
+        assert!(!fixture.poller.evaluate_pair(
+            bad_cases[6].message.as_ref().unwrap(),
+            &format!("/pair {code}")
+        ));
+        assert_eq!(fixture.api.sent_texts(), Vec::<String>::new());
+
+        assert!(fixture.poller.should_admit_update(&update(8, 42, 42, "ok")));
+        assert!(
+            fixture
+                .poller
+                .should_admit_update(&group_update(9, 42, -100, "ok in group"))
+        );
+    }
+
+    #[test]
+    fn format_safe_log_error_redacts_strips_controls_and_truncates() {
+        let raw = format!(
+            "boom\r\n\tforged=true \x1b[2J password=supersecretvalue {}",
+            "x".repeat(800)
+        );
+        let safe = format_safe_log_error(&raw);
+        assert!(safe.len() <= MAX_SANITIZED_ERROR_BYTES);
+        assert!(!safe.chars().any(char::is_control));
+        assert!(!safe.contains("supersecretvalue"));
+        assert!(safe.contains("[REDACTED]"));
     }
 }

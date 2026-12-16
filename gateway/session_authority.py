@@ -11,6 +11,7 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import partial
+from itertools import count
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -45,7 +46,12 @@ native_write_started = ContextVar('native_write_started', default=False)
 # Such an input is fenced by a later /stop or /new of its route (``fence_route``), and the future is
 # released once the input queues behind an earlier one of its chat, so a serial reader moves on
 # while acceptance itself still waits for the commit.
-messaging_admission = ContextVar('messaging_admission', default=None)
+messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('messaging_admission', default=None)
+
+
+# The reader doesn't yet know which profile (and hence route epoch) owns a relay frame.
+# Order arrivals and stops on one clock, then compare only against the resolved route.
+route_order = count(1)
 
 
 def admission_row(record):
@@ -190,6 +196,8 @@ class SessionAuthority:
         # Queued native admission id -> its admitting event's raw_message (an adapter with
         # ``claim_admission_turn`` only), in memory until the row ends: its turn and no-waiter reply bind it.
         self.admission_raw = {}
+        # Same lifetime as queued raw data. Never restamp a row on redelivery.
+        self._queued_relay_arrivals = {}
         # Ids taken (``take_admission_raw``) while some admission write may still publish its entry:
         # that late publication is dropped. Emptied whenever no publication is in flight.
         self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
@@ -246,8 +254,8 @@ class SessionAuthority:
         self.rotated_owners = {}
         # Route key -> [lock, holder + waiters] of the native admissions in flight (``_route_turn``, ``keyed_turn``).
         self._route_turns = {}
-        # Per route: how many messaging /stop and /new fenced it (``fence_route``). Kept for the
-        # owner's life (one int per chat that ever got one): an input or command turn holding an older
+        # Per route: (number of stops/resets, last fence's order relative to relay arrivals). Kept
+        # for the owner's life: an input or command turn holding an older
         # value never commits, and a reset entry could read as an old epoch again.
         self._route_epochs = {}
         # route -> the compression-exhaustion auto-reset its LOCAL turn deferred: the store refuses a
@@ -754,13 +762,13 @@ class SessionAuthority:
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay)
 
-    async def admit_native(self, event):
+    async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
-                    return await self._admit_native(event, fence)
+                    return await self._admit_native(event, fence, after_prepare)
                 except BaseException:
                     # Before the shielded write starts, no row can own these bytes. A cancelled copy
                     # arranges its own completion cleanup in prepare_native; other failures clean here.
@@ -785,9 +793,12 @@ class SessionAuthority:
             yield None
             return
         arrived = self.route_epoch(key)
+        relay_arrival = getattr(event, '_relay_arrival', None)
 
         def fence(_conn=None):
-            if self.route_epoch(key) != arrived:
+            if relay_arrival is not None:
+                self.check_relay_arrival(key, relay_arrival)
+            elif self.route_epoch(key) != arrived:
                 raise AuthorityRefusal('stale_generation', field='route',
                                        detail='a /stop or /new of this chat came after this message')
 
@@ -801,18 +812,29 @@ class SessionAuthority:
 
     def route_epoch(self, route):
         """How many messaging /stop and /new fenced *route* (``fence_route``)."""
-        return self._route_epochs.get(route, 0)
+        return self._route_epochs.get(route, (0, 0))[0]
 
-    def fence_route(self, route):
+    def check_relay_arrival(self, route, arrival):
+        if self._route_epochs.get(route, (0, 0))[1] > arrival:
+            raise AuthorityRefusal('stale_generation', field='route',
+                                   detail='a /stop or /new of this chat came after this message')
+
+    def fence_route(self, route, arrival=None):
         """/stop and /new: the route's messaging input still capturing or waiting, and a slash command's
         turn read before it (``_stop_epoch``), never commit."""
-        self._route_epochs[route] = self.route_epoch(route) + 1
+        # A relay command may be accepted after the reader has seen later input.
+        # An older command finishing late must not move the cutoff backwards.
+        epoch, cutoff = self._route_epochs.get(route, (0, 0))
+        stop = next(route_order) if arrival is None else arrival
+        self._route_epochs[route] = (epoch + 1, max(cutoff, stop))
 
-    async def _admit_native(self, event, fence=None):
+    async def _admit_native(self, event, fence=None, after_prepare=None):
         import json
         from gateway.session_envelope import prepare_native, restore_native_source
         self._require_admission_open()
         payload = await prepare_native(self.runner, event)
+        if after_prepare is not None:
+            after_prepare(self.runner, event)
         if fingerprint := getattr(event, '_ingress_sha256', None):
             payload['native_text_v1']['ingress_sha256'] = fingerprint  # the delivery before a rewrite
         from gateway.session_moa_turn import stamp_moa_turn
@@ -851,19 +873,20 @@ class SessionAuthority:
         return await tracked_write(self, partial(
             self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
-            raw=raw, owner_raw=raw if opted else None),
+            raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None)),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
             refused=refused)
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
-                            raw=None, owner_raw=None):
+                            raw=None, owner_raw=None, relay_arrival=None):
         # Off the loop and in admission order: the redelivery reconcile reads the ledger it decides
         # against, so a concurrent first delivery of the same message cannot slip between them.
         from gateway.session_ingress_media import drop_capture_lease, reconcile_native_retry, release_unheld_media
         fresh = payload.get('native_text_v1', {}).get('media', [])
         session_id = self._current_owner(session_id)
         store = authority_persistence(self)
-        if owner_raw is not None:
+        publishing = owner_raw is not None or relay_arrival is not None
+        if publishing:
             with self._raw_lock:
                 self._raw_publishing += 1
         try:
@@ -875,12 +898,15 @@ class SessionAuthority:
                                                   rewrite=rewrite.rewrite if rewrite is not None else None)
             if rewrite is not None:
                 rewrite.applied = created
-            if created and owner_raw is not None:
+            if created and publishing:
                 # In this write, not the loop-side callback: a running drain claims the row once committed,
                 # and may already have run or cancelled it (then the entry is dropped, never orphaned).
                 with self._raw_lock:
                     if row.admission_id not in self._raw_taken:
-                        self.admission_raw[row.admission_id] = owner_raw
+                        if owner_raw is not None:
+                            self.admission_raw[row.admission_id] = owner_raw
+                        if relay_arrival is not None:
+                            self._queued_relay_arrivals[row.admission_id] = relay_arrival
             return admission_row(row)
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
@@ -888,15 +914,20 @@ class SessionAuthority:
             release_unheld_media(store, fresh, retain_history=False)
             raise
         finally:
-            if owner_raw is not None:
+            if publishing:
                 with self._raw_lock:
                     self._raw_publishing -= 1
                     if not self._raw_publishing:
                         self._raw_taken.clear()
 
+    def queued_after_relay_command(self, admission_id, arrival):
+        with self._raw_lock:
+            return self._queued_relay_arrivals.get(admission_id, 0) > arrival
+
     def take_admission_raw(self, admission_id):
         """Pop the row's ``admission_raw`` entry as the row ends here (run, failed claim, cancellation)."""
         with self._raw_lock:
+            self._queued_relay_arrivals.pop(admission_id, None)
             raw = self.admission_raw.pop(admission_id, None)
             if raw is None and self._raw_publishing:
                 self._raw_taken.add(admission_id)  # its committing write may not have published it yet

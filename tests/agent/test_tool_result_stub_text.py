@@ -6,7 +6,7 @@ import json
 from agent.context_compressor import (
     ContextCompressor, _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result,
 )
-from agent.tool_dispatch_helpers import _maybe_wrap_untrusted
+from agent.tool_dispatch_helpers import _maybe_append_elision_notice, _maybe_wrap_untrusted
 
 
 def _summary(name, args, body):
@@ -206,7 +206,7 @@ def test_session_search_stub_names_the_call():
 
 def test_session_search_stub_defaults_missing_args():
     stub = _summary("session_search", {}, "done")
-    assert stub == "[session_search] mode=discover query='?' limit=5 (4 chars result)"
+    assert stub == "[session_search] mode=browse query='?' limit=10 (4 chars result)"
     assert "session_id" not in stub
     assert "around_message_id" not in stub
     assert _is_summary_stub(stub)
@@ -241,6 +241,26 @@ def test_session_search_stub_stays_under_the_summary_ceiling():
     assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
     assert messages[0]["content"] == _summary("session_search", {"query": query}, body)
     assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
+
+
+def test_session_search_stub_tells_in_session_search_from_a_read():
+    """``query`` + ``session_id`` searches inside the session; only ``session_id`` alone reads it."""
+    stub = _summary("session_search", {"query": "retry", "session_id": "sess-1"}, "ok")
+    assert stub.startswith("[session_search] mode=search query='retry' limit=3 session_id=sess-1 ")
+
+
+def test_mcp_hash_and_outcome_ignore_notes_appended_after_the_payload():
+    """The elision notice and subdirectory hints are host text, not part of the document."""
+    document = "row\n" * 400
+    paged = json.dumps({"result": document, "_meta": {"has_more": True}})
+    hinted = json.dumps({"result": document}) + "\n\n[Subdirectory context]\nnotes"
+    for raw in (paged, hinted):
+        stub = _summary("mcp__vault__read", {}, _maybe_wrap_untrusted(
+            "mcp__vault__read", _maybe_append_elision_notice("mcp__vault__read", raw)))
+        assert f"hash={_payload_hash(document)} lines=401 " in stub
+
+    failed = json.dumps({"error": "boom"}) + "\n\n[Subdirectory context]\nnotes"
+    assert "FAILED: boom" in _summary("mcp__vault__read", {}, _maybe_wrap_untrusted("mcp__vault__read", failed))
 
 
 # Built-ins that keep the generic argument stub. ``session_search`` and the exact-name table are

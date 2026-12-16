@@ -136,14 +136,19 @@ def _mcp_stub_parts(content: str) -> tuple[str, str]:
     probe.
     """
     text = _strip_untrusted_block(content)
-    payload = _cc()._json_dict(text)
-    if not payload:
+    # The handler emits one JSON object; the host may append notes after it (elision notice,
+    # subdirectory hint). Those are not the document and must not change its hash or outcome.
+    try:
+        payload, end = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return text, ""
+    if not isinstance(payload, dict):
         return text, ""
     failure = _cc()._payload_failure_suffix(payload)
     result = payload.get("result") if set(payload) <= _MCP_ENVELOPE_KEYS else None
     if isinstance(result, str):
         return result, failure
-    return text, failure
+    return text[:end], failure
 
 
 def _strip_untrusted_block(content: str) -> str:
@@ -182,28 +187,30 @@ def _one_line(value: Any, limit: int) -> str:
 
 
 def _session_search_mode(args: dict) -> str:
-    """The shape ``session_search`` infers: scroll, read, or discover. There is no ``mode`` argument."""
+    """The shape ``session_search`` infers from its arguments. There is no ``mode`` argument."""
     session_id = args.get("session_id")
     has_session = isinstance(session_id, str) and bool(session_id.strip())
     anchor = args.get("around_message_id")
     if has_session and anchor is not None and anchor != "":
         return "scroll"
-    if has_session:
-        return "read"
-    return "discover"
+    if not str(args.get("query") or "").strip():
+        return "read" if has_session else "browse"
+    return "search" if has_session else "discover"
 
 
 def session_search_stub(name, args, content, content_len, _line_count) -> str:
     """One-line session_search stub: shape, query, limit, and the session pointer when the call had one.
 
     ``mode`` is derived from the real arguments (``session_id`` / ``around_message_id`` / ``query``).
-    Missing call fields use the display defaults ``discover`` / ``?`` / ``5``. The body stays out of
-    the line; the failure suffix still marks a rejected or empty search.
+    A missing query shows as ``?``; a missing limit shows the tool's own default (3 with a query,
+    10 without). The body stays out of the line; the failure suffix still marks a rejected search.
     """
     query = args.get("query")
     query_text = _one_line(query, _SESSION_SEARCH_QUERY_MAX) if str(query or "").strip() else "?"
-    limit = args.get("limit", 5)
-    limit_text = str(limit) if isinstance(limit, int) and not isinstance(limit, bool) else "5"
+    limit = args.get("limit")
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        limit = 10 if query_text == "?" else 3
+    limit_text = str(limit)
     if len(limit_text) > 10:
         limit_text = limit_text[:10]
     head = f"[{name}] mode={_session_search_mode(args)} query='{query_text}' limit={limit_text}"

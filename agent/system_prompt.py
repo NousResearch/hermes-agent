@@ -803,13 +803,23 @@ def response_style(value: Any) -> str:
 
 
 def restore_response_style(prompt: str) -> str:
-    """Keep the original style across a subsequent rebuild, not today's profile settings."""
+    """Keep the original style across a subsequent rebuild, not today's profile settings.
+    The style paragraph sits right before the identity trailer (the last paragraph ahead of the
+    runtime block); the trailer may be empty, so the final two paragraphs are the only candidates."""
     text = prompt.rsplit("\n\n" + _pb.RUNTIME_ENVIRONMENT_HEADING + "\n\n", 1)[0]
-    block = text.rsplit("\n\n", 1)[-1]
-    if not block.startswith(_STYLE_LABEL):
-        return ""
-    selected = {k: level for k, choices in _STYLE_CHOICES.items() for level, phrase in choices.items() if phrase in block}
-    return block if response_style(selected) == block else ""
+    for block in reversed(text.rsplit("\n\n", 2)[-2:]):
+        if not block.startswith(_STYLE_LABEL):
+            continue
+        selected = {k: level for k, choices in _STYLE_CHOICES.items() for level, phrase in choices.items() if phrase in block}
+        if response_style(selected) == block:
+            return block
+    return ""
+
+
+def adopt_saved_response_style(agent: Any, prompt: Any) -> None:
+    """Every path that adopts saved prompt bytes freezes the style those bytes were built with."""
+    if isinstance(prompt, str) and prompt:
+        agent._response_style = restore_response_style(prompt)
 
 
 def _join_tier(parts: list[Optional[str]]) -> str:
@@ -873,10 +883,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # The profile line names this home's path, so it rides in the volatile tier: the stable
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
-    volatile_parts.append(_timestamp_line(agent))
+    # Style precedes the identity trailer: rebuild checks read only the paragraph ending identity.
     style = getattr(agent, "_response_style", "")
     if isinstance(style, str) and style:
         volatile_parts.append(style)
+    volatile_parts.append(_timestamp_line(agent))
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.
     if environment_hints:

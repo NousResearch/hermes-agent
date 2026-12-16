@@ -84,6 +84,20 @@ def test_response_style_is_independent_of_personality_and_frozen_on_resume():
     assert restore_response_style("Response style: arbitrary text") == ""
 
 
+def test_styled_prompt_keeps_the_identity_trailer_readable():
+    """The style paragraph must not displace the identity trailer that rebuild checks read."""
+    from agent.agent_init import _apply_display_config
+    from agent.surface_switch import identity_line_value
+    from agent.system_prompt import restore_response_style
+
+    agent = _make_agent(skip_context_files=True, model="m-1", provider="p-1", platform="discord")
+    _apply_display_config(agent, {"display": {"response_style": {"emoji": "less", "warmth": "more"}}}, "discord")
+    prompt = build_system_prompt(agent)
+    assert agent._response_style in prompt
+    assert [identity_line_value(prompt, label) for label in ("Model", "Provider", "Platform")] == ["m-1", "p-1", "discord"]
+    assert restore_response_style(prompt) == agent._response_style
+
+
 def _captured_context_cwd(agent):
     """The cwd build_system_prompt_parts hands to build_context_files_prompt."""
     captured = {}

@@ -1562,7 +1562,9 @@ def _adopt_live_compression_child(
     # prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
     # Turn-start adoption runs before _restore_primary_runtime on purpose; a reject here is re-checked by the normal restore.
     from agent.conversation_loop import _stored_prompt_matches_runtime
+    from agent.system_prompt import adopt_saved_response_style
     child_prompt = child.get("system_prompt")
+    adopt_saved_response_style(agent, child_prompt)
     agent._cached_system_prompt = (
         child_prompt if child_prompt and _stored_prompt_matches_runtime(agent, child_prompt) else None
     )

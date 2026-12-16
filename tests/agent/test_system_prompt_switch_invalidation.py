@@ -98,6 +98,31 @@ def test_compression_tip_adoption_applies_the_identity_check(store):
     assert _adopt("model-a", "prov-a")._cached_system_prompt == stale
 
 
+def test_compression_tip_adoption_restores_the_child_response_style(store):
+    """Adopting a compressed child's saved prompt also adopts its frozen style, so a later
+    compaction rebuild cannot swap in today's profile style."""
+    from agent.conversation_compression import _adopt_live_compression_child
+
+    styled = _stored_prompt("model-a", "prov-a").replace(
+        "\n\nConversation", "\n\nResponse style: Use fewer emoji.\n\nConversation")
+    seed_session(store, "parent", "discord", model="model-a", end_reason="compression")
+    seed_session(store, "child", "discord", model="model-a", parent_session_id="parent")
+    store.sessions.update_system_prompt("child", styled)
+    seed_messages(store, "child", {"role": "user", "content": "hi"})
+
+    agent = MagicMock()
+    agent._cached_system_prompt = None
+    agent._response_style = "Response style: Use more emoji."
+    agent.session_id = "parent"
+    agent.model, agent.provider = "model-a", "prov-a"
+    agent.pass_session_id = False
+    agent.context_compressor = None
+    agent._memory_manager = None
+    assert _adopt_live_compression_child(agent, store, "parent", store) is not None
+    assert agent._cached_system_prompt == styled
+    assert agent._response_style == "Response style: Use fewer emoji."
+
+
 def _turn_agent(store, model: str, provider: str, prose: str = "") -> MagicMock:
     """A fresh per-turn agent (the gateway shape) whose rebuild renders the real trailer."""
     from agent.system_prompt import _timestamp_line

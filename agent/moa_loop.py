@@ -15,7 +15,7 @@ import logging
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait as _futures_wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as _futures_wait
 from dataclasses import KW_ONLY, dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -630,10 +630,11 @@ def _placeholder_output(slot: dict[str, Any], note: str) -> tuple[str, str, Any]
 
 def _settle_interrupted(
     futures: dict[Any, int], results: list, reference_models: list[dict[str, Any]], late_accounting_sink: Any,
+    note: str = _INTERRUPTED_REFERENCE_NOTE,
 ) -> None:
-    """Fill every unfinished slot after a user interrupt: cancel never-dispatched
-    futures (nothing billed), keep real output of ones that just finished, and hand
-    running ones (cannot be killed, WILL bill) to ``late_accounting_sink``."""
+    """Fill every unfinished slot after a user interrupt (or a passed ``reference_deadline``):
+    cancel never-dispatched futures (nothing billed), keep real output of ones that just finished,
+    and hand running ones (cannot be killed, WILL bill) to ``late_accounting_sink``."""
     for future, idx in futures.items():
         if results[idx] is not None:
             continue
@@ -648,7 +649,7 @@ def _settle_interrupted(
         if not cancelled and future.done():
             results[idx] = future.result()
             continue
-        results[idx] = _placeholder_output(reference_models[idx], _INTERRUPTED_REFERENCE_NOTE)
+        results[idx] = _placeholder_output(reference_models[idx], note)
         if not cancelled and late_accounting_sink is not None:
             future.add_done_callback(functools.partial(_record_late, late_accounting_sink, results[idx][0]))
 
@@ -661,10 +662,21 @@ def _record_late(sink: Any, label: str, future: Any) -> None:
         logger.debug("MoA: late accounting sink failed for %s", label)
 
 
+def _deadline_note(deadline: float) -> str:
+    """Placeholder for an advisor still running when ``reference_deadline`` passed. A ``[skipped: …]``
+    sentinel, so the aggregator never sees it and the degraded notice names the slot."""
+    return f"[skipped: still running at the {deadline:g}s reference_deadline]"
+
+
+def _has_successful_result(results: list) -> bool:
+    return any(r is not None and not _is_failed_reference(r[1]) for r in results)
+
+
 def _run_references_parallel(
     reference_models: list[dict[str, Any]], ref_messages: list[dict[str, Any]], *,
     temperature: float | None = None, max_tokens: int | None = None, progress_callback: Any = None,
     reference_timeout: float | None = None, agent: Any = None, late_accounting_sink: Any = None,
+    deadline: float | None = None,
 ) -> list[tuple[str, str, Any]]:
     """Fan out all reference models in parallel; ``(label, text, _RefAccounting)`` per
     slot in ``reference_models`` order.
@@ -673,6 +685,12 @@ def _run_references_parallel(
     ``progress_callback(refs_done, refs_total, label)`` fires per completion. With
     *agent*, the wait polls every ``_REFERENCE_POLL_INTERVAL_S`` so a user interrupt
     can abort it; in-flight calls cannot be killed and bill via ``late_accounting_sink``.
+
+    ``deadline`` (seconds, layer 1 of the MoA pyramid): once it has passed AND at least one advisor
+    answered successfully, the fan-out stops waiting; advisors still running become ``[skipped: …]``
+    notes and bill late through ``late_accounting_sink``, exactly like an interrupt. Before any
+    advisor succeeds the wait continues (bounded by ``reference_timeout``), so a deadline never turns
+    a slow turn into an advice-less one. ``None`` = wait for every advisor.
     """
     if not reference_models:
         return []
@@ -685,6 +703,8 @@ def _run_references_parallel(
     completed = 0
     executor = ThreadPoolExecutor(max_workers=min(_MAX_REFERENCE_WORKERS, total))
     interrupted = False
+    deadline_passed = False
+    started = time.monotonic()
     # Shared per-fan-out context-length cache (dict get/set is GIL-atomic).
     ctx_len_cache: dict[tuple[str, str], int | None] = {}
     cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(agent)
@@ -726,10 +746,16 @@ def _run_references_parallel(
                 )
             ] = idx
 
-        # Collect every reference (no early exit except a user interrupt).
+        # Collect every reference; exit early only on a user interrupt or a passed deadline.
         pending = set(futures)
         while pending:
-            done, pending = _futures_wait(pending, timeout=_REFERENCE_POLL_INTERVAL_S)
+            if deadline is None:
+                done, pending = _futures_wait(pending, timeout=_REFERENCE_POLL_INTERVAL_S)
+            else:
+                # Wake on each completion and at the deadline itself, not only on the poll tick.
+                remaining = deadline - (time.monotonic() - started)
+                wait_s = min(_REFERENCE_POLL_INTERVAL_S, remaining) if remaining > 0 else _REFERENCE_POLL_INTERVAL_S
+                done, pending = _futures_wait(pending, timeout=wait_s, return_when=FIRST_COMPLETED)
             collect(done)
             if pending and agent is not None and getattr(agent, "_interrupt_requested", False):
                 # A worker can raise the interrupt immediately before publishing
@@ -740,8 +766,17 @@ def _run_references_parallel(
                 interrupted = True
                 _settle_interrupted(futures, results, reference_models, late_accounting_sink)
                 break
+            if (pending and deadline is not None and time.monotonic() - started >= deadline
+                    and _has_successful_result(results)):
+                deadline_passed = True
+                logger.info("MoA: reference_deadline %gs passed with %d of %d advisor(s) still running; "
+                            "proceeding without them", deadline, len(pending), total)
+                _settle_interrupted(futures, results, reference_models, late_accounting_sink,
+                                    note=_deadline_note(deadline))
+                break
     finally:
-        executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
+        abandon = interrupted or deadline_passed
+        executor.shutdown(wait=not abandon, cancel_futures=abandon)
 
     return [r for r in results if r is not None]
 
@@ -907,6 +942,95 @@ def _hash_messages(msgs: list[dict[str, Any]]) -> str:
     return hashlib.sha256("\u0000".join(f"{m.get('role')}:{m.get('content')}" for m in msgs).encode("utf-8", "replace")).hexdigest()
 
 
+def _turn_prefix(ref_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Advisory view up to the last REAL user message (the synthetic ``_ADVISORY_INSTRUCTION`` marker
+    does not count, or the prefix would grow and re-sign on every tool iteration of the turn)."""
+    last_user = next(
+        (i for i in range(len(ref_messages) - 1, -1, -1)
+         if ref_messages[i].get("role") == "user" and ref_messages[i].get("content") != _ADVISORY_INSTRUCTION),
+        None,
+    )
+    return ref_messages if last_user is None else ref_messages[: last_user + 1]
+
+
+# Layer 0 of the MoA pyramid: a fast model picks, once per user turn, which advisors run.
+_TRIAGE_SYSTEM_PROMPT = (
+    "You are the triage step of a Mixture of Agents (MoA) process. A strong acting model will "
+    "handle the user's latest turn either way. Your only job is to decide which advisor models, "
+    "if any, should first give it independent advice. Every advisor adds latency and cost, so "
+    "pick as few as the turn needs:\n"
+    "- No advisors: greetings, thanks, acknowledgements, small talk, short factual questions, "
+    "simple commands or edits, and follow-ups that just continue work already planned.\n"
+    "- One advisor: moderately complex work where a second opinion may help.\n"
+    "- Two or more advisors: only hard, ambiguous or high-stakes work, such as architecture or "
+    "design decisions, deep code review, debugging a non-obvious failure, security, or a "
+    "multi-step plan where a mistake is costly.\n"
+    "Prefer advisors whose description fits the task.\n\n"
+    'Respond with ONLY a JSON object: {"advisors": [<advisor numbers>], "reason": "<one short sentence>"}. '
+    'Use {"advisors": []} when the turn needs no advice.'
+)
+
+# Transcript budget for the triage prompt: the TAIL of the advisory view (the latest turn matters most).
+_TRIAGE_TRANSCRIPT_CHARS = 6000
+# The decision is a short JSON object; reasoning models need headroom on top of it.
+_TRIAGE_MAX_TOKENS = 1024
+
+
+def _triage_prompt(reference_models: list[dict[str, Any]], ref_messages: list[dict[str, Any]]) -> str:
+    """User message for the triage call: numbered advisor menu, then the transcript tail."""
+    menu = "\n".join(
+        f"{idx}. {_slot_label(slot)}" + (f" - {slot['description']}" if slot.get("description") else "")
+        for idx, slot in enumerate(reference_models, start=1)
+    )
+    lines = [f"{m.get('role', '')}: {flatten_message_text(m.get('content'))}" for m in _turn_prefix(ref_messages)]
+    transcript = "\n\n".join(lines)
+    if len(transcript) > _TRIAGE_TRANSCRIPT_CHARS:
+        transcript = "[... earlier conversation omitted ...]\n" + transcript[-_TRIAGE_TRANSCRIPT_CHARS:]
+    return f"Advisors:\n{menu}\n\nConversation (latest turn last):\n{transcript}"
+
+
+def _triage_messages(reference_models: list[dict[str, Any]], ref_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The triage request. The transcript is flattened into one user message, so it carries the
+    union of the folded rows' ``data_use`` requirements: the triage model must meet the same
+    connector data-use policy as an advisor that receives those rows directly."""
+    from agent.message_metadata import data_use_requirement
+    prompt: dict[str, Any] = {"role": "user", "content": _triage_prompt(reference_models, ref_messages)}
+    requires = data_use_requirement(ref_messages)
+    if requires:
+        prompt[DATA_USE] = sorted(requires)
+    return [{"role": "system", "content": _TRIAGE_SYSTEM_PROMPT}, prompt]
+
+
+def _parse_triage_pick(text: str, count: int) -> list[int] | None:
+    """0-based advisor indices from a triage reply, in reply order without duplicates.
+
+    None = unusable reply (the caller fails open to every advisor). An empty list is a real
+    decision: the turn runs on the acting model alone."""
+    match = re.search(r"\{.*\}", text or "", re.DOTALL)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(0))
+    except (json.JSONDecodeError, ValueError):
+        return None
+    advisors = payload.get("advisors") if isinstance(payload, dict) else None
+    if not isinstance(advisors, list):
+        return None
+    picked: list[int] = []
+    for value in advisors:
+        if isinstance(value, bool):
+            return None
+        try:
+            idx = int(value) - 1
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= idx < count:
+            return None
+        if idx not in picked:
+            picked.append(idx)
+    return picked
+
+
 def _is_failed_reference(text: str) -> bool:
     """Whether a reference output is a ``[failed: …]`` / ``[skipped: …]`` sentinel."""
     return text.lstrip().lower().startswith(("[failed:", "[skipped:"))
@@ -1059,6 +1183,9 @@ class MoAChatCompletions:
         # their aggregator requests are pre-merged; every other destination keeps the split,
         # cache-stable shape (agent/moa_alternation.py).
         self._merge_same_role_destinations: set[tuple[str, str]] = set()
+        # Layer 0 triage decision, cached per user turn (turn-prefix hash -> selected advisor slots).
+        self._triage_key: str | None = None
+        self._triage_selection: list[dict[str, Any]] | None = None
 
     def consume_reference_usage(self) -> tuple[Any, Any]:
         """Pop pending fan-out ``(CanonicalUsage, cost_usd_or_None)`` and reset both
@@ -1281,15 +1408,7 @@ class MoAChatCompletions:
                 fanout_mode = "per_iteration"  # every_n:1 IS per-iteration (mirrors _coerce_fanout)
         sig_messages = turn_prefix = ref_messages
         if fanout_mode == "user_turn" or every_n >= 2:
-            # Last REAL user message: the synthetic _ADVISORY_INSTRUCTION marker must not
-            # count or the prefix would grow (and re-sign) every iteration.
-            last_user = next(
-                (i for i in range(len(ref_messages) - 1, -1, -1)
-                 if ref_messages[i].get("role") == "user" and ref_messages[i].get("content") != _ADVISORY_INSTRUCTION),
-                None,
-            )
-            if last_user is not None:
-                turn_prefix = ref_messages[: last_user + 1]
+            turn_prefix = _turn_prefix(ref_messages)
             if fanout_mode == "user_turn":
                 sig_messages = turn_prefix
 
@@ -1311,6 +1430,49 @@ class MoAChatCompletions:
 
         return (self.preset_name, _hash_messages(sig_messages), tuple(_slot_label(s) for s in reference_models))
 
+    def _select_references(
+        self, preset: dict[str, Any], ref_messages: list[dict[str, Any]], reference_models: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Layer 0: the advisors this user turn gets. Without ``triage`` (or with no advisors) every
+        enabled advisor runs. With it, a fast model picks a subset (possibly none) ONCE per user turn;
+        tool iterations reuse the decision. Any triage failure fails OPEN to every advisor."""
+        triage = preset.get("triage")
+        if not triage or not reference_models:
+            return reference_models
+        key = _hash_messages(_turn_prefix(ref_messages)) + "|" + "|".join(_slot_label(s) for s in reference_models)
+        cached = getattr(self, "_triage_selection", None)
+        if cached is not None and key == getattr(self, "_triage_key", None):
+            return cached
+        selection = reference_models
+        label = _slot_label(triage)
+        started = time.monotonic()
+        try:
+            runtime = _slot_runtime(triage)
+            response = call_llm(
+                task="moa_reference", messages=_triage_messages(reference_models, ref_messages),
+                max_tokens=_TRIAGE_MAX_TOKENS, timeout=triage.get("timeout"),
+                reasoning_config=_slot_reasoning_config(triage),
+                extra_headers=_slot_request_headers(runtime, self._agent), **_call_runtime(runtime),
+            )
+            usage, cost, _status, _source = _price_reference_response(response, triage, runtime)
+            self._fold_pending_accounting(usage, cost)
+            text = _extract_text(response)
+            picked = _parse_triage_pick(text, len(reference_models))
+            if picked is None:
+                logger.warning("MoA triage %s returned an unusable decision; running every advisor: %.200s", label, text)
+            else:
+                selection = [reference_models[i] for i in picked]
+                logger.info(
+                    "MoA triage %s (%.1fs): %d of %d advisor(s) for this turn%s", label, time.monotonic() - started,
+                    len(selection), len(reference_models),
+                    f": {', '.join(_slot_label(s) for s in selection)}" if selection else " (acting model alone)",
+                )
+        except Exception as exc:
+            # Fail-open boundary: whatever broke, the turn must fall back to every advisor.
+            logger.warning("MoA triage %s failed (%s); running every advisor", label, exc, exc_info=True)
+        self._triage_key, self._triage_selection = key, selection
+        return selection
+
     def _run_fanout(
         self, preset: dict[str, Any], ref_messages: list[dict[str, Any]], reference_models: list[dict[str, Any]],
         aggregator: dict[str, Any], aggregator_temperature: Any, cache_key: tuple,
@@ -1327,6 +1489,7 @@ class MoAChatCompletions:
             progress_callback=lambda done, total, label: self._emit("moa.progress", refs_done=done, refs_total=total, label=label),
             reference_timeout=float(raw_reference_timeout) if raw_reference_timeout else None,
             agent=self._agent, late_accounting_sink=self._record_late_reference_accounting,
+            deadline=preset.get("reference_deadline") or None,
         )
         # An interrupted fan-out is a partial snapshot: never cache it (a HIT would
         # replay placeholder notes every iteration).
@@ -1432,14 +1595,18 @@ class MoAChatCompletions:
 
         ref_messages = _reference_messages(messages)
         cache_key = self._fanout_cache_key(preset, ref_messages, reference_models)
-        cache_hit = bool(cache_key == self._ref_cache_key and self._ref_cache_outputs)
+        # A triaged-to-zero turn caches an EMPTY fan-out, so a HIT is the key alone (an interrupted
+        # fan-out resets the key to None and is never a HIT).
+        cache_hit = bool(self._ref_cache_key is not None and cache_key == self._ref_cache_key
+                         and (self._ref_cache_outputs or preset.get("triage")))
         if cache_hit:
             # HIT: already ran and accounted. Do NOT zero pending totals (a late
             # interrupted reference may have deposited) and no trace (not a new turn).
             reference_outputs = list(self._ref_cache_outputs)
             self._pending_trace = None
         else:
-            reference_outputs = self._run_fanout(preset, ref_messages, reference_models, aggregator, aggregator_temperature, cache_key)
+            selected = self._select_references(preset, ref_messages, reference_models)
+            reference_outputs = self._run_fanout(preset, ref_messages, selected, aggregator, aggregator_temperature, cache_key)
 
         agg_messages = [dict(m) for m in messages]
         guidance = self._build_guidance(

@@ -71,17 +71,26 @@ async function savedConnectionFor(
   return result.connection.id
 }
 
-async function waitForSignIn(api: Api, connectionId: string, expiresAt: number): Promise<boolean> {
+interface StartedSignIn {
+  attemptId?: string
+  authorizeUrl: string
+  expiresAt: number
+  redirectUri: string
+}
+
+async function waitForSignIn(
+  api: Api,
+  connectionId: string,
+  { attemptId, expiresAt }: StartedSignIn
+): Promise<boolean> {
   while (Date.now() / 1000 < expiresAt) {
-    const status = await api<{ pending?: boolean; signedIn?: boolean }>({ path: route(connectionId) })
+    const status = await api<{ completedAttemptId?: null | string; pending?: boolean; signedIn?: boolean }>({
+      path: route(connectionId)
+    })
 
-    if (status?.signedIn) {
-      return true
-    }
-
-    // A completed or failed flight is no longer pending; a pasted address that failed says why itself.
-    if (status && status.pending === false) {
-      return false
+    // A previous login survives a failed retry. Older gateways only report pending and signedIn.
+    if (status?.pending === false) {
+      return Boolean(status.signedIn && (!attemptId || status.completedAttemptId === attemptId))
     }
 
     await new Promise(resolve => window.setTimeout(resolve, POLL_MS))
@@ -98,7 +107,7 @@ export async function signInSavedConnection(
 ): Promise<DesktopOauthLoginResult> {
   const connectionId = await savedConnectionFor(saved, remoteUrl, identity)
 
-  const started = await api<{ authorizeUrl: string; expiresAt: number; redirectUri: string }>({
+  const started = await api<StartedSignIn>({
     body: {},
     method: 'POST',
     path: `${route(connectionId)}/start`
@@ -108,7 +117,7 @@ export async function signInSavedConnection(
   $webappOauthPending.set({ connectionId, redirectUri: started.redirectUri })
 
   try {
-    const connected = await waitForSignIn(api, connectionId, started.expiresAt)
+    const connected = await waitForSignIn(api, connectionId, started)
 
     return {
       baseUrl: remoteUrl,

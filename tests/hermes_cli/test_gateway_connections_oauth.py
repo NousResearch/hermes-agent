@@ -77,6 +77,7 @@ def remote(monkeypatch, tmp_path):
     fake = FakeRemote()
     monkeypatch.setattr(oauth, "_client", lambda: httpx.Client(transport=httpx.MockTransport(fake.handle)))
     monkeypatch.setattr(oauth, "_flights", {})
+    monkeypatch.setattr(oauth, "_completed", {}, raising=False)
     return fake
 
 
@@ -110,6 +111,35 @@ def test_a_sign_in_redirects_to_this_gateway_and_stores_the_tokens_for_the_conne
     token_call = next(h for p, h in remote.calls if p == "/auth/native/token")
     assert token_call["cf-access-client-id"] == "cf-id"
     assert oauth.sign_in_status(cid)["signedIn"] is True
+
+
+def test_reauthentication_stays_pending_through_exchange_and_only_marks_success_after_storage(remote, monkeypatch):
+    cid = _save(authMode="oauth")
+    _sign_in(remote, cid)
+
+    def start():
+        return oauth.start_sign_in(cid, bound_host="127.0.0.1", bound_port=9120)
+
+    failed = start()
+    _, state = remote.issue_code(failed["authorizeUrl"])
+    with pytest.raises(oauth.OAuthSignInError):
+        oauth.complete_sign_in(code="", state=state, error="denied")
+    status = oauth.sign_in_status(cid)
+    assert status["signedIn"] and not status["pending"]
+    assert status["completedAttemptId"] != failed["attemptId"]
+
+    retry = start()
+    code, state = remote.issue_code(retry["authorizeUrl"])
+    write = oauth._store_tokens
+
+    def check_pending(*args):
+        assert oauth.sign_in_status(cid)["pending"]
+        write(*args)
+
+    monkeypatch.setattr(oauth, "_store_tokens", check_pending)
+    oauth.complete_sign_in(code=code, state=state)
+    status = oauth.sign_in_status(cid)
+    assert not status["pending"] and status["completedAttemptId"] == retry["attemptId"]
 
 
 def test_the_callback_refuses_a_state_it_did_not_issue_and_a_replay(remote):

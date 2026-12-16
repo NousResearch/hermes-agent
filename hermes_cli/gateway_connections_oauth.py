@@ -57,9 +57,13 @@ class _Flight:
     redirect_uri: str
     authorize_url: str
     expires_at: float
+    attempt_id: str
+    redeeming: bool = False
 
 
 _flights: dict[str, _Flight] = {}  # state -> flight
+# Bounded receipts for status polls; never expose or retain the callback state as a receipt.
+_completed: dict[str, str] = {}
 _flights_lock = threading.Lock()
 _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
@@ -167,7 +171,7 @@ def _gc_flights_locked(now: float) -> None:
 
 
 def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provider: str = "") -> dict:
-    """Begin a sign-in for *connection_id*; returns ``{authorizeUrl, redirectUri, expiresAt}``.
+    """Begin a sign-in for *connection_id*; returns ``{attemptId, authorizeUrl, redirectUri, expiresAt}``.
 
     A sign-in already running for the connection is handed back instead of starting a second one:
     the remote keys its PKCE cookie per browser, so a second start would fail the first's callback.
@@ -187,7 +191,8 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
             "Hermes). Update that gateway or connect with a session token.")
     verifier, challenge = generate_pkce_pair()
     state = _b64url(secrets.token_bytes(24))
-    flight = _Flight(connection_id=connection_id, base_url=base_url, verifier=verifier,
+    flight = _Flight(attempt_id=secrets.token_urlsafe(16), connection_id=connection_id,
+                     base_url=base_url, verifier=verifier,
                      redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S,
                      authorize_url=build_authorize_url(base_url, challenge=challenge,
                                                        redirect_uri=redirect_uri, state=state,
@@ -201,14 +206,8 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
 
 
 def _flight_view(flight: _Flight) -> dict:
-    return {"authorizeUrl": flight.authorize_url, "redirectUri": flight.redirect_uri,
+    return {"attemptId": flight.attempt_id, "authorizeUrl": flight.authorize_url, "redirectUri": flight.redirect_uri,
             "expiresAt": int(flight.expires_at)}
-
-
-def pending_sign_in(connection_id: str) -> bool:
-    with _flights_lock:
-        _gc_flights_locked(time.time())
-        return any(f.connection_id == connection_id for f in _flights.values())
 
 
 def cancel_sign_in(connection_id: str) -> None:
@@ -229,9 +228,25 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
         flight = _flights.get(state) if state else None
         if flight is not None and connection_id and flight.connection_id != connection_id:
             raise store.ConnectionStoreError("That redirect belongs to another connection's sign-in.")
-        flight = _flights.pop(state, None) if state else None
-    if flight is None:
-        raise OAuthSignInError("This sign-in is unknown or expired. Start it again from Settings → Gateways.")
+        if flight is None or flight.redeeming:
+            raise OAuthSignInError("This sign-in is unknown or expired. Start it again from Settings → Gateways.")
+        # Consume the callback once, but keep the flight pending until the write finishes.
+        flight.redeeming = True
+    succeeded = False
+    try:
+        result = _redeem(flight, code, error, error_description)
+        succeeded = True
+        return result
+    finally:
+        with _flights_lock:
+            if _flights.pop(state, None) is flight and succeeded:
+                _completed.pop(flight.connection_id, None)
+                _completed[flight.connection_id] = flight.attempt_id
+                if len(_completed) > _MAX_FLIGHTS:
+                    _completed.pop(next(iter(_completed)))
+
+
+def _redeem(flight: _Flight, code: str, error: str, error_description: str) -> dict:
     if error:
         detail = f" ({error_description})" if error_description else ""
         raise OAuthSignInError(f"The gateway refused the sign-in: {error}{detail}")
@@ -286,12 +301,16 @@ def sign_out(connection_id: str) -> None:
 
 
 def sign_in_status(connection_id: str) -> dict:
-    """``{signedIn, provider, userId, expiresAt, pending}``; never a token."""
+    """``{signedIn, provider, userId, expiresAt, pending, completedAttemptId}``; never a token."""
     _connection(connection_id)
+    with _flights_lock:
+        _gc_flights_locked(time.time())
+        pending = any(f.connection_id == connection_id for f in _flights.values())
+        completed = _completed.get(connection_id)
     tokens = store.read_tokens(connection_id) or {}
     return {"signedIn": bool(tokens.get("accessToken")), "provider": tokens.get("provider") or "",
             "userId": tokens.get("userId") or "", "expiresAt": tokens.get("expiresAt") or 0,
-            "pending": pending_sign_in(connection_id)}
+            "pending": pending, "completedAttemptId": completed}
 
 
 # ── Access tokens (electron/native-access-token.ts) ──────────────────────────

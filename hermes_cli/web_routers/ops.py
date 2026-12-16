@@ -752,7 +752,7 @@ async def list_hooks(profile: Optional[str] = None):
             entry = None
             executable = False
             with contextlib.suppress(Exception):
-                entry = shell_hooks.allowlist_entry_for(spec.event, spec.command)
+                entry = shell_hooks.allowlist_entry_for_spec(spec)
             with contextlib.suppress(Exception):
                 executable = shell_hooks.script_is_executable(spec.command)
             out.append({

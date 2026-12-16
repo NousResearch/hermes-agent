@@ -46,15 +46,14 @@ def _cmd_list(_args) -> None:
         by_event: dict[str, list] = {}
         for spec in specs:
             by_event.setdefault(spec.event, []).append(spec)
-        approved = shell_hooks.allowlisted_pairs()
         print(f"Configured shell hooks ({len(specs)} total):\n")
         for event in sorted(by_event):
             print(f"  [{event}]")
             for spec in by_event[event]:
-                is_approved = (spec.event, spec.command) in approved
-                status = "✓ allowed" if is_approved else "✗ not allowlisted"
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s, {status})")
-                entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
+                entry = shell_hooks.allowlist_entry_for_spec(spec)
+                status = "✓ allowed" if entry is not None else "✗ not allowlisted"
+                print(f"    - {spec.command}{_matcher_part(spec)}{_when_part(shell_hooks, spec)} "
+                      f"(timeout={spec.timeout}s, {status})")
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
                     drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
@@ -78,6 +77,10 @@ def _cmd_list(_args) -> None:
 
 def _matcher_part(obj) -> str:
     return f" matcher={obj.matcher!r}" if obj.matcher else ""
+
+
+def _when_part(shell_hooks, spec) -> str:
+    return f" when={shell_hooks._when_text(spec.when)!r}" if spec.when else ""
 
 
 def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
@@ -307,7 +310,7 @@ def _doctor_one(spec, shell_hooks) -> int:
         print("      ✗ script missing or not executable "
               "(chmod +x the file, or fix the path)")
     # 2. Allowlist status
-    entry = shell_hooks.allowlist_entry_for(spec.event, spec.command)
+    entry = shell_hooks.allowlist_entry_for_spec(spec)
     if entry:
         print(f"      ✓ allowlisted (approved {entry.get('approved_at', '?')})")
     else:

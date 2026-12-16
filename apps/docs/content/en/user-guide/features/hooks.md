@@ -2106,6 +2106,8 @@ hooks:
       timeout: <seconds>         # Optional; default 60, capped at 300
       fail_closed: <bool>        # Optional; default false. pre_tool_call only.
                                  # `failClosed` also accepted (Cursor/Claude Code compat)
+      when:                      # Optional; run only for events whose fields match
+        <field>: <value> | [<value>, ...]
 
 hooks_auto_accept: false         # See "Consent model" below
 ```
@@ -2113,6 +2115,31 @@ hooks_auto_accept: false         # See "Consent model" below
 Event names must be one of the [plugin hook events](#plugin-hooks); typos produce a "Did you mean X?" warning and are skipped. Unknown keys inside a single entry are ignored; missing `command` is a skip-with-warning. `timeout > 300` is clamped with a warning. `fail_closed: true` on an event other than `pre_tool_call` warns and is ignored (only blocking-capable events can fail closed).
 
 On Windows, a `command` that starts with an existing script file — the `~/.hermes/agent-hooks/x.sh` shape the examples below use — is spawned through that file's own interpreter (Git Bash for `.sh`/`.bash`, the running Hermes Python for `.py`), because `CreateProcess` has no shebang support and rejects a bare script with `WinError 193`. Every other command, and every POSIX platform, passes `argv` straight to `Popen`, where the kernel already honours the shebang.
+
+### Filtering lifecycle events with `when`
+
+`matcher` narrows tool events by tool name. `when` narrows lifecycle events by a payload field, so a script starts only for the events it handles instead of starting on every event and exiting early. Each listed field must equal one of the listed values; several fields must all match; an event without the field (or with `null`) does not match.
+
+| Event | Filterable field | Values |
+|---|---|---|
+| `on_session_end` | `failure_class` | the error classifier's reasons, e.g. `rate_limit`, `billing`, `auth`, `auth_permanent`, `overloaded`, `server_error`, `timeout`, `context_overflow`, `model_not_found`, `unknown` (`null` on success, interruption and local failures, so a filtered hook never fires then) |
+| `subagent_stop` | `child_role` | `leaf`, `orchestrator` |
+| `post_compaction` | `kind` | `summarize`, `micro_summarize`, `prune_tool_results`, `provider_native` |
+| `post_compaction` | `reason` | `manual`, `turn_start_threshold`, `pre_api`, `post_tool`, `idle`, `engine_preflight`, `overflow`, `gateway_hygiene`, `cache_expiry`, `between_turns`, `proactive_prune`, `provider`, `unknown` |
+
+```yaml
+hooks:
+  on_session_end:
+    - command: "~/.hermes/agent-hooks/quota-alert.sh"
+      when:
+        failure_class: [rate_limit, billing]   # never starts for an auth failure or a normal turn end
+  post_compaction:
+    - command: "~/.hermes/agent-hooks/log-overflow.sh"
+      when:
+        reason: overflow
+```
+
+Only these closed-value fields are filterable. A field not listed for the event, or a value outside its list, refuses that hook at load with a warning naming the valid choices (`hermes hooks list` shows it missing); Hermes never drops the filter and runs the hook on every event. A hook without `when` behaves exactly as before.
 
 ### JSON wire protocol
 
@@ -2305,7 +2332,7 @@ printf '{}\n'
 
 ### Consent model
 
-Each unique `(event, command)` pair prompts the user for approval the first time Hermes sees it, then persists the decision to `~/.hermes/shell-hooks-allowlist.json`. Subsequent runs (CLI or gateway) skip the prompt. The classic CLI asks on its terminal before it opens its gateway session; the gateway re-reads `hooks:` and the allowlist whenever a local session (CLI, TUI, Desktop) is created or resumed, so a hook added, approved, removed or revoked since the gateway started takes effect then. A change to an agent's allowlist or `hooks:` block (an approval, `hermes hooks revoke`, an edit) also takes effect within about 30 seconds without any session opening, on every agent a gateway serves.
+Each unique `(event, command)` pair, together with its `when` filter, prompts the user for approval the first time Hermes sees it, then persists the decision to `~/.hermes/shell-hooks-allowlist.json`. Subsequent runs (CLI or gateway) skip the prompt. The classic CLI asks on its terminal before it opens its gateway session; the gateway re-reads `hooks:` and the allowlist whenever a local session (CLI, TUI, Desktop) is created or resumed, so a hook added, approved, removed or revoked since the gateway started takes effect then. A change to an agent's allowlist or `hooks:` block (an approval, `hermes hooks revoke`, an edit) also takes effect within about 30 seconds without any session opening, on every agent a gateway serves.
 
 Three escape hatches bypass the interactive prompt — any one is sufficient:
 
@@ -2314,6 +2341,8 @@ Three escape hatches bypass the interactive prompt — any one is sufficient:
 3. `hooks_auto_accept: true` in `~/.hermes/config.yaml`
 
 Only a foreground `hermes chat` (or `hermes rl`) ever asks. The gateway, cron, `hermes mcp-serve --tools` (the mcp-serve plugin), `hermes acp` and CI never prompt, even when stdin looks like a terminal (a hidden console from a Windows login-item launcher does), so they need one of these three or an allowlist entry. Otherwise a newly-added hook stays un-registered and a warning names the agent's allowlist file it is missing from (`profiles/<name>/shell-hooks-allowlist.json` for a non-default agent). `hermes gateway run --accept-hooks` (like `HERMES_ACCEPT_HOOKS=1` on the gateway) approves the hooks of every agent that gateway serves, including hooks added after it started.
+
+Approval covers the filter it was given and any narrower one: removing a value from a `when` list, or adding a field, keeps the approval; adding a value, removing a field, or removing `when` altogether widens the hook and asks again (or needs an opt-in above). An approval recorded without a filter, including every approval made before `when` existed, covers the hook with any filter.
 
 **Script edits are silently trusted.** The allowlist keys on the exact command string, not the script's hash, so editing the script on disk does not invalidate consent. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve.
 
@@ -2332,7 +2361,7 @@ Manual allowlisting is useful for non-TTY or service-account deployments where a
 }
 ```
 
-The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
+A filtered hook's approval also carries its filter, as `"when": {"failure_class": ["billing", "rate_limit"]}`; an entry without `when` approves the hook with or without a filter. The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
 
 ### The `hermes hooks` CLI
 

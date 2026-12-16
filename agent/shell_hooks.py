@@ -1,4 +1,4 @@
-"""Shell-script hooks bridge: ``hooks:`` config → first-use consent per ``(event, command)`` →
+"""Shell-script hooks bridge: ``hooks:`` config → first-use consent per ``(event, command, when)`` →
 callbacks on the plugin hook manager, so every ``invoke_hook()`` site dispatches to the scripts.
 Wire: stdin JSON ``{hook_event_name, tool_name, tool_input, session_id, cwd, extra}``; optional stdout
 JSON ``{"decision"|"action": "block"|"modify", ...}`` / ``{"context": ...}`` via ``_parse_response``.
@@ -48,7 +48,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 # kwargs promoted to top-level payload keys; everything else lands under ``extra``.
 _TOP_LEVEL_PAYLOAD_KEYS = {"tool_name", "args", "session_id", "parent_session_id"}
 
-# (home, event, matcher, command) wired in this process: matcher in the key (one script may register
+# (home, event, matcher[+when], command) wired in this process: matcher in the key (one script may register
 # per-tool under one event), home so multiplexed-gateway profiles can register identical triples.
 _registered: set[tuple[str, str, Optional[str], str]] = set()
 _registered_lock = threading.Lock()
@@ -60,7 +60,7 @@ _sync_lock = threading.Lock()
 # Consent that lives only in this process (guarded by _sync_lock): (home, event, command) a launch's
 # --accept-hooks approved but the allowlist does not hold yet, this process's own --accept-hooks, and
 # the skipped hooks already logged.
-_launch_consent: set[tuple[str, str, str]] = set()
+_launch_consent: set[tuple[str, str, str, Optional[tuple]]] = set()
 _process_accept = False
 _skip_logged: set[tuple[str, str, str]] = set()
 
@@ -74,6 +74,67 @@ def _forget_home_registrations(registry: set[tuple], lock: threading.Lock) -> No
     home_key = _home_key()
     with lock:
         registry.difference_update({k for k in registry if k[0] == home_key})
+
+
+# ``when:`` filters: per event, the payload fields a hook may be narrowed on, each with the closed set of
+# values its emitter can produce (loaded lazily: the owning modules import heavier code). Only closed
+# enums qualify, so a filter is a plain membership test and a typo is refused at load, never a silent
+# never-fires. Adding a field here is the whole change for a new filterable field.
+def _failure_classes() -> frozenset[str]:
+    from agent.error_classifier import FailoverReason
+    return frozenset(reason.value for reason in FailoverReason)
+
+
+def _child_roles() -> frozenset[str]:
+    from agent.subagents.spawn import _ROLES
+    return _ROLES
+
+
+def _compaction_kinds() -> frozenset[str]:
+    from agent.compaction_events import _KINDS
+    return _KINDS
+
+
+def _compaction_triggers() -> frozenset[str]:
+    from agent.compaction_events import _TRIGGERS
+    return _TRIGGERS
+
+
+_WHEN_FIELDS: dict[str, dict[str, Callable[[], frozenset[str]]]] = {
+    "on_session_end": {"failure_class": _failure_classes},
+    "subagent_stop": {"child_role": _child_roles},
+    "post_compaction": {"kind": _compaction_kinds, "reason": _compaction_triggers},
+}
+# Canonical filter: ((field, (value, ...)), ...) sorted, hashable; None = no filter (every event).
+WhenKey = Optional[tuple[tuple[str, tuple[str, ...]], ...]]
+
+
+def _when_key(raw: Any) -> WhenKey:
+    """Canonical form of a ``{field: value | [values]}`` mapping (shape only, no field check); raises
+    ``ValueError`` on a malformed one. ``None`` / ``{}`` mean no filter."""
+    if raw is None or raw == {}:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"must be a mapping of field to value(s), got {type(raw).__name__}")
+    key = []
+    for name, values in raw.items():
+        values = [values] if isinstance(values, str) else values
+        if not isinstance(name, str) or not isinstance(values, list) or not values \
+                or not all(isinstance(v, str) and v.strip() for v in values):
+            raise ValueError(f"{name!r} must be a non-empty string or list of strings")
+        key.append((name, tuple(sorted({v.strip() for v in values}))))
+    return tuple(sorted(key))
+
+
+def _when_covers(approved: WhenKey, wanted: WhenKey) -> bool:
+    """An approval covers a hook whose filter is the same or narrower: no approved filter covers
+    everything; every approved field must be filtered on, to a subset of the approved values."""
+    if approved is None:
+        return True
+    if wanted is None:
+        return False
+    wanted_map = dict(wanted)
+    return all(name in wanted_map and set(wanted_map[name]) <= set(values) for name, values in approved)
 
 
 def _entry_matches(e: Any, event: Optional[str], command: str) -> bool:
@@ -147,6 +208,11 @@ class ShellHookSpec(_ToolMatcherMixin):
     timeout: int = DEFAULT_TIMEOUT_SECONDS
     fail_closed: bool = False
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
+    when: WhenKey = None
+
+    def matches_event(self, kwargs: dict[str, Any]) -> bool:
+        """The ``when:`` filter: each listed field's value is one of the listed values (absent = no)."""
+        return all(kwargs.get(name) in values for name, values in self.when or ())
 
 
 # --- Public API ---
@@ -168,7 +234,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     manager, home_key = get_plugin_manager(), _home_key()
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
-    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_pairs()
+    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_scopes()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
     consented = []
     for spec in specs:
@@ -199,15 +265,15 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
         if specs is None or not cfg:
             return
         allowlist, readable = _read_allowlist()
-        allowed = _approved_pairs(allowlist["approvals"])
+        allowed = _approved_scopes(allowlist["approvals"])
         home_key = _home_key()
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
-        _launch_consent.difference_update({(home_key, *pair) for pair in allowed})
-        allowed |= {(event, command) for home, event, command in _launch_consent if home == home_key}
+        _launch_consent.difference_update({(home_key, *scope) for scope in allowed})
+        allowed |= {consent[1:] for consent in _launch_consent if consent[0] == home_key}
         accept = _resolve_effective_accept(cfg, False)
         wanted = []
         for spec in specs:
-            if accept or (spec.event, spec.command) in allowed:
+            if accept or _covered(spec, allowed):
                 wanted.append(spec)
             elif (home_key, spec.event, spec.command) not in _skip_logged:  # once per process, not per open
                 _skip_logged.add((home_key, spec.event, spec.command))
@@ -226,7 +292,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
                                    else "a hooks: entry in config.yaml is malformed")
                 return
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
-            configured = {(home_key, spec.event, spec.command) for spec in specs}
+            configured = {(home_key, *_scope(spec)) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
             keep = {_key(home_key, spec) for spec in wanted}
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
@@ -246,7 +312,7 @@ def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: b
     specs, _complete = _hook_specs(cfg)
     if not specs:
         return []
-    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_pairs()
+    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_scopes()
     return [spec for spec in specs if _consented(spec, accept, allowed, prompt=True)]
 
 
@@ -258,10 +324,9 @@ def accept_for_launch(cfg: Optional[dict[str, Any]]) -> None:
     specs = record_consent_from_config(cfg, accept_hooks=True)
     if not specs:
         return
-    saved, home_key = allowlisted_pairs(), _home_key()
+    saved, home_key = allowlisted_scopes(), _home_key()
     with _sync_lock:
-        _launch_consent.update((home_key, spec.event, spec.command) for spec in specs
-                               if (spec.event, spec.command) not in saved)
+        _launch_consent.update((home_key, *_scope(spec)) for spec in specs if not _covered(spec, saved))
 
 
 def accept_for_process() -> None:
@@ -286,8 +351,10 @@ def _hook_specs(cfg: Optional[dict[str, Any]]) -> tuple[Optional[list[ShellHookS
     return _parse_hooks(cfg.get("hooks"))
 
 
-def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], str]:
-    return (home_key, spec.event, spec.matcher, spec.command)
+def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Any, str]:
+    # Filtered entries carry their filter in the matcher slot, so one command registered twice under
+    # different ``when:`` filters is two hooks; unfiltered keys keep their historical shape.
+    return (home_key, spec.event, (spec.matcher, spec.when) if spec.when else spec.matcher, spec.command)
 
 
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
@@ -307,26 +374,52 @@ def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[Shell
     return registered
 
 
-def _approved_pairs(approvals: list[Any]) -> set[tuple[str, str]]:
-    return {(e["event"], e["command"]) for e in approvals
-            if isinstance(e, dict) and isinstance(e.get("event"), str) and isinstance(e.get("command"), str)}
+Scope = tuple[str, str, WhenKey]
 
 
-def allowlisted_pairs() -> set[tuple[str, str]]:
-    return _approved_pairs(load_allowlist()["approvals"])
+def _scope(spec: ShellHookSpec) -> Scope:
+    return (spec.event, spec.command, spec.when)
 
 
-def _consented(spec: ShellHookSpec, accept: bool, allowed: set[tuple[str, str]], *, prompt: bool) -> bool:
-    """Allowlisted, or approved now (opt-in, or a TTY prompt when ``prompt``; recorded); ``allowed``
-    caches one read."""
-    pair = (spec.event, spec.command)
-    if pair in allowed:
+def _entry_scope(e: Any) -> Optional[Scope]:
+    """An approval row's ``(event, command, when)``; a row without ``when`` (every row written before
+    filters existed) approved the unfiltered hook. A malformed ``when`` approves nothing."""
+    if not (isinstance(e, dict) and isinstance(e.get("event"), str) and isinstance(e.get("command"), str)):
+        return None
+    try:
+        return (e["event"], e["command"], _when_key(e.get("when")))
+    except ValueError:
+        return None
+
+
+def _approved_scopes(approvals: list[Any]) -> set[Scope]:
+    return {scope for scope in map(_entry_scope, approvals) if scope is not None}
+
+
+def allowlisted_scopes() -> set[Scope]:
+    return _approved_scopes(load_allowlist()["approvals"])
+
+
+def _covered(spec: ShellHookSpec, allowed: set[Scope]) -> bool:
+    """Some approval for this event and command covers the hook's filter (same or narrower)."""
+    return any(event == spec.event and command == spec.command and _when_covers(when, spec.when)
+               for event, command, when in allowed)
+
+
+def spec_allowlisted(spec: ShellHookSpec) -> bool:
+    return _covered(spec, allowlisted_scopes())
+
+
+def _consented(spec: ShellHookSpec, accept: bool, allowed: set[Scope], *, prompt: bool) -> bool:
+    """Allowlisted (an approval covering its filter), or approved now (opt-in, or a TTY prompt when
+    ``prompt``; recorded); ``allowed`` caches one read. Widening a filter asks again."""
+    if _covered(spec, allowed):
         return True
     if not (accept or prompt):
         return False
-    if not _prompt_and_record(spec.event, spec.command, accept_hooks=accept):
+    if not _prompt_and_record(spec.event, spec.command, accept_hooks=accept, when=spec.when):
         return False
-    allowed.add(pair)
+    allowed.add(_scope(spec))
     return True
 
 
@@ -439,6 +532,9 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
         warn(".timeout=%ds exceeds max %ds; clamping", timeout, MAX_TIMEOUT_SECONDS)
         timeout = MAX_TIMEOUT_SECONDS
     # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat).
+    when = _parse_when(event, raw.get("when"), warn)
+    if when is False:
+        return None
     fail_closed = raw.get("fail_closed", raw.get("failClosed", False))
     if not isinstance(fail_closed, bool):
         warn(".fail_closed must be a boolean (got %r); using default false (fail open)", fail_closed)
@@ -447,7 +543,31 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
         warn(".fail_closed=true will be ignored at runtime — fail_closed only applies to blocking-capable "
              "events (%s).  The hook will fail open on %s like any other hook.", ", ".join(sorted(_BLOCKING_EVENTS)), event)
         fail_closed = False
-    return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout, fail_closed=fail_closed)
+    return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout,
+                         fail_closed=fail_closed, when=when)
+
+
+def _parse_when(event: str, raw: Any, warn: Callable[..., None]) -> Any:
+    """The entry's canonical ``when:`` filter, ``None`` without one, or ``False`` when it is invalid:
+    the whole entry is then refused, since a hook with its filter dropped would fire on every event."""
+    try:
+        key = _when_key(raw)
+    except ValueError as exc:
+        warn(".when %s; hook refused", exc)
+        return False
+    fields = _WHEN_FIELDS.get(event, {})
+    for name, values in key or ():
+        if name not in fields:
+            warn(".when field %r is not filterable on %s (filterable: %s); hook refused", name, event,
+                 ", ".join(sorted(fields)) or "none")
+            return False
+        allowed = fields[name]()
+        unknown = sorted(set(values) - allowed)
+        if unknown:
+            warn(".when.%s has unknown value(s) %s (valid: %s); hook refused", name, ", ".join(unknown),
+                 ", ".join(sorted(allowed)))
+            return False
+    return key
 
 
 # --- Subprocess callback ---
@@ -551,6 +671,8 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
+            return None
+        if not spec.matches_event(kwargs):
             return None
         return _evaluate_result(spec, _spawn(spec, _serialize_payload(spec.event, kwargs)))
 
@@ -766,18 +888,23 @@ def _flock_unlock(lock_fh: Any) -> None:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
-def _prompt_and_record(event: str, command: str, *, accept_hooks: bool) -> bool:
-    """Approve an unseen ``(event, command)`` pair; True iff granted and recorded."""
+def _when_text(when: WhenKey) -> str:
+    return "; ".join(f"{name} in [{', '.join(values)}]" for name, values in when or ())
+
+
+def _prompt_and_record(event: str, command: str, *, accept_hooks: bool, when: WhenKey = None) -> bool:
+    """Approve an unseen ``(event, command, when)`` scope; True iff granted and recorded."""
     if accept_hooks:
-        _record_approval(event, command)
+        _record_approval(event, command, when=when)
         logger.info("shell hook auto-approved via --accept-hooks / env / config: %s -> %s", event, command)
         return True
     if not sys.stdin.isatty():
         return False
     print(
         f"\n⚠ Hermes is about to register a shell hook that will run a\n  command on your behalf.\n\n"
-        f"    Event:   {event}\n    Command: {command}\n\n"
-        f"  Commands run with your full user credentials.  Only approve\n  commands you trust."
+        f"    Event:   {event}\n    Command: {command}\n"
+        + (f"    When:    {_when_text(when)}\n" if when else "")
+        + "\n  Commands run with your full user credentials.  Only approve\n  commands you trust."
     )
     try:
         answer = input("Allow this hook to run? [y/N]: ").strip().lower()
@@ -785,14 +912,19 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool) -> bool:
         print()  # keep the terminal tidy after ^C
         return False
     if answer in {"y", "yes"}:
-        _record_approval(event, command)
+        _record_approval(event, command, when=when)
     return answer in {"y", "yes"}
 
 
-def _record_approval(event: str, command: str) -> None:
-    entry = {"event": event, "command": command, "approved_at": _utc_now_iso(), "script_mtime_at_approval": script_mtime_iso(command)}
+def _record_approval(event: str, command: str, *, when: WhenKey = None) -> None:
+    """Record consent for one scope, replacing the row for that same scope; rows approving other
+    filters of the same command stay (each covers its own filter)."""
+    entry: dict[str, Any] = {"event": event, "command": command, "approved_at": _utc_now_iso(),
+                             "script_mtime_at_approval": script_mtime_iso(command)}
+    if when:
+        entry["when"] = {name: list(values) for name, values in when}
     with _locked_update_approvals() as data:
-        data["approvals"] = [e for e in data.get("approvals", []) if not _entry_matches(e, event, command)] + [entry]
+        data["approvals"] = [e for e in data.get("approvals", []) if _entry_scope(e) != (event, command, when)] + [entry]
 
 
 def revoke(command: str) -> int:
@@ -833,6 +965,13 @@ def _resolve_effective_accept(cfg: dict[str, Any], accept_hooks_arg: bool) -> bo
 def allowlist_entry_for(event: str, command: str) -> Optional[dict[str, Any]]:
     """Return the allowlist record for this pair, if any."""
     return next((e for e in load_allowlist().get("approvals", []) if _entry_matches(e, event, command)), None)
+
+
+def allowlist_entry_for_spec(spec: ShellHookSpec) -> Optional[dict[str, Any]]:
+    """The allowlist record whose approval covers this hook's ``when:`` filter, if any."""
+    return next((e for e in load_allowlist().get("approvals", [])
+                 if (scope := _entry_scope(e)) and scope[:2] == (spec.event, spec.command)
+                 and _when_covers(scope[2], spec.when)), None)
 
 
 def script_mtime_iso(command: str) -> Optional[str]:

@@ -144,6 +144,9 @@ class WorkerAuxiliaryUsage(TypedDict, total=False):
     reasoning_tokens: int
     api_call_count: int
     estimated_cost_usd: float | None
+    actual_cost_usd: float | None
+    cost_status: str | None
+    cost_source: str | None
     model: str | None
     billing_provider: str | None
     billing_base_url: str | None
@@ -209,7 +212,7 @@ class WorkerExecutionRepository(WorkerSessionVerbs, WorkerCompressionRepository,
         ...
 
     def record_auxiliary_usage(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, task: str, **usage: Unpack[WorkerAuxiliaryUsage]) -> None:
-        """Operation ``usage.auxiliary`` with payload ``dict(usage, task=task)``: keys within :class:`WorkerAuxiliaryUsage` plus a non-empty ``task``, bounded as ``record_usage`` (``invalid_params``). Only the attribution row of ``task`` is written (``api_call_count`` defaults to 1; a missing model is ``unknown``, missing billing fields stay unset)."""
+        """Operation ``usage.auxiliary`` with payload ``dict(usage, task=task)``: keys within :class:`WorkerAuxiliaryUsage` plus a non-empty ``task``, bounded as ``record_usage`` (``invalid_params``). Only the attribution row of ``task`` is written (``api_call_count`` defaults to 1; a missing model is ``unknown``, missing billing fields stay unset). Cost fields follow ``UsageRepository.record_auxiliary_usage``: a provider-reported ``actual_cost_usd`` is part of ``estimated_cost_usd`` (never added beside it) and needs status ``actual``; a contradiction is ``invalid_params``."""
         ...
 
     def acquire_turn_lease(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, lease: WorkerTurnLease) -> bool:

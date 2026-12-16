@@ -81,12 +81,12 @@ def cost_columns(cost_result: Any, extra_estimate: Optional[float] = None) -> di
     call, with status ``actual``. *extra_estimate* (MoA advisors, priced at their own catalog rates) makes
     a reported aggregator charge part of an estimate. An unpriced call stores None, never 0."""
     amount = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
-    status = cost_result.status
+    status = getattr(cost_result, "status", None)  # an amount-only result (no provenance) stays an estimate
     if extra_estimate is not None:
         amount = (amount or 0.0) + extra_estimate
         status = "estimated" if status == "actual" else status
     return {"estimated_cost_usd": amount, "actual_cost_usd": amount if status == "actual" else None,
-            "cost_status": status, "cost_source": cost_result.source}
+            "cost_status": status, "cost_source": getattr(cost_result, "source", None)}
 
 
 @dataclass

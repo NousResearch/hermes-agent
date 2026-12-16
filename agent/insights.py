@@ -340,8 +340,9 @@ class InsightsEngine:
             status_counts[status] += 1
             known = status == "actual" or has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
             (models_with_pricing if known else models_without_pricing).add(_short_model(model))
-        if models:
+        if models:  # the per-model rows carry auxiliary spend (and its reported part) the session rows lack
             total_cost = sum(float(m.get("cost") or 0.0) for m in models)
+            actual_cost = sum(float(m.get("actual_cost") or 0.0) for m in models)
         # Guard against negative durations from clock drift.
         durations = [s["ended_at"] - s["started_at"] for s in sessions
                      if s.get("started_at") and s.get("ended_at") and s["ended_at"] > s["started_at"]]
@@ -394,7 +395,7 @@ class InsightsEngine:
             d["cost"] += estimate
             d["actual_cost"] += float(actual_cost or 0.0)
             d["cost_status"] = status
-            d["has_pricing"] = has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
+            d["has_pricing"] = status == "actual" or has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
         usage_totals = defaultdict(lambda: dict.fromkeys(count_keys, 0) | {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0})
         for r in self._get_model_usage(cutoff, source):
             totals: dict[str, Any] = usage_totals[r["session_id"]]

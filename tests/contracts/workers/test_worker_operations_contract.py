@@ -80,9 +80,13 @@ def test_record_auxiliary_usage_refuses_bad_reports_and_leaves_the_sequence_free
     aux = store.worker_executions.record_auxiliary_usage
     with refused("invalid_params"):
         aux(**ident(epoch), task="", input_tokens=1)
-    for main_only in ("actual_cost_usd", "cost_status", "cost_source", "billing_mode", "pricing_version", "absolute"):
+    for main_only in ("billing_mode", "pricing_version", "absolute"):
         with refused("invalid_params"):
             aux(**ident(epoch), task="vision", input_tokens=1, **{main_only: None})
+    # A reported charge is the call's whole cost: one under another status (or the status without one) contradicts itself.
+    for contradiction in ({"actual_cost_usd": 0.01, "cost_status": "estimated"}, {"cost_status": "actual"}):
+        with refused("invalid_params"):
+            aux(**ident(epoch), task="vision", input_tokens=1, **contradiction)
     store.worker_executions.append_transcript(**ident(epoch), messages=[{"role": "assistant", "content": "still-first"}])
 
 

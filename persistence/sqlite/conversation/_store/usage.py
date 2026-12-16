@@ -65,7 +65,11 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                    estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
                    actual_cost_usd = actual_cost_usd + excluded.actual_cost_usd,
-                   cost_status = COALESCE(excluded.cost_status, cost_status),
+                   cost_status = CASE
+                       WHEN excluded.cost_status IS NULL THEN cost_status
+                       WHEN (cost_status IS 'actual') = (excluded.cost_status = 'actual') THEN excluded.cost_status
+                       WHEN 'unknown' IN (cost_status, excluded.cost_status) THEN 'unknown'
+                       ELSE 'estimated' END,
                    cost_source = COALESCE(excluded.cost_source, cost_source),
                    last_seen = excluded.last_seen"""
 
@@ -74,6 +78,22 @@ _MODEL_USAGE_FIELDS = frozenset((
     "model", "billing_provider", "billing_base_url", "billing_mode", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
     "actual_cost_usd", "cost_status", "cost_source", "api_call_count"))
+
+
+def auxiliary_cost_fields(usage: dict[str, Any]) -> dict[str, Any]:
+    """Normalize an auxiliary call's cost fields in place (both writers: the direct store and the worker
+    receipt). ``estimated_cost_usd`` is the call's complete best-known cost and a provider-reported
+    ``actual_cost_usd`` covers the whole call, so it IS the estimate (never a second amount beside it, and a
+    catalog guess sent with it is replaced); a report needs status ``actual`` (filled when unset). ``ValueError`` on a contradiction. A call
+    with no cost fields stays as estimate-only callers always wrote it."""
+    actual, status = usage.get("actual_cost_usd"), usage.get("cost_status")
+    if actual is not None:
+        if status not in (None, "actual"):
+            raise ValueError("a reported auxiliary cost needs status 'actual'")
+        usage["cost_status"], usage["estimated_cost_usd"] = "actual", actual
+    elif status == "actual":
+        raise ValueError("status 'actual' needs the reported cost")
+    return usage
 
 
 def update_session_billing_route(
@@ -290,7 +310,8 @@ def record_auxiliary_usage(
     holder: StoreHolder, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
     billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
     cache_write_tokens: int=0, reasoning_tokens: int=0, estimated_cost_usd: Optional[float]=None,
-    api_call_count: int=1,
+    api_call_count: int=1, actual_cost_usd: Optional[float]=None, cost_status: Optional[str]=None,
+    cost_source: Optional[str]=None,
 ) -> None:
     """Record an auxiliary LLM call's usage (vision, compression, title generation, ...)
     as a per-(model, provider, task) delta in ``session_model_usage`` WITHOUT touching
@@ -305,6 +326,7 @@ def record_auxiliary_usage(
     if not session_id or not task:
         return
     usage["api_call_count"] = 1 if api_call_count is None else int(api_call_count)
+    auxiliary_cost_fields(usage)
     # FK to sessions.id. A missing row is inserted as the ``unknown`` placeholder, which
     # the creator upsert later replaces. An existing row keeps source and created_source,
     # including a NULL surface update_token_counts can still fill; the UPDATE below only
@@ -344,7 +366,10 @@ def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, d
                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-                       COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
+                       COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                       CASE WHEN SUM(cost_status = 'actual') > 0 OR SUM(actual_cost_usd) > 0
+                            THEN SUM(actual_cost_usd) END AS actual_cost_usd,
+                       GROUP_CONCAT(DISTINCT COALESCE(cost_status, '')) AS cost_statuses
                   FROM session_model_usage
                  WHERE session_id IN ({','.join('?' * len(chain))}) AND task != ''
                  GROUP BY task""",

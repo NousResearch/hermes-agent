@@ -147,12 +147,17 @@ class UsageTotals:
 
 @dataclass(frozen=True, slots=True)
 class AuxiliaryTaskUsage:
-    """Auxiliary usage summed for one task over a session's lineage chain: calls, counters and the estimated spend."""
+    """Auxiliary usage summed for one task over a session's lineage chain: calls, counters, the complete estimated spend and its provider-reported part."""
 
     task: str
     api_call_count: int
     tokens: TokenCounts
     estimated_cost_usd: float
+    #: The provider-reported part of ``estimated_cost_usd`` (never added to it); None when no call reported one.
+    actual_cost_usd: Optional[float] = None
+    #: ``actual`` when every call was provider-reported, ``unknown`` when any call was unpriced, the shared status
+    #: otherwise (``estimated`` for a mix); None for rows written by estimate-only callers alone.
+    cost_status: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,8 +186,13 @@ class UsageRepository(Protocol):
         tokens: TokenCounts = TokenCounts(),
         estimated_cost_usd: Optional[float] = None,
         api_call_count: int = 1,
+        actual_cost_usd: Optional[float] = None,
+        cost_status: Optional[str] = None,
+        cost_source: Optional[str] = None,
     ) -> None:
         """Record an auxiliary call's usage (vision, compression, title generation, background review) under ``task``.
+
+        Cost fields: ``estimated_cost_usd`` is the call's complete best-known cost (None = unpriced, stored with status ``unknown`` when the caller says so, never a priced $0). A provider-reported ``actual_cost_usd`` covers the whole call: it needs ``cost_status`` ``actual`` (filled when unset; any other status is ``ValueError``) and becomes the estimate too, so a reported charge is never counted beside a catalog guess. Callers sending only an estimate keep their old rows (status unset). The attribution row is ``actual`` only while every call in it was reported: merging a reported call with an unreported one makes the row ``estimated`` (``unknown`` when either is unknown), its ``actual_cost_usd`` still the reported part.
 
         No-op for an empty id or task. One write: a missing session row is inserted as the ``unknown`` placeholder with the store owner's profile (a deleted session is refused), an existing row with no profile takes the owner's; then the attribution row keyed by (model or ``unknown``, provider or empty, base URL or empty, empty mode, task) adds the counters, ``api_call_count`` (None counts 1) and the estimate. The session counters, cost fields and recent route are untouched.
         """

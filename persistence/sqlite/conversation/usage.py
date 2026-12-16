@@ -55,6 +55,17 @@ def _delta_kwargs(delta: UsageDelta) -> dict[str, Any]:
 
 
 
+def _task_cost_status(statuses: Optional[str]) -> Optional[str]:
+    """One task's cost status from its rows' distinct statuses (``''`` = an estimate-only caller's row)."""
+    found = set((statuses or '').split(','))
+    if 'unknown' in found:
+        return 'unknown'
+    priced = found - {''}
+    if not priced:
+        return None
+    return priced.pop() if len(priced) == 1 and '' not in found else 'estimated'
+
+
 class SQLiteUsageRepository:
     """Token and cost accounting of the bound profile's ``state.db``."""
 
@@ -67,6 +78,7 @@ class SQLiteUsageRepository:
         self, session_id: SessionId, task: str, *, model: Optional[str] = None, billing_provider: Optional[str] = None,
         billing_base_url: Optional[str] = None, tokens: TokenCounts = TokenCounts(),
         estimated_cost_usd: Optional[float] = None, api_call_count: int = 1,
+        actual_cost_usd: Optional[float] = None, cost_status: Optional[str] = None, cost_source: Optional[str] = None,
     ) -> None:
         holder = self._store.holder()
         with refusals(holder, session_id):
@@ -75,7 +87,8 @@ class SQLiteUsageRepository:
                 input_tokens=tokens.input_tokens, output_tokens=tokens.output_tokens,
                 cache_read_tokens=tokens.cache_read_tokens, cache_write_tokens=tokens.cache_write_tokens,
                 reasoning_tokens=tokens.reasoning_tokens, estimated_cost_usd=estimated_cost_usd,
-                api_call_count=api_call_count)
+                api_call_count=api_call_count, actual_cost_usd=actual_cost_usd, cost_status=cost_status,
+                cost_source=cost_source)
 
     def set_billing_route(self, session_id: SessionId, *, provider: str, base_url: str,
                           billing_mode: Optional[str] = None) -> None:
@@ -113,7 +126,9 @@ class SQLiteUsageRepository:
                     input_tokens=int(row["input_tokens"]), output_tokens=int(row["output_tokens"]),
                     cache_read_tokens=int(row["cache_read_tokens"]), cache_write_tokens=int(row["cache_write_tokens"]),
                     reasoning_tokens=int(row["reasoning_tokens"])),
-                estimated_cost_usd=float(row["estimated_cost_usd"]))
+                estimated_cost_usd=float(row["estimated_cost_usd"]),
+                actual_cost_usd=None if row["actual_cost_usd"] is None else float(row["actual_cost_usd"]),
+                cost_status=_task_cost_status(row["cost_statuses"]))
             for task, row in rows.items()
         }
 

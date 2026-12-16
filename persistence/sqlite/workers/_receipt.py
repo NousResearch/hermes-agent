@@ -105,7 +105,7 @@ def _valid_label(value: Any) -> bool:
 
 def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     from ..conversation._store.usage import (
-        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, _record_request, _update_token_counts_in_transaction,
+        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, auxiliary_cost_fields, _record_request, _update_token_counts_in_transaction,
     )
     source = None
     if not auxiliary:
@@ -117,7 +117,7 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         raw = payload.get('source')
         source = raw if isinstance(raw, str) else None
         payload = {k: v for k, v in payload.items() if k != 'source'}
-    allowed = (_MODEL_USAGE_FIELDS - {'billing_mode', 'actual_cost_usd', 'cost_status', 'cost_source'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock', 'request'})
+    allowed = (_MODEL_USAGE_FIELDS - {'billing_mode'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock', 'request'})
     if set(payload) - allowed:
         raise AuthorityRefusal('invalid_params')
     validators = {**dict.fromkeys((*_TOKEN_COUNTERS, 'api_call_count'), _valid_count),
@@ -130,6 +130,10 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         if not payload.get('task'):
             raise AuthorityRefusal('invalid_params')
         usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
+        try:
+            auxiliary_cost_fields(usage_kwargs)
+        except ValueError:
+            raise AuthorityRefusal('invalid_params') from None
         _record_model_usage(holder, conn, session_id, **usage_kwargs)
         _record_request(conn, session_id, {'recorded_at': time.time()}, **usage_kwargs)
     else:

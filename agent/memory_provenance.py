@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_name_for_home
 
 logger = logging.getLogger(__name__)
 
@@ -223,8 +223,10 @@ def _open_chat(session_id: str) -> dict[str, Any]:
 
     ref: dict[str, Any] = {"kind": "chat", "session_id": session_id, "available": False}
     try:
-        with open_persistence_reader(get_hermes_home()) as store:
-            if store.sessions.get(session_id) is None:
+        home = get_hermes_home()
+        with open_persistence_reader(home) as store:
+            row = store.sessions.get(session_id)
+            if row is None or row.profile_name not in (None, profile_name_for_home(home) or "default"):
                 return {**ref, "reason": "deleted"}
             title = store.sessions.get_title(session_id)
     except (*STORE_FAILURES, OSError, ValueError):  # an unreadable history is reported, not raised

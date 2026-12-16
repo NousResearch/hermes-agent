@@ -111,6 +111,30 @@ def test_a_fact_opens_its_file_and_chat_until_they_are_revoked_and_legacy_stays_
         {"kind": "chat", "session_id": "chat-b", "available": False, "reason": "deleted"}]
 
 
+def test_graph_edit_never_reassigns_an_existing_fact_to_a_different_source():
+    first, second = "Office is in Lisbon.", "Prefers jasmine tea."
+    _save("office", _turn("office"), first)
+    _save("tea", _turn("tea"), second)
+    original = [_lineage(first), _lineage(second)]
+    cards = _memory_cards()
+    idx = next(i for i, card in enumerate(cards) if card["body"] == first)
+    node = memory_node_id(cards[idx], idx)
+    assert edit_node(node, f"  {first}  ")["ok"]
+    assert [_lineage(first), _lineage(second)] == original
+    assert not edit_node(node, second)["ok"]
+    assert [_lineage(first), _lineage(second)] == original
+
+
+def test_graph_does_not_offer_a_source_chat_owned_by_another_profile():
+    db = SessionDB()
+    db.create_session("other-chat", "cli", profile_name="other")
+    db.set_session_title("other-chat", "Other profile title")
+    db.close()
+    _save("other-chat", _turn("note the office"), "Office is in Lisbon.")
+    chat, = _source_of("Office is in Lisbon.")["source"]["sources"]
+    assert not chat["available"] and "title" not in chat
+
+
 def test_an_edit_keeps_the_earlier_version_sources_and_a_delete_drops_the_record(tmp_path):
     db = SessionDB()
     db.create_session("chat-a", "cli")

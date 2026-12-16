@@ -106,6 +106,10 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         text = chunks[local].strip()
         if text not in entries:
             return {"success": False, "error": "memory node id is stale — refresh the graph"}
+        if replacement == text:
+            return {"success": True, "message": "memory unchanged"}
+        if replacement in entries:
+            return {"success": False, "error": "That fact already exists. Edit it directly or choose different text."}
         idx = entries.index(text)
         new_entries = entries[:idx] + ([] if replacement is None else [replacement]) + entries[idx + 1:]
         # Same cap the memory tool enforces on replace (never on remove: deleting is how a file
@@ -121,7 +125,7 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
-    return {"ok": True, "message": message}
+    return {"ok": True, "message": result.get("message", message)}
 
 
 def _clear_skill_cache() -> None:

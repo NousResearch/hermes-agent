@@ -38,6 +38,17 @@ class SpecError(ValueError):
     pass
 
 
+def _check_docs_url(url: object) -> str:
+    # A displayed reference, never the origin used by the generated client.
+    if not isinstance(url, str) or any(not c.isprintable() or c.isspace() or c in "`<>|\\" for c in url):
+        raise SpecError("docs_url must be a printable documentation URL")
+    parts = urlsplit(url)
+    if (parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc
+            or parts.port == 0 or parts.netloc.endswith(":")):
+        raise SpecError("docs_url must name a documentation page without credentials")
+    return url
+
+
 def _check_base_url(url: object) -> str:
     if not isinstance(url, str):
         raise SpecError("base_url must be a URL string")
@@ -98,7 +109,7 @@ def _check_operation(op: object) -> dict:
     path = op.get("path")
     if not isinstance(path, str) or not path.startswith("/") or "//" in path or "://" in path or "?" in path:
         raise SpecError(f"{name}: path must be a relative path such as /items/{{id}}, without a host or query")
-    if not re.fullmatch(r"/[A-Za-z0-9_~./{}:-]*", path) or any(part in (".", "..") for part in path.split("/")):
+    if not re.fullmatch(r"/[A-Za-z0-9_~./{}:@!$&'()*+,;=-]*", path) or any(part in (".", "..") for part in path.split("/")):
         raise SpecError(f"{name}: invalid path")
     if any(c in PLACEHOLDER.sub("", path) for c in "{}") or not isinstance(op.get("params", []), list):
         raise SpecError(f"{name}: invalid placeholders or params list")
@@ -120,9 +131,7 @@ def validate_spec(raw: object) -> dict:
     name = raw.get("name")
     if not isinstance(name, str) or not SERVER_NAME.fullmatch(name):
         raise SpecError("name must be lowercase letters, digits, '-' or '_' (it becomes the server name)")
-    docs_url = _check_base_url(raw.get("docs_url"))
-    if not isinstance(docs_url, str) or urlsplit(docs_url).scheme not in ("https", "http"):
-        raise SpecError("docs_url must be the public documentation page the operations came from")
+    docs_url = _check_docs_url(raw.get("docs_url"))
     ops = raw.get("operations")
     if not isinstance(ops, list) or not ops:
         raise SpecError("operations must list at least one documented read")

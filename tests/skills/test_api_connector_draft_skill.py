@@ -70,8 +70,11 @@ def api():
 
 def test_the_draft_serves_only_the_chosen_reads_with_the_key_from_the_environment(tmp_path, api):
     base_url, seen = api
-    proc, out = _draft(tmp_path, _spec(base_url))
+    spec = _spec(base_url, docs_url="https://docs.acme.example/api%20guide?v=2#list-items")
+    spec["operations"][0]["path"] = "/users/@me/$count/{id}"
+    proc, out = _draft(tmp_path, spec)
     assert proc.returncode == 0, proc.stderr
+    assert spec["docs_url"] in (out / "REVIEW.md").read_text(encoding="utf-8")
     install = json.loads((out / "install.json").read_text(encoding="utf-8"))
     assert install["connectors"][0]["env_keys"] == ["ACME_API_KEY"]
 
@@ -89,7 +92,7 @@ def test_the_draft_serves_only_the_chosen_reads_with_the_key_from_the_environmen
     assert [t["name"] for t in tools] == ["get_incident"]
     assert tools[0]["annotations"]["readOnlyHint"] is True
     assert replies[3]["result"]["isError"] is False
-    assert seen == [{"method": "GET", "path": "/v1/incidents/a%2Fb%207", "key": "k-test-123"}]
+    assert seen == [{"method": "GET", "path": "/v1/users/@me/$count/a%2Fb%207", "key": "k-test-123"}]
     assert "k-test-123" not in "".join(p.read_text(encoding="utf-8") for p in out.iterdir())
 
 

@@ -411,7 +411,6 @@ export function ImageLightbox({
                 <ImageRemovalPanel adapter={pins.adapter} brush={brush} onRecheck={pins.recheck} />
               ) : undefined
             }
-            src={src}
             tools={<ImageEditToolSwitch brush={brush} />}
           />
         )}

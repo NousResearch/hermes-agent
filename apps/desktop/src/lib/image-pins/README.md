@@ -8,7 +8,11 @@ and send the whole batch as one image-edit request.
 - **Pins bind to bytes, not URLs.** `source-hash.ts` hashes the bytes the
   lightbox source serves (SHA-256, hex). A new hash for the same source
   (re-opened, re-loaded, replaced on disk) clears the pins and the panel says
-  why. If the bytes can't be read, no pins can be placed.
+  why. If the bytes can't be read, no pins can be placed. The source is the one the
+  lightbox displays: after a removal brush's `source_changed` refresh that is the
+  owner's re-read file, not the cached transcript source, and the batch is sent
+  with that source and the digest this mount verified on it. While the re-read is
+  pending (and on a fresh mount, until the hash lands) no pin can be added or sent.
 - **Drafts belong to an owner, not a URL.** `store/image-pins.ts` keys each draft (pins,
   digest binding, pending send and its result) by the chat owner's gateway connection +
   profile, the stored session and the gateway-side source path (`draft-owner.ts`). Display

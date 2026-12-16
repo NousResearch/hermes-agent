@@ -95,6 +95,23 @@ export function useImagePinEditor({
   const key = editing && owned?.for === request ? owned.key : null
   const draft = key ? (drafts[key] ?? emptyImagePinDraft()) : emptyImagePinDraft()
   const capability = answer && answer.key === key ? answer.capability : null
+  // After a `source_changed` removal refusal the lightbox shows the owner's re-read file,
+  // not the transcript's cached `src`: pins hash and send exactly those displayed bytes.
+  // While that re-read is pending (`refused`), nothing is bound, so nothing can be sent.
+  const refreshing = Boolean(draft.removal?.refused)
+  const shown = draft.removal?.shown ?? null
+  const displaySrc = shown?.src ?? src
+  // The hash this mount verified for the displayed source. A remount starts unverified, so a
+  // `ready` digest left in the store from other bytes never builds a batch on its own.
+  const [verified, setVerified] = useState<{ key: string; sha256: string; src: string } | null>(null)
+  const bound = Boolean(
+    key &&
+      !refreshing &&
+      verified?.key === key &&
+      verified.src === displaySrc &&
+      draft.session.source.kind === 'ready' &&
+      draft.session.source.sha256 === verified.sha256
+  )
 
   useEffect(() => {
     if (!editing) {
@@ -114,22 +131,40 @@ export function useImagePinEditor({
   }, [adapter, editing, request, sourcePath, sourceSession])
 
   const rehash = useCallback(() => {
-    if (!key || !src) {
+    if (!key || !displaySrc) {
       return
     }
 
     // The hash lands on the draft it was started for, and only if no newer hash started there.
     const ticket = nextImagePinHashTicket(key)
+
+    if (refreshing) {
+      // The new ticket also voids any hash still in flight for the stale bytes.
+      return
+    }
+
     updateImagePinSession(key, current =>
       current.source.kind === 'ready' ? current : { ...current, source: { kind: 'hashing' } }
     )
-    hashImageSource(src, readBytes).then(
-      sha256 =>
-        isCurrentImagePinHashTicket(key, ticket) &&
-        updateImagePinSession(key, current => applySourceHash(current, sha256)),
+    hashImageSource(displaySrc, readBytes).then(
+      sha256 => {
+        if (!isCurrentImagePinHashTicket(key, ticket)) {
+          return
+        }
+
+        if (shown && shown.sha256 !== sha256) {
+          // The displayed source no longer reads as the verified owner bytes.
+          updateImagePinSession(key, applySourceHashError)
+
+          return
+        }
+
+        updateImagePinSession(key, current => applySourceHash(current, sha256))
+        setVerified({ key, sha256, src: displaySrc })
+      },
       () => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, applySourceHashError)
     )
-  }, [key, readBytes, src])
+  }, [displaySrc, key, readBytes, refreshing, shown])
 
   useEffect(() => {
     rehash()
@@ -155,7 +190,7 @@ export function useImagePinEditor({
   const update = (fn: (session: ImagePinSession) => ImagePinSession) => key && updateImagePinSession(key, fn)
 
   const place = (clientX: number, clientY: number, img: HTMLElement | null) => {
-    const point = img ? normalizePoint(clientX, clientY, img.getBoundingClientRect()) : null
+    const point = bound && img ? normalizePoint(clientX, clientY, img.getBoundingClientRect()) : null
 
     if (point) {
       update(current => addImagePin(current, point))
@@ -164,12 +199,16 @@ export function useImagePinEditor({
 
   return {
     adapter,
+    /** True only while the pins' digest was verified on the bytes the lightbox shows now. */
+    bound,
     capability,
+    /** The source the lightbox shows and the pins are bound to (the owner re-read after a refresh). */
+    displaySrc,
     /** Draft key, or null while the owner resolves or when the source has none. */
     draftKey: key,
     /** Ask the backend again, e.g. after it refused a stale target. */
     recheck: () => setCapabilityTick(tick => tick + 1),
-    placeAtCenter: () => update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
+    placeAtCenter: () => bound && update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
     place,
     rehash,
     send: draft.send,
@@ -259,8 +298,10 @@ function capabilityMessage(copy: ImagePinsCopy, capability: ImagePinEditCapabili
   return null
 }
 
-function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | null {
-  if (session.source.kind === 'hashing') {
+function sourceMessage(copy: ImagePinsCopy, editor: ImagePinEditor): string | null {
+  const { session } = editor
+
+  if (session.source.kind === 'hashing' || (editor.draftKey && session.source.kind === 'ready' && !editor.bound)) {
     return copy.hashing
   }
 
@@ -272,7 +313,7 @@ function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | 
 }
 
 function canAddPin(editor: ImagePinEditor) {
-  return Boolean(editor.draftKey && canPlacePins(editor.session) && editor.session.pins.length < MAX_IMAGE_PINS)
+  return Boolean(editor.bound && canPlacePins(editor.session) && editor.session.pins.length < MAX_IMAGE_PINS)
 }
 
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
@@ -342,12 +383,10 @@ export function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; im
 export function ImagePinPanel({
   editor,
   override,
-  src,
   tools
 }: {
   editor: ImagePinEditor
   override?: ReactNode
-  src: string
   tools?: ReactNode
 }) {
   const { t } = useI18n()
@@ -355,9 +394,10 @@ export function ImagePinPanel({
   const { capability, session } = editor
   const { draftKey, send } = editor
   const setSend = (next: ImagePinSendState) => draftKey && setImagePinSend(draftKey, next)
-  const batch = buildImagePinEditBatch(session, src)
+  // Built only from the digest verified on the displayed bytes, and sent with that source.
+  const batch = editor.bound ? buildImagePinEditBatch(session, editor.displaySrc) : null
   const supported = capability?.kind === 'supported' ? capability : null
-  const status = sourceMessage(copy, session)
+  const status = sourceMessage(copy, editor)
   const unsupported = capabilityMessage(copy, capability)
 
   const confirm = async () => {
@@ -366,7 +406,10 @@ export function ImagePinPanel({
     // closed, re-opened or moved to another image while the request was pending.
     const key = draftKey
 
-    if (!batch || !supported || !adapter || !key || imagePinDraft(key).send.kind === 'sending') {
+    const current = key ? imagePinDraft(key) : null
+
+    // Re-read at click time: a refusal may have started a refresh since this render.
+    if (!batch || !supported || !adapter || !key || !current || current.send.kind === 'sending' || current.removal?.refused) {
       return
     }
 

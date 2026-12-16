@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { type ImagePinEditAdapter, registerImagePinEditAdapter } from '@/lib/image-pins/adapter'
-import { $imagePinDrafts, resetImagePinSessions } from '@/store/image-pins'
+import { sha256Hex } from '@/lib/image-pins/source-hash'
+import {
+  $imagePinDrafts,
+  imagePinDraftKey,
+  type ImageRemovalDraft,
+  resetImagePinSessions,
+  updateImageRemovalDraft
+} from '@/store/image-pins'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ZoomableImage } from './zoomable-image'
@@ -26,7 +33,11 @@ function withOwnerAdapter(adapter: Omit<ImagePinEditAdapter, 'draftOwner'>) {
   registerImagePinEditAdapter({ ...adapter, draftOwner })
 }
 
-async function openEditor({ sessionId = 'stored-1', src = SRC }: { sessionId?: string; src?: string } = {}) {
+async function openEditor({
+  ready = true,
+  sessionId = 'stored-1',
+  src = SRC
+}: { ready?: boolean; sessionId?: string; src?: string } = {}) {
   await act(async () => {
     render(
       <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
@@ -43,10 +54,30 @@ async function openEditor({ sessionId = 'stored-1', src = SRC }: { sessionId?: s
   await act(async () => {
     fireEvent.click(toggle)
   })
-  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Add pin at center' })).toHaveProperty('disabled', false))
+  ready &&
+    (await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Add pin at center' })).toHaveProperty('disabled', false)
+    ))
 
   return dialog
 }
+
+// The draft `openEditor()` edits by default (stored-1 → local/default).
+const DRAFT_KEY = imagePinDraftKey({ connectionId: 'local', profile: 'default', sessionId: 'stored-1', sourcePath: SOURCE_PATH })
+
+/** What the removal brush records on the shared draft after `source_changed` (refusal, then owner re-read). */
+async function setRemoval(patch: Partial<ImageRemovalDraft>) {
+  await act(async () => updateImageRemovalDraft(DRAFT_KEY, current => ({ ...current, ...patch })))
+}
+
+async function writePin(dialog: HTMLElement, number: number, note: string) {
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add pin at center' }))
+  })
+  fireEvent.change(within(dialog).getByRole('textbox', { name: `Correction for pin ${number}` }), { target: { value: note } })
+}
+
+const sendButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: /Send \d+ correction/ })
 
 function setImageBox(dialog: HTMLElement, box: { height: number; left: number; top: number; width: number }) {
   const img = within(dialog).getByRole('img') as HTMLImageElement
@@ -286,5 +317,73 @@ describe('lightbox correction pins', () => {
     fireEvent.change(note, { target: { value: '🙂'.repeat(600) } })
     expect(Array.from((note as HTMLTextAreaElement).value)).toHaveLength(500)
     expect(within(dialog).getAllByText('Notes are limited to 500 characters.').length).toBeGreaterThan(0)
+  })
+
+  it('binds pins to the owner re-read the lightbox shows, not the cached transcript source, across a remount', async () => {
+    const FRESH = 'data:image/png;base64,ZnJlc2g='
+    const freshText = 'pixels-fresh'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => new Response(new TextEncoder().encode(url === FRESH ? freshText : served)))
+    )
+    const submit = vi.fn<ImagePinEditAdapter['submit']>(async () => ({ image: '/home/u/.hermes/cache/images/edited.png', ok: true }))
+    withOwnerAdapter({ capability: async () => ({ kind: 'supported', model: 'edit-1', provider: 'PixelEdit' }), submit })
+    let dialog = await openEditor()
+    await writePin(dialog, 1, 'placed on the cached bytes')
+
+    // A brush refresh replaced the stale cache with the owner's file; the lightbox reopens on it.
+    cleanup()
+    resetTranscriptLightbox()
+    await setRemoval({ shown: { sha256: await sha256Hex(new TextEncoder().encode(freshText).buffer), src: FRESH } })
+    dialog = await openEditor()
+
+    expect(within(dialog).getByAltText(ALT).getAttribute('src')).toBe(FRESH)
+    await waitFor(() => expect(markers(dialog)).toEqual([]))
+    expect(within(dialog).getByText('The image changed, so the earlier pins were cleared.')).toBeTruthy()
+
+    await writePin(dialog, 2, 'placed on the fresh bytes')
+    await act(async () => {
+      fireEvent.click(await waitFor(() => sendButton(dialog)))
+    })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
+    })
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][0]).toMatchObject({
+      pins: [{ note: 'placed on the fresh bytes', number: 2 }],
+      sourceSha256: await sha256Hex(new TextEncoder().encode(freshText).buffer),
+      sourceUrl: FRESH
+    })
+  })
+
+  it('refuses to send or add pins while the owner re-read is pending, including after a remount', async () => {
+    const submit = vi.fn<ImagePinEditAdapter['submit']>(async () => ({ image: '/home/u/.hermes/cache/images/edited.png', ok: true }))
+    withOwnerAdapter({ capability: async () => ({ kind: 'supported', model: 'edit-1', provider: 'PixelEdit' }), submit })
+    let dialog = await openEditor()
+    await writePin(dialog, 1, 'stale note')
+    await waitFor(() => expect(sendButton(dialog)).toHaveProperty('disabled', false))
+    // The user reached the confirm step before the refusal landed.
+    await act(async () => {
+      fireEvent.click(sendButton(dialog))
+    })
+
+    await setRemoval({ refused: 'refused-digest' })
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(sendButton(dialog)).toHaveProperty('disabled', true)
+    expect(within(dialog).getByRole('button', { name: 'Add pin at center' })).toHaveProperty('disabled', true)
+
+    // Closed and reopened while the refresh is still pending: the stored `ready` digest binds nothing.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openEditor({ ready: false })
+    await waitFor(() => expect(within(dialog).queryByText('Checking image editing support…')).toBeNull())
+    await act(async () => {
+      fireEvent.load(within(dialog).getByAltText(ALT))
+    })
+    expect(sendButton(dialog)).toHaveProperty('disabled', true)
+    expect(within(dialog).getByRole('button', { name: 'Add pin at center' })).toHaveProperty('disabled', true)
+    fireEvent.click(sendButton(dialog))
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(submit).not.toHaveBeenCalled()
   })
 })

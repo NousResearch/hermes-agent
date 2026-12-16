@@ -356,6 +356,67 @@ describe('lightbox correction pins', () => {
     })
   })
 
+  it("never sends one owner's pins on a route re-resolved for another owner after a machine switch", async () => {
+    let machine = 'box-a'
+    // The route reaching the current machine succeeds; any other is refused as stale.
+    const submit = vi.fn<ImagePinEditAdapter['submit']>(async batch =>
+      batch.confirmed.route?.connectionId === machine
+        ? { image: '/home/u/.hermes/cache/images/edited.png', ok: true }
+        : { code: 'stale_target', error: 'machine changed', ok: false }
+    )
+    registerImagePinEditAdapter({
+      capability: async () => ({
+        kind: 'supported',
+        model: 'edit-1',
+        provider: 'PixelEdit',
+        route: { connectionId: machine, profile: 'art' },
+        sourcePath: SOURCE_PATH
+      }),
+      draftOwner: async source => ({ connectionId: machine, profile: 'art', sessionId: source.sessionId ?? '', sourcePath: SOURCE_PATH }),
+      submit
+    })
+    const dialog = await openEditor()
+    await writePin(dialog, 1, 'note for owner A')
+    await act(async () => {
+      fireEvent.click(await waitFor(() => (expect(sendButton(dialog)).toHaveProperty('disabled', false), sendButton(dialog))))
+    })
+
+    // The chat's owner moves to another machine before the confirm.
+    machine = 'box-b'
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
+    })
+    await waitFor(() => expect(within(dialog).queryByText('Checking image editing support…')).toBeNull())
+
+    // Whatever is offered next, a second confirm must not carry owner A's note to box-b.
+    if (!(sendButton(dialog) as HTMLButtonElement).disabled) {
+      await act(async () => {
+        fireEvent.click(sendButton(dialog))
+      })
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
+      })
+    }
+
+    expect(submit.mock.calls.filter(([batch]) => batch.confirmed.route?.connectionId === 'box-b')).toEqual([])
+    const ownerA = imagePinDraftKey({ connectionId: 'box-a', profile: 'art', sessionId: 'stored-1', sourcePath: SOURCE_PATH })
+    expect($imagePinDrafts.get()[ownerA]?.session.pins.map(pin => pin.note)).toEqual(['note for owner A'])
+  })
+
+  it('saves the owner re-read the lightbox shows, not the stale cached source', async () => {
+    const FRESH = 'data:image/png;base64,ZnJlc2g='
+    const saveImageFromUrl = vi.fn(async () => true)
+    vi.stubGlobal('hermesDesktop', { saveImageFromUrl })
+    await setRemoval({ shown: { sha256: 'fresh-digest', src: FRESH } })
+    const dialog = await openEditor({ ready: false })
+    expect(within(dialog).getByAltText(ALT).getAttribute('src')).toBe(FRESH)
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Download image' }))
+    })
+    expect(saveImageFromUrl).toHaveBeenCalledWith(FRESH)
+  })
+
   it('refuses to send or add pins while the owner re-read is pending, including after a remount', async () => {
     const submit = vi.fn<ImagePinEditAdapter['submit']>(async () => ({ image: '/home/u/.hermes/cache/images/edited.png', ok: true }))
     withOwnerAdapter({ capability: async () => ({ kind: 'supported', model: 'edit-1', provider: 'PixelEdit' }), submit })

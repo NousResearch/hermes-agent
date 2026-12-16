@@ -12,6 +12,8 @@ import { Send, Trash2 } from '@/lib/icons'
 import {
   $imagePinEditAdapter,
   buildImagePinEditBatch,
+  type ImagePinDraftOwner,
+  type ImagePinEditAdapter,
   type ImagePinEditCapability,
   type ImagePinRoute,
   type ImagePinSourceRef,
@@ -65,6 +67,30 @@ interface CapabilityAnswer {
   key: null | string
 }
 
+const OWNER_MOVED: ImagePinEditCapability = { detail: 'owner changed during lookup', kind: 'error' }
+
+async function draftKeyFor(adapter: ImagePinEditAdapter, source: ImagePinSourceRef | null): Promise<null | string> {
+  const owner = source ? await imagePinDraftOwner(adapter, source).catch(() => null) : null
+
+  return owner ? imagePinDraftKey(owner) : null
+}
+
+/** A confirmed route must name the draft's owner: a route resolved for another owner never edits this draft. */
+function capabilityNamesOwner(capability: ImagePinEditCapability, owner: ImagePinDraftOwner): boolean {
+  if (capability.kind !== 'supported' || !capability.route) {
+    return true
+  }
+
+  const { route, sourcePath } = capability
+  const connectionId = route.connectionId ?? `untagged:${route.servedBy ?? ''}`
+
+  return (
+    connectionId === owner.connectionId &&
+    route.profile === owner.profile &&
+    (!sourcePath || sourcePath === owner.sourcePath)
+  )
+}
+
 /**
  * Pin editing state for one lightbox source: the owner-scoped draft (pins, hash
  * binding, pending send), and the backend capability. `rehash()` runs on every
@@ -113,6 +139,10 @@ export function useImagePinEditor({
       draft.session.source.sha256 === verified.sha256
   )
 
+  // Owner and capability resolve as ONE answer: the owner is read before and after the
+  // capability lookup, and the capability is kept only when both reads name the same draft
+  // and its route names that owner. A recheck (e.g. after `stale_target`) re-reads the owner
+  // too, so a route resolved for owner B never sends or refreshes owner A's draft.
   useEffect(() => {
     if (!editing) {
       return
@@ -120,15 +150,45 @@ export function useImagePinEditor({
 
     let live = true
     const source = sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
-    void (source ? imagePinDraftOwner(adapter, source) : Promise.resolve(null)).then(
-      owner => live && setOwned({ for: request, key: owner ? imagePinDraftKey(owner) : null }),
-      () => live && setOwned({ for: request, key: null })
-    )
+
+    void (async () => {
+      const owner = source ? await imagePinDraftOwner(adapter, source).catch(() => null) : null
+      const asked = owner ? imagePinDraftKey(owner) : null
+
+      if (!live) {
+        return
+      }
+
+      setOwned({ for: request, key: asked })
+      const capability = await resolveImagePinEditCapability(adapter, source)
+      const now = await draftKeyFor(adapter, source)
+
+      if (!live) {
+        return
+      }
+
+      if (now !== asked) {
+        // The owner moved during the lookup: neither draft gets this answer; ask again.
+        setOwned({ for: request, key: now })
+        setCapabilityTick(tick => tick + 1)
+
+        return
+      }
+
+      setAnswer({ capability: !owner || capabilityNamesOwner(capability, owner) ? capability : OWNER_MOVED, key: asked })
+    })()
 
     return () => {
       live = false
     }
-  }, [adapter, editing, request, sourcePath, sourceSession])
+  }, [adapter, capabilityTick, editing, request, sourcePath, sourceSession])
+
+  /** Re-read the owner now: true only while `draftKey` still names this source's owner. */
+  const ownerIsCurrent = useCallback(
+    async (draftKey: string) =>
+      (await draftKeyFor(adapter, sourcePath ? { path: sourcePath, sessionId: sourceSession } : null)) === draftKey,
+    [adapter, sourcePath, sourceSession]
+  )
 
   const rehash = useCallback(() => {
     if (!key || !displaySrc) {
@@ -170,23 +230,6 @@ export function useImagePinEditor({
     rehash()
   }, [rehash])
 
-  useEffect(() => {
-    if (!editing || owned?.for !== request) {
-      return
-    }
-
-    let live = true
-    const asked = owned.key
-    void resolveImagePinEditCapability(
-      adapter,
-      sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
-    ).then(capability => live && setAnswer({ capability, key: asked }))
-
-    return () => {
-      live = false
-    }
-  }, [adapter, capabilityTick, editing, owned, request, sourcePath, sourceSession])
-
   const update = (fn: (session: ImagePinSession) => ImagePinSession) => key && updateImagePinSession(key, fn)
 
   const place = (clientX: number, clientY: number, img: HTMLElement | null) => {
@@ -206,8 +249,12 @@ export function useImagePinEditor({
     displaySrc,
     /** Draft key, or null while the owner resolves or when the source has none. */
     draftKey: key,
-    /** Ask the backend again, e.g. after it refused a stale target. */
-    recheck: () => setCapabilityTick(tick => tick + 1),
+    /** Re-resolve owner AND backend, e.g. after a stale target; nothing is sendable meanwhile. */
+    recheck: () => {
+      setAnswer(null)
+      setCapabilityTick(tick => tick + 1)
+    },
+    ownerIsCurrent,
     placeAtCenter: () => bound && update(current => addImagePin(current, { x: 0.5, y: 0.5 })),
     place,
     rehash,
@@ -421,6 +468,15 @@ export function ImagePinPanel({
     settle({ kind: 'sending' })
 
     try {
+      // The owner may have moved since this capability was answered: never send this
+      // draft's pins on a route resolved for, or now reaching, another owner.
+      if (!(await editor.ownerIsCurrent(key))) {
+        editor.recheck()
+        settle({ kind: 'failed', message: copy.staleTarget })
+
+        return
+      }
+
       const result = await adapter.submit({ ...batch, confirmed: supported })
 
       if (result.ok) {

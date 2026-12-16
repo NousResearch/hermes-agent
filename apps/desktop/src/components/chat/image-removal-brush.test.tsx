@@ -11,7 +11,7 @@ import {
 import { sha256Hex } from '@/lib/image-pins/source-hash'
 import { displayToOriginal } from '@/lib/removal-mask/orientation'
 import { decodeStoredPng } from '@/lib/removal-mask/png'
-import { resetImagePinSessions } from '@/store/image-pins'
+import { $imagePinDrafts, imagePinDraftKey, resetImagePinSessions } from '@/store/image-pins'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ZoomableImage } from './zoomable-image'
@@ -369,6 +369,85 @@ describe('lightbox removal brush', () => {
     await waitFor(() => expect(within(dialog).getByText(/Could not read this image/)).toBeTruthy())
     expect(within(dialog).queryByTestId('removal-brush-surface')).toBeNull()
     expect(within(dialog).getByAltText(ALT).getAttribute('src')).toBe(SRC)
+  })
+
+  it("never reads another owner's file into this draft after a machine switch", async () => {
+    let machine = 'box-a'
+    const ownerA = imagePinDraftKey({ ...OWNER, connectionId: 'box-a' })
+    // Each owner's re-read is its own (different) file.
+    ownerRead.src.mockImplementation(async (_path, owner) => `data:image/jpeg;base64,${btoa(String((owner as { connectionId?: string })?.connectionId))}`)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => new Response(url.startsWith('data:') ? Uint8Array.from([...BYTES, 1]) : BYTES.slice()))
+    )
+    // The current machine's owner says its file changed; any other route is refused as stale.
+    const submitRemoval = vi.fn(async (batch: ImagePinRemovalBatch) =>
+      batch.confirmed.route?.connectionId === machine
+        ? { code: 'source_changed', error: 'changed', ok: false as const }
+        : { code: 'stale_target', error: 'machine changed', ok: false as const }
+    )
+    const dialog = await openLightbox({
+      capability: async () => ({ ...supported({ format: 'alpha-transparent', maxPixels: null }), route: { connectionId: machine, profile: 'art' } }),
+      draftOwner: async () => ({ ...OWNER, connectionId: machine }),
+      submit: vi.fn(),
+      submitRemoval
+    })
+    const paintAndRemove = async () => {
+      await waitFor(() => within(dialog).getByRole('button', { name: 'Remove area' }))
+      paint(await brushSurface(dialog), [
+        [4, 4],
+        [20, 4]
+      ])
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+      })
+    }
+
+    // Painted for owner A; the chat's owner moves to box-b before the confirm.
+    await waitFor(() => within(dialog).getByRole('button', { name: 'Remove area' }))
+    paint(await brushSurface(dialog), [
+      [4, 4],
+      [20, 4]
+    ])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    machine = 'box-b'
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    })
+    await waitFor(() => expect($imagePinDrafts.get()[ownerA]?.removal?.send).toMatchObject({ kind: 'failed' }))
+
+    // Paint and remove again: box-b says its file changed, which re-reads box-b's file.
+    await paintAndRemove()
+    await waitFor(() => expect(ownerRead.src).toHaveBeenCalledWith(SOURCE_PATH, { connectionId: 'box-b', profile: 'art' }))
+    await act(async () => {})
+
+    // Owner A's draft never shows (or binds strokes to) owner B's file.
+    expect($imagePinDrafts.get()[ownerA]?.removal?.shown ?? null).toBeNull()
+    expect(submitRemoval.mock.calls.filter(([batch]) => batch.confirmed.route?.connectionId === 'box-a')).toEqual([])
+  })
+
+  it('initializes the brush once a delayed decode lands, instead of failing the read', async () => {
+    let decoded = false
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockImplementation(() => (decoded ? 24 : 0))
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockImplementation(() => (decoded ? 40 : 0))
+    const dialog = await openLightbox({
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      submit: vi.fn(),
+      submitRemoval: vi.fn()
+    })
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Remove area' })).toBeTruthy())
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove area' }))
+    })
+    await act(async () => {})
+    expect(within(dialog).queryByText(/Could not read this image/)).toBeNull()
+
+    decoded = true
+    await act(async () => {
+      fireEvent.load(within(dialog).getByAltText(ALT))
+    })
+    await waitFor(() => expect(within(dialog).getByTestId('removal-brush-surface')).toBeTruthy())
   })
 
   it('refuses a photo over the declared max_pixels instead of offering a degraded edit', async () => {

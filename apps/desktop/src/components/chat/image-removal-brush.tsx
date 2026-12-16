@@ -67,6 +67,7 @@ export function useImageRemovalBrush({
   draftKey,
   editing,
   imgRef,
+  ownerIsCurrent,
   readBytes = readImageBytes,
   readOwnerSource = readOwnerImageSource,
   src
@@ -77,6 +78,8 @@ export function useImageRemovalBrush({
   draftKey: null | string
   editing: boolean
   imgRef: RefObject<HTMLImageElement | null>
+  /** Re-reads the owner: true only while `draftKey` still names it (checked around every owner read and submit). */
+  ownerIsCurrent: (draftKey: string) => Promise<boolean>
   readBytes?: ImageBytesReader
   /** Fresh display source for the confirmed file, read on the confirmed owner's gateway. */
   readOwnerSource?: (confirmed: Supported) => Promise<string>
@@ -90,6 +93,9 @@ export function useImageRemovalBrush({
   const [tool, setTool] = useState<'brush' | 'pins'>('pins')
   const [source, setSource] = useState<BrushSource>({ kind: 'idle' })
   const [mode, setMode] = useState<StrokeMode>('add')
+  // The source the lightbox `<img>` last finished loading (or failing): bytes can arrive
+  // before the browser decoded the element, and its stored size is only known once it has.
+  const [loaded, setLoaded] = useState<null | string>(null)
   const active = available && tool === 'brush'
   const maxPixels = removalMask?.maxPixels ?? null
   const refused = removal.refused ?? null
@@ -120,8 +126,17 @@ export function useImageRemovalBrush({
 
     let live = true
     setSource({ kind: 'reading' })
-    readOwnerSource(supported)
+    const owned = async () => {
+      if (!(await ownerIsCurrent(draftKey))) {
+        throw new Error('the image owner changed')
+      }
+    }
+
+    // The re-read is bound to this draft's owner before the read and again before it lands.
+    owned()
+      .then(() => readOwnerSource(supported))
       .then(async fresh => ({ fresh, sha256: await sha256Hex(await readBytes(fresh)) }))
+      .then(async read => (await owned(), read))
       .then(
         ({ fresh, sha256 }) => {
           if (!live) {
@@ -147,7 +162,7 @@ export function useImageRemovalBrush({
     return () => {
       live = false
     }
-  }, [active, draftKey, readBytes, readOwnerSource, refused, supported])
+  }, [active, draftKey, ownerIsCurrent, readBytes, readOwnerSource, refused, supported])
 
   useEffect(() => {
     if (!active || !draftKey || refused) {
@@ -164,6 +179,11 @@ export function useImageRemovalBrush({
         const sha256 = await sha256Hex(bytes)
 
         if (!live) {
+          return
+        }
+
+        if (!original && loaded !== displaySrc) {
+          // Not decoded yet: the element's load (or error) re-runs this read.
           return
         }
 
@@ -190,7 +210,7 @@ export function useImageRemovalBrush({
     return () => {
       live = false
     }
-  }, [active, displaySrc, draftKey, imgRef, maxPixels, readBytes, refused, shown])
+  }, [active, displaySrc, draftKey, imgRef, loaded, maxPixels, readBytes, refused, shown])
 
   const dispatch = useCallback(
     (action: MaskAction) =>
@@ -209,6 +229,9 @@ export function useImageRemovalBrush({
     displaySrc,
     draftKey,
     mode,
+    /** Call from the lightbox image's `onLoad`/`onError`: a delayed decode then initializes the brush. */
+    onImageSettled: () => setLoaded(imgRef.current?.getAttribute('src') ?? null),
+    ownerIsCurrent,
     send: removal.send,
     setMode,
     setTool,
@@ -326,6 +349,14 @@ export function ImageRemovalPanel({
     settle({ kind: 'sending' })
 
     try {
+      // Never send this draft's mask on a route resolved for, or now reaching, another owner.
+      if (!(await brush.ownerIsCurrent(key))) {
+        onRecheck()
+        settle({ kind: 'failed', message: copy.staleTarget })
+
+        return
+      }
+
       const result = await adapter.submitRemoval({ confirmed: supported, mask, sourceSha256: source.sha256 })
 
       if (result.ok) {

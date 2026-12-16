@@ -209,8 +209,14 @@ export function ImageLightbox({
     draftKey: pins.draftKey,
     editing,
     imgRef,
+    ownerIsCurrent: pins.ownerIsCurrent,
     src
   })
+  // Save takes the bytes on screen: after an owner re-read that is not the transcript's cached `src`.
+  const reread = brush.displaySrc !== src
+  const rereadDownload = useImageDownload(reread ? brush.displaySrc : undefined)
+  const save = reread ? rereadDownload.download : onClick
+  const busy = reread ? rereadDownload.saving : saving
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {
@@ -322,7 +328,11 @@ export function ImageLightbox({
                 editing && 'max-h-[100cqh] max-w-[100cqw] sm:max-h-[100cqh] sm:max-w-[100cqw]',
                 panning && 'cursor-grabbing'
               )}
-              onLoad={pins.rehash}
+              onError={brush.onImageSettled}
+              onLoad={() => {
+                brush.onImageSettled()
+                pins.rehash()
+              }}
               ref={imgRef}
               // After a `source_changed` refusal, the owner's re-read file replaces a stale cached source.
               src={brush.displaySrc}
@@ -335,8 +345,8 @@ export function ImageLightbox({
               <ImageActionButton
                 className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
                 copy={copy}
-                onClick={onClick}
-                saving={saving}
+                onClick={save}
+                saving={busy}
                 style={{ transform: `scale(${1 / scale})` }}
               />
               {editing &&

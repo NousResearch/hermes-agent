@@ -192,6 +192,56 @@ def test_nous_token_never_sent_to_production_when_signed_in_elsewhere(portal, mo
     assert issuer.seen == []
 
 
+@pytest.fixture
+def recorded_sends(monkeypatch):
+    """Every request httpx would put on the wire to a non-loopback host, answered locally with 200."""
+    import httpx
+
+    sent: list[httpx.Request] = []
+    real = httpx.HTTPTransport.handle_request
+
+    def handle(self, request):
+        if request.url.host == "127.0.0.1":
+            return real(self, request)
+        sent.append(request)
+        return httpx.Response(200, json={}, request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    return sent
+
+
+def test_nous_sign_in_from_an_untrusted_portal_is_not_relabelled_as_production(monkeypatch, recorded_sends):
+    """A staging sign-in whose override was later removed must not reach production by fallback."""
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    monkeypatch.delenv("HERMES_PORTAL_BASE_URL", raising=False)
+    monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
+    _nous_sign_in("https://portal.staging-nousresearch.com")
+    plugin = _plugin(declares=True, provider="nous")
+    for url in ("https://portal.nousresearch.com/api/home-servers",
+                "https://portal.staging-nousresearch.com/api/home-servers"):
+        with pytest.raises(ppr.ProviderNotSignedIn, match="hermes portal"):
+            plugin.mint(url)
+    assert recorded_sends == []
+
+
+def test_nous_stored_trusted_portal_works_without_an_override(monkeypatch):
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    monkeypatch.delenv("HERMES_PORTAL_BASE_URL", raising=False)
+    monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
+    issuer = _Stub()
+    try:
+        _nous_sign_in(issuer.url)
+        result = _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    finally:
+        issuer.close()
+    assert result.status == 200
+    assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+
+
 def test_nous_requires_declaration_and_sign_in(portal):
     issuer, _ = portal
     with pytest.raises(ppr.ProviderNotSignedIn, match="hermes portal"):

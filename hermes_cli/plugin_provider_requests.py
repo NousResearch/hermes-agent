@@ -67,10 +67,25 @@ def _codex_auth(url: str) -> tuple[dict[str, str], str]:
 
 
 def _nous_portal_url() -> str:
-    """The Portal this profile's Nous sign-in belongs to (operator override, else the stored one)."""
-    from hermes_cli.auth import get_provider_auth_state, nous_portal_base_url
+    """The Portal this profile's Nous sign-in belongs to (operator override, else the stored one).
 
-    return nous_portal_base_url(get_provider_auth_state("nous") or {})
+    Core routing falls back to production when a stored Portal is not on the allowlist (a sign-in
+    made against a staging override that has since been removed). For a plugin request that fallback
+    would send the staging-issued token to production, so this refuses instead and asks for a new
+    sign-in."""
+    from hermes_cli.auth import _nous_portal_env_override, get_provider_auth_state, nous_portal_base_url
+
+    state = get_provider_auth_state("nous") or {}
+    portal = nous_portal_base_url(state)
+    stored = str(state.get("portal_base_url") or "").strip()
+    if stored and not _nous_portal_env_override() and url_origin(stored) != url_origin(portal):
+        from agent.turn_failure_copy import oauth_relogin_command
+
+        raise ProviderNotSignedIn(
+            f"This profile's Nous sign-in was issued by {url_origin(stored)[1] or 'another Portal'}, which "
+            "Hermes does not trust without the HERMES_PORTAL_BASE_URL override that was set at sign-in. "
+            f"Run `{oauth_relogin_command('nous')}` to sign in again, or restore that override.")
+    return portal
 
 
 def _nous_auth(url: str) -> tuple[dict[str, str], str]:

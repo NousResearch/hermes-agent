@@ -109,6 +109,8 @@ def _code_result_suffix(payload: dict) -> str:
 def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
     """Keep refusals distinct from execution failures on both compaction paths."""
     payload = _code_result_payload(content)
+    if payload.get("approval_pending") is True:
+        payload = {**payload, "status": "pending_approval"}
     status, error = payload.get("status"), payload.get("error")
     if status in ("blocked", "pending_approval") or (
         isinstance(error, str) and error.lstrip().startswith("BLOCKED")

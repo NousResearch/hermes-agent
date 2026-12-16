@@ -10,7 +10,7 @@ from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.code_execution_tool import _error_result, _finish_remote_kernel_result
+from tools.code_execution_tool import _error_result, _finish_remote_kernel_result, execute_code
 from tools.results import ARCHIVE_POINTER_SEP
 
 
@@ -169,6 +169,18 @@ def test_unread_cell_keeps_failure_on_second_prune():
     expected = _summarize_tool_result("execute_code", args, failed)
     assert "kernel state lost" in expected
     assert _summarize_tool_result("execute_code", args, excerpt) == expected
+
+
+def test_real_pending_approval_cell_is_not_compacted_as_a_failed_run(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("approvals:\n  mode: manual\n", encoding="utf-8")
+    for key, value in (("HERMES_HOME", str(tmp_path)), ("HERMES_EXEC_ASK", "1"),
+                       ("HERMES_SESSION_KEY", "pending-cell"), ("TERMINAL_ENV", "local")):
+        monkeypatch.setenv(key, value)
+
+    result = execute_code("print('not run')", task_id="pending-cell")
+    stub = _summarize_tool_result("execute_code", '{"code":"run_validation()"}', result)
+
+    assert stub == "[execute_code] awaiting the user's approval, not run"
 
 
 @pytest.mark.parametrize("path", ["prune", "compress", "reopen"])

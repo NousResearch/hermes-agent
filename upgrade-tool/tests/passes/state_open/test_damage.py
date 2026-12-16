@@ -123,8 +123,11 @@ def test_q01_profile_is_held_before_any_step(tmp_path: Path) -> None:
     result = apply(root, migration)
     assert ("profile:broken", "hold") in seen
     assert ("root", "step") in seen and ("profile:broken", "step") not in seen
-    assert [(o.home, o.kind) for o in result.owed] == [("profile:broken", "held")]
-    assert "Q01" in result.owed[0].message
+    # Other registered passes may owe their own notices (e.g. board-open's ambient board
+    # facts); this test pins only what concerns the damaged profile and Q01.
+    mine = [(o.home, o.kind) for o in result.owed if o.home == "profile:broken"]
+    assert mine == [("profile:broken", "held")]
+    assert [o.home for o in result.owed if "Q01" in o.message] == ["profile:broken"]
     assert (profile / "state.db").read_bytes() == damaged and not (profile / CACHE).exists()
     assert (root / CACHE).is_file()
 

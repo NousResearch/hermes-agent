@@ -86,16 +86,13 @@ def _capture_pythonpath_block():
         launch = os.getcwd()
     except OSError:
         return []
-    # sys.path[0] is the runner, separate from the staging directory in PYTHONPATH.
-    block, owners, slot = [], {}, 1
+    # Skip the runner. Startup hooks may insert paths anywhere before we run.
+    owners = {entry: entry for entry in reversed(sys.path[1:]) if isinstance(entry, str)}
+    block = []
     for part in components:
         path = _rooted(launch, part)
-        if path not in owners:
-            if slot >= len(sys.path) or sys.path[slot] != path:
-                continue
-            owners[path] = sys.path[slot]
-            slot += 1
-        block.append((part, owners[path]))
+        if path in owners:
+            block.append((part, owners[path]))
     return block
 
 

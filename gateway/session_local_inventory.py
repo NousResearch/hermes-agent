@@ -245,10 +245,19 @@ def volatile_inventory(cwd) -> dict:
     from tui_gateway import git_probe
     fields: dict = {"branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
     with contextlib.suppress(Exception):
-        from hermes_cli.banner import get_update_result
+        from hermes_cli.banner import get_update_result, get_update_status, refresh_update_check_if_stale
         from hermes_cli.config import recommended_update_command
         _start_update_prefetch()
+        refresh_update_check_if_stale()
         fields["update_behind"] = get_update_result(timeout=0.5)
+        status = get_update_status() or {}
+        sha, stamp = status.get("upstreamSha"), status.get("upstreamDate")
+        if not sha:
+            with contextlib.suppress(Exception):
+                from hermes_cli.source_check import local_main_tip
+                sha, stamp = local_main_tip()
+        fields["update_upstream_sha"] = sha
+        fields["update_upstream_date"] = stamp
         fields["update_command"] = recommended_update_command()
     return fields
 

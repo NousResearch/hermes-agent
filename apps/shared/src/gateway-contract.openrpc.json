@@ -11838,6 +11838,30 @@
             "default": null,
             "title": "Update Command"
           },
+          "update_upstream_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Upstream Sha"
+          },
+          "update_upstream_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Upstream Date"
+          },
           "branch": {
             "anyOf": [
               {
@@ -12760,6 +12784,30 @@
             ],
             "default": null,
             "title": "Update Command"
+          },
+          "update_upstream_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Upstream Sha"
+          },
+          "update_upstream_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Upstream Date"
           },
           "branch": {
             "anyOf": [

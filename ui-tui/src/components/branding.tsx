@@ -210,6 +210,18 @@ const SKELETON_ROWS: readonly (readonly [number, number])[] = [
 
 // ── SessionPanel ─────────────────────────────────────────────────────
 
+function formatUpstreamDate(value: string): string {
+  const parsed = new Date(value)
+
+  if (Number.isNaN(parsed.getTime())) {
+    return value
+  }
+
+  const pad = (part: number) => String(part).padStart(2, '0')
+
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+}
+
 const SKILLS_MAX = 8
 const TOOLSETS_MAX = 8
 
@@ -488,19 +500,27 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         <Text color={t.color.muted}>{T.helpHint}</Text>
       </Text>
 
-      {typeof info.update_behind === 'number' && info.update_behind > 0 && (
-        <Text bold color={t.color.warn}>
-          {info.update_behind === 1 ? T.commitsBehindOne(info.update_behind) : T.commitsBehindOther(info.update_behind)}
-          <Text bold={false} color={t.color.warn} dimColor>
-            {T.runPrefix}
-          </Text>
+      {typeof info.update_behind === 'number' && (
+        info.update_behind > 0 ? (
           <Text bold color={t.color.warn}>
-            {info.update_command || 'hermes update'}
+            {info.update_behind === 1 ? T.commitsBehindOne(info.update_behind) : T.commitsBehindOther(info.update_behind)}
+            <Text bold={false} color={t.color.warn} dimColor>
+              {T.runPrefix}
+            </Text>
+            <Text bold color={t.color.warn}>
+              {info.update_command || 'hermes update'}
+            </Text>
+            <Text bold={false} color={t.color.warn} dimColor>
+              {T.toUpdate}
+            </Text>
           </Text>
-          <Text bold={false} color={t.color.warn} dimColor>
-            {T.toUpdate}
+        ) : (
+          <Text color={t.color.muted}>
+            ✓ up to date
+            {info.update_upstream_sha ? ` · upstream ${info.update_upstream_sha.slice(0, 8)}` : ''}
+            {info.update_upstream_date ? ` · ${formatUpstreamDate(info.update_upstream_date)}` : ''}
           </Text>
-        </Text>
+        )
       )}
 
       {info.install_warning && (

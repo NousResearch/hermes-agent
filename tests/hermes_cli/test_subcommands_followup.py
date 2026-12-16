@@ -47,5 +47,22 @@ def test_mcp_add_accepts_yes_flag(flag):
     ns = parser.parse_args(["mcp", "add", "srv", flag, "--command", "npx", "--args", "-y", "pkg"])
     assert ns.yes is True
     assert ns.args == ["-y", "pkg"]
+    ns = parser.parse_args(["mcp", "add", "srv", flag, "--", "npx", "-y", "pkg"])
+    assert ns.yes is True
+    assert ns.target == ["npx", "-y", "pkg"]
+    ns = parser.parse_args(["mcp", "add", "srv", "https://x/mcp", flag])
+    assert ns.yes is True
+    assert ns.target == ["https://x/mcp"]
     ns = parser.parse_args(["mcp", "add", "srv", "--url", "https://x/mcp"])
     assert ns.yes is False
+
+
+def test_mcp_parser_has_enable_and_no_deleted_install():
+    parser = argparse.ArgumentParser(prog="hermes")
+    sub = parser.add_subparsers(dest="command")
+    build_mcp_parser(sub, cmd_mcp=_h("mcp"))
+    ns = parser.parse_args(["mcp", "enable", "srv"])
+    assert ns.mcp_action == "enable"
+    assert ns.name == "srv"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["mcp", "install", "srv"])

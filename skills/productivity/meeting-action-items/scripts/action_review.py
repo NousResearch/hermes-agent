@@ -365,7 +365,12 @@ async function call(path, body) {{
   const r = await fetch(path, {{method: "POST", headers: {{"Content-Type": "application/json", "X-Review-Token": TOKEN}},
     body: JSON.stringify(body)}});
   const data = await r.json();
-  if (!r.ok) throw new Error(data.error || r.status);
+  if (!r.ok) {{
+    const reason = String(data.error || r.status);
+    const error = new Error(r.status === 409 && !/reload/i.test(reason) ? reason + ". Reload to review the latest proposals." : reason);
+    error.status = r.status;
+    throw error;
+  }}
   return data;
 }}
 function note(id, cls, text) {{ msgs[id] = [cls, text]; }}
@@ -399,6 +404,9 @@ function renderCard(p) {{  // replace one card, keeping unsaved typing and focus
   const act = old.contains(document.activeElement) ? document.activeElement : null;
   let caret = null;
   try {{ caret = act && [act.selectionStart, act.selectionEnd]; }} catch (e) {{ caret = null; }}
+  // Chromium fires focusout synchronously while replacing the focused field. That is not a
+  // user edit: retrying a rejected save here would trigger another refresh indefinitely.
+  old.dataset.replacing = "1";
   old.replaceWith(neu);
   const again = act && act.dataset.f ? neu.querySelector(`[data-f=${{act.dataset.f}}]`) : null;
   if (again) {{ again.focus(); try {{ if (caret && caret[0] !== null) again.setSelectionRange(...caret); }} catch (e) {{}} }}
@@ -438,7 +446,7 @@ document.addEventListener("change", ev => {{
 }});
 document.addEventListener("focusout", ev => {{  // commit an edit once, when the field is left
   const t = ev.target, c = t.closest && t.closest(".card");
-  if (!c || !t.dataset.f || !t.isConnected || t.readOnly) return;
+  if (!c || c.dataset.replacing || !t.dataset.f || !t.isConnected || t.readOnly) return;
   const id = c.id.slice(2), want = fields(id), base = lastSent[id] || byId(id);
   if (want.owner === base.owner && want.due === base.due) return;  // nothing changed
   lastSent[id] = want;
@@ -451,8 +459,11 @@ document.addEventListener("focusout", ev => {{  // commit an edit once, when the
       rows = rows.map(r => r.id === id ? {{...p, draft_of: p.draft_of || cur.draft_of}} : r);  // a late row never un-starts
       if (started(byId(id))) note(id, "err", " not saved: a draft already started, so owner and due are locked");
       else note(id, "ok", " saved");
-    }} catch (e) {{ note(id, "err", e.message); }}
-    finally {{ if (lastSent[id] === want) delete lastSent[id]; refresh(); }}
+    }} catch (e) {{
+      note(id, "err", e.message);
+      // On a conflict, tabbing past another field must not resubmit the same rejected values.
+      if (e.status === 409 && lastSent[id] === want) lastSent[id] = {{...want}};
+    }} finally {{ if (lastSent[id] === want) delete lastSent[id]; refresh(); }}
   }});
 }});
 document.addEventListener("click", ev => {{

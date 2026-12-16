@@ -5815,6 +5815,7 @@
     "settings.nav.usage",
     "settings.nav.vault",
     "settings.notifications.browserPermission.allow",
+    "settings.notifications.browserPermission.closedTab",
     "settings.notifications.browserPermission.states.default",
     "settings.notifications.browserPermission.states.denied",
     "settings.notifications.browserPermission.states.granted",

@@ -42,6 +42,8 @@ export const deNotifications = {
   browserPermission: {
     title: 'Browser-Benachrichtigungen',
     allow: 'Erlauben',
+    closedTab:
+      'Browser-Benachrichtigungen brauchen diesen Tab oder das installierte App-Fenster geöffnet. Nachdem du das letzte geschlossen hast, erreicht diesen Browser nichts mehr. Für Benachrichtigungen bei geschlossenem Browser lass Hermes Desktop laufen, mit diesem Agenten verbunden und mit aktivierten Benachrichtigungen.',
     states: {
       default:
         'Hinweise dieses Browsers anzeigen, während der Tab im Hintergrund ist. Bis du es erlaubst, blinkt nur der Tab-Titel.',

@@ -42,6 +42,8 @@ export const enNotifications = {
   browserPermission: {
     title: 'Browser notifications',
     allow: 'Allow',
+    closedTab:
+      'Browser alerts need this tab or the installed app window open. After you close the last one, nothing reaches this browser. For alerts while it is closed, keep Hermes Desktop running and connected to this agent with notifications on.',
     states: {
       default:
         'Show alerts from this browser while the tab is in the background. Until you allow it, only the tab title flashes.',

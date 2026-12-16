@@ -42,6 +42,8 @@ export const zhNotifications = {
   browserPermission: {
     title: '浏览器通知',
     allow: '允许',
+    closedTab:
+      '浏览器提醒需要保持此标签页或已安装的应用窗口打开。关闭最后一个后，此浏览器将收不到任何提醒。如需在关闭时接收提醒，请保持 Hermes Desktop 运行并连接到此智能体，同时开启通知。',
     states: {
       default: '标签页在后台时由此浏览器显示提醒。在你允许之前,只有标签页标题会闪烁。',
       granted: '已允许。此标签页在后台时会显示提醒,标签页标题也会闪烁。',

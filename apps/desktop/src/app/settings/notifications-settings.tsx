@@ -67,7 +67,9 @@ function Caption({ className, ...props }: ComponentProps<'p'>) {
 
 /** Webapp only: the browser's notification permission, asked from a click here
  *  or on Send test notification, never on page load. The tab title flashes
- *  whatever the answer. */
+ *  whatever the answer. Every state also says alerts stop with the last tab or
+ *  app window: the worker has no push handler, so closed-Webapp alerts need the
+ *  native app. */
 function BrowserPermissionRow() {
   const { t } = useI18n()
   const copy = t.settings.notifications.browserPermission
@@ -84,6 +86,7 @@ function BrowserPermissionRow() {
           </Button>
         ) : undefined
       }
+      below={<Caption className="mt-1">{copy.closedTab}</Caption>}
       description={copy.states[permission]}
       id={settingElementId(SETTING_IDS.notifications.browserPermission)}
       title={copy.title}

@@ -12,6 +12,8 @@ export interface NotificationSettingsTranslations {
   browserPermission: {
     title: string
     allow: string
+    /** Webapp only: alerts need an open tab or app window; closed-tab alerts need the native app. */
+    closedTab: string
     states: Record<'default' | 'denied' | 'granted' | 'insecure' | 'unsupported', string>
   }
   phonePresence: {

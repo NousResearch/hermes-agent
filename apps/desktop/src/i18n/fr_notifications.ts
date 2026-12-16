@@ -42,6 +42,8 @@ export const frNotifications = {
   browserPermission: {
     title: 'Notifications du navigateur',
     allow: 'Autoriser',
+    closedTab:
+      "Les alertes du navigateur nécessitent cet onglet ou la fenêtre de l'app installée ouverte. Une fois la dernière fermée, plus rien n'arrive dans ce navigateur. Pour recevoir des alertes quand il est fermé, laissez Hermes Desktop ouvert et connecté à cet agent, avec les notifications activées.",
     states: {
       default:
         "Affiche des alertes de ce navigateur quand l'onglet est en arrière-plan. Tant que vous ne l'autorisez pas, seul le titre de l'onglet clignote.",

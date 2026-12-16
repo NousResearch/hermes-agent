@@ -101,7 +101,6 @@ if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
 
-from tools.schemas import get_toolset_for_tool
 from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
@@ -289,6 +288,8 @@ class AIAgent(
         if tool_delay is not None:
             warnings.warn("tool_delay is deprecated and ignored; sequential tool calls "
                           "no longer sleep between executions.", DeprecationWarning, stacklevel=2)
+        # Register built-ins before plugin resolution and the registry generation snapshot.
+        import tools.schemas
         from agent.agent_init import init_agent
         from hermes_cli.profiles_run_elsewhere import require_home_runs_here
         require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
@@ -1486,7 +1487,7 @@ _LIST_TOOLS_USAGE = """
 
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
-    from tools.schemas import get_all_tool_names, get_available_toolsets
+    from tools.schemas import get_all_tool_names, get_available_toolsets, get_toolset_for_tool
     from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")

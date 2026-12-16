@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- the currency-object rate unwrapping adds 34 lines to a file upstream already carries at 2546, well over the 2000 target; the package split belongs in its own change
 """Model metadata, context lengths, and token estimation utilities.
 
 Pure utility functions with no AIAgent dependency. Used by ContextCompressor

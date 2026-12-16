@@ -221,10 +221,12 @@ import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } 
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
+import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { resolveDesktopUserData } from './data-paths'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
+import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
@@ -1297,11 +1299,19 @@ let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
   applyLaunchSwitches(app.commandLine, desktopLaunchConfig, process.argv.slice(1))
 }
 
+// Remembers an unclean last quit and a reloaded renderer so the window can say so once.
+const crashRecovery = createCrashRecoveryTracker({
+  store: fileRunStateStore(() => app.getPath('userData')),
+  version: app.getVersion(),
+  log: rememberLog
+})
+
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {
   // A deliberate restart is no GPU failure: settle both ladders' boot witnesses before it.
   relaunchIfNoSandboxCameTooLate(relauncher, () => {
     nvidiaEglRecovery.cleanExit()
+    crashRecovery.markCleanExit()
     clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
   })
 }
@@ -2887,51 +2897,6 @@ async function unwrapWindowsVenvHermesCommand(command, backendArgs) {
     basename: p => path.basename(p),
     rememberLog
   })
-}
-
-function normalizeExecutablePathForCompare(commandPath) {
-  if (!commandPath) {
-    return null
-  }
-
-  let resolved = path.resolve(String(commandPath))
-
-  try {
-    resolved = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved)
-  } catch {
-    // Fallback to path.resolve() above.
-  }
-
-  return IS_WINDOWS ? resolved.toLowerCase() : resolved
-}
-
-function looksLikeDesktopAppBinary(commandPath) {
-  if (!IS_WINDOWS || !commandPath) {
-    return false
-  }
-
-  const normalizedCandidate = normalizeExecutablePathForCompare(commandPath)
-  const normalizedCurrentExec = normalizeExecutablePathForCompare(process.execPath)
-
-  if (normalizedCandidate && normalizedCurrentExec && normalizedCandidate === normalizedCurrentExec) {
-    return true
-  }
-
-  let resolved = path.resolve(String(commandPath))
-
-  try {
-    resolved = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved)
-  } catch {
-    // Keep resolved path fallback.
-  }
-
-  const resourcesDir = path.join(path.dirname(resolved), 'resources')
-
-  // existsSync for the archive: Electron's asar shim stats app.asar itself as a directory (so
-  // fileExists was always false) and constructs the deprecated fs.Stats doing it (#96857).
-  return (
-    fs.existsSync(path.join(resourcesDir, 'app.asar')) || directoryExists(path.join(resourcesDir, 'app.asar.unpacked'))
-  )
 }
 
 function isHermesSourceRoot(root) {
@@ -10913,6 +10878,7 @@ async function teardownSshForQuit(): Promise<void> {
 
 async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
+  crashRecovery.markCleanExit()
 
   try {
     await backendShutdown.run()
@@ -13153,7 +13119,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     reloadOnFailedLoad: true,
-    onRendererGone: reason => desktopMetrics.recordRendererGone(mainContentsId, reason)
+    onRendererGone: reason => {
+      desktopMetrics.recordRendererGone(mainContentsId, reason)
+
+      if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {
+        crashRecovery.recordRendererGone(reason)
+      }
+    }
   })
 
   // Electron always passes the event first. The canonical (Electron 36+) shape
@@ -16117,6 +16089,11 @@ ipcMain.handle('hermes:fetchLinkTitle', (_event, url) => fetchLinkTitle(url))
 
 ipcMain.handle('hermes:resolveFavicon', (_event, url) => resolveFaviconCached(url))
 
+// Only the primary window shows the notice; a pop-out or helper window must not consume it.
+ipcMain.handle('hermes:crash-notice:take', event =>
+  mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents ? crashRecovery.take() : []
+)
+
 ipcMain.handle('hermes:logs:reveal', async () => {
   try {
     await fs.promises.mkdir(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
@@ -16924,6 +16901,7 @@ app.whenReady().then(async () => {
   // updated to vX.Y.Z" once its bridge is up. Same-version markers (update
   // never landed) are deleted silently.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
+  crashRecovery.beginRun()
 
   if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)
@@ -17273,6 +17251,7 @@ app.on('before-quit', event => {
   appQuitting = true
   quitInProgress = true
   nvidiaEglRecovery.cleanExit()
+  crashRecovery.markCleanExit()
 
   minimizeToTray.beginQuit()
   mainProcessLagWatchdog.stop()

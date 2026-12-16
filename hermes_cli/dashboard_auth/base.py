@@ -125,8 +125,8 @@ class DashboardAuthProvider(ABC):
     e.g. one username/password; unset, the startup log, ``hermes doctor`` and Desktop's Web Access
     pane warn that everyone it admits acts as the owner — see ``dashboard_auth.single_owner``).
     ``issuer_id`` (read-only) is the public identifier of this provider's registration with its
-    identity issuer (an OAuth client id), or None; ``/api/status`` reports it to callers on this
-    machine, so it must never be a secret.
+    identity issuer (an OAuth client id), or None; ``/api/status`` reports it to direct local
+    callers, and a same-machine proxy can relay that to anyone, so it must never be a secret.
     """
     name: str = ""
     display_name: str = ""

@@ -3,8 +3,9 @@
 A supervisor that fronts a loopback-bound listener with a tunnel must confirm three things without
 signing in: the listener bound loopback, the gate is on, and which Nous client id is in effect.
 ``bound_host`` and ``auth_provider_issuers`` answer the first and last; they are non-secret and
-served only to a loopback peer that also names a loopback Host, so a tunnel's callers (loopback peer,
-public Host) and LAN callers (``Host: localhost`` from a LAN peer) never see them.
+served only to a direct local connection (loopback peer, loopback Host, no forwarding headers), so a
+tunnel's callers (loopback peer with the public Host, or a rewritten Host plus forwarding headers) and
+LAN callers (``Host: localhost`` from a LAN peer) never see them.
 """
 from __future__ import annotations
 
@@ -41,10 +42,21 @@ def listener():
             delattr(state, key)
 
 
-def _status(base_url: str, client=("127.0.0.1", 51000)) -> dict:
-    response = TestClient(web_server.app, base_url=base_url, client=client).get("/api/status")
+def _status(base_url: str, client=("127.0.0.1", 51000), headers=None, app=None) -> dict:
+    response = TestClient(app or web_server.app, base_url=base_url, client=client,
+                          raise_server_exceptions=False).get("/api/status", headers=headers)
     assert response.status_code == 200
     return response.json()
+
+
+def _with_socket_peer(peer):
+    """The app behind the gateway listener's wrapper, which saves the raw socket peer before
+    uvicorn's trusted-proxy normalisation rewrites ``scope["client"]``."""
+    async def app(scope, receive, send):
+        if scope["type"] in {"http", "websocket"}:
+            scope["hermes.gateway_socket_peer"] = peer
+        await web_server.app(scope, receive, send)
+    return app
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1:9120", "localhost:9120", "[::1]:9120"])
@@ -80,3 +92,68 @@ def test_signed_out_webapp_caller_on_loopback_keeps_the_snapshot(listener):
     assert body["auth_provider_issuers"]["nous"] == CLIENT_ID
     assert "hermes_home" not in body
 
+
+# A reverse proxy on this machine that rewrites Host to localhost: loopback peer, loopback Host,
+# plus the relay markers it adds. Each marker alone is enough to withhold the snapshot.
+_RELAY_HEADERS = [
+    {"X-Forwarded-For": "203.0.113.8"}, {"X-Forwarded-Host": "public.example"},
+    {"X-Forwarded-Proto": "https"}, {"Forwarded": "for=203.0.113.8;proto=https"},
+    {"X-Real-IP": "203.0.113.8"}, {"CF-Connecting-IP": "203.0.113.8"}, {"CF-Ray": "8a1b2c3d4e5f-SYD"},
+    {"True-Client-IP": "203.0.113.8"}]
+
+
+@pytest.mark.parametrize("relay", _RELAY_HEADERS, ids=lambda h: next(iter(h)))
+def test_host_rewriting_proxy_with_relay_headers_gets_no_snapshot(listener, relay):
+    body = _status("http://localhost:9120", headers=relay)
+
+    assert body["auth_required"] is True
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
+def test_signed_out_webapp_caller_through_host_rewriting_proxy_gets_no_snapshot(listener):
+    listener.ui_surface = "webapp"
+    body = _status("http://localhost:9120",
+                   headers={"X-Forwarded-For": "203.0.113.8", "X-Forwarded-Host": "public.example"})
+
+    assert body["auth_required"] is True
+    assert not _SNAPSHOT_KEYS & body.keys()
+    assert "hermes_home" not in body
+
+
+def test_saved_loopback_socket_peer_behind_relay_headers_gets_no_snapshot(listener):
+    # uvicorn already rewrote client to the forwarded address; the saved peer is the proxy.
+    listener.ui_surface = "webapp"
+    body = _status("http://localhost:9120", client=("203.0.113.8", 443),
+                   headers={"X-Forwarded-For": "203.0.113.8", "X-Forwarded-Proto": "https"},
+                   app=_with_socket_peer(("127.0.0.1", 51000)))
+
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
+def test_saved_loopback_socket_peer_without_relay_headers_gets_the_snapshot(listener):
+    listener.ui_surface = "webapp"
+    body = _status("http://127.0.0.1:9120", app=_with_socket_peer(("127.0.0.1", 51000)))
+
+    assert body["bound_host"] == "127.0.0.1"
+    assert body["auth_provider_issuers"]["nous"] == CLIENT_ID
+
+
+def test_saved_remote_socket_peer_gets_no_snapshot(listener):
+    body = _status("http://127.0.0.1:9120", app=_with_socket_peer(("192.168.1.23", 51000)))
+
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
+class _BrokenIssuerProvider(StubAuthProvider):
+    name = "broken"
+
+    @property
+    def issuer_id(self):
+        raise RuntimeError("issuer lookup failed")
+
+
+def test_provider_whose_issuer_id_raises_does_not_fail_the_status_request(listener):
+    register_provider(_BrokenIssuerProvider())
+    body = _status("http://127.0.0.1:9120")
+
+    assert body["auth_provider_issuers"] == {"nous": CLIENT_ID, "stub": None, "broken": None}

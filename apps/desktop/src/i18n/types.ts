@@ -2194,8 +2194,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     chat: string
     untitledChat: string
     file: string
-    openChat: string
-    revealFile: string
+    viewChat: string
+    back: string
+    loadingChat: string
+    readOnlyNote: string
+    roleUser: string
+    roleAssistant: string
+    chatGone: string
+    exactUnsupported: string
     unavailableDeleted: string
     unavailableMissing: string
     unavailableNoAccess: string

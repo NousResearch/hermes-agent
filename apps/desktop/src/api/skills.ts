@@ -1,4 +1,10 @@
-import type { OfficialSkillInfo, SkillInfo, StarmapGraph } from '@/types/hermes'
+import type {
+  OfficialSkillInfo,
+  SessionMessage,
+  SessionMessagesResponse,
+  SkillInfo,
+  StarmapGraph
+} from '@/types/hermes'
 import type { ActionResponse } from '@/types/hermes'
 import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
 
@@ -77,6 +83,35 @@ export interface MemorySourceVersion {
 
 /** `agent.memory_provenance.describe_source`; older backends omit it. */
 export type MemorySource = { attributed: false } | ({ attributed: true; history: MemorySourceVersion[] } & MemorySourceVersion)
+
+/** The backend a Memory Graph read went to, pinned so later reads hit the same owner. */
+export interface MemorySourceOwner {
+  connectionId: null | string
+  profile: null | string
+}
+
+export class ExactTranscriptUnsupportedError extends Error {}
+
+/** The cited chat's own messages, by its exact id on `owner`: never its resume tip, a
+ *  continuation or a prefix match. Refuses an older server that ignored `exact`. */
+export async function getExactSessionTranscript(sessionId: string, owner: MemorySourceOwner): Promise<SessionMessage[]> {
+  const query = new URLSearchParams({ exact: 'true', include_compacted: 'true', limit: '200', order: 'latest' })
+
+  if (owner.profile) {
+    query.set('profile', owner.profile)
+  }
+
+  const page = await hermesApi<SessionMessagesResponse & { exact?: boolean }>({
+    ...capabilityScoped(owner),
+    path: `/api/sessions/${encodeURIComponent(sessionId)}/messages?${query}`
+  })
+
+  if (page.exact !== true) {
+    throw new ExactTranscriptUnsupportedError('exact transcript reads are not supported by this backend')
+  }
+
+  return page.messages
+}
 
 export interface LearningNodeDetail {
   content: string

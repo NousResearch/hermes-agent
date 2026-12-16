@@ -768,7 +768,9 @@ export function StarMap({
       const rect = canvasRef.current?.getBoundingClientRect()
       const node = pickNode(clientX - (rect?.left ?? 0), clientY - (rect?.top ?? 0))
 
-      if (!node) {
+      // An imported map's ids are positions in someone else's graph: resolved here they would
+      // name (and edit, delete or source) whatever local node sits at that position.
+      if (!node || imported) {
         setMenuTarget(null)
 
         return false
@@ -785,8 +787,11 @@ export function StarMap({
 
       return true
     },
-    [pickNode]
+    [imported, pickNode]
   )
+
+  // Switching to (or out of) an imported map drops a menu opened for the other graph.
+  useEffect(() => setMenuTarget(null), [graph, imported])
 
   useEffect(() => {
     const canvas = canvasRef.current

@@ -19,7 +19,7 @@ import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
-import { MemorySourceDialog, type MemorySourceView } from './memory-source-dialog'
+import { currentMemorySourceOwner, MemorySourceDialog, type MemorySourceView } from './memory-source-dialog'
 
 export interface NodeMenuTarget {
   id: string
@@ -101,13 +101,15 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
 
     const epoch = editEpoch.current
     const { id, label } = target
+    // Pinned here: every later read for this dialog goes to the backend that answered this one.
+    const owner = currentMemorySourceOwner()
     setLoading(true)
 
     try {
-      const detail = await getLearningNode(id)
+      const detail = await getLearningNode(id, owner)
 
       if (editEpoch.current === epoch) {
-        setSourceView({ label, source: detail.source })
+        setSourceView({ label, nodeId: id, owner, source: detail.source })
         onClose()
       }
     } catch (e) {

@@ -67,7 +67,7 @@ class Frames:
         out = self.leg.out_dir / f"{self.leg.name}-flow.mp4"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
                         "-vf", "fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart", str(out)], check=True)
+                        "-movflags", "+faststart", str(out)], check=True, timeout=120)
         self.leg.record("video", str(out))
 
 
@@ -129,7 +129,7 @@ def _open_hobby_menu(leg, rec: Frames) -> None:
 
 
 def _stored_prompt(leg, session_id: str) -> str:
-    with sqlite3.connect(f"file:{_home(leg) / 'state.db'}?mode=ro", uri=True, timeout=10) as conn:
+    with sqlite3.connect(f"file:{_home(leg) / 'state.db'}?mode=ro", uri=True, timeout=10) as conn:  # health: allow HX015 -- isolated rig database, read only after prompt persistence
         row = conn.execute("select s.system_prompt, p.prompt from sessions s left join system_prompts p"
                            " on p.hash = s.system_prompt_hash where s.id = ?", (session_id,)).fetchone()
     return (row and (row[0] or row[1])) or ""
@@ -192,19 +192,19 @@ def run(leg):
     leg.shot("muted-toast")
     _clear_menus(leg)
     rec.grab(3)
-    leg.record("ledger", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8")))
+    leg.record("ledger", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8-sig")))
     leg.shot("graph-muted")
     prompt = _new_chat_prompt(leg, rec, f"{run_token}m")
     leg.record("hobby_in_prompt_muted", HOBBY in prompt)
     leg.record("other_in_prompt_muted", OTHER in prompt)
-    leg.record("hobby_in_file_muted", HOBBY in (_home(leg) / "memories" / "USER.md").read_text(encoding="utf-8"))
+    leg.record("hobby_in_file_muted", HOBBY in (_home(leg) / "memories" / "USER.md").read_text(encoding="utf-8-sig"))
     leg.shot("new-chat-muted")
 
     _open_graph(leg, rec)
     _open_hobby_menu(leg, rec)
     _toggle(leg, rec, "Unmute memory", "Memory unmuted")
     leg.shot("unmuted-toast")
-    leg.record("ledger_after_unmute", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8")))
+    leg.record("ledger_after_unmute", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8-sig")))
     prompt = _new_chat_prompt(leg, rec, f"{run_token}u")
     leg.record("hobby_in_prompt_unmuted", HOBBY in prompt)
     rec.write()

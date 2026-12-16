@@ -1,6 +1,6 @@
 name: hermes-stage
 repo: https://github.com/davidpgil/hermes-stage
-sha: 1d2493cb8ee0c2a35fc037f8180362d1296cf90d
+sha: b7a4eaae8fe1fc94b355684de6a3804996b2796a
 description: "A multi-profile terminal bot room for Hermes with one shared transcript and profile lens tabs. STAGE shows the full room; a profile lens shows every user message and that profile's own replies. @name routes one profile; there is no broadcast address. Sleeping profiles hide only the rail button, not their bubbles. Disclosure: the plugin owns the room and uses one host-scoped gateway ticket; member sessions use session.create, prompt.submit, and session.resume. Discussion runs up to 3 rounds with a roster-scaled budget. Cron wake scans every roster profile; public speech, cron reports, and background or delegation notifications are mirrored from non-default profile state.db stores, with active-profile feed polling and an immediate poll when a lens opens. Approvals use session.resume prompts and canonical approval.respond keys. The transcript is persisted locally and keeps full history up to a 64 MB state byte budget; bubble text, parts, and paste bodies are bounded. Capacity is display-only and reads the profile model block and scoped secret for local/LAN probes; remote endpoints are not probed and redirects are refused. Requires Node 22.5+ and npm install of ink, react, string-width, and wrap-ansi."
 maintainer: David Philipe Gil
 tier: community

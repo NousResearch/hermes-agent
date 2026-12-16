@@ -123,7 +123,7 @@ def _scenario(leg, head: bool, token: str):
     # Memory edited outside this chat (a new MEMORY.md entry), then a turn ends in the same chat.
     with (memories / "MEMORY.md").open("a", encoding="utf-8") as fh:
         fh.write(SEP + "User prefers aisle seats on short flights.")
-    leg.record("memory_entries_now", (memories / "MEMORY.md").read_text(encoding="utf-8").count(SEP) + 1)
+    leg.record("memory_entries_now", (memories / "MEMORY.md").read_text(encoding="utf-8-sig").count(SEP) + 1)
     _pause(leg, 1.0)
     _send(leg, f"Add a day trip to Sintra ({token})", new_chat=False)
     _open_popover(leg, head)

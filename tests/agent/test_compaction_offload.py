@@ -257,6 +257,33 @@ def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_repla
     assert path.read_bytes() == big.encode("utf-8")
 
 
+def test_lean_tail_keeps_cell_outcome_and_recovery_pointer(home):
+    from agent.context_compressor_tail import demote_stale_tail_tools
+
+    cases = [
+        ({"status": "error", "error": "bad input"}, "FAILED: bad input"),
+        ({"status": "success", "tool_errors": [{"tool": "patch", "error": "miss"}]}, "inner tool failed"),
+        ({"status": "pending_approval"}, "not run"),
+        ({"status": "success"}, ""),
+    ]
+    msgs = []
+    for i, (payload, _) in enumerate(cases):
+        msgs.extend(_round(i, json.dumps(dict(payload, output="FAILED" * 400)), "execute_code"))
+    msgs[3]["tool_name"] = "execute_code"
+    for i in range(4, 10):
+        msgs.extend(_round(i, "recent"))
+    result, count = demote_stale_tail_tools(msgs, 0, "s1")
+    assert count == len(cases)
+    for i, (_, expected) in enumerate(cases):
+        stub = result[2 * i + 1]["content"]
+        assert expected in stub and "session_search(" in stub
+        if not expected:
+            assert "FAILED" not in stub
+        (path,) = _pointer_paths(stub)
+        assert path.read_text(encoding="utf-8") == msgs[2 * i + 1]["content"]
+    assert demote_stale_tail_tools(result, 0, "s1") == (result, 0)
+
+
 def test_lean_tail_demotion_archives_the_demoted_originals(home):
     from agent.context_compressor_tail import demote_stale_tail_tools
 

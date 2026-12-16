@@ -792,3 +792,8 @@
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
+
+/* A snapshot provenance line reads in full: source, agent, time and entry count. */
+.library-snapshot-line {
+  white-space: normal;
+}

@@ -129,7 +129,7 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, owner }: 
         title={copy.snapshotTitle}
       >
         {snapshot?.panels.map(panel => (
-          <p className="library-card-sub" data-slot="kept-app-snapshot-panel" key={panel.panel}>
+          <p className="library-card-sub library-snapshot-line" data-slot="kept-app-snapshot-panel" key={panel.panel}>
             {copy.snapshotPanel(
               panel.source ?? appTitle,
               panel.identity,

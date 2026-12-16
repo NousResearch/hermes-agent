@@ -219,7 +219,7 @@ describe('import from another assistant', () => {
     expect(screen.queryByText(/Error invoking remote method/)).toBeNull()
   })
 
-  it.each(['http', 'electron'])('retires a stale preview over %s', async (transport) => {
+  it.each(['http', 'electron'])('retires a stale preview over %s', async transport => {
     $profiles.set([profile('default')])
     vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('tok-old'))
     const stale = '409: {"detail":{"code":"preview_stale","message":"Preview again."}}'
@@ -271,25 +271,30 @@ describe('import from another assistant', () => {
     )
   })
 
-  it('requires a new preview when a save fails after switching connections', async () => {
-    $profiles.set([profile('worker')])
-    $apiRequestScope.set({ connectionId: 'machine-a', profile: null })
-    vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('from-a'))
-    const save = deferred<typeof saved>()
-    vi.mocked(applyPreferenceImport).mockReturnValue(save.promise)
-    openAndPaste('worker')
-    fireEvent.click(screen.getByText('Preview'))
-    fireEvent.click(await screen.findByText('Save 1 fact'))
-    act(() => $apiRequestScope.set({ connectionId: 'machine-b', profile: null }))
-    await act(async () => save.reject(new Error('Disconnected')))
-    expect(screen.queryByText('Save 1 fact')).toBeNull()
-    expect(await screen.findByText(/The connection changed/)).toBeTruthy()
-    fireEvent.click(screen.getByText('Preview'))
-    expect(previewPreferenceImport).toHaveBeenLastCalledWith(
-      { connectionId: 'machine-b', profile: 'worker' },
-      '- Works on drones'
-    )
-  })
+  it.each(['Disconnected', '409: {"detail":{"code":"preview_stale","message":"Preview again."}}'])(
+    'requires a new preview after switching connections on save failure: %s',
+    async failure => {
+      $profiles.set([profile('worker')])
+      $apiRequestScope.set({ connectionId: 'machine-a', profile: null })
+      vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('from-a'))
+      const save = deferred<typeof saved>()
+      vi.mocked(applyPreferenceImport).mockReturnValue(save.promise)
+      openAndPaste('worker')
+      fireEvent.click(screen.getByText('Preview'))
+      fireEvent.click(await screen.findByText('Save 1 fact'))
+      act(() => $apiRequestScope.set({ connectionId: 'machine-b', profile: null }))
+      await act(async () =>
+        save.reject(Object.assign(new Error(failure), failure.startsWith('409') ? { statusCode: 409 } : {}))
+      )
+      expect(screen.queryByText('Save 1 fact')).toBeNull()
+      expect(await screen.findByText(/The connection changed/)).toBeTruthy()
+      fireEvent.click(screen.getByText('Preview'))
+      expect(previewPreferenceImport).toHaveBeenLastCalledWith(
+        { connectionId: 'machine-b', profile: 'worker' },
+        '- Works on drones'
+      )
+    }
+  )
 
   it('ignores a preview that resolves after the dialog closed', async () => {
     $profiles.set([profile('default')])
@@ -423,7 +428,10 @@ describe('import from another assistant', () => {
     // The backend's shape: both lines are saved conflicts pointing at "City: Rome", no in_paste link.
     $profiles.set([profile('default'), profile('worker')])
     vi.mocked(previewPreferenceImport).mockResolvedValue({
-      candidates: [candidate('City: Oslo', 'conflict', 'City: Rome'), candidate('City: Bergen', 'conflict', 'City: Rome')],
+      candidates: [
+        candidate('City: Oslo', 'conflict', 'City: Rome'),
+        candidate('City: Bergen', 'conflict', 'City: Rome')
+      ],
       preview_token: 'tok-saved-pair',
       usage: { limit: 1375, used: 0 },
       user_profile_enabled: true

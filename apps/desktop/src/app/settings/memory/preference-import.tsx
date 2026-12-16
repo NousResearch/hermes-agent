@@ -256,13 +256,14 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
       setTarget(pinned)
     }
 
-    if (inFlight.current === 'preview' || step.kind === 'pick') {
+    // A stale save can already have returned to paste. Warn before sending retained text elsewhere.
+    if (inFlight.current === 'preview' || step.kind === 'pick' || (step.kind === 'paste' && text.trim())) {
       retire()
       setBusy('')
       setStep({ kind: 'paste' })
       setError(p.machineChanged)
     }
-  }, [busy, fixed, owner, p.machineChanged, pinned, seenOwner, step.kind])
+  }, [busy, fixed, owner, p.machineChanged, pinned, seenOwner, step.kind, text])
 
   const runPreview = async () => {
     if (inFlight.current) {

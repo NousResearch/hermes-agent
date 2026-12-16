@@ -277,7 +277,7 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, m
         add = store.messages.append
         add("chat-origin", Msg("user", "remember this: user profile note"))
         add("chat-origin", Msg("assistant", "", tool_calls=_memory_call("c1", "user profile note")))
-        add("chat-origin", Msg("tool", '{"success": true}', tool_name="memory", tool_call_id="c1"))
+        add("chat-origin", Msg("tool", '{"success": true, "duplicate_adds": []}', tool_name="memory", tool_call_id="c1"))
         # A queued proposal and a save to the other file are not the source of this entry.
         for sid, target, result in [("chat-staged", "user", '{"success": true, "staged": true}'),
                                     ("chat-other", "memory", '{"success": true}')]:
@@ -339,9 +339,19 @@ _OK = '{"success": true}'
     ([("assistant", ({"id": "c1", "type": "function", "function": {"name": "memory", "arguments":
         '{"target": "user", "action": "add", "content": "user profile note"}'}},)),
       ("tool", '{"success": true, "message": "Entry already exists (no duplicate added)."}', "c1")], "none"),
+    # A batch add the result lists as a no-op (already present), next to a real save of another entry.
+    ([("assistant", _call("c1", _ADD, {"action": "add", "content": "other fact"})),
+      ("tool", '{"success": true, "message": "Applied 2 operation(s).", "duplicate_adds": [1]}', "c1")], "none"),
+    # A batch result from before no-op adds were listed: a duplicate looked the same as a save.
+    ([("assistant", _call("c1", _ADD)), ("tool", '{"success": true, "message": "Applied 1 operation(s)."}', "c1")],
+     "none"),
+    # Control: the single-add shape names a real save in its message.
+    ([("assistant", ({"id": "c1", "type": "function", "function": {"name": "memory", "arguments":
+        '{"target": "user", "action": "add", "content": "user profile note"}'}},)),
+      ("tool", '{"success": true, "message": "Entry added."}', "c1")], "found"),
     # Control: the same batch also removed a DIFFERENT entry, named by the result.
     ([("assistant", _call("c1", _ADD, {"action": "remove", "old_text": "stale"})),
-      ("tool", '{"success": true, "removed_entries": {"2": "stale fact"}}', "c1")], "found"),
+      ("tool", '{"success": true, "removed_entries": {"2": "stale fact"}, "duplicate_adds": []}', "c1")], "found"),
 ])
 def test_forget_receipt_confirms_origin_only_from_the_calls_own_kept_save(home, rows, origin):
     """An origin is the stored result answering THIS call (the next one, before the next turn) showing

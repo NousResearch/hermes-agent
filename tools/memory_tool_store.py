@@ -598,11 +598,14 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            duplicates = []  # 1-based indexes of adds whose entry was already present (no-ops)
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                if act == "add" and content and content in working:
+                    duplicates.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
@@ -645,12 +648,16 @@ class MemoryStore:
                     result_map = {"replace": replaced, "patch": patched, "remove": removed}.get(op.get("action"))
                     if result_map is not None:
                         result_map[i] = previous_content
-            replaced_fields = {"replaced_entries": replaced} if replaced else {}
+            replaced_fields: dict[str, Any] = {"replaced_entries": replaced} if replaced else {}
             if patched:
                 replaced_fields["patched_entries"] = patched
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
+            if any(op.get("action") == "add" for op in ops):
+                # Always present when the batch adds, so an empty list is proof every add saved
+                # (the uniform "Applied N" message cannot tell a no-op add from a real save).
+                replaced_fields["duplicate_adds"] = duplicates
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 

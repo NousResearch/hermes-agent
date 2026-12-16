@@ -261,10 +261,17 @@ def _kept_save(result: Any, ops: list[dict], text: str) -> bool:
         return False
     if "already exists" in str(result.get("message") or ""):
         return False  # the add was a no-op; this call did not save it
+    # A batch add is a save only when the result lists its no-op adds and this op is not one; a
+    # result from before that list existed cannot tell a duplicate from a save. The single-add
+    # shape says which it was in its message.
+    duplicates = result.get("duplicate_adds")
+    single_add = result.get("message") == "Entry added."
     # op number (1-based, as the result keys it) -> full entry each replace/remove/patch selected
     touched_by = {act: v if isinstance(v := result.get(key), dict) else {} for act, key in _ENTRY_TOUCHED.items()}
     for at, op in enumerate(ops, 1):
         if op.get("action") not in ("add", "replace") or op.get("content") != text:
+            continue
+        if op["action"] == "add" and not single_add and (not isinstance(duplicates, list) or at in duplicates):
             continue
         touched = [touched_by[o["action"]].get(str(i)) for i, o in enumerate(ops[at:], at + 1)
                    if o.get("action") in touched_by]

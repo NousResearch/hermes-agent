@@ -579,6 +579,8 @@ class TestMemoryBatch:
         assert result["success"] is True
         assert store.memory_entries.count("already here") == 1
         assert "brand new" in store.memory_entries
+        # Per-op record of the no-op, so the stored result does not read as a save of it.
+        assert result["duplicate_adds"] == [1]
 
     def test_batch_injection_blocked_rejects_whole_batch(self, store):
         result = json.loads(memory_tool(

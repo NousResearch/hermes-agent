@@ -18,6 +18,7 @@ import time
 import uuid
 import weakref
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
@@ -1754,6 +1755,9 @@ _strip_media_directives = _strip_media_tag_directives
 
 class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
+
+    # Paths removed after delivery. Deferred transports must retain their own copy.
+    staged_media_paths: ContextVar[frozenset[str]] = ContextVar("staged_media_paths", default=frozenset())
 
     # ``format_message`` renders ``` fences as real code blocks (tool-progress then sends a bare
     # fenced terminal command; plain-text platforms get the preview).
@@ -4162,11 +4166,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _extract_response_content(self, response: str, event: MessageEvent, session_key: str,
                                         *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
-        """Split a handler response into deliverable text + attachments. Order matters: MEDIA tags →
-        image URLs → residual directives → bare local paths (skipped for ephemeral notices so config
-        paths stay text; unknown-extension MEDIA tags survive for the bare-path detector). History
-        dedup is bare-path only, off-loop, fail-open. An emptied non-empty response is recovered."""
-        # Captured before extract_media strips it: images then go via send_document (no recompression).
+        """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
+        dedup against history; recover text if extraction leaves nothing to send."""
         force_document = "[[as_document]]" in response
         pre_extract = response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).

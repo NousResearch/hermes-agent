@@ -21,7 +21,7 @@ import hmac
 import base64
 import json
 from pathlib import Path
-import tempfile
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -587,10 +587,15 @@ class TestMediaPublicUrlGuard:
         ad.public_base_url = "https://example.org"
         ad._client = MagicMock()
         ad._send_messages = AsyncMock()
-        with tempfile.TemporaryDirectory(prefix="hermes-media-") as stage:
-            img = Path(stage) / "photo.png"
-            img.write_bytes(b"photo")
-            await ad.send_image_file("Uchat", str(img))
+        from gateway.platforms import docker_media_paths as media
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setattr(media, "_stage_file", lambda path, dest: dest.write_bytes(b"photo"))
+        with ExitStack() as cleanup:
+            files, _ = await media.stage_docker_media([("/docker/workspace/photo.png", False)], [], cleanup)
+            img = files[0][0]
+            await ad.send_image_file("Uchat", img)
+        assert img not in ad.staged_media_paths.get()
+        assert not Path(img).exists()
         assert ad._send_messages.await_args is not None
         url = ad._send_messages.await_args.args[1][0]["originalContentUrl"]
         request = MagicMock(match_info={"token": url.split("/")[-2]})

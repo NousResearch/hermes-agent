@@ -767,8 +767,8 @@ class LineAdapter(BasePlatformAdapter):
         resolved = path.resolve()
         # LINE fetches after send returns, when the gateway drops its private staging
         # directory. Keep an independent link for this URL, not a second media copy.
-        if resolved.parent.name.startswith("hermes-media-") and resolved.parent.parent == Path(tempfile.gettempdir()).resolve():
-            link = resolved.parent.parent / f"line-{secrets.token_hex(16)}{resolved.suffix}"
+        if str(resolved) in self.staged_media_paths.get():
+            link = Path(tempfile.gettempdir()) / f"line-{secrets.token_hex(16)}{resolved.suffix}"
             os.link(resolved, link)
             token = self._register_media(str(link), cleanup=True)
             asyncio.get_running_loop().call_later(self._media_ttl, self._expire_link, str(link))

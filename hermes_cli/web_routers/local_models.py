@@ -41,6 +41,7 @@ from hermes_cli.local_runtime import (
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
 from pm.filesystem import lock_path
+from utils import atomic_write_text
 
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
 from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem, split_parts
@@ -191,6 +192,7 @@ def _record_rate(job: dict[str, Any], done: int) -> None:
 
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     out = dict(job)
+    out.pop("_stop_generation", None)
     running = _RUNNING.get(job["job_id"], {})
     pause = running.get("pause")
     out["pause_requested"] = bool(pause is not None and pause.is_set() and out["status"] == "running")
@@ -740,13 +742,21 @@ def _server_control():
         os.close(fd)
 
 
+def _stop_generation() -> str:
+    # The server is shared across profiles and processes; enabled is profile-local.
+    try:
+        return supervisor.state_path().with_suffix(".stop").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
 @_server_control()
 def _resume_after_install(job: dict[str, Any], engine: binaries.Engine) -> None:
     # An upgrade can remove the bundled engine but leave the user's setup intact.
     # Re-read their intent after the download; never turn a stopped runtime back on.
     config = config_mod.load_config_readonly()
     section = config.get("local_runtime") or {}
-    if not section.get("enabled") or not bootstrap.staged_models():
+    if job["_stop_generation"] != _stop_generation() or not section.get("enabled") or not bootstrap.staged_models():
         return
     if bootstrap.get_supervisor() is not None or _state_endpoint() is not None:
         return
@@ -759,6 +769,9 @@ def _resume_after_install(job: dict[str, Any], engine: binaries.Engine) -> None:
 
 @router.post("/api/local-models/runtime/install")
 def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str] = None):
+    # One snapshot covers preflight, pause/resume and the CLI's subsequent activation.
+    with _http_error(502):
+        stop_generation = _stop_generation()
     with _config_profile_scope(profile):
         # Match status: auto may already serve a fallback, not the preferred build we're installing.
         requested = body.backend or _runtime_section().get("backend") or "auto"
@@ -767,6 +780,7 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
         was_current = previous is None or binaries.installed_engine(backend, allow_outdated=False) is not None
 
     job = _job("runtime-install", f"llama.cpp {tag} ({backend})")
+    job["_stop_generation"] = stop_generation
     owed = {"restart": False}  # survives a pause: resume runs this job's ``run`` again
 
     def update(engine: binaries.Engine):
@@ -978,6 +992,7 @@ def _stop_server() -> None:
         bootstrap.shutdown_local_runtime()
     else:
         _terminate_state_pid()
+    atomic_write_text(supervisor.state_path().with_suffix(".stop"), uuid.uuid4().hex)
     _set_runtime_enabled(False)
 
 
@@ -1040,7 +1055,8 @@ async def local_models_activate(body: ModelActivateBody, profile: Optional[str] 
     return _activate_model(body.model_id, profile)
 
 
-def _activate_model(model_id: str, profile: str | None = None, *, require_enabled: bool = False):
+def _activate_model(model_id: str, profile: str | None = None, *, require_enabled: bool = False,
+                    stop_generation: str | None = None):
     # Split variants stage under their first part — resolve like the other routes.
     if model_id not in bootstrap.staged_model_ids():
         raise HTTPException(status_code=404, detail=f"{model_id} is not downloaded")
@@ -1052,7 +1068,8 @@ def _activate_model(model_id: str, profile: str | None = None, *, require_enable
         # thread (the contextvar override must be set where the write happens).
         with _config_profile_scope(profile), _server_control():
             config = config_mod.load_config()
-            if require_enabled and not (config.get("local_runtime") or {}).get("enabled"):
+            if ((stop_generation is not None and stop_generation != _stop_generation())
+                    or (require_enabled and not (config.get("local_runtime") or {}).get("enabled"))):
                 raise RuntimeError("The local server was turned off during installation. The default model is unchanged.")
             _ensure_server(job, config, model_id,
                            fail_detail=_SERVER_START_FAILED, skip_msg="activate rescan check skipped")

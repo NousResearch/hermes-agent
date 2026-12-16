@@ -178,6 +178,7 @@ def _model_flow_local(config, current_model=""):
         model_id = staged[idx - len(choices)]["id"]
         name = model_id
 
+    stop_generation = None
     if not status["runtime_installed"]:
         if not prompt_yes_no(f"  Download the llama.cpp engine ({status['configured_tag']})?", True):
             print("No change.")
@@ -185,8 +186,12 @@ def _model_flow_local(config, current_model=""):
         job_id = _start(lm, lambda: lm.local_models_runtime_install(lm.RuntimeInstallBody()))
         if job_id is None or _follow_job(lm, job_id) != "done":
             return
+        with lm._JOBS_LOCK:
+            stop_generation = lm._JOBS[job_id]["_stop_generation"]
     # An explicit pick can turn on a disabled server, but not undo a later stop during recovery.
     recovering = not status["runtime_installed"] and status["enabled"]
-    job_id = _start(lm, lambda: lm._activate_model(model_id, require_enabled=recovering))
+    job_id = _start(lm, lambda: lm._activate_model(
+        model_id, require_enabled=recovering, stop_generation=stop_generation,
+    ))
     if job_id is not None and _follow_job(lm, job_id) == "done":
         print(f"Default model set to: {name} (via Local models · llama.cpp)")

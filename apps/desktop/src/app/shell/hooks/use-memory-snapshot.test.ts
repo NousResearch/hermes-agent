@@ -3,9 +3,11 @@ import type { SessionMemorySnapshotResult } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $freshSessionRequest } from '@/store/profile'
+
 import { deferred } from '../../../test/deferred'
 
-import { useMemorySnapshot } from './use-memory-snapshot'
+import { startFreshChatForMemory, useMemorySnapshot } from './use-memory-snapshot'
 
 type GatewayRequester = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -66,5 +68,15 @@ describe('useMemorySnapshot', () => {
     await act(async () => {})
     expect(result.current.status).toBe('unsupported')
     expect(result.current.snapshot).toBeNull()
+  })
+
+  it('starts a fresh chat only while the receipt’s chat is still the focused one', () => {
+    const before = $freshSessionRequest.get()
+
+    expect(startFreshChatForMemory('a', 'b')).toBe(false)
+    expect($freshSessionRequest.get()).toBe(before)
+
+    expect(startFreshChatForMemory('a', 'a')).toBe(true)
+    expect($freshSessionRequest.get()).toBe(before + 1)
   })
 })

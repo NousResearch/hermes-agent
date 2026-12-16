@@ -499,6 +499,22 @@ export const zhHantChrome = {
           questionNamed: title => `將「${title}」壓縮為摘要？`,
           working: '正在壓縮…'
         },
+        memory: {
+          changed: '已變更',
+          entries: n => `${n} 筆`,
+          freshChat: '開始新對話',
+          loading: '正在檢查記憶…',
+          none: '無',
+          notes: '智慧體筆記',
+          now: value => `目前 ${value}`,
+          profile: '使用者檔案',
+          same: '最新',
+          staleHint: '此對話載入記憶後，記憶已變更。此對話保留已載入的內容；新對話會載入目前的記憶。',
+          title: '此對話的記憶',
+          unavailable: '記憶狀態暫時無法使用',
+          unknown: '未記錄',
+          unknownHint: '此對話尚未記錄它載入了哪些記憶。'
+        },
         empty: '尚無上下文資料',
         loading: '正在載入明細…',
         percentFull: percent => `已用 ${percent}%`,

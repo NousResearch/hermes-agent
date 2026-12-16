@@ -18,6 +18,8 @@ import { cn } from '@/lib/utils'
 import type { ContextBreakdown, ContextUsageCategory, UsageStats } from '@/types/hermes'
 
 import type { CompactConversationAction } from './hooks/use-compact-conversation'
+import type { MemorySnapshotState } from './hooks/use-memory-snapshot'
+import { MemorySnapshotSection } from './memory-snapshot-section'
 import { StatusbarMenuCloseContext } from './statusbar-controls'
 
 interface ContextUsagePanelProps {
@@ -25,6 +27,8 @@ interface ContextUsagePanelProps {
   /** Omitted by surfaces that cannot act on the session: numbers only. */
   compact?: CompactConversationAction
   loading: boolean
+  /** The chat's memory receipt; omitted by surfaces that cannot open a chat. */
+  memory?: { onStartFresh: (sessionId: string) => void; state: MemorySnapshotState }
   /** The focused chat's cached model catalog; its route's plan allowance is drawn from it. */
   routeCatalog?: ModelOptionsResult | null
   usage: UsageStats
@@ -35,7 +39,7 @@ interface ContextUsagePanelProps {
  *  popover opens with its numbers already in hand. `usage` is the gauge's
  *  merged figure — measured occupancy when the backend has it, the estimate
  *  otherwise — so the header and the bar can never disagree. */
-export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, usage }: ContextUsagePanelProps) {
+export function ContextUsagePanel({ breakdown, compact, loading, memory, routeCatalog, usage }: ContextUsagePanelProps) {
   const { allowance, nowMs } = useLiveRouteAllowance(routeCatalog)
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel
@@ -105,6 +109,8 @@ export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, u
       {!loading && !categories.length && <p className="text-[0.6875rem] text-muted-foreground">{copy.empty}</p>}
 
       {compact && <CompactConversationRow compact={compact} />}
+
+      {memory && <MemorySnapshotSection onStartFresh={memory.onStartFresh} state={memory.state} />}
 
       {allowance && <PlanAllowanceSection allowance={allowance} nowMs={nowMs} />}
     </div>

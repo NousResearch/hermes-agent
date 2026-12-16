@@ -4505,6 +4505,22 @@ export const zhOverrides = {
           questionNamed: title => `将“${title}”压缩为摘要？`,
           working: '正在压缩…'
         },
+        memory: {
+          changed: '已更改',
+          entries: n => `${n} 条`,
+          freshChat: '开始新对话',
+          loading: '正在检查记忆…',
+          none: '无',
+          notes: '智能体笔记',
+          now: value => `当前 ${value}`,
+          profile: '用户档案',
+          same: '最新',
+          staleHint: '此对话加载记忆后，记忆已更改。此对话保留已加载的内容；新对话会加载当前记忆。',
+          title: '此对话的记忆',
+          unavailable: '记忆状态暂不可用',
+          unknown: '未记录',
+          unknownHint: '此对话尚未记录它加载了哪些记忆。'
+        },
         empty: '暂无上下文数据',
         loading: '正在加载明细…',
         percentFull: percent => `已用 ${percent}%`,

@@ -3563,6 +3563,22 @@ export const jaOverrides = {
           questionNamed: title => `「${title}」を要約に圧縮しますか？`,
           working: '圧縮中…'
         },
+        memory: {
+          changed: '変更あり',
+          entries: n => `${n} 件`,
+          freshChat: '新しいチャットを開始',
+          loading: 'メモリを確認中…',
+          none: 'なし',
+          notes: 'エージェントのメモ',
+          now: value => `現在 ${value}`,
+          profile: 'ユーザープロフィール',
+          same: '最新',
+          staleHint: 'このチャットが読み込んだ後にメモリが変更されました。このチャットは読み込んだ内容のままです。新しいチャットでは現在のメモリが読み込まれます。',
+          title: 'このチャットのメモリ',
+          unavailable: 'メモリの状態は現在利用できません',
+          unknown: '未記録',
+          unknownHint: 'このチャットは読み込んだメモリをまだ記録していません。'
+        },
         empty: 'コンテキストデータはまだありません',
         loading: '内訳を読み込み中…',
         percentFull: percent => `${percent}% 使用中`,

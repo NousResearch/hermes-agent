@@ -4051,6 +4051,22 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           questionNamed: (title: string) => string
           working: string
         }
+        memory: {
+          changed: string
+          entries: (count: number) => string
+          freshChat: string
+          loading: string
+          none: string
+          notes: string
+          now: (value: string) => string
+          profile: string
+          same: string
+          staleHint: string
+          title: string
+          unavailable: string
+          unknown: string
+          unknownHint: string
+        }
         empty: string
         loading: string
         percentFull: (percent: number) => string

@@ -1,5 +1,8 @@
 import type { SessionMemorySnapshotResult } from '@hermes/shared'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+
+import { requestFreshSession } from '@/store/profile'
+import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 
 interface MemorySnapshotOptions {
   busy: boolean
@@ -17,6 +20,22 @@ export interface MemorySnapshotState {
   sessionId: null | string
   snapshot: SessionMemorySnapshotResult | null
   status: MemorySnapshotStatus
+}
+
+/** The receipt's "start a new chat": the app's own New-chat command (the redesigned sidebar's row
+ *  when mounted, else the plain fresh draft). It opens an empty draft and touches nothing in the
+ *  chat the user leaves, so nothing typed or sent there is resent. Refuses when the chat the receipt
+ *  describes is no longer the focused one (focus moved while the popover was open). */
+export function startFreshChatForMemory(target: string, focused: null | string): boolean {
+  if (!target || target !== focused) {
+    return false
+  }
+
+  if (!requestSimplifiedNewSession()) {
+    requestFreshSession()
+  }
+
+  return true
 }
 
 function isMethodNotFound(error: unknown): boolean {
@@ -57,7 +76,11 @@ export function useMemorySnapshot({ busy, enabled, requestGateway, sessionId }: 
     void requestGateway<SessionMemorySnapshotResult>('session.memory_snapshot', { session_id: sessionId })
       .then(snapshot => {
         if (!cancelled) {
-          setFetched({ sessionId, snapshot: snapshot ?? null, status: snapshot ? 'ready' : 'error' })
+          // A payload without scopes is not a receipt (a different handler answered): show nothing
+          // about this chat's memory rather than guess.
+          const valid = Array.isArray(snapshot?.scopes) && (snapshot.state === 'known' || snapshot.state === 'unknown')
+
+          setFetched({ sessionId, snapshot: valid ? snapshot : null, status: valid ? 'ready' : 'error' })
         }
       })
       .catch(error => {
@@ -71,9 +94,10 @@ export function useMemorySnapshot({ busy, enabled, requestGateway, sessionId }: 
     }
   }, [busy, enabled, requestGateway, sessionId])
 
-  if (!enabled || !sessionId || fetched?.sessionId !== sessionId) {
-    return { sessionId, snapshot: null, status: enabled && sessionId ? 'loading' : 'idle' }
-  }
+  const current = enabled && sessionId && fetched?.sessionId === sessionId ? fetched : null
+  const idle = !enabled || !sessionId
+  const snapshot = current?.snapshot ?? null
+  const status: MemorySnapshotStatus = current?.status ?? (idle ? 'idle' : 'loading')
 
-  return { sessionId, snapshot: fetched.snapshot, status: fetched.status }
+  return useMemo(() => ({ sessionId, snapshot, status }), [sessionId, snapshot, status])
 }

@@ -4,12 +4,13 @@ gateway forwarding.
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import inspect
 import re
 from fastapi import HTTPException
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from cron.job_definition import PausedDraftConflict, create_paused_draft
 from hermes_cli.config import cfg_get
 from hermes_cli.web_models import CronJobCreate
@@ -357,6 +358,43 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
         raise HTTPException(status_code=400, detail=str(e))
 
 
+# The execution a manual Run now claimed, for the route answering that click. The run paths keep
+# their boolean answers (``fire_due``, the web_deps seam); they note the claim's exact id here.
+_MANUAL_EXECUTION: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "cron_manual_execution", default=None)
+
+
+@contextlib.contextmanager
+def manual_execution_capture() -> Iterator[dict]:
+    """Collect the ``execution_id`` a manual run claims inside this block (absent when none named)."""
+    box: dict = {}
+    token = _MANUAL_EXECUTION.set(box)
+    try:
+        yield box
+    finally:
+        _MANUAL_EXECUTION.reset(token)
+
+
+def _note_manual_execution(execution_id: Any) -> None:
+    box = _MANUAL_EXECUTION.get()
+    if box is not None and isinstance(execution_id, str) and execution_id:
+        box["execution_id"] = execution_id
+
+
+def _fire_manual_run(provider: Any, job_id: str, claim: dict) -> bool:
+    """``provider.fire_due(job_id, **claim)``, noting the claimed execution. A provider on the base
+    ``fire_due`` (claim then run) is driven through those same two phases, so the exact claim is
+    visible; one overriding ``fire_due`` keeps its own call and names no execution."""
+    from cron.scheduler_provider import CronScheduler
+    if getattr(type(provider), "fire_due", None) is not CronScheduler.fire_due:
+        return bool(provider.fire_due(job_id, adapters=None, loop=None, **claim))
+    claimed_job = provider.claim_fire(job_id, **claim)
+    if claimed_job is None:
+        return False
+    _note_manual_execution(claimed_job.get("execution_id"))
+    return bool(provider.fire_claimed(claimed_job, adapters=None, loop=None))
+
+
 def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False) -> bool:
     """Run ONE due cron job for ``profile`` via the scheduler provider's ``fire_due``.
 
@@ -376,12 +414,12 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
                     detail=(
                         f"Cron provider '{getattr(provider, 'name', 'custom')}' "
                         "does not support atomic forced firing of paused jobs"))
-            return bool(provider.fire_due(job_id, adapters=None, loop=None, force=True))
+            return _fire_manual_run(provider, job_id, {"force": True})
         # Off-tick run-now: never stamp next_run_at as the occurrence (#104790); third-party
         # providers without the kwarg keep the legacy call.
         if provider_fire_due_accepts(provider, "manual"):
-            return bool(provider.fire_due(job_id, adapters=None, loop=None, manual=True))
-        return bool(provider.fire_due(job_id, adapters=None, loop=None))
+            return _fire_manual_run(provider, job_id, {"manual": True})
+        return _fire_manual_run(provider, job_id, {})
 
 
 def _profile_env_value(home: Path, key: str) -> str:
@@ -615,6 +653,8 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
         raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
     status, body = answer
     if status in (200, 202):
+        if body.get("claimed"):
+            _note_manual_execution(body.get("execution_id"))
         return bool(body.get("claimed"))
     raise HTTPException(status_code=status, detail=str(body.get("error") or "cron run refused by the gateway"))
 

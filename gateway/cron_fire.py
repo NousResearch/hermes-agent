@@ -233,7 +233,10 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
             return _answer(200, claimed=False, job_id=job_id)
         _run_detached(job_id, _ADMISSIONS.release, provider.fire_claimed, claimed_job, **run_kwargs)
         handoff["detached"] = True
-        return _answer(202, claimed=True, job_id=job_id)
+        # The exact attempt this claim created, so the dashboard can follow THIS run, never a guess.
+        execution_id = claimed_job.get("execution_id")
+        identity = {"execution_id": execution_id} if isinstance(execution_id, str) and execution_id else {}
+        return _answer(202, claimed=True, job_id=job_id, **identity)
 
 
 def cron_run_now_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
@@ -242,5 +245,6 @@ def cron_run_now_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
     and its delivery live here, with the live adapters. Owner-only like the socket's other private
     verbs; no fire token, since no external scheduler is calling. Params: ``job_id``, ``home`` (the
     job's profile home) and ``force`` (a paused job: resume and claim atomically). Answers once the
-    claim is decided: ``claimed`` true (202) or false (200, another scheduler holds it)."""
+    claim is decided: ``claimed`` true (202) or false (200, another scheduler holds it). A split-fire
+    claim's 202 also names its ``execution_id``; a legacy ``fire_due`` provider's does not."""
     return _profile_verb(runner, loop, _run_now)

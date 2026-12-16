@@ -9,7 +9,7 @@ tier: community
 category: platform
 docs_url: https://meshchief.com/hermes/
 requires_hermes: ">=0.23.0"
-image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/e8965621195cbc9d390d3d07106e65b299e36c23/assets/icon.png
+image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/a3696ca54002d5811c233294c5d477e08789b09f/assets/icon.png
 readme: true
 platforms:
   - linux

@@ -158,8 +158,8 @@ class WorkerChannel:
         self.stream = stream
         self.lock = threading.Lock()
 
-    def send(self, kind, **payload):
-        data = encode_frame({'type': kind, **payload})
+    def send(self, frame_type, **payload):
+        data = encode_frame({'type': frame_type, **payload})
         with self.lock:
             self.stream.write(data)
             self.stream.flush()

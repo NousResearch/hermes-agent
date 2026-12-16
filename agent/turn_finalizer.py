@@ -193,14 +193,7 @@ def _resolve_budget_fallback(
                 )
             _summary_start = time.time()
             try:
-                before = getattr(agent, "session_api_calls", 0)
                 final_response = agent._handle_max_iterations(messages, api_call_count)
-                # Summary replies are billed outside the iteration loop. Propagate a stop
-                # even if it prevented only the retry, or the last reply exhausted the cap.
-                if getattr(agent, "spend_ceiling_usd", None) is not None:
-                    calls = api_call_count + (getattr(agent, "session_api_calls", 0) - before)
-                    if (stop := stop_before_call(agent, calls)) is not None:
-                        _turn_exit_reason, final_response, spend_ceiling_report = stop
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect
@@ -723,6 +716,7 @@ def finalize_turn(
     vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
 
     agent._empty_response_retry_hint = None
+    before_summary = getattr(agent, "session_api_calls", 0)
     (final_response, _turn_exit_reason, preserved_verification_fallback, interrupted,
      spend_ceiling_report) = _resolve_budget_fallback(
         agent, final_response=final_response, api_call_count=api_call_count,
@@ -732,6 +726,13 @@ def finalize_turn(
         _pending_verification_response_previewed=_pending_verification_response_previewed,
         logger=logger, spend_ceiling_report=spend_ceiling_report,
     )
+
+    # Summary requests are billed, but do not consume extra iteration slots.
+    spend_calls = api_call_count
+    if getattr(agent, "spend_ceiling_usd", None) is not None:
+        spend_calls += getattr(agent, "session_api_calls", 0) - before_summary
+        if spend_calls > api_call_count and not interrupted and (stop := stop_before_call(agent, spend_calls)):
+            _turn_exit_reason, final_response, spend_ceiling_report = stop
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
@@ -918,7 +919,7 @@ def finalize_turn(
         "session_id": agent.session_id,
         # The invocation's spend-ceiling stop (agent/spend_ceiling.py), read for the one-shot exit code;
         # without a stop, its running total, which the client carries into the invocation's next turn.
-        **({"spend_ceiling": report} if (report := spend_ceiling_report or spend_tally(agent, api_call_count))
+        **({"spend_ceiling": report} if (report := spend_ceiling_report or spend_tally(agent, spend_calls))
            is not None else {}),
     }
     if agent._tool_guardrail_halt_decision is not None:

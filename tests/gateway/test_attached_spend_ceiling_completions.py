@@ -480,13 +480,18 @@ async def test_a_plain_managed_run_after_a_ceiling_keeps_its_completion_unbound(
         async def managed_turn(event):  # the worker side of a managed turn, in its own memory
             seen.append((event.text, cli_turn(event.message_id).get('spend_ceiling')))
             if event.text in ('BUDGET', 'PLAIN'):
-                key, frames = f'proc_{event.text.lower()}', []
+                from io import BytesIO
+                from agent.managed_worker import WorkerChannel, read_frame
+                key, pipe = f'proc_{event.text.lower()}', BytesIO()
+                channel = WorkerChannel(pipe)
                 request = {'producer_v1': list(spend_ceiling.current_producer())}
                 with monkeypatch.context() as m, worker_turn_scope({'policy': {'request_json': json.dumps(request)}}), \
-                        spend_ceiling.relay_unbudgeted(lambda kind, k: frames.append({'type': 'producer', 'kind': kind, 'key': k})):
+                        spend_ceiling.relay_unbudgeted(lambda kind, k: channel.send('producer', kind=kind, key=k)):
                     m.setattr('agent.runtime_session_store.is_worker_process', lambda: True)
                     spend_ceiling.record_producer('process', key)
                 spend_ceiling._PRODUCED.pop(('process', key), None)  # the worker exits with its turn
+                pipe.seek(0)
+                frames = [read_frame(pipe)] if pipe.getvalue() else []
                 relayed.extend(frames)
                 assert all(worker_producer_frame(f) for f in frames)  # the owner's frame loop (execute_managed)
             return 'ok'

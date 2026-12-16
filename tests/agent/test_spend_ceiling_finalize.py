@@ -179,11 +179,34 @@ def test_turn_limit_summary_and_its_retry_are_metered_and_gated(run_turn, monkey
     assert run_turn.agent.session_api_calls == 2
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_unpriced_summary_is_unknown_only_for_this_invocation(run_turn, monkeypatch, strict):
+    from agent import turn_usage
+    original = turn_usage.set_response_cost_status
+
+    def record(agent, status, source):
+        original(agent, "unknown" if len(_ToolCallingProvider.requests) == 2 else status, source)
+
+    monkeypatch.setattr(turn_usage, "set_response_cost_status", record)
+    _cost_each(monkeypatch, "0.000035")
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", _PRIMARY_ONLY_PRICED)
+    result, _ = run_turn(max_iterations=1, ceiling=1.00, strict=strict)
+    assert len(_ToolCallingProvider.requests) == (2 if strict else 3)
+    assert result["spend_ceiling"]["cost_status"] == "unknown"
+    if strict:
+        assert turn_exit_code(result, kanban_worker=False) == 5
+        assert result["spend_ceiling"]["cause"] == "response_unmetered"
+        return
+    spend_ceiling.bind(run_turn.agent, 1.00, False)
+    assert spend_ceiling.tally(run_turn.agent, 0)["cost_status"] == "estimated"
+
+
 def test_turn_limit_summary_under_the_ceiling_keeps_its_retry_and_meters_every_call(run_turn, monkeypatch):
     _cost_each(monkeypatch, "0.000035")
     result, _ = run_turn(max_iterations=1, ceiling=1.00)
     assert len(_ToolCallingProvider.requests) == 3
     assert result["spend_ceiling"]["estimated_usd"] == 0.000105
+    assert result["spend_ceiling"]["model_calls"] == 3
     assert result["spend_ceiling"].get("stop") is None
 
 

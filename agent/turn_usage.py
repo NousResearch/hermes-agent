@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
+from agent.spend_ceiling import note_unmetered
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, resolve_billing_route, with_served_service_tier
@@ -148,6 +149,7 @@ def set_response_cost_status(agent: Any, status: str, source: str) -> None:
     agent.session_cost_status, agent.session_cost_source = status, source
     if status == "unknown":
         agent.session_cost_unmetered = True
+        note_unmetered(agent)
 
 
 def _usage_less_cost_status(agent: Any) -> tuple[str, str]:

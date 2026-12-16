@@ -118,6 +118,20 @@ export const enBoot = {
       confirmKeepWaiting: 'Keep waiting',
       confirmStart: 'Start anyway',
       startAnywayRefused: 'What holds the install changed before Hermes could start. Review it and try again.'
+    },
+    crashNotice: {
+      rendererTitle: 'Hermes reloaded its window',
+      rendererMessage: reason =>
+        `The window stopped unexpectedly (Chromium reported: ${reason}) and Hermes reloaded it. Chats saved before then are kept.`,
+      killedHint:
+        '“killed” means something outside the window ended it — often the system reclaiming memory, but it can be another program too.',
+      uncleanTitle: "Hermes didn't close normally last time",
+      uncleanMessage:
+        'Hermes last stopped without a normal quit — for example a crash, a force-quit, the system ending it when memory ran low, or the computer shutting down. Chats saved before then are kept; a reply that was still in progress may be incomplete.',
+      nextSteps:
+        'If this keeps happening, open the logs, or run `hermes debug share` in a terminal to make a diagnostics report you can review before sharing it with Hermes support. Nothing was sent automatically.',
+      openLogs: 'Open logs',
+      getHelp: 'Get help'
     }
   }
 } satisfies Pick<Translations, 'boot'>

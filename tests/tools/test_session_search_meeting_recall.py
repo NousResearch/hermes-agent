@@ -5,6 +5,7 @@ import json
 import pytest
 
 import tools.session_search_tool as sst
+from agent.meeting_recall import mark_meeting
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -30,15 +31,17 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def policy(monkeypatch):
-    """Mock of agent.meeting_recall.can_recall: s_meet is withheld; records every call."""
-    calls = []
+def policy(db):
+    mark_meeting(db, "s_meet", meeting_id="sync", workspace="group")
 
-    def can_recall(store, session_id, *, current_session_id=None):
-        calls.append((session_id, current_session_id))
-        return session_id != "s_meet"
-    monkeypatch.setattr(sst, "can_recall", can_recall)
-    return calls
+
+def test_browse_reaches_ordinary_chats_beyond_hidden_meetings(db, policy):
+    for n in range(45):
+        sid = f"private-{n}"
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, {"role": "user", "content": "private meeting"})
+        mark_meeting(db, sid, meeting_id=sid, workspace="group")
+    assert [row["session_id"] for row in _run(db)["results"]] == ["s_plain"]
 
 
 def _run(db, **kw):
@@ -53,7 +56,6 @@ def test_automatic_recall_withholds_meeting_and_its_carriers(db, policy, query):
         dumped = json.dumps({k: v for k, v in out.items() if k not in ("query", "relaxed_from")})
         for leaked in ("forty percent", "pricing sync", "s_meet", "summary"):
             assert leaked not in dumped, (query, out)
-    assert ("s_meet", "s_asker") in policy
     assert {r["session_id"] for r in _run(db, query="pricing decision")["results"]} == {"s_plain"}
 
 

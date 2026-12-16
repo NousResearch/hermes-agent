@@ -242,34 +242,20 @@ class _RecallGate:
 
     Recording a meeting is not consent to resurface it in an unrelated chat, so every automatic path (keyword,
     title, browse, any-term retry, lineage expansion) asks the policy BEFORE it reads a snippet, title or window.
-    A candidate also inherits the verdict of each ancestor whose transcript it carries (compression, branch,
-    delegation); the walk stops at a fresh-reset boundary, whose child starts empty. A policy error denies."""
+    can_recall owns lineage and reset boundaries. A policy error denies."""
 
     def __init__(self, persistence, current_session_id: str | None):
         self._persistence, self._current = persistence, current_session_id
         self._verdicts: dict[str, bool] = {}
 
-    def _allows_one(self, sid: str) -> bool:
+    def allows(self, sid: str | None) -> bool:
+        if not sid:
+            return False
         if sid not in self._verdicts:
             self._verdicts[sid] = _quiet(
                 lambda: bool(can_recall(self._persistence, sid, current_session_id=self._current)), False,
                 "meeting recall policy failed for %s", sid)
         return self._verdicts[sid]
-
-    def allows(self, session_id: str | None) -> bool:
-        visited: set[str] = set()
-        cur = session_id
-        while cur and cur not in visited:
-            visited.add(cur)
-            if not self._allows_one(cur):
-                return False
-            meta = _get_session_meta(self._persistence, cur)
-            parent = meta.parent_session_id if meta is not None else None
-            parent_meta = _get_session_meta(self._persistence, parent) if parent else None
-            if parent_meta is not None and parent_meta.end_reason in _FRESH_RESET_END_REASONS:
-                break
-            cur = parent
-        return bool(session_id)
 
 
 def _session_left_live_context(persistence, session_id: str) -> bool:
@@ -887,24 +873,38 @@ def _derived_preview(preview: Any) -> str:
     return redact_derived_text(text)
 
 
+def _visible_recent(persistence, limit, hidden, gate):
+    """Grow the indexed window only when hidden rows crowd out visible chats.
+
+    The bounded store has no offset. Share its three-second budget across reads and
+    stop at its 2048-candidate ceiling. Never hydrate a full rich history here.
+    """
+    deadline = time.monotonic() + 3.0
+    window = limit + 15
+    seen = set()
+    while (remaining := deadline - time.monotonic()) > 0:
+        rows = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
+            limit=window, exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=remaining))
+        for row in rows:
+            sid = row.session_id
+            if sid not in seen and sid not in hidden and gate.allows(sid):
+                yield row
+            seen.add(sid)
+        if len(rows) < window or window >= 2048:
+            return
+        window = min(window * 2, 2048)
+
+
 def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
     """Browse shape: metadata for the most recent sessions (no LLM, no FTS5)."""
     def _browse():
-        # Never use the rich session listing ordered by last activity here: it walks every
-        # compression chain and derives activity/previews before LIMIT, which can
-        # monopolise a gateway callback for minutes on a multi-GB state.db. The
-        # bounded browse query preselects an indexed candidate set and carries a
-        # cooperative SQLite VM cancellation deadline.
-        sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
-            limit=limit + 15,  # extra so we can skip current / compression roots
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
         # it. /new-reset children carry no transcript — keep that root browsable.
         hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
         gate = _RecallGate(persistence, current_session_id)
-        listed = islice((x for x in sessions if x.session_id not in hidden and gate.allows(x.session_id)), limit)
+        listed = islice(_visible_recent(persistence, limit, hidden, gate), limit)
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
             "title": redact_derived_text(s.title) or None,

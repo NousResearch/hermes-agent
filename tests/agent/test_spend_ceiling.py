@@ -83,3 +83,29 @@ def test_a_usage_less_response_is_unmetered_even_after_a_priced_one(monkeypatch)
     assert agent.session_cost_status == "unknown"
     stop = spend_ceiling.stop_before_call(agent, 2)
     assert stop[2]["cause"] == "response_unmetered" and _stopped(stop) == spend_ceiling.UNPRICED_EXIT_CODE
+
+def test_a_subagent_s_unpriced_calls_stop_a_strict_parent_at_any_depth(monkeypatch):
+    """A child (or grandchild) whose calls went unpriced reports ``cost_usd`` 0 / ``cost_status`` unknown:
+    the parent's total is then a lower bound, never an \"estimated\" amount a strict ceiling may trust."""
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", lambda *a, **k: True)
+    from agent.subagents.results import _finalize_child_results
+
+    def agent(**kw):
+        return SimpleNamespace(model="m", provider="custom", base_url=None, api_key=None, session_api_calls=1,
+                               session_estimated_cost_usd=0.01, session_cost_status="estimated", **kw)
+
+    parent = agent()
+    spend_ceiling.bind(parent, 1.0, True)
+    def finish(who, status, cost):
+        _finalize_child_results(
+            [{"task_index": 0, "status": "completed", "summary": "ok", "api_calls": 1, "_child_cost_usd": cost,
+              "cost_status": status}], [{"goal": "g"}], [(0, {"goal": "g"}, None)], who)
+    finish(parent, "estimated", 0.2)
+    assert spend_ceiling.stop_before_call(parent, 1) is None  # a priced child keeps the run going
+    finish(parent, "unknown", 0.0)
+    stop = spend_ceiling.stop_before_call(parent, 1)
+    assert stop and stop[2]["cause"] == "response_unmetered", "an unpriced child rolled up as estimated"
+    # Nested: the middle child itself was priced, but its own child was not.
+    middle = agent()
+    finish(middle, "unknown", 0.0)
+    assert middle.subagent_spend_unmetered and spend_ceiling.stop_before_call(middle, 1) is None  # no ceiling

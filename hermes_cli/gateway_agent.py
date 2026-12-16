@@ -1502,15 +1502,17 @@ class GatewayAgent:
         # cumulative count, which moves per response, so an unanswered ask stays main's ``~`` estimate.
         counted = isinstance(calls, int) and not isinstance(calls, bool) and not out.get("interrupted")
         self._turn_api_calls = calls if counted else None
-        self._tally_spend(out)
+        self._tally_spend(out, admitted=bool(turn.admission or receipt), stored=bool(stored))
         self._apply_usage(stored, usage, turn)
         return out
 
-    def _tally_spend(self, out):
+    def _tally_spend(self, out, *, admitted=False, stored=True):
         """Carry this invocation's spend into its next turn. A ceilinged turn's result reports the
         invocation's running total (``agent/spend_ceiling.tally``); a turn that answered without one
         (an adopted turn the gateway admitted, a worker that died) spent an unknown amount, which a
-        ``--require-pricing`` run refuses to continue past."""
+        ``--require-pricing`` run refuses to continue past. An admitted turn with no stored result at
+        all (a lost worker settles ``unknown`` with none) counts as unmetered too: the default
+        ``api_calls`` of 0 is not a report that it made no call."""
         if getattr(self, "spend_ceiling_usd", None) is None:
             return
         report = out.get("spend_ceiling")
@@ -1519,7 +1521,7 @@ class GatewayAgent:
             self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
             if report.get("cost_status") == "unknown" and (report.get("model_calls") or 0) > 0:
                 self.spend_ceiling_prior_unmetered = True
-        elif (out.get("api_calls") or 0) > 0:
+        elif (out.get("api_calls") or 0) > 0 or (admitted and not stored):
             self.spend_ceiling_prior_unmetered = True
 
         balance = vars(self).get("_invocation_spend")

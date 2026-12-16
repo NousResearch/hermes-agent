@@ -70,6 +70,13 @@ def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: floa
     agent.spend_ceiling_unattributed = bool(unattributed and ceiling_usd is not None)
 
 
+def note_unmetered(agent: Any) -> None:
+    """Spend this invocation made outside the agent's own responses (a subagent whose calls went
+    unpriced) has no known amount: the total stays a lower bound and ``strict`` refuses the next call."""
+    if bound_ceiling(agent) is not None:
+        agent.spend_ceiling_prior_unmetered = True
+
+
 def bound_ceiling(agent: Any) -> Optional[float]:
     """Only budgeted invocations bind a limit; other agents may lack the field entirely."""
     return getattr(agent, "spend_ceiling_usd", None)

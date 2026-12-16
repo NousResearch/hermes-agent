@@ -89,3 +89,19 @@ def test_strict_run_refuses_a_follow_up_after_an_unmetered_turn_including_in_man
     for bad in ({"usd": 1, "spent_usd": -1}, {"usd": 1, "spent_usd": True}, {"usd": 1, "unmetered": 1}):
         with pytest.raises(Exception):
             admit_cli_turn({"spend_ceiling": bad})
+
+def test_strict_run_refuses_a_follow_up_after_a_turn_whose_worker_left_no_result(owner):
+    """A lost managed worker settles its admission ``unknown`` with no stored result: the receipt the
+    client reads has none, and the result defaults (``api_calls: 0``) are not a report of no spend."""
+    from hermes_cli.gateway_agent import _Turn
+    client = _client(0.05, strict=True)
+    client.connection = SimpleNamespace(call=lambda verb, **_kw: {"status": "unknown"} if verb == "prompt.receipt" else None)
+    client._apply_usage = lambda *_a: None  # session.stats refresh: a separate read, not under test
+    turn = client._turn = _Turn("s-1")
+    turn.admission = "a1"
+    client._result([], "go", {"status": "error", "text": "Worker execution is unknown."}, turn)
+    carried = admit_cli_turn(client._submit_params("next", None, None))["cli_turn_v1"]
+    with cli_turn_scope("a2", carried):
+        bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="a2")), owner)
+    refused = spend_ceiling.stop_before_call(owner, 0)
+    assert refused and refused[2]["cause"] == "response_unmetered", "a lost worker's spend read as zero"

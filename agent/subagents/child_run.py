@@ -745,7 +745,9 @@ def _build_result_entry(
         status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
-    _cost_status = getattr(child, "session_cost_status", None)
+    # A grandchild's unpriced calls make this child's total a lower bound too (_rollup_children_cost).
+    _cost_status = "unknown" if getattr(child, "subagent_spend_unmetered", False) is True else getattr(
+        child, "session_cost_status", None)
     # Result entry contract: see the _run_single_child docstring.
     entry: dict[str, Any] = {
         "task_index": task_index,

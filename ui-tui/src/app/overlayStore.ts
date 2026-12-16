@@ -36,6 +36,7 @@ const buildOverlayState = (): OverlayState => ({
   rewind: null,
   secret: null,
   vaultCode: null,
+  vaultForm: false,
   vaultSaveLogin: null,
   vaultUnlock: null,
   sessions: false,
@@ -67,6 +68,7 @@ const BLOCKING_KEYS = [
   'subscription',
   'sudo',
   'vaultCode',
+  'vaultForm',
   'vaultSaveLogin',
   'vaultUnlock',
   'widget'
@@ -151,7 +153,7 @@ export const hasSensitivePrompt = (overlay: Pick<OverlayState, (typeof SENSITIVE
   SENSITIVE_PROMPTS.some(key => Boolean(overlay[key]))
 
 /** The agent's questions and confirms, which take the keyboard from any open panel. */
-export const PROMPT_KEYS = ['approval', 'clarify', 'confirm', 'connection', ...SENSITIVE_PROMPTS] as const
+export const PROMPT_KEYS = ['approval', 'clarify', 'confirm', 'connection', 'vaultForm', ...SENSITIVE_PROMPTS] as const
 
 export const hasPromptOpen = (overlay: OverlayState): boolean => PROMPT_KEYS.some(key => Boolean(overlay[key]))
 
@@ -188,5 +190,6 @@ export const resetFlowOverlays = () =>
     petPicker: $overlayState.get().petPicker,
     pluginsHub: $overlayState.get().pluginsHub,
     sessions: $overlayState.get().sessions,
-    skillsHub: $overlayState.get().skillsHub
+    skillsHub: $overlayState.get().skillsHub,
+    vaultForm: $overlayState.get().vaultForm
   })

@@ -4,6 +4,7 @@ import { debugCommands } from './commands/debug.js'
 import { opsCommands } from './commands/ops.js'
 import { sessionCommands } from './commands/session.js'
 import { setupCommands } from './commands/setup.js'
+import { vaultCommand } from './commands/vault.js'
 import { wakeCommands } from './commands/wake.js'
 import type { SlashCommand } from './types.js'
 
@@ -16,7 +17,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   ...opsCommands,
   ...wakeCommands,
   ...setupCommands,
-  ...debugCommands
+  ...debugCommands,
+  vaultCommand
 ]
 
 /** Command names treat `_` and `-` as one character (hyphen is canonical), case-insensitively. */

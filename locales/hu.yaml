@@ -1437,6 +1437,8 @@ platform:
       current_model: "Jelenlegi modell: `{model}`"
       provider: "Szolgáltató: {provider}"
       react_model: "Reagálj a modell kiválasztásához:"
+      page_of: "{page}. oldal / {total} — reagálj egy modell kiválasztásához:"
+      page_arrows: "{prev} = előző oldal · {next} = következő oldal"
       react_choice: "Reagálj a választáshoz."
       current_suffix: "{label} ← jelenlegi"
       invalid_model_reaction: "Ez a reakció nem tartozik az elérhető modellek közé."

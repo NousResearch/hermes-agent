@@ -1420,6 +1420,8 @@ platform:
       current_model: "Samhail reatha: `{model}`"
       provider: "Soláthraí: {provider}"
       react_model: "Frithghníomhaigh chun samhail a roghnú:"
+      page_of: "Leathanach {page} de {total} — imirghníomhaigh chun samhail a roghnú:"
+      page_arrows: "{prev} = leathanach roimhe · {next} = an chéad leathanach eile"
       react_choice: "Frithghníomhaigh chun roghnú."
       current_suffix: "{label} ← reatha"
       invalid_model_reaction: "Ní hé an frithghníomh sin ceann de na roghanna samhla atá ar fáil."

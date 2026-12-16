@@ -1420,6 +1420,8 @@ platform:
       current_model: "Поточна модель: `{model}`"
       provider: "Провайдер: {provider}"
       react_model: "Поставте реакцію, щоб вибрати модель:"
+      page_of: "Сторінка {page} з {total} — відреагуйте, щоб вибрати модель:"
+      page_arrows: "{prev} = попередня сторінка · {next} = наступна сторінка"
       react_choice: "Поставте реакцію, щоб вибрати."
       current_suffix: "{label} ← поточна"
       invalid_model_reaction: "Ця реакція не відповідає жодній із доступних моделей."

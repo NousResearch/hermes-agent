@@ -1420,6 +1420,8 @@ platform:
       current_model: "現在のモデル: `{model}`"
       provider: "プロバイダー: {provider}"
       react_model: "リアクションでモデルを選択:"
+      page_of: "ページ {page}/{total} — リアクションでモデルを選択:"
+      page_arrows: "{prev} = 前のページ · {next} = 次のページ"
       react_choice: "リアクションで選択してください。"
       current_suffix: "{label} ← 現在"
       invalid_model_reaction: "そのリアクションは選択可能なモデルに対応していません。"

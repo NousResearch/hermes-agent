@@ -1634,6 +1634,8 @@ platform:
       current_model: "Modèle actuel : `{model}`"
       provider: "Fournisseur : {provider}"
       react_model: "Réagissez pour choisir un modèle :"
+      page_of: "Page {page} sur {total} — réagissez pour choisir un modèle :"
+      page_arrows: "{prev} = page précédente · {next} = page suivante"
       react_choice: "Réagissez pour choisir."
       current_suffix: "{label} ← actuel"
       invalid_model_reaction: "Cette réaction ne correspond à aucun des modèles proposés."

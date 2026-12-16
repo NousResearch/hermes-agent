@@ -1479,6 +1479,8 @@ platform:
       current_model: "Current model: `{model}`"
       provider: "Provider: {provider}"
       react_model: "React to choose a model:"
+      page_of: "Page {page} of {total} — react to choose a model:"
+      page_arrows: "{prev} = previous page · {next} = next page"
       react_choice: "React to choose."
       current_suffix: "{label} ← current"
       invalid_model_reaction: "That reaction is not one of the available model choices."

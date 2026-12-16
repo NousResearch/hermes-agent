@@ -80,7 +80,7 @@ def _read_with_timeout(path: Path, read: Callable[[], object], timeout: Optional
     def _reader() -> None:
         try:
             result.put((True, read()))
-        except Exception as exc:  # re-raised on the caller thread
+        except Exception as exc:  # health: allow BLE001 -- handed to and re-raised on the caller thread
             result.put((False, exc))
 
     threading.Thread(target=_reader, daemon=True, name=f"context-read:{path.name}").start()

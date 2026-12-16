@@ -765,6 +765,9 @@ class CLILoopsMixin:
                 return
         except Exception:
             return
+        # The loop check can clear an elapsed barrier in storage. On the first idle
+        # poll, cache the goal first so _maybe_resume_parked_goal still sees the wait.
+        self._get_goal_manager()
         try:
             if _goal_blocks_loop_tick(mgr):
                 return

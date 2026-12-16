@@ -734,7 +734,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     runnable = [r for r in routes if not r.error]
     if not runnable:
         return tool_error(" ".join(dict.fromkeys(r.error for r in routes)))
-    refused = [r.refused_entry(i) for i, r in enumerate(routes) if r.error]
+    refused = [{**r.refused_entry(i), **({"key": task_list[i]["key"]} if task_list[i].get("key") else {})}
+               for i, r in enumerate(routes) if r.error]
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.
     creds = runnable[0].creds if all(r.creds == runnable[0].creds for r in runnable) else dict.fromkeys(runnable[0].creds)

@@ -158,7 +158,7 @@ def _db_flush_seed_ids(agent) -> set:
 
 
 def _db_flush_store_uids(agent) -> set:
-    """IDs seen durable or issued here for tool results in this session, not proof of commit."""
+    """``message_uid``s seen durable in this session or reserved for a tool batch; a reservation is not proof of commit."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
     if not (isinstance(scope, tuple) and scope[0] == session_id):
@@ -355,6 +355,21 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         restored_from_store=row.get(RESTORED_FROM_STORE) is True)
 
 
+def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
+    # A projected request and its results can commit together. Retrying just the results by
+    # identity would insert a second, unanswered request after a lost acknowledgement.
+    if not any(row["role"] == "tool" for row in rows):
+        return
+    if any((row["role"] == "tool" or row["tool_calls"]) and row.get(MESSAGE_UID)
+           and not row.get(RESTORED_FROM_STORE) for row in rows):
+        return
+    issued = _db_flush_store_uids(agent)
+    for row, msg in zip(rows, messages):
+        if not row.get(MESSAGE_UID) and "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
+            row[MESSAGE_UID] = stamp_message_uid(msg)
+            issued.add(row[MESSAGE_UID])
+
+
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
     """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
     may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
@@ -367,12 +382,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
     if (store := agent_interface(agent)) is not None:
-        # A commit can outlive its acknowledgement. Give a new tool result the same ID on retry,
-        # without treating an ID supplied by a caller as evidence of a previous write.
-        for row, msg in zip(batch_rows, batch_msgs):
-            if row["role"] == "tool" and not row.get(MESSAGE_UID) and row.get("_row_id") is None:
-                row[MESSAGE_UID] = stamp_message_uid(msg)
-                _db_flush_store_uids(agent).add(row[MESSAGE_UID])
+        _reserve_tool_batch_uids(agent, batch_rows, batch_msgs)
         result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.

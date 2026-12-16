@@ -989,7 +989,8 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed):
+@pytest.mark.parametrize("projected", [False, True])
+def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, projected):
     agent = _make_agent()
     sid = "result-retry"
     db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
@@ -1004,14 +1005,22 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         return make_tool_result_message("read_file", "same bytes", "call")
 
     messages = [result()]
+    if projected:
+        call = {"id": "call", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        messages.insert(0, {"role": "assistant", "content": None, "tool_calls": [call]})
+        messages.append({"role": "assistant", "content": "done"})
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
         assert agent._flush_messages_to_session_db(messages) is False
-    assert len(transcript_rows(db, sid)) == int(committed)
+    assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
     assert agent._flush_messages_to_session_db(messages)
+    assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
+    if projected:
+        saved = _durable_messages(tmp_path / "state.db", sid)
+        assert saved[0]["_tool_call_uids"]["call"] == saved[1]["_tool_call_uid"]
     messages.append(result())
     assert agent._flush_messages_to_session_db(messages)
-    rows = transcript_rows(db, sid)
+    rows = [row for row in transcript_rows(db, sid) if row["role"] == "tool"]
     assert [row["content"] for row in rows] == ["same bytes", "same bytes"]
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
 

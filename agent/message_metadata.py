@@ -21,8 +21,8 @@ from session_rules.turns import (
 # stored-row CAS digest and the durable row adopted onto the live dict. Never transcript payload.
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
-# Set on a batch row, never a live dict, for a known durable UID or a retry of a locally issued
-# tool result. The writer still checks the active row and payload; a copied UID proves nothing.
+# Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
+# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE})
 # Unanswered text a merged user row held before the current turn was absorbed

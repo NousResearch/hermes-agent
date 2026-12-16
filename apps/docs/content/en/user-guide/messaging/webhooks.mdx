@@ -662,7 +662,7 @@ A GitLab custom webhook template can render the same body for distinct events (f
 
 Agent routes dedupe through the session admission ledger; `deliver_only`, `cron_job` and coalesced routes dedupe through the delivery receipts below, so a retry that arrives after a gateway restart, or days later, is still a duplicate. A delivery that failed with a retryable error (`503`, or a target that rejected the message) is not remembered as delivered, so the sender's retry runs, and a coalesced batch that fails to start its agent run releases its identities so a resend is processed. A repeat that arrives while the first copy is still being handled gets a retryable `503 {"status": "in_progress"}` with `Retry-After`, never a success, because the first copy can still fail. A copy whose request was cut short before it sent, fired or started anything is retried normally; one cut short after that point is `quarantined` rather than repeated. A route `script` runs before the duplicate check, so it also runs for a repeated delivery. The `delivery_id` in responses is an opaque identity (for example `sha256:…`) and is not necessarily the id header the provider sent.
 
-### Delivery history {#delivery-history}
+### Delivery history
 
 Every authenticated delivery leaves a receipt in `~/.hermes/webhook_receipts.db`: the route, delivery ID, event type, outcome and reason, and what it started. Payload bodies are never stored. Unauthenticated requests and rate-limited (`429`) requests are not recorded.
 

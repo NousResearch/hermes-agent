@@ -1531,9 +1531,11 @@ export function useGatewayBoot({
         return
       }
 
+      // Whose new chat is on screen, read before disposal can move the active route off it.
+      const newChatOwner = newChatOwnerKey()
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
       // A new-chat draft parked for (or opened on) the old endpoint must not come back on it.
-      forgetFreshDraftsForConnection(payload.connectionId, newChatOwnerKey())
+      forgetFreshDraftsForConnection(payload.connectionId, newChatOwner)
 
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact

@@ -11,6 +11,11 @@ const dialGate = vi.hoisted(() => ({
 }))
 
 vi.mock('@/app/contrib/hooks/use-background-sync', () => ({ resetLiveRuntimeTracking: vi.fn() }))
+vi.mock('@assistant-ui/react', () => ({
+  useAui: () => ({ composer: () => ({ setText: () => undefined }) }),
+  useAuiState: (selector: (state: { composer: { text: string } }) => unknown) => selector({ composer: { text: '' } }),
+  useComposerRuntime: () => ({ getState: () => ({ text: '' }), subscribe: () => () => undefined })
+}))
 vi.mock('@/hermes', async importOriginal => {
   const actual = await importOriginal<typeof Hermes>()
 
@@ -40,13 +45,26 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
+import { useStore } from '@nanostores/react'
+import { act, cleanup, render } from '@testing-library/react'
+import { createElement } from 'react'
+
+import { useComposerDraft } from '@/app/chat/composer/hooks/use-composer-draft'
+import { composerPlainText } from '@/app/chat/composer/rich-editor'
 import { $dismissedMainDraftKey } from '@/app/chat/sidebar/provisional-chats'
 import {
   retireDismissedFreshDrafts,
   serveFreshDraftKey
 } from '@/app/session/hooks/use-session-actions/fresh-draft-handoff'
 
-import { type ComposerAttachment, freshDraftScope, stashSessionDraft, takeSessionDraft } from './composer'
+import {
+  $freshDraftKey,
+  type ComposerAttachment,
+  freshDraftScope,
+  mainComposerScope,
+  stashSessionDraft,
+  takeSessionDraft
+} from './composer'
 import { $activeConnectionId, _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
 import { forgetFreshDraftsForConnection, nextFreshDraftKey, resetParkedFreshDrafts } from './fresh-draft-owners'
 import {
@@ -354,4 +372,79 @@ it('drops drafts kept for a machine whose connection was edited or removed', asy
   expect(shownDraft()).toBe('')
   await selectConnection('local')
   expect(shownDraft()).toBe('')
+})
+
+// The new-chat composer the user sees: the real draft hook, scoped to the live fresh-draft key.
+function mountNewChatComposer() {
+  let draft!: ReturnType<typeof useComposerDraft>
+
+  function NewChatComposer() {
+    const key = useStore($freshDraftKey)
+
+    draft = useComposerDraft({
+      activeQueueSessionKey: key,
+      focusKey: null,
+      inputDisabled: false,
+      queueEditRef: { current: null },
+      sessionId: null
+    })
+
+    return createElement('div', { contentEditable: true, 'data-slot': 'composer-rich-input', ref: draft.editorRef })
+  }
+
+  const editor = () => draft.editorRef.current!
+
+  const view = render(createElement(NewChatComposer))
+
+  return {
+    files: () => mainComposerScope.$attachments.get().map(attachment => attachment.label),
+    text: () => composerPlainText(editor()),
+    type: (text: string, attachments: ComposerAttachment[] = []) => {
+      editor().textContent = text
+      attachments.forEach(attachment => mainComposerScope.add(attachment))
+    },
+    unmount: () => {
+      view.unmount()
+      cleanup()
+      mainComposerScope.clear()
+    }
+  }
+}
+
+it('moves the composer off a new chat whose endpoint was edited or removed, and keeps what is typed next', async () => {
+  await selectConnection('homelab')
+  const composer = mountNewChatComposer()
+
+  try {
+    composer.type('typed for the old Home endpoint', [file('old-home.png')])
+    const staleKey = freshDraftScope()
+
+    // Home is re-pointed while its new chat is on screen (owner read before disposal).
+    act(() => forgetFreshDraftsForConnection('homelab', newChatOwnerKey()))
+    expect(composer.text()).toBe('')
+    expect(composer.files()).toEqual([])
+    expect(freshDraftScope()).not.toBe(staleKey)
+
+    // What the user types next belongs to the edited Home and survives a round trip.
+    composer.type('typed for the new Home endpoint', [file('new-home.png')])
+    await act(() => selectConnection('local'))
+    expect(composer.text()).toBe('')
+    await act(() => selectConnection('homelab'))
+    expect(composer.text()).toBe('typed for the new Home endpoint')
+    expect(composer.files()).toEqual(['new-home.png'])
+
+    // Another machine's edit leaves this draft alone.
+    const homeKey = freshDraftScope()
+    act(() => forgetFreshDraftsForConnection('work', newChatOwnerKey()))
+    expect(freshDraftScope()).toBe(homeKey)
+    expect(composer.text()).toBe('typed for the new Home endpoint')
+
+    // Home removed while its new chat is on screen: nothing of it stays to be sent.
+    act(() => forgetFreshDraftsForConnection('homelab', newChatOwnerKey()))
+    expect(composer.text()).toBe('')
+    expect(composer.files()).toEqual([])
+    expect(takeSessionDraft(null).text).toBe('')
+  } finally {
+    composer.unmount()
+  }
 })

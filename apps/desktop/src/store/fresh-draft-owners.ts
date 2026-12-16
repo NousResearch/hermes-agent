@@ -53,19 +53,24 @@ export function retireFreshDraft(key: string): void {
 }
 
 /** A connection was removed or re-pointed: drop every draft parked for it, and retire every draft
- *  key opened for it (the one on screen included, via `currentOwner`) so no switch re-parks it. */
+ *  key opened for it so no switch re-parks it. `currentOwner` is the on-screen new chat's owner,
+ *  read BEFORE the connection's sockets were disposed (disposal can move the active route). When
+ *  the on-screen draft is one of them, the composer moves to a blank key, so the old endpoint's
+ *  words and files are neither shown nor sent, and what the user types next parks normally. */
 export function forgetFreshDraftsForConnection(connectionId: string, currentOwner?: null | string): void {
   const prefix = freshDraftOwnerKey(connectionId, '')
   const current = freshDraftScope()
-
-  if (!freshDraftOwners.has(current) && currentOwner?.startsWith(prefix)) {
-    freshDraftOwners.set(current, currentOwner)
-  }
+  const currentAffected = (freshDraftOwners.get(current) ?? currentOwner ?? '').startsWith(prefix)
 
   for (const [key, owner] of freshDraftOwners) {
     if (owner.startsWith(prefix)) {
       retireFreshDraft(key)
     }
+  }
+
+  if (currentAffected) {
+    retireFreshDraft(current)
+    rotateFreshDraftKey()
   }
 }
 

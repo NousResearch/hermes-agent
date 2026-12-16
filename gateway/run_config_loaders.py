@@ -450,6 +450,11 @@ class GatewayConfigLoadersMixin:
         return mode if mode in {"queue", "steer"} else "interrupt"
 
     @classmethod
+    def _load_busy_input_explicit(cls) -> bool:
+        """True when ``interrupt`` was explicitly configured (vs implicit default)."""
+        return cls._env_or_cfg_str("HERMES_GATEWAY_BUSY_INPUT_MODE", "display", "busy_input_mode").lower() == "interrupt"
+
+    @classmethod
     def _load_busy_text_mode(cls) -> str:
         """Normal busy TEXT follow-up behavior.
 
@@ -537,6 +542,8 @@ class GatewayConfigLoadersMixin:
             fallback_text=getattr(self, "_busy_text_mode", "interrupt"),
         )
         self.__dict__.setdefault("_busy_input_modes_by_profile", {})[profile_name] = input_mode
+        raw_input = str(cfg_get(config, "display", "busy_input_mode", default="") or "").strip().lower()
+        self.__dict__.setdefault("_busy_input_explicit_by_profile", {})[profile_name] = (raw_input == "interrupt")
         self.__dict__.setdefault("_busy_text_modes_by_profile", {})[profile_name] = text_mode
         self.__dict__.setdefault("_busy_text_timing_by_profile", {})[profile_name] = (
             self._busy_text_timing_from_config(config))
@@ -567,6 +574,21 @@ class GatewayConfigLoadersMixin:
     def _effective_busy_input_mode(self, source: SessionSource) -> str:
         """Resolve busy input mode from the routed profile startup snapshot."""
         return self._effective_busy_mode(source, "_busy_input_mode")
+
+    def _is_explicit_busy_interrupt(self, source: SessionSource) -> bool:
+        """True when the user explicitly selected ``interrupt`` (via /busy interrupt, config, or env)."""
+        from gateway.session_setting_commands import local_live
+        live = local_live(self, source)
+        if live is not None:
+            explicit = getattr(live, "busy_input_explicit", None)
+            if isinstance(explicit, bool):
+                return explicit
+        profile_name = self._busy_profile_name_for_source(source)
+        if profile_name:
+            flags = getattr(self, "_busy_input_explicit_by_profile", None)
+            if isinstance(flags, dict) and profile_name in flags:
+                return bool(flags[profile_name])
+        return bool(getattr(self, "_busy_input_explicit", False))
 
     def _effective_busy_text_mode(self, source: SessionSource) -> str:
         """Resolve legacy busy text mode from the routed profile snapshot."""

@@ -436,6 +436,18 @@ class InterruptControlMixin:
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
             accepted = self.steer(cleaned, voice=voice)
+            children = getattr(self, "_active_children", None)
+            if isinstance(children, (list, tuple, set)) and children:
+                children_lock = getattr(self, "_active_children_lock", None)
+                with children_lock if children_lock is not None else contextlib.nullcontext():
+                    snapshot = list(children)
+                for child in snapshot:
+                    child_steer = getattr(child, "steer", None)
+                    if callable(child_steer):
+                        try:
+                            accepted = bool(child_steer(cleaned, voice=voice)) or accepted
+                        except Exception:
+                            logger.debug("Redirect steer fan-out to subagent failed", exc_info=True)
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)

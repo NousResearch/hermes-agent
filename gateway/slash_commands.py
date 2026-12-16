@@ -1211,12 +1211,15 @@ class GatewaySlashCommandsMixin(
             return EphemeralReply(t("gateway.busy.save_failed"))
         if live is not None:
             live.busy_input_mode = arg  # the frozen session does not re-read config.yaml
+            live.busy_input_explicit = (arg == "interrupt")
         profile_name = self._busy_profile_name_for_source(event.source)
         if profile_name:
             from gateway.run import _load_gateway_config
             self._snapshot_profile_busy_modes(profile_name, _load_gateway_config())
+            self.__dict__.setdefault("_busy_input_explicit_by_profile", {})[profile_name] = (arg == "interrupt")
         else:
             self._busy_input_mode = arg
+            self._busy_input_explicit = (arg == "interrupt")
             # busy_input_mode is also the source of truth for the text mode — re-derive it so the
             # adapter refresh below doesn't keep a stale value and keep interrupting.
             self._busy_text_mode = self._load_busy_text_mode()

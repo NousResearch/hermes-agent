@@ -935,8 +935,10 @@ class GatewayBusySessionMixin:
         # Steer injects mid-run via running_agent.steer(), falling back to queue (nothing lost) when
         # the agent isn't running yet, lacks steer(), or the payload is empty. Interrupt is demoted
         # to queue while subagents run (interrupt() would abort them); /stop and /new still cancel all.
+        has_subagents = self._agent_has_active_subagents(running_agent)
         demoted_for_subagents = (
-            effective_mode == "interrupt" and self._agent_has_active_subagents(running_agent)
+            effective_mode == "interrupt" and has_subagents
+            and not self._is_explicit_busy_interrupt(event.source)
         )
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
@@ -969,7 +971,7 @@ class GatewayBusySessionMixin:
             else:
                 effective_mode = "queue"
         elif (
-            effective_mode == "interrupt" and plain_text and agent_live
+            effective_mode == "interrupt" and plain_text and agent_live and not has_subagents
             and getattr(running_agent, "_supports_active_turn_redirect", False) is True
             and hasattr(running_agent, "redirect")
         ):

@@ -2,50 +2,53 @@
 # hermes plugin catalog — entry: video-xray
 # (generated draft for PR to NousResearch/hermes-agent plugin-catalog/)
 
-# --- identity ---
 name: video-xray
 slug: video-xray
-tagline: >-
-  Video analysis workbench in the composer: local R2T2/Whisper/cloud ASR dialogue
-  transcription, vision-model frame observation with a frame gallery, and Markdown
-  or MiniMax-H3 prompt export.
+tagline: >
+  Drop a video into the composer: it gets transcribed locally and every
+  segment becomes a frame observation you can browse, compare and export.
 
-# --- where to fetch (MUST be pinned) ---
 repo: https://github.com/LuuMoss/video-xray
-sha: df688ec6b9c146eb95579ffabe8a32d3f6bdfdc7
+sha: ae67d00e76a80b00453d91a253aaa16dba4bb98f
 
-# --- human copy (plain block scalars; the security disclosure is REQUIRED) ---
-description: "Drop a video file into the chat composer and get a structured report: segment-wise frame observation by whatever vision-capable chat model you already configured (local llama.cpp/Strata or cloud), timestamped dialogue from R2T2, Whisper, or any OpenAI-compatible cloud ASR, and a frame gallery of the key moments inside the job detail. Exports the report as Markdown or as a MiniMax-H3 integrated multimodal description prompt. Ships the R2T2 engine worker source (the same code the panel uses); the heavy R2T2 runtime binaries and any Whisper models are user-supplied, nothing else is downloaded. Spawns ffmpeg/ffprobe and local ASR worker subprocesses; network calls go only to the user's own configured inference and cloud-ASR endpoints, never to third-party services; background analysis jobs run as worker threads tracked in a local job ledger. The panel is pure @hermes/plugin-sdk React and user-visible text goes through ctx.i18n. Disclosure — runs ffmpeg/ffprobe and local ASR worker processes on your computer, and by default starts an analysis job for every video you attach when you press send (turn off \"Analyze attached videos on send\" in the panel); video frames go to your configured Hermes chat model and audio goes to the cloud ASR endpoint you set, if any; the faster-whisper engine downloads its model weights from Hugging Face on first use when they are not already cached; the cloud ASR key you save in the panel is stored in plain text in an owner-only (0600) file in Hermes' data folder."
+description: >
+  Video/audio content analysis for the Hermes desktop composer. Drop a video file in and the plugin splits it into segments, transcribes the audio track, and hands every frame to your configured vision-capable chat model as a structured observation; results land in a browsable gallery with transcript and prompt export. Speech recognition runs on a short-lived Confucius4-R2T2 worker (whole-group CPU capped at 50%, low process priority, VRAM released on exit) or on faster-whisper, or on an OpenAI-compatible cloud ASR endpoint you configure (off unless configured).
+
+  What ships in the package: plugin code plus the engine worker source — no binaries and no models are bundled.
+
+  Optional one-click runtime installers are fetched from this plugin's own GitHub Releases (r2t2-runtime-cpu / r2t2-runtime-cuda / whisper-runtime, roughly 51 MB / 510 MB / 111 MB on Windows x64). Each archive's SHA-256 is pinned in the plugin and verified after download. Archives are downloaded from github.com and automatically retried through the gh-proxy.com mirror when the direct connection fails or is slow; a custom URL can be pinned per variant with the VA_XRAY_INSTALL_URL_* environment variables. Downloads are staged in the user's own temp directory, then extracted into the plugin's managed engine directory (plugin data under HERMES_HOME), merging over the previous runtime contents in place.
+
+  Optional model-weight downloads (in-panel wizard) fetch from modelscope.cn, hf-mirror.com and huggingface.co, probing hosts by latency and resuming partial files across sources: R2T2 GGUF weights from the official netease-youdao/Confucius4-R2T2-GGUF repository (q4/q8 quantizations), the FireRed VAD ONNX export from t8star/Confucius-R2t2-Comfy, and faster-whisper models from the official Systran/faster-whisper-* repositories. These repositories are followed at their main/master branch and are not commit-pinned; SHA-256 checksums come from the serving site's metadata when the site publishes one (ModelScope file API / Hugging Face LFS oid) and are verified after download — files the sites publish without a checksum are verified by size only. Weights are stored under the plugin's engine directory; the destination folder is user-selectable in the wizard.
+
+  By default the plugin analyzes submitted videos automatically (toggleable in settings). It spawns ffmpeg/ffprobe and the local ASR worker as subprocesses. A configured cloud ASR endpoint receives the audio samples; cloud API keys are stored in a 0600-permission file under HERMES_HOME.
+
 maintainer: LuuMoss
-tier: community              # community tier, third-party source below
-category: desktop            # drives the default platform/toolset behavior
 
-# --- discovery ---
+tier: community
+category: desktop
 homepage: https://github.com/LuuMoss/video-xray
-docs_url: https://github.com/LuuMoss/video-xray/blob/v0.2.2/README.md
-version: 0.2.2               # the release pinned by the commit above (GitHub Release v0.2.2)
-requires_hermes: ">=0.22.1"  # composer contribution points (COMPOSER_AREAS)
-platforms: [windows]         # end-to-end verified on Windows only; the R2T2 runtime is Windows-first
+docs_url: https://github.com/LuuMoss/video-xray/blob/v0.3.3/README.md
+version: 0.3.3
+requires_hermes: ">=0.22.1"
+platforms: [windows]
 tags: [video, asr, transcription, vision, analysis, gallery, export, desktop-panel]
 
-# --- what it registers (MUST match register() in the plugin's __init__.py) ---
 capabilities:
+  # MUST match register() in the plugin's __init__.py.
   provides_tools: [video_xray, video_xray_jobs]
   provides_middleware: []
   provides_hooks: []
   requires_env: []
 
-# --- source + review provenance ---
-source: community            # third-party source repo (distinct from the Nous repo)
-trust: community             # community-maintained
+source: community
+trust: community
 hidden: false
 
-# --- official site showcase (optional; pinned to the same commit) ---
-image: https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/banner.png
+image: https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/02-panel-main.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/03-panel-presets.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/11-gallery-frames-strip.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/06-r2t2-settings.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/10-cloud-asr.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/gallery-02-heroine-neon-bokeh.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/02-panel-main-v030.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/03-panel-presets.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/12-download-wizard.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/11-gallery-frames-strip.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/06-r2t2-settings.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.3/docs/screenshots/10-cloud-asr.png

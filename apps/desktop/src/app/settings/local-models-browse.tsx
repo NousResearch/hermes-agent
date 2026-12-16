@@ -297,7 +297,11 @@ export function LocalModelsBrowseSection(): ReactElement {
                                 size="sm"
                                 variant="ghost"
                               >
-                                {dJob ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                                {dJob ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="size-3.5" />
+                                )}
                               </Button>
                             </span>
                           </div>

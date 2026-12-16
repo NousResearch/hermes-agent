@@ -52,7 +52,15 @@ import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator
+} from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
@@ -254,12 +262,7 @@ export function ModelPickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Command
-          className="rounded-none bg-card"
-          onValueChange={setHighlight}
-          shouldFilter={false}
-          value={highlight}
-        >
+        <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>
           <CommandInput
             autoFocus
             onValueChange={setSearch}
@@ -424,7 +427,9 @@ function ModelResults({
           <ExpiredProviderLabel provider={provider} />
         </CommandItem>
       ))}
-      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
+      {expired.length > 0 && (hasGroups || customProviders.length > 0) && (
+        <CommandSeparator alwaysRender className="mx-0 my-1" />
+      )}
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null

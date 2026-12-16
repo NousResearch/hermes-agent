@@ -86,9 +86,7 @@ export function canReauthenticate(server: McpServerEntry | undefined): boolean {
 
   const hasHeaderAuth = server.headers instanceof Object
 
-  return (
-    typeof server.url === 'string' && (server.auth === 'oauth' || (!server.auth && !hasHeaderAuth))
-  )
+  return typeof server.url === 'string' && (server.auth === 'oauth' || (!server.auth && !hasHeaderAuth))
 }
 
 export function canAuthenticate(server: McpServerEntry, status: ServerStatus): boolean {

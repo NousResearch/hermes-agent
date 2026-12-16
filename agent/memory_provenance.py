@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -35,6 +36,9 @@ _HISTORY_CAP = 20
 _FILES_CAP = 8
 # Tools whose ``path`` argument is a file the agent read; a write tool is not evidence.
 _READ_TOOLS = frozenset({"read_file"})
+# Tools that can move the session's working directory: a relative read made before one of them
+# no longer resolves to the file it read, so it is not named at all rather than named wrongly.
+_CWD_TOOLS = frozenset({"terminal"})
 
 
 @dataclass(frozen=True)
@@ -45,10 +49,14 @@ class WriteSource:
     origin: str
     session_id: str = ""
     files: tuple[str, ...] = ()
+    # The backend the files were read through when it is not this machine (``docker``, ``ssh``,
+    # ``hosted``...); empty for the host. Their availability can only be checked on the host.
+    files_on: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """The source as JSON, carried on a staged write so its replay is attributed to it."""
-        return {"origin": self.origin, "session_id": self.session_id, "files": list(self.files)}
+        return {"origin": self.origin, "session_id": self.session_id, "files": list(self.files),
+                **({"files_on": self.files_on} if self.files_on else {})}
 
     @classmethod
     def from_dict(cls, data: Any) -> Optional[WriteSource]:
@@ -56,9 +64,10 @@ class WriteSource:
         if not isinstance(data, dict) or not isinstance(data.get("origin"), str) or not data["origin"]:
             return None
         files = data.get("files") if isinstance(data.get("files"), list) else []
-        session_id = data.get("session_id")
+        session_id, files_on = data.get("session_id"), data.get("files_on")
         return cls(origin=data["origin"], session_id=session_id if isinstance(session_id, str) else "",
-                   files=tuple(f for f in files if isinstance(f, str))[:_FILES_CAP])
+                   files=tuple(f for f in files if isinstance(f, str))[:_FILES_CAP],
+                   files_on=files_on if isinstance(files_on, str) else "")
 
 
 # Private key a store closure adds to its extra fields: ``{entry after the write: the entry it was
@@ -84,19 +93,45 @@ def current_source() -> Optional[WriteSource]:
     return _CURRENT.get()
 
 
+def _served(data: Any) -> bool:
+    return (isinstance(data, dict) and not data.get("error") and data.get("success") is not False
+            and not data.get("is_binary") and not data.get("is_directory"))
+
+
+def _spilled_read_succeeded(content: str) -> bool:
+    """A read result the turn budget replaced with a ``<persisted-output>`` preview. The spill
+    keeps the result's scalar fields (``error``, ``is_binary``...) in a metadata block ahead of the
+    file text, naming the field it unwrapped; a served read unwrapped ``content``."""
+    from tools.results import _TOOL_METADATA_CLOSING_TAG, _TOOL_METADATA_TAG
+
+    start = content.find(_TOOL_METADATA_TAG)
+    end = content.find(_TOOL_METADATA_CLOSING_TAG, start)
+    if start < 0 or end < 0:
+        return False
+    try:
+        lead = json.loads(content[start + len(_TOOL_METADATA_TAG):end])
+    except ValueError:
+        return False
+    return _served(lead) and lead.get("text_field") == "content"
+
+
 def _read_succeeded(content: Any) -> bool:
     """True when a read tool's result reports content it served: a JSON object with no error,
-    no ``success: false`` and no binary refusal. A non-JSON result proves no read."""
+    no ``success: false`` and no binary refusal, inline or spilled by the turn budget. Any other
+    result proves no read."""
+    from tools.results import PERSISTED_OUTPUT_TAG
+
     if isinstance(content, list):  # content parts: the text ones carry the JSON
         content = "".join(p.get("text") or "" for p in content if isinstance(p, dict))
     if not isinstance(content, str):
         return False
+    if content.lstrip().startswith(PERSISTED_OUTPUT_TAG):
+        return _spilled_read_succeeded(content)
     try:
         data, _ = json.JSONDecoder().raw_decode(content.lstrip())
     except ValueError:
         return False
-    return (isinstance(data, dict) and not data.get("error") and data.get("success") is not False
-            and not data.get("is_binary") and not data.get("is_directory"))
+    return _served(data)
 
 
 def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
@@ -114,7 +149,8 @@ def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
         elif message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str):
             results[message["tool_call_id"]] = message.get("content")
     paths: list[str] = []
-    for call in calls:
+    names = [(c.get("function") or {}).get("name") for c in calls]
+    for index, call in enumerate(calls):
         fn = call.get("function") or {}
         if fn.get("name") not in _READ_TOOLS or not _read_succeeded(results.get(call.get("id"))):
             continue
@@ -122,11 +158,14 @@ def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
             args = json.loads(fn.get("arguments") or "{}")
         except (TypeError, ValueError):
             continue
-        raw = args.get("path") if isinstance(args, dict) else None
-        if isinstance(raw, str) and raw.strip():
-            path = resolve(raw.strip())
-            if path not in paths:
-                paths.append(path)
+        raw = (args.get("path") if isinstance(args, dict) else None) or ""
+        raw = raw.strip() if isinstance(raw, str) else ""
+        relative = raw and not os.path.isabs(os.path.expanduser(raw))
+        if not raw or (relative and _CWD_TOOLS.intersection(names[index + 1:])):
+            continue  # resolving it now could name a different file than the one it read
+        path = resolve(raw)
+        if path not in paths:
+            paths.append(path)
     return tuple(paths[-_FILES_CAP:])
 
 
@@ -139,8 +178,25 @@ def source_from_turn(*, origin: str, session_id: str, messages: Optional[list], 
         except (OSError, ValueError, RuntimeError):  # an unresolvable path is still worth naming as read
             return os.path.expanduser(raw)
 
+    files = _turn_read_paths(messages, _resolve)
     return WriteSource(origin=origin or "assistant_tool", session_id=session_id or "",
-                       files=_turn_read_paths(messages, _resolve))
+                       files=files, files_on=_files_backend(task_id) if files else "")
+
+
+def _files_backend(task_id: str) -> str:
+    """Where *task_id*'s file tools read: empty for this machine, else the backend name. Only the
+    local backend reads the host's disk; an undeterminable backend is not assumed to be it."""
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from tools.terminal_tool import _planned_backends
+
+        if hosted_scope() is not None:
+            return "hosted"
+        backends = _planned_backends(task_id)
+    except (ImportError, OSError, ValueError, RuntimeError, KeyError):
+        logger.debug("memory source backend lookup failed", exc_info=True)
+        return "unknown"
+    return "" if backends == {"local"} else "/".join(sorted(backends)) or "unknown"
 
 
 def _sidecar(memory_path: Path) -> Path:
@@ -167,7 +223,7 @@ def _now() -> str:
 
 def _record_for(source: WriteSource) -> dict[str, Any]:
     record = {"origin": source.origin, "session_id": source.session_id, "files": list(source.files),
-              "saved_at": _now()}
+              "files_on": source.files_on, "saved_at": _now()}
     return {k: v for k, v in record.items() if v not in ("", [])}
 
 
@@ -235,19 +291,29 @@ def _open_chat(session_id: str) -> dict[str, Any]:
     return {**ref, "available": True, "title": str(title or "")}
 
 
-def _open_file(path: str) -> dict[str, Any]:
+def _open_file(path: str, backend: str = "") -> dict[str, Any]:
     ref: dict[str, Any] = {"kind": "file", "path": path, "available": False}
-    target = Path(path)
-    if not target.is_file():
+    if backend:  # read through another machine: this host's disk says nothing about it
+        return {**ref, "reason": "remote", "backend": backend}
+    # ``os.stat``, not ``Path.is_file``: depending on the Python version that either raises or
+    # answers False for a parent directory without search permission, which is no access, not gone.
+    try:
+        mode = os.stat(path).st_mode
+    except PermissionError:
+        return {**ref, "reason": "no_access"}
+    except (OSError, ValueError):
         return {**ref, "reason": "missing"}
-    if not os.access(target, os.R_OK):
+    if not stat.S_ISREG(mode):
+        return {**ref, "reason": "missing"}
+    if not os.access(path, os.R_OK):
         return {**ref, "reason": "no_access"}
     return {**ref, "available": True}
 
 
 def _open_record(record: dict[str, Any]) -> dict[str, Any]:
+    backend = record.get("files_on") if isinstance(record.get("files_on"), str) else ""
     sources = ([_open_chat(record["session_id"])] if record.get("session_id") else []) + [
-        _open_file(p) for p in record.get("files") or [] if isinstance(p, str)]
+        _open_file(p, backend) for p in record.get("files") or [] if isinstance(p, str)]
     return {"origin": record.get("origin") or "unrecorded", "saved_at": record.get("saved_at"), "sources": sources}
 
 

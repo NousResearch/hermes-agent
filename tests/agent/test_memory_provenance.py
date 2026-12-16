@@ -137,6 +137,53 @@ def test_graph_does_not_offer_a_source_chat_owned_by_another_profile():
     chat, = _source_of("Office is in Lisbon.")["source"]["sources"]
     assert not chat["available"] and "title" not in chat
 
+def test_a_read_spilled_by_the_turn_budget_counts_and_a_relative_read_before_a_cd_is_not_guessed(tmp_path, monkeypatch):
+    from tools.results import maybe_persist_tool_result
+
+    monkeypatch.chdir(tmp_path)
+    big = tmp_path / "handbook.md"
+    big.write_text("Office: Lisbon\n" * 4000, encoding="utf-8")
+    served = json.dumps({"content": "".join(f"{i}|Office: Lisbon\n" for i in range(1, 4001)), "total_lines": 4000})
+    spilled = maybe_persist_tool_result(served, "_budget", "c0", threshold=0)
+    assert spilled.startswith("<persisted-output>")  # what _finalize_tool_batch leaves in the transcript
+    (tmp_path / "notes.txt").write_text("Desk 4\n", encoding="utf-8")
+    messages = _turn("remember the office", (str(big), spilled), "notes.txt", "later.txt")
+    # A terminal call between the two relative reads: ``notes.txt`` was read in a cwd that may be gone.
+    calls = messages[-4]["tool_calls"]
+    calls.insert(2, {"id": "t", "type": "function", "function": {"name": "terminal", "arguments": "{}"}})
+    _save("chat-a", messages, "Office is in Lisbon at desk 4.")
+
+    paths = [s["path"] for s in _source_of("Office is in Lisbon at desk 4.")["source"]["sources"] if s["kind"] == "file"]
+    assert paths == [str(big), str(tmp_path / "later.txt")]
+
+
+def test_open_time_checks_only_host_files_and_reports_a_blocked_directory(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+    from tools import terminal_tool
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "plan.txt").write_text("Plan\n", encoding="utf-8")
+    _save("chat-a", _turn("remember the plan", str(locked / "plan.txt")), "The plan is set.")
+    host_copy = tmp_path / "workspace.txt"
+    host_copy.write_text("unrelated host file\n", encoding="utf-8")
+    monkeypatch.setattr(terminal_tool, "_planned_backends", lambda task_id: frozenset({"docker"}))
+    _save("chat-a", _turn("remember the sandbox note", str(host_copy)), "The sandbox note is kept.")
+
+    locked.chmod(0)
+    try:
+        plan = _source_of("The plan is set.")["source"]["sources"][-1]
+    finally:
+        locked.chmod(0o700)
+    assert plan == {"kind": "file", "path": str(locked / "plan.txt"), "available": False, "reason": "no_access"}
+    sandboxed = _source_of("The sandbox note is kept.")["source"]["sources"][-1]
+    assert sandboxed == {"kind": "file", "path": str(host_copy), "available": False,
+                         "reason": "remote", "backend": "docker"}
+
 
 def test_an_edit_keeps_the_earlier_version_sources_and_a_delete_drops_the_record(tmp_path):
     db = SessionDB()

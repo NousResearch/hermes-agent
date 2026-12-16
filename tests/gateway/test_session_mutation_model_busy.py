@@ -333,7 +333,7 @@ async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(
         assert event.items() >= {'operation': 'model', 'target_model': 'gone', 'model': 'frozen'}.items()
         if expired:
             assert event['reason'] == 'provider_reauth_required' and event['field'] == slug
-            assert event['detail'] == 'Google AI Ultra session expired (unauthorized_client). Sign in again.'
+            assert event['detail'] == 'Your session expired. Reconnect to resume.'
         else:
             assert event['reason'] == 'model_resolution_failed'
             assert event['detail'] == ('Model unavailable. ' + 'x' * 200)[:160]

@@ -40,6 +40,7 @@ export const jaModelMenu = {
   poolAccount: (number: number) => `アカウント ${number}`,
   poolUnknown: '使用量を取得できません',
   sessionExpired: 'セッションの有効期限切れ',
+  sessionExpiredDetail: 'セッションの有効期限が切れました。再接続して続行してください。',
   signInExpired: (provider: string) => (provider ? `${provider} のサインインの有効期限が切れました` : 'サインインの有効期限が切れました'),
   poolUnavailable: '再ログインしてください',
   usageTip: (provider: string) => `${provider} は利用上限に近づいています。`,

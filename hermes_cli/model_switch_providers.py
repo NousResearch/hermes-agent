@@ -169,14 +169,12 @@ class OAuthExpiry:
     email: str | None
     reason: str | None
 
-    def message(self, name: str) -> str:
-        account = f" for {self.email}" if self.email else ""
-        reason = f" ({self.reason})" if self.reason else ""
-        suffix = f"{reason}. Sign in again."
-        title = f"{name[:60]} session expired"
-        if len(title + account + suffix) > 160:
-            account = ""
-        return title + account + suffix
+    def message(self) -> str:
+        if self.email:
+            detail = f"Session for {self.email} expired. Reconnect to resume."
+            if len(detail) <= 160:  # Keep the account and instruction intact across the RPC boundary.
+                return detail
+        return "Your session expired. Reconnect to resume."
 
 
 def _oauth_expiry(entries) -> OAuthExpiry | None:
@@ -832,7 +830,7 @@ class _PickerBuild:
             self.results.append({
                 "slug": slug, "name": name, "is_current": self.current_provider in (slug, *aliases),
                 "is_user_defined": False, "models": [], "total_models": 0, "source": "hermes",
-                "authenticated": False, "reauth_required": True, "warning": expiry.message(name),
+                "authenticated": False, "reauth_required": True, "warning": expiry.message(),
                 **({"reauth_email": expiry.email} if expiry.email else {})})
         return True
 

@@ -177,7 +177,7 @@ async def test_model_refusal_reaches_rpc_client_with_expired_target(home, monkey
         sid = next(iter(authority.sessions))
         slug = 'google-ai-ultra'
         (home / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
-            {'id': 'a', 'auth_type': 'oauth', 'source': 'manual', 'label': 'alex@example.org',
+            {'id': 'a', 'auth_type': 'oauth', 'source': 'manual', 'label': 'test@gmail.com',
              'last_error_reason': 'invalid_grant'}, {'id': 'b', 'auth_type': 'oauth', 'last_status': 'dead'}]}}))
         monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
             success=success, target_provider=slug, provider_label='Google AI Ultra', new_model='picked'))
@@ -187,7 +187,7 @@ async def test_model_refusal_reaches_rpc_client_with_expired_target(home, monkey
         refusal = rpc_error(error)
         assert refusal.code == 4001 and refusal.data == {
             'reason': 'provider_reauth_required', 'field': slug,
-            'detail': 'Google AI Ultra session expired for alex@example.org (invalid_grant). Sign in again.'}
+            'detail': 'Session for test@gmail.com expired. Reconnect to resume.'}
         assert session_row(authority.persistence, sid)['model'] == 'original'
     finally:
         await owner.close()

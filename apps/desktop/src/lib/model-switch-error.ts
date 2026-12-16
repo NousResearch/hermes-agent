@@ -17,7 +17,7 @@ export function notifyModelSwitchError(error: unknown, fallback: string, scope?:
     notify({
       kind: 'error',
       title: translateNow('shell.modelMenu.signInExpired', providerDisplayName(provider)),
-      message: detail || translateNow('shell.modelMenu.sessionExpired'),
+      message: detail || translateNow('shell.modelMenu.sessionExpiredDetail'),
       action: provider
         ? {
             label: translateNow('shell.modelMenu.poolUnavailable'),

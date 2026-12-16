@@ -65,13 +65,12 @@ def resolve_model_pick(**kwargs):
     """Off-loop for both session types. Even a same-provider switch can reuse an expired route."""
     from hermes_cli.model_switch import switch_model
     from hermes_cli.model_switch_providers import expired_oauth_pools
-    from hermes_cli.providers import get_label, normalize_provider, overlay_profile_id
+    from hermes_cli.providers import normalize_provider, overlay_profile_id
 
     result = switch_model(**kwargs)
     slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
     if slug and (expiry := expired_oauth_pools(slug).get(slug)):
-        raise AuthorityRefusal('provider_reauth_required', field=slug,
-                               detail=expiry.message(result.provider_label or get_label(slug)))
+        raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
     return result

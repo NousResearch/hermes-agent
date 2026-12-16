@@ -490,7 +490,8 @@ export function ModelCatalogMenu({
   // section below it (custom slug) would sit under two separators.
   // Favorites count: a catalog whose every curated family is starred has
   // groups but no group rows, and the section must still paint.
-  const hasList = !hideCatalog && (groups.length > 0 || shownDownloads.length > 0 || favoriteRows.length > 0 || expired.length > 0)
+  const hasSections = groups.length > 0 || shownDownloads.length > 0 || favoriteRows.length > 0
+  const hasList = !hideCatalog && (hasSections || expired.length > 0)
 
   // A typed id no provider lists is still a model to the backend. Offer it as
   // a row per configured provider (the current one first) so a slug the
@@ -816,6 +817,7 @@ export function ModelCatalogMenu({
               <ExpiredProviderLabel provider={provider} />
             </DropdownMenuItem>
           ))}
+          {expired.length > 0 && hasSections && <DropdownMenuSeparator className="mx-0" />}
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}

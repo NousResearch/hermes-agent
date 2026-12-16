@@ -501,10 +501,10 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
   getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
-    reauth_email: 'user@example.com', reauth_required: true, slug: 'google-ai-ultra' }] })
+    reauth_email: 'test@gmail.com', reauth_required: true, slug: 'google-ai-ultra' }] })
   const select = renderMenu()
   const action = await screen.findByRole('menuitem', { name: /Session expired.*Sign in again/ })
-  expect(action.textContent).toContain('user@example.com')
+  expect(action.textContent).toContain('test@gmail.com')
   expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
   if (input === 'click') {
     fireEvent.click(action)

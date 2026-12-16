@@ -42,6 +42,7 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   poolAccount: (number: number) => `Account ${number}`,
   poolUnknown: 'Usage unavailable',
   sessionExpired: 'Session expired',
+  sessionExpiredDetail: 'Your session expired. Reconnect to resume.',
   signInExpired: (provider: string) => (provider ? `${provider} sign-in expired` : 'Sign-in expired'),
   poolUnavailable: 'Sign in again',
   usageTip: (provider: string) => `${provider} is close to its usage limit.`,

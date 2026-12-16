@@ -44,13 +44,13 @@ function context(payload: Record<string, unknown>, overrides: Record<string, unk
 describe('handleDeferredPickEvent', () => {
   afterEach(() => { vi.clearAllMocks() })
 
-  it('uses the refused field, not the committed provider, to reconnect a deferred pick', () => {
+  it.each(['Revoked', undefined])('reconnects the refused provider on a deferred pick with detail %s', detail => {
     const { ctx } = context({ operation: 'model', status: 'refused', reason: 'provider_reauth_required',
-      detail: 'Revoked', field: 'nous', provider: 'openrouter' },
+      detail, field: 'nous', provider: 'openrouter' },
     { event: { connectionId: 'remote', profile: 'beta', type: 'session.updated' } })
     handleDeferredPickEvent(ctx)
     const toast = notify.mock.lastCall?.[0]
-    expect(toast).toMatchObject({ message: 'Revoked', title: 'Nous Portal sign-in expired' })
+    expect(toast).toMatchObject({ message: detail ?? 'Your session expired. Reconnect to resume.', title: 'Nous Portal sign-in expired' })
     toast.action.onClick()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'remote', profile: 'beta' })
   })

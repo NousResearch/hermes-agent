@@ -89,7 +89,7 @@ def test_terminal_oauth_pool_only_offers_sign_in(failure, monkeypatch):
     from hermes_constants import get_hermes_home
 
     slug = "qwen-oauth"
-    entry = {"id": "a", "label": "alex@example.org", "auth_type": "oauth", "source": "manual",
+    entry = {"id": "a", "label": "test@gmail.com", "auth_type": "oauth", "source": "manual",
              "access_token": "unused", **failure}
     # A stale singleton must not short-circuit the pool verdict, even for the current provider.
     (get_hermes_home() / "auth.json").write_text(json.dumps({
@@ -101,7 +101,8 @@ def test_terminal_oauth_pool_only_offers_sign_in(failure, monkeypatch):
     ctx = load_picker_context().with_overrides(current_provider=slug, current_model="saved")
     payload = build_models_payload(ctx, explicit_only=True, for_picker=True, picker_hints=True, non_blocking_catalogs=True)
     row = next(row for row in payload["providers"] if row["slug"] == slug)
-    assert row["reauth_required"] and row["reauth_email"] == "alex@example.org"
+    assert row["reauth_required"] and row["reauth_email"] == "test@gmail.com"
+    assert row["warning"] == "Session for test@gmail.com expired. Reconnect to resume."
     assert not row["authenticated"] and not row["models"]
 
 

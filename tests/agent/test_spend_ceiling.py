@@ -22,6 +22,30 @@ def _stopped(stop):
                            "spend_ceiling": report}, kanban_worker=False)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_unsettled_child_stops_budgeted_calls_but_not_a_new_invocation(strict):
+    agent = _agent(spent=0.01, strict=strict)
+    agent.subagent_spend_unresolved = True
+    stop = spend_ceiling.stop_before_call(agent, 1)
+    assert stop and _stopped(stop) == 5
+    report = spend_ceiling.tally(agent, 1)
+    assert report == stop[2] and report["spend_unresolved"]
+    assert report["cause"] == "child_unresolved" and report["cost_status"] == "unknown"
+    assert report["estimated_usd"] == 0.01
+    # A fresh client in the same invocation inherits the stop. A new run does not.
+    cli = SimpleNamespace(_spend_ceiling=(0.05, strict),
+                          _invocation_spend=spend_ceiling.InvocationSpend(spent_usd=0.01, unresolved=True))
+    replacement = _agent()
+    spend_ceiling.bind_client(cli, replacement)
+    inherited = spend_ceiling.stop_before_call(replacement, 0)
+    assert inherited and inherited[2]["cause"] == "child_unresolved"
+    spend_ceiling.bind(agent, 0.05, False)
+    assert spend_ceiling.stop_before_call(agent, 0) is None
+    spend_ceiling.bind(agent, None, False)
+    agent.subagent_spend_unresolved = True
+    assert spend_ceiling.stop_before_call(agent, 0) is None
+
+
 def test_ceiling_stops_before_the_next_call_with_its_own_exit(monkeypatch):
     monkeypatch.setattr("agent.usage_pricing.has_known_pricing", lambda *a, **k: True)
     assert spend_ceiling.stop_before_call(_agent(spent=0.04), 2) is None

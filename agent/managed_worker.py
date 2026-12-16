@@ -533,7 +533,8 @@ def _construct_agent(frame, factory, policy, **kwargs):
         if ceiling:
             from agent.spend_ceiling import bind
             bind(agent, ceiling['usd'], ceiling['require_pricing'], ceiling.get('spent_usd', 0.0),
-                 bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')))
+                 bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')),
+                 unresolved=bool(ceiling.get('spend_unresolved')))
         return agent
     except Exception as exc:
         from gateway.session_kanban import record_start_failure

@@ -51,6 +51,7 @@ class InvocationSpend:
 
     spent_usd: float = 0.0
     unmetered: bool = False
+    unresolved: bool = False
 
 
 def bind_client(cli: Any, client: Any) -> None:
@@ -60,7 +61,7 @@ def bind_client(cli: Any, client: Any) -> None:
         return
     balance = vars(cli).setdefault("_invocation_spend", InvocationSpend())
     client._invocation_spend = balance
-    bind(client, ceiling, strict, balance.spent_usd, balance.unmetered)
+    bind(client, ceiling, strict, balance.spent_usd, balance.unmetered, unresolved=balance.unresolved)
 
 
 def session_call_count(agent: Any) -> int:
@@ -69,11 +70,12 @@ def session_call_count(agent: Any) -> int:
 
 
 def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: float = 0.0,
-         unmetered: bool = False, *, unattributed: bool = False) -> None:
+         unmetered: bool = False, *, unattributed: bool = False, unresolved: bool = False) -> None:
     """Attach this invocation's ceiling to its agent (None = no ceiling). Spend is measured from here:
     a resumed or cached agent's earlier runs never count against a new invocation's ceiling.
     ``spent_usd`` / ``unmetered`` carry what this invocation's EARLIER turns (follow-ups, steers,
     notification and goal turns) already spent, so one invocation shares one balance across turns."""
+    agent.subagent_spend_unresolved = bool(unresolved and ceiling_usd is not None)
     agent.spend_ceiling_usd = ceiling_usd
     agent.spend_ceiling_strict = bool(strict and ceiling_usd is not None)
     agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(spent_usd or 0.0)
@@ -118,7 +120,7 @@ def _unmetered_cause(agent: Any, status: Any) -> Optional[str]:
 
 
 def tally(agent: Any, api_call_count: int) -> Optional[dict[str, Any]]:
-    """The invocation's running spend report (no ``stop``) when a ceiling is bound, else None. Every
+    """The invocation’s running spend report, including any unresolved child stop, else None. Every
     ceilinged turn result carries it: ``estimated_usd`` is the INVOCATION's total so far (earlier turns
     included), which the submitting client sends back as the next turn's ``spent_usd``."""
     ceiling = bound_ceiling(agent)
@@ -129,8 +131,13 @@ def tally(agent: Any, api_call_count: int) -> Optional[dict[str, Any]]:
     status = getattr(agent, "session_cost_status", "unknown")
     if getattr(agent, "spend_ceiling_prior_unmetered", False):
         status = "unknown"  # an earlier turn's response went unmetered: the total is a lower bound
-    return {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
-            "cost_status": status, "model": getattr(agent, "model", None)}
+    report = {"ceiling_usd": ceiling, "estimated_usd": round(spent, 6), "model_calls": api_call_count,
+              "cost_status": status, "model": getattr(agent, "model", None)}
+    # An abandoned worker may still incur charges. Even a final turn without another
+    # pre-call check must return a stop instead of presenting a partial total as final.
+    if getattr(agent, "subagent_spend_unresolved", False) is True:
+        report.update(spend_unresolved=True, cost_status="unknown", stop="unpriced", cause="child_unresolved")
+    return report
 
 
 _UNMETERED_WHY = {
@@ -145,6 +152,9 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     if report is None:
         return None
     ceiling, spent, status = report["ceiling_usd"], report["estimated_usd"], report["cost_status"]
+    if report.get("spend_unresolved"):
+        return (UNPRICED_EXIT_REASON, "A subagent stopped responding and may still incur charges. "
+                "The estimate is a lower bound; no further model call was made.", report)
     if getattr(agent, "spend_ceiling_strict", False) and (cause := _unmetered_cause(agent, status)):
         report["stop"], report["cause"] = "unpriced", cause
         why = _UNMETERED_WHY.get(cause) or f"no price is known for {report['model']}"

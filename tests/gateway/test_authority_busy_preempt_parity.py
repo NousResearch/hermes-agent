@@ -90,7 +90,7 @@ async def test_busy_voice_note_steers_with_transcript_folds_and_acks(tmp_path, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['echoed', 'echo-refused', 'failure', 'inaudible'])
+@pytest.mark.parametrize('outcome', ['echoed', 'echo-refused', 'failure', 'inaudible', 'raises'])
 async def test_voice_steer_fallback_reuses_its_completed_stt_attempt(tmp_path, monkeypatch, outcome):
     runner, authority, source, agent, sent, _turn = await _setup(tmp_path, monkeypatch, 'steer')
     monkeypatch.setattr(agent, 'steer', lambda _text: False)
@@ -110,6 +110,8 @@ async def test_voice_steer_fallback_reuses_its_completed_stt_attempt(tmp_path, m
 
     def transcribe(path, *_args):
         calls.append(path)
+        if outcome == 'raises':
+            raise RuntimeError('provider crashed')
         return {'success': outcome != 'failure', 'transcript': 'check the logs' if has_transcript else '',
                 'error': 'test failure'}
 
@@ -143,7 +145,7 @@ async def test_voice_steer_fallback_reuses_its_completed_stt_attempt(tmp_path, m
         assert Path(restored.media_urls[0]).read_bytes() == b'OggS steer fallback'
         assert calls == [str(voice)]
         assert [m for m in sent if m.startswith('🎙️')] == (['🎙️ "check the logs"'] if has_transcript else [])
-        if outcome == 'failure':
+        if outcome in {'failure', 'raises'}:
             assert runner._untranscribed_audio_note(restored.media_urls[0]) in text
         elif outcome == 'inaudible':
             assert 'empty or inaudible' in text

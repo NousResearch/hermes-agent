@@ -1,0 +1,19 @@
+name: todbites
+title: todbites
+repo: https://github.com/ishank26/todbites-hermes
+sha: "3a5eeb77cba90e1c7a53d85892ef36489620fb38"
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Toddler recipes and feeding tips for parents through the todbites MCP server (Streamable HTTP at https://mcp.cogmorphic.com/todbites, no sign-in, no keys): search recipes by age, meal, allergens to avoid, diet and prep time, read a recipe with its creator credit, original link and safety note, scale published ingredient amounts, and get short feeding tips. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.cogmorphic.com (Cogmorphic, on Cloudflare Workers), which stores nothing, does not log request bodies and rate-limits at 60 requests per minute. All six tools are read-only; the package marks the server untrusted. Ages are a rough guide, not medical advice. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: ishank26
+tier: community
+category: tools
+docs_url: https://github.com/ishank26/todbites-hermes/blob/3a5eeb77cba90e1c7a53d85892ef36489620fb38/hermes-plugin/README.md
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

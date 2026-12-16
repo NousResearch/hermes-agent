@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
@@ -131,6 +131,28 @@ function Shell() {
 const flushFrame = () => act(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))))
 
 describe('sheet behaviour', () => {
+  it('dismisses the compact page navigation sheet on a browser close request', () => {
+    const root = globalThis.document.documentElement
+    root.dataset.hermesDesktopHost = 'browser'
+    onTestFinished(() => {
+      delete root.dataset.hermesDesktopHost
+      vi.unstubAllGlobals()
+    })
+
+    const watcher = { onclose: null as (() => void) | null, destroy: vi.fn() }
+    vi.stubGlobal('CloseWatcher', class {
+      constructor() {
+        return watcher
+      }
+    })
+
+    const { container } = render(<Shell />)
+    act(() => openShellSheet('nav'))
+    expect(container.querySelector('[data-slot="sheet-scrim"]')).not.toBeNull()
+    act(() => watcher.onclose?.())
+    expect(container.querySelector('[data-slot="sheet-scrim"]')).toBeNull()
+  })
+
   it('moves focus to the selected row when it opens and back to the menu when Esc closes it', async () => {
     render(<Shell />)
     const menu = screen.getByRole('button', { name: 'menu' })

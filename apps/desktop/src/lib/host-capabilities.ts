@@ -21,6 +21,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   browserNotifications: 'browser',
   /** Mouse back/forward buttons are the app's to handle; a browser tab keeps its own history. */
   appMouseHistoryButtons: 'native',
+  /** The browser's Back gesture can dismiss an overlay before navigating history. */
+  browserCloseRequests: 'browser',
   /** The browser opens its own context menu, which the app menu must cancel or let through. */
   browserContextMenu: 'browser',
   /** Shortcuts whose native chord the browser takes first (new tab, close tab) default to another chord. */

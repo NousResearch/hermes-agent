@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 
+import { useCloseOnBack } from '@/app/hooks/use-close-on-back'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 
 import { $openSheet, $shellSheet, closeOpenSheet, type OpenSheet } from './shell-sheet'
@@ -82,6 +83,8 @@ export function ShellSheetController() {
   const route = `${pathname}${search}`
   // Esc closes a sheet; a pick or a scrim tap does not return focus to the opener.
   const escapeDismissed = useRef(false)
+
+  useCloseOnBack(sheet === 'nav' || sheet === 'page', closeOpenSheet)
 
   // Any navigation is a pick (mounting with nothing open is a no-op).
   useEffect(() => closeOpenSheet(), [route])

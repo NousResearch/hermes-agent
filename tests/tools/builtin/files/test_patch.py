@@ -204,6 +204,11 @@ def test_text_added_after_context_keeps_the_contexts_own_ending(tmp_path, mode, 
     (b"A  \nX\r\nX\nB\n", " A\n-X\n X\n B", b"A  \nX\nB\n"),
     (b"if x:\t\n    y = 1\n    z = 2\n", " if x:\n-    y = 1\n-    z = 2\n+    y = 1\n+z = 2",
      b"if x:\t\n    y = 1\nz = 2\n"),
+    # Deleting the last matched row takes its own ending; kept rows keep theirs.
+    (b"A\nX\r\nX\nB\n", " A\n X\n-X", b"A\nX\r\nB\n"),
+    (b"A  \nX\nB\n", " A\n-X", b"A  \nB\n"),
+    (b"A\r\nX\r\n\r\nB\r\n", " A\n-X\n ", b"A\r\n\r\nB\r\n"),
+    (b"A  \nX", " A\n-X", b"A  "),
 ])
 def test_v4a_context_line_keeps_its_bytes_beside_an_identical_removed_line(
         tmp_path, original, hunk, expected):

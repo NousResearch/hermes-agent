@@ -69,16 +69,20 @@ def admit_cli_turn(params):
     if ceiling is not None:
         usd = ceiling.get('usd') if isinstance(ceiling, dict) else None
         spent = ceiling.get('spent_usd', 0.0) if isinstance(ceiling, dict) else None
-        if (not isinstance(ceiling, dict) or set(ceiling) - {'usd', 'require_pricing', 'spent_usd', 'unmetered'}
+        if (not isinstance(ceiling, dict) or set(ceiling) - {'usd', 'require_pricing', 'spent_usd', 'unmetered', 'spend_unresolved'}
                 or not _dollars(usd) or not 0 < usd < float('inf') or not _dollars(spent) or not 0 <= spent < float('inf')
                 or type(ceiling.get('require_pricing', False)) is not bool
-                or type(ceiling.get('unmetered', False)) is not bool):
+                or type(ceiling.get('unmetered', False)) is not bool
+                or type(ceiling.get('spend_unresolved', False)) is not bool):
             raise AuthorityRefusal('invalid_params')
         # `hermes chat -q --max-budget-usd`: this admission's ceiling, never the session's (a resume
         # carries its own flags, or none). ``spent_usd`` / ``unmetered``: what the same invocation's
         # earlier turns spent, so its follow-ups share one balance instead of each getting a fresh one.
+        # ``spend_unresolved``: one of them abandoned a subagent still in flight (its spend has no known
+        # amount yet), so no follow-up may make a model call, whatever ``require_pricing`` says.
         committed['spend_ceiling'] = {'usd': float(usd), 'require_pricing': ceiling.get('require_pricing', False),
-                                      'spent_usd': float(spent), 'unmetered': ceiling.get('unmetered', False)}
+                                      'spent_usd': float(spent), 'unmetered': ceiling.get('unmetered', False),
+                                      **_unresolved(ceiling.get('spend_unresolved'))}
     return {'cli_turn_v1': committed} if committed else {}
 
 
@@ -255,7 +259,8 @@ def bind_turn_spend_ceiling(turn, agent):
     from agent.spend_ceiling import bind, unenforceable_refusal
     ceiling = cli_turn(turn._ctx.inbound_message_id).get('spend_ceiling') or {}
     bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')), ceiling.get('spent_usd', 0.0),
-         bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')))
+         bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')),
+         unresolved=bool(ceiling.get('spend_unresolved')))
     return unenforceable_refusal(agent)
 
 
@@ -288,7 +293,8 @@ def note_budgeted_admission(authority, ref, live, subscription, admission_id, ce
     held = live.spend_limits.setdefault(subscription, {'spent_usd': 0.0, 'unmetered': False})
     held.update(usd=ceiling['usd'], require_pricing=bool(ceiling.get('require_pricing')),
                 spent_usd=max(held['spent_usd'], float(ceiling.get('spent_usd') or 0.0)),
-                unmetered=held['unmetered'] or bool(ceiling.get('unmetered')))
+                unmetered=held['unmetered'] or bool(ceiling.get('unmetered')),
+                **_unresolved(held.get('spend_unresolved'), ceiling.get('spend_unresolved')))
     live.spend_owners[admission_id] = subscription
 
 
@@ -328,13 +334,20 @@ def drop_spend_subscription(live, subscription):
         del live.spend_owners[admission_id]
 
 
+def _unresolved(*flags):
+    """``spend_unresolved`` for a run balance or ceiling: present (True) only once any carrier set it, so a
+    run without an abandoned in-flight subagent keeps its exact shape."""
+    return {'spend_unresolved': True} if any(flag is True for flag in flags) else {}
+
+
 def invocation_balance(live, subscription):
     """The gateway-held balance of *subscription*'s budgeted run (its own turns plus the completions
     of work it started), None for any other caller: one subscription never reads another's."""
     held = live.spend_limits.get(subscription) if live is not None and subscription else None
     if held is None:
         return None
-    return {'spent_usd': round(float(held['spent_usd']), 6), 'unmetered': bool(held['unmetered'])}
+    return {'spent_usd': round(float(held['spent_usd']), 6), 'unmetered': bool(held['unmetered']),
+            **_unresolved(held.get('spend_unresolved'))}
 
 
 # Automation identity types (``session_automation._IDENTITY_ORIGINS``) whose producer id is background
@@ -420,7 +433,8 @@ async def attached_spend_row(authority, ref, row):
                 return committed, (subscription or row.get('admission_id'), own['usd']), None
             return {**committed, 'spend_ceiling': _refused(own['usd'])}, None, None
         ceiling = {**own, 'spent_usd': max(float(own.get('spent_usd') or 0.0), held['spent_usd']),
-                   'unmetered': bool(own.get('unmetered')) or held['unmetered']}
+                   'unmetered': bool(own.get('unmetered')) or held['unmetered'],
+                   **_unresolved(own.get('spend_unresolved'), held.get('spend_unresolved'))}
         return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription
     automation = row['payload'].get('local_automation_v1')
     if automation is None:
@@ -447,8 +461,8 @@ async def attached_spend_row(authority, ref, row):
     held = limits.get(subscription)
     if len(budgeted) > 1 or _UNKNOWN in producers or held is None:
         return {**committed, 'spend_ceiling': _refused(min(u for _s, u in budgeted))}, None, None
-    ceiling = {'usd': held['usd'], 'require_pricing': held['require_pricing'],
-               'spent_usd': held['spent_usd'], 'unmetered': held['unmetered']}
+    ceiling = {'usd': held['usd'], 'require_pricing': held['require_pricing'], 'spent_usd': held['spent_usd'],
+               'unmetered': held['unmetered'], **_unresolved(held.get('spend_unresolved'))}
     return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription
 
 
@@ -462,6 +476,8 @@ def settle_attached_spend(authority, ref, subscription, captured):
     result = (captured or {}).get('result') or {}
     report = result.get('spend_ceiling')
     spent = report.get('estimated_usd') if isinstance(report, dict) else None
+    if isinstance(report, dict) and report.get('spend_unresolved') is True:
+        held['spend_unresolved'] = True  # a subagent it abandoned in flight: every follow-up is refused
     if captured is None or not (_dollars(spent) or not result.get('api_calls')):
         held['unmetered'] = True
     elif isinstance(report, dict) and _dollars(spent):

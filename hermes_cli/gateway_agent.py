@@ -822,6 +822,8 @@ class GatewayAgent:
                                        "require_pricing": bool(getattr(self, "spend_ceiling_strict", False)),
                                        "spent_usd": float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0),
                                        "unmetered": bool(getattr(self, "spend_ceiling_prior_unmetered", False))}
+            if getattr(self, "subagent_spend_unresolved", False):  # an abandoned in-flight subagent: refused
+                params["spend_ceiling"]["spend_unresolved"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -1527,11 +1529,14 @@ class GatewayAgent:
                 self.spend_ceiling_prior_unmetered = True
         elif (out.get("api_calls") or 0) > 0 or (admitted and not stored):
             self.spend_ceiling_prior_unmetered = True
+        if isinstance(report, dict) and report.get("spend_unresolved") is True:
+            self.subagent_spend_unresolved = True
 
         balance = vars(self).get("_invocation_spend")
         if balance is not None:
             balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
             balance.unmetered |= self.spend_ceiling_prior_unmetered
+            balance.unresolved |= bool(getattr(self, "subagent_spend_unresolved", False))
 
     def _fold_settled_spend(self, settled):
         """The gateway's balance for this connection's budgeted run (``session.stats``
@@ -1544,10 +1549,13 @@ class GatewayAgent:
             self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
         if settled.get("unmetered") is True:
             self.spend_ceiling_prior_unmetered = True
+        if settled.get("spend_unresolved") is True:
+            self.subagent_spend_unresolved = True
         balance = vars(self).get("_invocation_spend")
         if balance is not None:
             balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
             balance.unmetered |= bool(getattr(self, "spend_ceiling_prior_unmetered", False))
+            balance.unresolved |= bool(getattr(self, "subagent_spend_unresolved", False))
 
     def settled_spend_receipt(self, result):
         """*result* with its spend report raised to what the gateway settled for this run by now (the
@@ -1560,6 +1568,11 @@ class GatewayAgent:
         self._refresh_stats()
         spent = max(float(report.get("estimated_usd") or 0.0), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
         report = {**report, "estimated_usd": round(spent, 6)}
+        if getattr(self, "subagent_spend_unresolved", False) or report.get("spend_unresolved") is True:
+            # A subagent abandoned in flight: its spend has no known amount, on any budget (strict or not).
+            report.update(cost_status="unknown", spend_unresolved=True)
+            if not report.get("stop"):
+                report.update(stop="unpriced", cause="child_unresolved")
         if getattr(self, "spend_ceiling_prior_unmetered", False):
             report["cost_status"] = "unknown"
             if not report.get("stop") and getattr(self, "spend_ceiling_strict", False):

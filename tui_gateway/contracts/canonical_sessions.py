@@ -261,6 +261,8 @@ class CanonicalSpendCeiling(Params):
     # What the same invocation's earlier turns spent (and whether one went unmetered): one balance.
     spent_usd: float = 0.0
     unmetered: bool = False
+    # An earlier turn abandoned a subagent still in flight: the gateway refuses this turn's model calls.
+    spend_unresolved: bool = False
 
 
 class CanonicalSubmitParams(CanonicalSessionParams):

@@ -5293,6 +5293,7 @@ export interface SessionStats {
 export interface InvocationSpendBalance {
   spent_usd: number
   unmetered: boolean
+  spend_unresolved?: boolean
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5844,6 +5845,7 @@ export interface CanonicalSpendCeiling {
   require_pricing?: boolean
   spent_usd?: number
   unmetered?: boolean
+  spend_unresolved?: boolean
 }
 /** ``prompt.submit``: the admission receipt, or ``{voice_stopped: true}``. */
 export type CanonicalSubmitResult = AdmissionStatus | CanonicalVoiceStopped

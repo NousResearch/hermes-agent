@@ -264,6 +264,8 @@ class SessionStatsParams(Params):
 class InvocationSpendBalance(Result):
     spent_usd: float
     unmetered: bool
+    # A turn of the run abandoned a subagent still in flight: no further model call for this run.
+    spend_unresolved: bool = False
 
 
 class SessionStats(Result):

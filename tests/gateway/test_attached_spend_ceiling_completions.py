@@ -216,6 +216,42 @@ def test_folded_and_watch_results_resolve_every_producer():
         'two runs folded together are never charged to either'
 
 
+
+def test_a_run_that_abandoned_an_in_flight_subagent_refuses_its_attached_completions(monkeypatch):
+    """Its settled turn reported a child still running: the completion of work that run started binds
+    ``spend_unresolved`` and is refused before its first call on any budget; another attached run's
+    balance and completions are untouched."""
+    import json
+    from types import SimpleNamespace
+    from agent import spend_ceiling
+    from gateway.session_cli_turn import (attached_spend_row, bind_turn_spend_ceiling, cli_turn_scope,
+                                          invocation_balance, settle_attached_spend)
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", lambda *a, **k: True)
+    live = SimpleNamespace(spend_limits={s: {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.1, 'unmetered': False}
+                                         for s in ('sub-a', 'sub-b')}, spend_owners={})
+    authority, ref = SimpleNamespace(sessions={'s': live}), SimpleNamespace(session_id='s')
+    for sub, key in (('sub-a', 'd-a'), ('sub-b', 'd-b')):
+        with spend_ceiling.producer_scope((sub, 1.0)):
+            spend_ceiling.record_producer('delegation', key)
+    report = {'ceiling_usd': 1.0, 'estimated_usd': 0.2, 'model_calls': 1, 'cost_status': 'unknown', 'spend_unresolved': True}
+    settle_attached_spend(authority, ref, 'sub-a', {'result': {'api_calls': 1, 'spend_ceiling': report}})
+    assert invocation_balance(live, 'sub-a')['spend_unresolved'] is True
+    assert 'spend_unresolved' not in invocation_balance(live, 'sub-b'), 'another run never reads it'
+
+    def run(key):
+        ident = json.dumps(['async_delegation', key, ''], separators=(',', ':'))
+        committed, _producer, _sub = asyncio.run(attached_spend_row(
+            authority, ref, {'payload': {'text': 't', 'local_automation_v1': {'identity': ident}}}))
+        agent = SimpleNamespace(model='m', provider='custom', base_url=None, api_key=None, api_mode='chat_completions',
+                                session_estimated_cost_usd=0.0, session_api_calls=0, session_cost_status='estimated')
+        with cli_turn_scope(ident, committed):
+            bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id=ident)), agent)
+        return spend_ceiling.stop_before_call(agent, 0)
+    refused = run('d-a')
+    assert refused and refused[2]['cause'] == 'child_unresolved' and refused[2]['spend_unresolved'] is True
+    assert run('d-b') is None, 'the other run\'s completion still runs'
+
+
 @pytest.mark.asyncio
 async def test_restart_eviction_and_worker_spawns_keep_budgeted_work_bounded(tmp_path, monkeypatch):
     """The gateway's memory is gone (restart, eviction, a worker's own process): a budgeted run's work is

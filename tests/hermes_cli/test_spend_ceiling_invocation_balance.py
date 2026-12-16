@@ -157,3 +157,36 @@ def test_final_receipt_carries_a_strict_stop_from_an_unmetered_attached_completi
         assert _single_query_exit_code(final) == spend_ceiling.UNPRICED_EXIT_CODE
     else:
         assert not final["spend_ceiling"].get("stop") and _single_query_exit_code(final) == 0
+
+
+def test_abandoned_in_flight_subagent_stops_every_follow_up_on_any_budget(owner):
+    """A turn of a (non-strict) budgeted run abandoned a subagent still in flight: its spend has no known
+    amount. Every later turn of the SAME invocation (a follow-up, a replacement client) is refused before
+    its first call with ``child_unresolved``; a separate invocation on the same cached agent is not, and
+    an ordinary unpriced response in a non-strict run still continues."""
+    from hermes_cli.cli_single_query import _settled_spend_result, _single_query_exit_code
+    cli = SimpleNamespace(_spend_ceiling=(1.0, False))
+    client = _client(None)
+    spend_ceiling.bind_client(cli, client)
+    assert not _turn(client, owner, 1, 0.0, status="unknown")["spend_ceiling"].get("stop"), "plain unknown usage continues"
+    committed = admit_cli_turn(client._submit_params("turn 2", None, None))["cli_turn_v1"]
+    with cli_turn_scope("a2", committed):
+        bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="a2")), owner)
+    owner.subagent_spend_unresolved = True  # the turn timed out a child that is still running
+    abandoned = {"completed": True, "api_calls": 1, "spend_ceiling": spend_ceiling.tally(owner, 1)}
+    client._tally_spend(abandoned)
+    refused = _turn(client, owner, 3, 0.01)
+    assert refused["api_calls"] == 0 and refused["spend_ceiling"]["cause"] == "child_unresolved"
+    assert refused["spend_ceiling"]["spend_unresolved"] is True and refused["spend_ceiling"]["stop"] == "unpriced"
+    replacement = _client(None)  # a reconnect rebuilds the client from the invocation's balance
+    spend_ceiling.bind_client(cli, replacement)
+    assert _turn(replacement, owner, 4, 0.01)["spend_ceiling"]["cause"] == "child_unresolved"
+    # The one-shot's final receipt: a pricing stop (exit 5) even without --require-pricing.
+    client.session_id = "s-1"
+    client.connection = SimpleNamespace(call=lambda *a, **k: {"api_calls": 2})
+    client._state = lambda: SimpleNamespace(info={}, apply_usage=lambda _s: None)
+    final = _settled_spend_result(SimpleNamespace(agent=client), abandoned)
+    assert final["spend_ceiling"]["cause"] == "child_unresolved"
+    assert _single_query_exit_code(final) == spend_ceiling.UNPRICED_EXIT_CODE
+    # Another invocation resuming the session on the same cached agent never inherits it.
+    assert not _turn(_client(1.0), owner, 5, 0.01)["spend_ceiling"].get("stop")

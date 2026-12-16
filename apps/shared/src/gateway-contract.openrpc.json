@@ -12317,6 +12317,11 @@
             "default": false,
             "title": "Unmetered",
             "type": "boolean"
+          },
+          "spend_unresolved": {
+            "default": false,
+            "title": "Spend Unresolved",
+            "type": "boolean"
           }
         },
         "required": [
@@ -24023,6 +24028,11 @@
           },
           "unmetered": {
             "title": "Unmetered",
+            "type": "boolean"
+          },
+          "spend_unresolved": {
+            "default": false,
+            "title": "Spend Unresolved",
             "type": "boolean"
           }
         },

@@ -23,12 +23,10 @@ import {
 } from "@hermes/shared";
 
 import { HERMES_BASE_PATH, buildWsAuthParam } from "@/lib/api";
+import { SESSION_TOKEN_UNAVAILABLE } from "@/lib/chat-sidebar-banner";
 import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload";
 
 export type { ConnectionState, GatewayEvent, GatewayEventName };
-
-/** The page has no dashboard session token, so the sidecar can never open its socket. */
-export const SESSION_TOKEN_UNAVAILABLE = "Session token not available";
 
 export class GatewayClient extends JsonRpcGatewayClient {
   constructor() {

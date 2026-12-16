@@ -7,7 +7,8 @@
 
 import { gatewayFailureKind, WS_CLOSE_GATEWAY_LOST, WS_CLOSE_GATEWAY_UNAVAILABLE, isRelayGatewayCloseCode } from '@hermes/shared'
 
-import { SESSION_TOKEN_UNAVAILABLE } from '@/lib/gatewayClient'
+/** The page has no dashboard session token, so the sidecar can never open its socket (gatewayClient.ts). */
+export const SESSION_TOKEN_UNAVAILABLE = 'Session token not available'
 
 /** The side panel could not connect; the chat itself is unaffected. */
 export const SIDECAR_DISCONNECTED_MESSAGE =

@@ -653,7 +653,7 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
 def _skill_mutation_lock(skill_name: str):
     """skill_manage's per-skill locks (thread-re-entrant), so an archive or restore never moves a skill dir
     inside an approval replay's stale-check-then-write window. Call-time import: skill_manager_tool imports us."""
-    from tools import skill_manager_tool
+    from tools import skill_manager_tool  # health: allow PLC0415 -- avoid tool registration (~97 ms) on usage reads
     return skill_manager_tool._skill_mutation_lock(skill_name)
 
 

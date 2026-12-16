@@ -138,7 +138,9 @@ class AutoRefusal(StrEnum):
 
 
 class GiveUpOutcome(StrEnum):
-    """``not_owed`` (no promise for this unit: nothing written), ``no_route`` (marked without a report), ``route_moved`` (the route changed since the read: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
+    """``not_owed`` means this decision no longer applies, not that the parent has no outstanding promise.
+    Neither it nor ``route_moved`` changes the record. ``no_route`` marks the give-up without a report;
+    ``recorded`` also queues the failed completion."""
 
     NOT_OWED = "not_owed"
     NO_ROUTE = "no_route"

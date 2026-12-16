@@ -824,15 +824,18 @@ def _apply_replacements(content: str, matches: list[Span],
                 # LF share one ending. The right side already restored it.
                 if result.startswith("\r\n", end):
                     adjusted = adjusted.removesuffix("\r")
-            right_start = start
             if isinstance(keep_line_endings, list):
-                # V4A rows are whole lines: the last matched row takes its own ending
-                # along, and the replacement rows (none, or each one terminated, a
-                # blank row included) take its place. At EOF there is none to take.
+                # Exact matches can start inside a row. Never remove the newline
+                # under surviving text; indentation alone belongs to a deleted row.
+                line_start = content.rfind("\n", 0, start) + 1
                 taken = 2 if content.startswith("\r\n", end) else int(content.startswith("\n", end))
-                if taken:
+                if taken and not content[line_start:start].strip(" \t"):
                     end += taken
-                    adjusted = adjusted + "\n" if keep_line_endings else ""
+                    if keep_line_endings:
+                        adjusted += "\n"
+                    else:
+                        start, adjusted = line_start, ""
+            right_start = start
             adjusted = _with_local_line_endings(
                 content, start, end, adjusted,
                 keep_line_endings if isinstance(keep_line_endings, list) else None)

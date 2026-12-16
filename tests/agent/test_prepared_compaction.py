@@ -386,6 +386,12 @@ def test_a_redaction_revision_survives_a_session_db_round_trip(tmp_path):
     assert pc.prefix_identities(replayed, 2) == plain[:2]
     assert "redacted" in pc._mismatch(pc._Window("S1", 0, 3, plain), replayed, "S1", 0)
 
+    from gateway.run import _build_replay_entry
+    rebuilt = [_build_replay_entry(m["role"], m["content"], m) for m in replayed]
+    assert pc.prefix_identities(rebuilt, 3) == pc.prefix_identities(replayed, 3)
+    miss = pc._mismatch(pc._Window("S1", 0, 3, plain), rebuilt, "S1", 0)
+    assert miss is not None and "redacted" in miss
+
 
 def _drop_pair_and_regrow(cc, live, start):
     # Caller-supplied history is never persisted, so no uid vouches for it; after regrowth the roles

@@ -286,6 +286,13 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
     multimodal turn's flattened injected context back)."""
     fields = scaffolding_replay_fields(msg)
+    # Gateway replay rebuilds rows. Keep the stored revision with their UID, but
+    # never promote a replay-only redaction to permanent display metadata.
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, Mapping) and (stored := _revision(metadata.get(REDACTION_REVISION))):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), REDACTION_REVISION: stored}
+    if transient := _revision(msg.get(REDACTION_REVISION_FIELD)):
+        fields[REDACTION_REVISION_FIELD] = transient
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     return fields

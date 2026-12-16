@@ -582,12 +582,9 @@ def set_state(skill_name: str, state: str) -> None:
 
 
 def set_pinned(skill_name: str, pinned: bool) -> bool:
-    """False when the write did not land (not curation-eligible).
-
-    (skill not curation-eligible), True on success — so callers can report failure instead of a false
-    success (issue #92993).
-    """
-    return _set_field(skill_name, "pinned", bool(pinned))
+    """Order pins with archive moves. Return False when the skill is not curation-eligible."""
+    with _skill_mutation_lock(skill_name):
+        return _set_field(skill_name, "pinned", bool(pinned))
 
 
 def set_locked(skill_name: str, locked: bool) -> bool:
@@ -678,6 +675,9 @@ def _archive_skill_locked(skill_name: str) -> tuple[bool, str]:
         return False, f"skill '{skill_name}' not found"
     if is_external_skill_path(skill_dir):
         return False, _external_read_only_message(skill_name)
+    # A caller's eligibility snapshot can predate a pin made while it waited for this lock.
+    if get_record(skill_name).get("pinned"):
+        return False, f"skill '{skill_name}' is pinned — unpin it first (hermes curator unpin {skill_name})"
     # Flatten under the skill NAME, not the directory name: `mlops/training/accelerate` is the skill
     # `huggingface-accelerate`, and restore/list/purge all key on the name.
     dest = _archive_dir() / skill_name

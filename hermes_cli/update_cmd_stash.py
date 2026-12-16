@@ -459,9 +459,9 @@ def _unrestored_autostash_notice() -> Optional[str]:
 
 
 def _warn_orphaned_update_autostashes(
-    git_cmd: list[str], cwd: Path, *, max_age_days: float = _AUTOSTASH_WARN_AGE_DAYS,
+    git_cmd: list[str], cwd: Path, *, max_age_days: float | None = None,
 ) -> int:
-    """Print a notice for update autostashes older than ``max_age_days``; return the count (0 on any git failure).
+    """Print a notice for update autostashes older than ``max_age_days`` (default ``_AUTOSTASH_WARN_AGE_DAYS``); return the count.
 
     Autostashes legitimately outlive a run (--keep-stash, failed restore) but nothing re-surfaces them.
     Deliberately NOT a GC: a stash may be the only copy of the user's work, so Hermes never drops one.
@@ -471,18 +471,23 @@ def _warn_orphaned_update_autostashes(
     ``git stash`` invisibly for weeks (#63717 problem 6). This prints a short notice naming the stale
     entries with recovery/cleanup guidance.
 
-    ``max_age_days=0`` names every entry regardless of age. ``hermes update`` uses that before it stashes:
-    a park from an earlier run is the one thing a later run's own restore must not be mistaken for.
+    ``max_age_days=0`` names every entry regardless of age. ``hermes update`` uses that before it stashes
+    unless ``--keep-stash`` is active: a park from an earlier run must stay visible instead of hiding behind
+    a later update's own stash/restore cycle.
     """
     from hermes_cli.update_cmd_git import _git_run
     try:
-        stash_list = _git_run(git_cmd, ["stash", "list", "--format=%gd %s"], cwd)
+        threshold_days = _AUTOSTASH_WARN_AGE_DAYS if max_age_days is None else max_age_days
+        stash_list = _git_run(git_cmd, ["stash", "list", "--format=%gd %H %s"], cwd)
         if stash_list.returncode != 0:
             return 0
-        cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
-        stale: list[tuple[str, str]] = []
+        cutoff = datetime.now(UTC) - timedelta(days=threshold_days)
+        stale: list[tuple[str, str, str]] = []
         for line in stash_list.stdout.splitlines():
-            selector, _, subject = line.strip().partition(" ")
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            selector, full_sha, subject = parts
             pos = subject.find(_AUTOSTASH_NAME_PREFIX)
             if pos < 0:
                 continue
@@ -491,16 +496,17 @@ def _warn_orphaned_update_autostashes(
                 stash_time = datetime.strptime(stamp, "%Y%m%d-%H%M%S").replace(tzinfo=UTC)
             except ValueError:
                 continue  # age unknown — leave it alone rather than guess
-            if stash_time < cutoff:
-                stale.append((selector, stamp))
+            if threshold_days <= 0 or stash_time < cutoff:
+                stale.append((selector, full_sha[:12], stamp))
         if not stale:
             return 0
         print()
-        if max_age_days > 0:
+        if threshold_days > 0:
+            age_label = str(int(threshold_days)) if float(threshold_days).is_integer() else f"{threshold_days:g}"
             print(
                 f"⚠ {len(stale)} leftover update autostash entr"
                 f"{'y is' if len(stale) == 1 else 'ies are'} more than "
-                f"{_AUTOSTASH_WARN_AGE_DAYS} days old:"
+                f"{age_label} days old:"
             )
             print("  These hold local changes stashed by earlier updates and never")
             print("  restored. Review with: git stash show -p <entry>")
@@ -513,8 +519,8 @@ def _warn_orphaned_update_autostashes(
             print("  A restore that hit conflicts parks the stash instead of dropping it, and a")
             print("  later update that restores its own changes does not bring these back.")
             print("  Review with: git stash show -p <entry>")
-        for selector, stamp in stale:
-            print(f"    {selector}  ({_AUTOSTASH_NAME_PREFIX}{stamp})")
+        for selector, short_sha, stamp in stale:
+            print(f"    {selector}  {short_sha}  ({_AUTOSTASH_NAME_PREFIX}{stamp})")
         print("  Restore with: git stash apply <entry>   Discard with: git stash drop <entry>")
         return len(stale)
     except Exception as exc:
@@ -851,7 +857,8 @@ def _restore_stashed_changes(
         return False
     _drop_restored_stash(git_cmd, cwd, stash_ref)
     _record_stash_disposition("restored", stash_ref)
-    print("⚠ Restored the local changes this update stashed, on top of the updated codebase.")
+    ref_note = f" ({stash_ref[:12]})" if stash_ref else ""
+    print(f"⚠ Restored the local changes this update stashed{ref_note}, on top of the updated codebase.")
     print("  Review `git diff` / `git status` if Hermes behaves unexpectedly.")
     return True
 

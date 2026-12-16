@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone, UTC
 import pytest
 
 from hermes_cli import update_cmd
+from tests.hermes_cli.test_update_target_identity import git, update_tree
 
 
 def _git(cwd, *args, check=True):
@@ -65,15 +66,73 @@ def test_fresh_autostash_is_not_flagged(tmp_path, capsys):
 
 
 def test_a_fresh_park_is_named_when_the_age_filter_is_off(tmp_path, capsys):
-    """The pre-stash call names every leftover entry regardless of age: an hour-old park from a
-    failed restore must not stay invisible just because the next update's own restore worked."""
-    name = _make_repo_with_autostash(tmp_path, age_days=1 / 24)
+    """The pre-stash call names every leftover entry regardless of age: a same-second or hour-old park
+    from a failed restore must not stay invisible just because the next update's own restore worked."""
+    name = _make_repo_with_autostash(tmp_path, age_days=0)
+    short_sha = _git(tmp_path, "rev-parse", "refs/stash").stdout.strip()[:12]
     count = update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=0)
     out = capsys.readouterr().out
     assert count == 1
     assert "leftover update autostash" in out
     assert "not in the working tree" in out
+    assert short_sha in out
     assert name in out
+
+
+def test_custom_positive_max_age_days_prints_configured_threshold(tmp_path, capsys):
+    name = _make_repo_with_autostash(tmp_path, age_days=4)
+    assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=None) == 0
+    assert capsys.readouterr().out == ""
+    count = update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=3)
+    out = capsys.readouterr().out
+    assert count == 1
+    assert "more than 3 days old:" in out
+    assert name in out
+
+
+def test_restore_message_names_restored_stash_ref(tmp_path, monkeypatch, capsys):
+    import shutil
+    from hermes_cli import update_cmd_stash
+
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "tracked.txt").write_text("v1\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "tracked.txt").write_text("edited\n")
+    _git(tmp_path, "stash", "push", "--include-untracked", "-m", "hermes-update-autostash-20261215-000000")
+    stash_ref = _git(tmp_path, "rev-parse", "refs/stash").stdout.strip()
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ())
+    assert update_cmd_stash._restore_stashed_changes(["git"], tmp_path, stash_ref) is True
+    out = capsys.readouterr().out
+    assert f"Restored the local changes this update stashed ({stash_ref[:12]}), on top of the updated codebase." in out
+
+
+@pytest.mark.parametrize("keep_stash", [False, True])
+def test_cmd_update_keep_stash_preserves_default_age_threshold(update_tree, monkeypatch, capsys, keep_stash):  # health: allow F811 -- pytest injects the imported update_tree fixture by parameter name
+    from hermes_cli import main as hermes_main
+
+    t = update_tree
+    git(t.clone, "checkout", "-q", "main")
+    (t.clone / "parked.txt").write_text("parked work\n", encoding="utf-8")
+    stamp = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y%m%d-%H%M%S")
+    parked_name = f"hermes-update-autostash-{stamp}"
+    git(t.clone, "stash", "push", "--include-untracked", "-m", parked_name)
+    capsys.readouterr()
+
+    t.args.channel, t.args.keep_stash = "main", keep_stash
+    monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", update_cmd._sync_with_upstream_if_needed)
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ())
+    hermes_main.cmd_update(t.args)
+    out = capsys.readouterr().out
+    if keep_stash:
+        assert "leftover update autostash" not in out
+    else:
+        assert "leftover update autostash" in out
+        assert parked_name in out
 
 
 def test_non_hermes_stash_is_ignored(tmp_path, capsys):

@@ -283,6 +283,41 @@ async def test_stop_during_the_wait_still_fences_the_message(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["stop", "crash"])
+async def test_restart_between_two_tries_fetches_the_message_again(monkeypatch, how):
+    """The saved cursor stays behind a message still being tried, so the next boot runs it, once."""
+    monkeypatch.setattr(ingress_retry, "RETRY_DELAYS", (60.0,))
+    relay, executed, gate, runner, _start = await running(monkeypatch)
+    fault = fault_at(monkeypatch, runner, "admission", 1)
+    relay.post("hop", 1010)
+    await async_wait_until(lambda: fault.calls, timeout=30, what="the first failure")
+    await reads_go_on(relay)
+    assert "hop" not in saved_seen()
+    cursor = get_hermes_home() / "buzz" / "channel-cursors.json"
+    crashed = cursor.read_bytes()
+    await runner.stop()
+    await asyncio.to_thread(runner.session_store.close_all_db_handles)
+    if how == "crash":
+        cursor.write_bytes(crashed)  # what a killed process leaves
+    state = await boot(monkeypatch, relay, executed, gate)
+    assert await finish(relay, executed, gate, *state) == ["hop", "later"]
+
+
+@pytest.mark.asyncio
+async def test_stop_command_between_two_tries_does_not_wait_for_them(monkeypatch):
+    """The held cursor never holds a command: /stop lands at once, drops the message and frees the cursor."""
+    monkeypatch.setattr(ingress_retry, "RETRY_DELAYS", (60.0,))
+    state = await running(monkeypatch)
+    relay, _executed, _gate, runner, _start = state
+    fault = fault_at(monkeypatch, runner, "admission", 1)
+    relay.post("hop", 1010)
+    await async_wait_until(lambda: fault.calls, timeout=30, what="the first failure")
+    relay.post("halt", 1011, "@Chip /stop")
+    await async_wait_until(lambda: {"hop", "halt"} <= set(saved_seen()), timeout=30, what="the stop to land")
+    assert await finish(*state) == ["later"]
+
+
+@pytest.mark.asyncio
 async def test_replay_and_its_admission_share_one_budget(monkeypatch):
     """One fault at the hand-over leaves the admission inside it one try less, not a budget of its own."""
     state = await gated_boot(monkeypatch)

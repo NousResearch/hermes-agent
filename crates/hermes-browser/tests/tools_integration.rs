@@ -33,6 +33,7 @@ const PNG_BASE64: &str = "iVBORw0KGgo=";
 struct RecordedCommand {
     method: String,
     params: Value,
+    session_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -74,6 +75,7 @@ impl CdpTransport for MockTransport {
         self.commands.lock().await.push(RecordedCommand {
             method: method.to_owned(),
             params: params.clone(),
+            session_id: None,
         });
         let result = match method {
             "Page.navigate" => json!({
@@ -660,6 +662,7 @@ impl LoopbackCdpServer {
         struct State_ {
             socket_url: String,
             commands: Arc<Mutex<Vec<RecordedCommand>>>,
+            next_id: Arc<AtomicUsize>,
         }
 
         async fn version(State(state): State<State_>) -> Json<Value> {
@@ -706,8 +709,24 @@ impl LoopbackCdpServer {
                 state.commands.lock().await.push(RecordedCommand {
                     method: method.clone(),
                     params: request.get("params").cloned().unwrap_or_else(|| json!({})),
+                    session_id: request
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 });
                 let result = match method.as_str() {
+                    "Target.createBrowserContext" => {
+                        let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                        json!({"browserContextId": format!("ctx-{seq}")})
+                    }
+                    "Target.createTarget" => {
+                        let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                        json!({"targetId": format!("target-{seq}")})
+                    }
+                    "Target.attachToTarget" => {
+                        let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                        json!({"sessionId": format!("sid-{seq}")})
+                    }
                     "Page.navigate" => json!({
                         "frameId": "main",
                         "loaderId": "loader-1",
@@ -732,16 +751,17 @@ impl LoopbackCdpServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let endpoint = format!("http://{address}");
-        let socket_url = format!("ws://{address}/devtools/page/hermes");
+        let socket_url = format!("ws://{address}/devtools/browser/hermes");
         let commands: Arc<Mutex<Vec<RecordedCommand>>> = Arc::default();
         let state = State_ {
             socket_url,
             commands: Arc::clone(&commands),
+            next_id: Arc::new(AtomicUsize::new(1)),
         };
         let app = Router::new()
             .route("/json/version", get(version))
             .route("/json/list", get(targets))
-            .route("/devtools/page/hermes", get(upgrade))
+            .route("/devtools/browser/hermes", get(upgrade))
             .with_state(state);
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -789,9 +809,33 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     assert_eq!(result["title"], "Navigated loopback page");
     assert_eq!(sessions.session_count().await, 1);
     let commands = server.commands().await;
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].method, "Page.navigate");
-    assert_eq!(commands[0].params["url"], target);
+    assert_eq!(
+        commands
+            .iter()
+            .map(|c| c.method.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "Target.createBrowserContext",
+            "Target.createTarget",
+            "Target.attachToTarget",
+            "Fetch.enable",
+            "Target.setAutoAttach",
+            "Page.navigate",
+        ]
+    );
+    assert_eq!(commands[2].params["flatten"], true);
+    assert!(commands[3].session_id.is_some());
+    assert_eq!(commands[4].session_id, commands[3].session_id);
+    assert_eq!(
+        commands[4].params,
+        json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": true,
+            "flatten": true,
+        })
+    );
+    assert_eq!(commands[5].session_id, commands[3].session_id);
+    assert_eq!(commands[5].params["url"], target);
     let info = sessions
         .info(ctx.session_id.as_str(), "main")
         .await
@@ -822,10 +866,11 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     );
 
     // Re-opening a live tab is idempotent and opens no second connection.
+    let before_reopen = server.commands().await.len();
     let reopened = execute(&tool, json!({"action": "open", "tab": "research"}), &ctx).await;
     assert_eq!(reopened["opened"], false);
     assert_eq!(sessions.session_count().await, 2);
-    assert_eq!(server.commands().await.len(), 2);
+    assert_eq!(server.commands().await.len(), before_reopen);
 
     // Closing the lazily opened tab closes its real transport.
     let closed = execute(&tool, json!({"action": "close", "tab": "main"}), &ctx).await;
@@ -885,4 +930,209 @@ async fn browser_open_without_endpoint_configuration_and_untrusted_override_are_
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Validation(_)), "{error}");
+}
+
+#[tokio::test]
+async fn sessions_isolate_browser_contexts_and_targets_and_dispose_on_last_tab_close() {
+    let directory = TempDir::new().unwrap();
+    let ctx_a = context(directory.path());
+    let ctx_b = context(directory.path());
+    assert_ne!(ctx_a.session_id, ctx_b.session_id);
+
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.config(),
+    );
+
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx_a).await;
+    execute(&tool, json!({"action": "open", "tab": "second"}), &ctx_a).await;
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx_b).await;
+
+    let commands = server.commands().await;
+    let created_contexts: Vec<_> = commands
+        .iter()
+        .filter(|c| c.method == "Target.createBrowserContext")
+        .collect();
+    assert_eq!(created_contexts.len(), 2);
+
+    let created_targets: Vec<_> = commands
+        .iter()
+        .filter(|c| c.method == "Target.createTarget")
+        .collect();
+    assert_eq!(created_targets.len(), 3);
+    assert_eq!(
+        created_targets[0].params["browserContextId"],
+        created_targets[1].params["browserContextId"]
+    );
+    assert_ne!(
+        created_targets[0].params["browserContextId"],
+        created_targets[2].params["browserContextId"]
+    );
+
+    let attaches: Vec<_> = commands
+        .iter()
+        .filter(|c| c.method == "Target.attachToTarget")
+        .collect();
+    assert_eq!(attaches.len(), 3);
+    let target_ids: std::collections::BTreeSet<_> = attaches
+        .iter()
+        .map(|c| c.params["targetId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(target_ids.len(), 3);
+
+    // Closing the first tab of session A closes only its target, not the context.
+    execute(&tool, json!({"action": "close", "tab": "main"}), &ctx_a).await;
+    let commands = server.commands().await;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.method == "Target.closeTarget")
+            .count(),
+        1
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.method == "Target.disposeBrowserContext")
+            .count(),
+        0
+    );
+
+    // Closing the last tab of session A disposes session A's browser context.
+    execute(&tool, json!({"action": "close", "tab": "second"}), &ctx_a).await;
+    let commands = server.commands().await;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.method == "Target.closeTarget")
+            .count(),
+        2
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.method == "Target.disposeBrowserContext")
+            .count(),
+        1
+    );
+    let disposed = commands
+        .iter()
+        .find(|c| c.method == "Target.disposeBrowserContext")
+        .unwrap();
+    assert_eq!(
+        disposed.params["browserContextId"],
+        created_targets[0].params["browserContextId"]
+    );
+}
+
+struct HangingCloseTransport;
+
+#[async_trait]
+impl CdpTransport for HangingCloseTransport {
+    async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+        Ok(json!({}))
+    }
+
+    async fn close(&self) -> HermesResult<()> {
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn hung_expired_session_does_not_fail_unrelated_browser_tool_call() {
+    let directory = TempDir::new().unwrap();
+    let ctx_stale = context(directory.path());
+    let ctx_live = context(directory.path());
+    let sessions = Arc::new(BrowserSessionManager::new(Duration::from_millis(50)));
+    sessions
+        .open_session(
+            ctx_stale.session_id.as_str(),
+            "main",
+            Arc::new(HangingCloseTransport),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let tool = BrowserTool::new(Arc::clone(&sessions), BrowserUrlPolicy::new_allow_private());
+    let tabs = execute(&tool, json!({"action": "tabs"}), &ctx_live).await;
+    assert_eq!(tabs["count"], 0);
+    assert_eq!(sessions.session_count().await, 0);
+}
+
+struct PngTransport {
+    png: String,
+}
+
+#[async_trait]
+impl CdpTransport for PngTransport {
+    async fn command(&self, method: &str, _params: Value) -> HermesResult<Value> {
+        match method {
+            "Page.captureScreenshot" => Ok(json!({"data": self.png})),
+            "Runtime.evaluate" => Ok(json!({
+                "result": {
+                    "type": "object",
+                    "value": {
+                        "image_base64": self.png,
+                        "data": self.png,
+                        "screenshot": self.png,
+                    }
+                }
+            })),
+            _ => Ok(json!({})),
+        }
+    }
+
+    async fn close(&self) -> HermesResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn evaluate_redacts_png_prefixed_fields_while_screenshot_and_annotate_preserve_top_level_png()
+{
+    let valid_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let directory = TempDir::new().unwrap();
+    let mut secrets = SecretScope::in_memory();
+    secrets.set("PNG_SUB", "AAAANSUhEUgAAAAE").unwrap();
+    let ctx = context_with_secrets(directory.path(), secrets);
+
+    let transport = Arc::new(PngTransport {
+        png: valid_png.to_owned(),
+    });
+    let sessions = Arc::new(BrowserSessionManager::default());
+    sessions
+        .open_session(ctx.session_id.as_str(), "main", transport.clone())
+        .await
+        .unwrap();
+    let browser = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+
+    let eval = execute(
+        &browser,
+        json!({"action": "evaluate", "expression": "1"}),
+        &ctx,
+    )
+    .await;
+    let eval_rendered = eval.to_string();
+    assert!(
+        !eval_rendered.contains("AAAANSUhEUgAAAAE"),
+        "{eval_rendered}"
+    );
+
+    let shot = execute(&browser, json!({"action": "screenshot"}), &ctx).await;
+    assert_eq!(shot["image_base64"], valid_png);
+
+    let computer = ComputerUseTool::browser(transport, Viewport::default());
+    let annotated = execute(
+        &computer,
+        json!({"action": "annotate_preview", "annotation": "note AAAANSUhEUgAAAAE"}),
+        &ctx,
+    )
+    .await;
+    assert_eq!(annotated["annotation"], "note [REDACTED]");
+    assert_eq!(annotated["image_base64"], valid_png);
 }

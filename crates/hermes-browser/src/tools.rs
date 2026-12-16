@@ -10,9 +10,10 @@ use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cdp::{BrowserContextRegistry, CDP_CLOSE_TIMEOUT};
 use crate::{
-    BrowserSessionManager, BrowserUrlPolicy, CdpClient, CdpConfig, CdpTransport, DialogState,
-    MAX_DOM_SNAPSHOT_CHARS, VaultPreviewRedactor, Viewport, shared_transport,
+    BrowserSessionManager, BrowserUrlPolicy, CdpConfig, CdpTransport, DEFAULT_MAX_PAYLOAD_BYTES,
+    DialogState, MAX_DOM_SNAPSHOT_CHARS, VaultPreviewRedactor, Viewport,
 };
 
 const DEFAULT_TAB: &str = "main";
@@ -30,6 +31,7 @@ pub struct BrowserTool {
     policy: BrowserUrlPolicy,
     redactor: VaultPreviewRedactor,
     cdp_config: Option<CdpConfig>,
+    contexts: Arc<BrowserContextRegistry>,
 }
 
 impl BrowserTool {
@@ -44,15 +46,16 @@ impl BrowserTool {
             policy,
             redactor: VaultPreviewRedactor::new(),
             cdp_config: None,
+            contexts: Arc::new(BrowserContextRegistry::default()),
         }
     }
 
     /// Construct a browser tool which can lazily open CDP tabs itself.
     ///
-    /// When an action targets a tab that is not open yet, the tool connects
-    /// through [`CdpClient::connect`] using `cdp_config` and registers the
-    /// tab in the shared session manager. The explicit `open` action uses the
-    /// same configuration unless its call provides an `endpoint` override.
+    /// When an action targets a tab that is not open yet, the tool opens an
+    /// isolated incognito browser context per `session_id` and a dedicated
+    /// attached target per `(session_id, tab)` with `Fetch` interception
+    /// bound to `policy`.
     #[must_use]
     pub fn with_cdp_config(
         sessions: Arc<BrowserSessionManager>,
@@ -64,6 +67,7 @@ impl BrowserTool {
             policy,
             redactor: VaultPreviewRedactor::new(),
             cdp_config: Some(cdp_config),
+            contexts: Arc::new(BrowserContextRegistry::default()),
         }
     }
 
@@ -107,7 +111,10 @@ impl BrowserTool {
                 "browser tab '{tab}' does not exist in session '{session_id}' and no CDP endpoint is configured"
             )));
         };
-        let transport = shared_transport(CdpClient::connect(config).await?);
+        let transport = self
+            .contexts
+            .open_tab(session_id, &config, &self.policy)
+            .await?;
         match self
             .sessions
             .open_session(session_id, tab, Arc::clone(&transport))
@@ -117,7 +124,7 @@ impl BrowserTool {
             Err(error) => {
                 // A concurrent action may have registered this tab first; prefer its transport.
                 let existing = self.sessions.transport(session_id, tab).await;
-                let _ = transport.close().await;
+                let _ = tokio::time::timeout(CDP_CLOSE_TIMEOUT, transport.close()).await;
                 match existing {
                     Ok(existing) => Ok(existing),
                     Err(_) => Err(error),
@@ -132,7 +139,9 @@ impl BrowserTool {
         args: &Value,
         ctx: &ToolContext,
     ) -> HermesResult<ToolResult> {
-        self.sessions.cleanup_expired().await?;
+        if let Err(error) = self.sessions.cleanup_expired().await {
+            tracing::warn!(%error, "expired browser session cleanup failed");
+        }
         match action {
             "open" => self.open(args, ctx).await,
             "navigate" => self.navigate(args, ctx).await,
@@ -177,7 +186,10 @@ impl BrowserTool {
             )
         })?;
         let endpoint = config.endpoint.clone();
-        let transport = shared_transport(CdpClient::connect(config).await?);
+        let transport = self
+            .contexts
+            .open_tab(session_id, &config, &self.policy)
+            .await?;
         let opened = match self
             .sessions
             .open_session(session_id, &tab, Arc::clone(&transport))
@@ -187,7 +199,7 @@ impl BrowserTool {
             Err(error) => {
                 // A concurrent action may have registered this tab first; prefer its transport.
                 let existing = self.sessions.transport(session_id, &tab).await;
-                let _ = transport.close().await;
+                let _ = tokio::time::timeout(CDP_CLOSE_TIMEOUT, transport.close()).await;
                 if existing.is_err() {
                     return Err(error);
                 }
@@ -867,7 +879,7 @@ impl ComputerUseTool {
         // un-redacted afterwards.
         let redacted = self.redactor.redact_with_scope(annotation, &ctx.secrets);
         let image = self.backend.annotate_preview(&redacted, full_page).await?;
-        self.redacted_output(
+        redacted_screenshot_output(
             json!({
                 "action": "annotate_preview",
                 "annotation": redacted,
@@ -875,7 +887,8 @@ impl ComputerUseTool {
                 "image_base64": image,
                 "full_page": full_page,
             }),
-            ctx,
+            &self.redactor,
+            &ctx.secrets,
         )
     }
 
@@ -1024,7 +1037,7 @@ fn screenshot_output(
     ctx: &ToolContext,
 ) -> HermesResult<ToolResult> {
     let (session_id, tab_name) = tab.unzip();
-    redacted_output(
+    redacted_screenshot_output(
         json!({
             "action": action,
             "session_id": session_id,
@@ -1038,6 +1051,55 @@ fn screenshot_output(
     )
 }
 
+struct BoundedJsonWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedJsonWriter {
+    const fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "serialized JSON exceeded maximum size",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialize_bounded_json(value: &Value, limit: usize) -> HermesResult<String> {
+    let mut writer = BoundedJsonWriter::new(limit);
+    if let Err(error) = serde_json::to_writer(&mut writer, value) {
+        if writer.exceeded {
+            return Err(HermesError::Protocol(format!(
+                "browser tool output exceeds {limit}-byte limit"
+            )));
+        }
+        return Err(error.into());
+    }
+    String::from_utf8(writer.buf).map_err(|error| {
+        HermesError::Protocol(format!("browser tool output is not valid UTF-8: {error}"))
+    })
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn redacted_output(
     value: Value,
@@ -1045,7 +1107,21 @@ fn redacted_output(
     secrets: &SecretScope,
 ) -> HermesResult<ToolResult> {
     let value = redactor.redact_json_with_scope(&value, secrets);
-    let output = serde_json::to_string_pretty(&value)?;
+    finish_tool_output(value)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn redacted_screenshot_output(
+    value: Value,
+    redactor: &VaultPreviewRedactor,
+    secrets: &SecretScope,
+) -> HermesResult<ToolResult> {
+    let value = redactor.redact_json_with_scope_exempt_image(&value, secrets);
+    finish_tool_output(value)
+}
+
+fn finish_tool_output(value: Value) -> HermesResult<ToolResult> {
+    let output = serialize_bounded_json(&value, DEFAULT_MAX_PAYLOAD_BYTES)?;
     Ok(ToolResult {
         output,
         is_error: false,
@@ -1255,5 +1331,31 @@ mod tests {
         assert!(KeyStroke::parse("Enter").is_ok());
         assert!(KeyStroke::parse("Ctrl+L").is_err());
         assert!(ensure_fields(&json!({"action": "tabs", "typo": true}), &["action"]).is_err());
+    }
+
+    #[test]
+    fn redacted_output_is_compact_bounded_and_resists_nesting_amplification() {
+        let mut nested = Value::Null;
+        for _ in 0..126 {
+            nested = Value::Array(vec![nested]);
+        }
+        let result = redacted_output(
+            nested,
+            &VaultPreviewRedactor::new(),
+            &SecretScope::in_memory(),
+        )
+        .unwrap();
+        assert!(!result.output.contains('\n'));
+        // Compact 126-level nested array around `null` is 256 bytes (not ~30+ KiB pretty-printed).
+        assert_eq!(result.output.len(), 126 * 2 + 4);
+
+        let oversized = json!({"payload": "x".repeat(DEFAULT_MAX_PAYLOAD_BYTES + 1)});
+        let error = redacted_output(
+            oversized,
+            &VaultPreviewRedactor::new(),
+            &SecretScope::in_memory(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Protocol(_)), "{error}");
     }
 }

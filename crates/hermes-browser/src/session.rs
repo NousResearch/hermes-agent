@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
 use hermes_core::{HermesError, HermesResult};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::CdpTransport;
+use crate::cdp::CDP_CLOSE_TIMEOUT;
 
 /// Smallest accepted viewport width or height.
 pub const MIN_VIEWPORT_DIMENSION: u32 = 1;
@@ -266,7 +268,7 @@ impl BrowserSessionManager {
             }
         };
         if let Some(session) = expired {
-            let _ = session.transport.close().await;
+            close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
                 "browser tab '{tab}' expired in session '{session_id}'"
             )));
@@ -374,14 +376,16 @@ impl BrowserSessionManager {
         let removed = self.sessions.write().await.remove(&key(session_id, tab));
         match removed {
             Some(session) => {
-                session.transport.close().await?;
+                close_transport_checked(session.transport).await?;
                 Ok(true)
             }
             None => Ok(false),
         }
     }
 
-    /// Remove expired tabs and close their transports, returning the number removed.
+    /// Remove expired tabs and close their transports concurrently with a
+    /// bounded timeout, logging and ignoring individual close failures so one
+    /// hung transport cannot stall or fail unrelated callers.
     pub async fn cleanup_expired(&self) -> HermesResult<usize> {
         let expired = {
             let mut sessions = self.sessions.write().await;
@@ -395,7 +399,14 @@ impl BrowserSessionManager {
                 .collect::<Vec<_>>()
         };
         let count = expired.len();
-        close_transports(expired.into_iter().map(|session| session.transport)).await?;
+        if count > 0 {
+            join_all(
+                expired
+                    .into_iter()
+                    .map(|session| close_transport_best_effort(session.transport)),
+            )
+            .await;
+        }
         Ok(count)
     }
 
@@ -438,7 +449,7 @@ impl BrowserSessionManager {
             }
         };
         if let Some(session) = expired {
-            let _ = session.transport.close().await;
+            close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
                 "browser tab '{tab}' expired in session '{session_id}'"
             )));
@@ -463,13 +474,26 @@ impl BrowserSessionManager {
     }
 }
 
+async fn close_transport_checked(transport: Arc<dyn CdpTransport>) -> HermesResult<()> {
+    tokio::time::timeout(CDP_CLOSE_TIMEOUT, transport.close())
+        .await
+        .map_err(|_| HermesError::Timeout("browser transport close".to_owned()))?
+}
+
+async fn close_transport_best_effort(transport: Arc<dyn CdpTransport>) {
+    if let Err(error) = close_transport_checked(transport).await {
+        tracing::warn!(%error, "failed to close expired browser transport");
+    }
+}
+
 async fn close_transports<I>(transports: I) -> HermesResult<()>
 where
     I: IntoIterator<Item = Arc<dyn CdpTransport>>,
 {
+    let results = join_all(transports.into_iter().map(close_transport_checked)).await;
     let mut first_error = None;
-    for transport in transports {
-        if let Err(error) = transport.close().await
+    for result in results {
+        if let Err(error) = result
             && first_error.is_none()
         {
             first_error = Some(error);
@@ -599,5 +623,65 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    }
+
+    struct HungTransport;
+
+    #[async_trait]
+    impl CdpTransport for HungTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            Ok(json!({}))
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    struct FailingCloseTransport;
+
+    #[async_trait]
+    impl CdpTransport for FailingCloseTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            Ok(json!({}))
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            Err(HermesError::Protocol("close exploded".to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_expired_bounds_hung_and_failing_closes_concurrently() {
+        let sessions = BrowserSessionManager::new(Duration::from_millis(1));
+        for idx in 0..4 {
+            sessions
+                .open_session(&format!("hung-{idx}"), "main", Arc::new(HungTransport))
+                .await
+                .unwrap();
+        }
+        sessions
+            .open_session("fail", "main", Arc::new(FailingCloseTransport))
+            .await
+            .unwrap();
+        let healthy = Arc::new(CountingTransport::default());
+        sessions
+            .open_session("ok", "main", healthy.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let started = Instant::now();
+        let cleaned = sessions.cleanup_expired().await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(cleaned, 6);
+        assert_eq!(sessions.session_count().await, 0);
+        assert_eq!(healthy.close_count(), 1);
+        // All 4 hung transports must time out concurrently within ~CDP_CLOSE_TIMEOUT, not 4x.
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "cleanup_expired took {elapsed:?}"
+        );
     }
 }

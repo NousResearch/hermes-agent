@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -13,7 +14,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine as _;
 use futures_util::StreamExt;
-use hermes_browser::{CdpClient, CdpConfig};
+use hermes_browser::{BrowserUrlPolicy, CdpClient, CdpConfig};
 use hermes_core::HermesError;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
@@ -27,21 +28,29 @@ const PNG_BASE64: &str = "iVBORw0KGgo=";
 struct RecordedCommand {
     method: String,
     params: Value,
+    session_id: Option<String>,
 }
 
 type Commands = Arc<Mutex<Vec<RecordedCommand>>>;
 type SharedSocketUrl = Arc<RwLock<String>>;
+type PausedQueue = Arc<Mutex<Vec<(Option<String>, String, String)>>>;
+type AttachedQueue = Arc<Mutex<Vec<Option<String>>>>;
 
 #[derive(Clone)]
 struct MockCdpState {
     socket_url: SharedSocketUrl,
     commands: Commands,
+    next_id: Arc<AtomicU64>,
+    paused_fetches: PausedQueue,
+    attached_targets: AttachedQueue,
 }
 
 struct MockCdpServer {
     endpoint: String,
     socket_url: SharedSocketUrl,
     commands: Commands,
+    paused_fetches: PausedQueue,
+    attached_targets: AttachedQueue,
     task: JoinHandle<()>,
 }
 
@@ -50,17 +59,23 @@ impl MockCdpServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let endpoint = format!("http://{address}");
-        let socket_url: SharedSocketUrl =
-            Arc::new(RwLock::new(format!("ws://{address}/devtools/page/hermes")));
+        let socket_url: SharedSocketUrl = Arc::new(RwLock::new(format!(
+            "ws://{address}/devtools/browser/hermes"
+        )));
         let commands = Commands::default();
+        let paused_fetches = PausedQueue::default();
+        let attached_targets = AttachedQueue::default();
         let state = MockCdpState {
             socket_url: Arc::clone(&socket_url),
             commands: Arc::clone(&commands),
+            next_id: Arc::new(AtomicU64::new(1)),
+            paused_fetches: Arc::clone(&paused_fetches),
+            attached_targets: Arc::clone(&attached_targets),
         };
         let app = Router::new()
             .route("/json/version", get(version))
             .route("/json/list", get(targets))
-            .route("/devtools/page/hermes", get(upgrade))
+            .route("/devtools/browser/hermes", get(upgrade))
             .with_state(state);
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -69,6 +84,8 @@ impl MockCdpServer {
             endpoint,
             socket_url,
             commands,
+            paused_fetches,
+            attached_targets,
             task,
         }
     }
@@ -144,9 +161,14 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
             .unwrap_or_default()
             .to_owned();
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+        let session_id = request
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         state.commands.lock().await.push(RecordedCommand {
             method: method.clone(),
             params: params.clone(),
+            session_id: session_id.clone(),
         });
 
         let event = json!({
@@ -161,6 +183,50 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
             break;
         }
 
+        if method == "Page.navigate" {
+            let queued_attaches = std::mem::take(&mut *state.attached_targets.lock().await);
+            for child_sid in queued_attaches {
+                let mut params = json!({"waitingForDebugger": true});
+                if let Some(child_sid) = child_sid {
+                    params["sessionId"] = Value::String(child_sid);
+                }
+                let mut attached = json!({
+                    "method": "Target.attachedToTarget",
+                    "params": params,
+                });
+                if let Some(sid) = session_id.as_deref() {
+                    attached["sessionId"] = Value::String(sid.to_owned());
+                }
+                if socket
+                    .send(Message::Text(attached.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let queued = std::mem::take(&mut *state.paused_fetches.lock().await);
+            for (override_sid, request_id, url) in queued {
+                let mut paused = json!({
+                    "method": "Fetch.requestPaused",
+                    "params": {
+                        "requestId": request_id,
+                        "request": {"url": url, "method": "GET"},
+                    },
+                });
+                if let Some(sid) = override_sid.as_deref().or(session_id.as_deref()) {
+                    paused["sessionId"] = Value::String(sid.to_owned());
+                }
+                if socket
+                    .send(Message::Text(paused.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+
         let response = if method == "Hermes.invalid" {
             json!({"id": id, "error": {"code": -32601, "message": "Unknown method"}})
         } else if method == "Hermes.hang" {
@@ -169,6 +235,18 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
             continue;
         } else {
             let result = match method.as_str() {
+                "Target.createBrowserContext" => {
+                    let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                    json!({"browserContextId": format!("ctx-{seq}")})
+                }
+                "Target.createTarget" => {
+                    let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                    json!({"targetId": format!("target-{seq}")})
+                }
+                "Target.attachToTarget" => {
+                    let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                    json!({"sessionId": format!("sid-{seq}")})
+                }
                 "Page.navigate" => json!({
                     "frameId": "main",
                     "loaderId": "loader-1",
@@ -224,10 +302,41 @@ async fn discovery_and_websocket_navigation_roundtrip() {
     assert_eq!(response["frameId"], "main");
     assert_eq!(response["title"], "Navigated loopback page");
     let commands = server.commands().await;
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].method, "Page.navigate");
-    assert_eq!(commands[0].params["url"], "http://example.test/start");
+    assert_eq!(
+        commands
+            .iter()
+            .map(|c| c.method.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "Target.createBrowserContext",
+            "Target.createTarget",
+            "Target.attachToTarget",
+            "Fetch.enable",
+            "Target.setAutoAttach",
+            "Page.navigate",
+        ]
+    );
+    assert_eq!(commands[2].params["flatten"], true);
+    assert!(commands[3].session_id.is_some());
+    assert_eq!(commands[4].session_id, commands[3].session_id);
+    assert_eq!(
+        commands[4].params,
+        json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": true,
+            "flatten": true,
+        })
+    );
+    assert_eq!(commands[5].session_id, commands[3].session_id);
+    assert_eq!(commands[5].params["url"], "http://example.test/start");
     client.close().await.unwrap();
+    let after_close = server.commands().await;
+    assert!(after_close.iter().any(|c| c.method == "Target.closeTarget"));
+    assert!(
+        after_close
+            .iter()
+            .any(|c| c.method == "Target.disposeBrowserContext")
+    );
 }
 
 #[tokio::test]
@@ -249,9 +358,13 @@ async fn evaluation_snapshot_and_screenshot_roundtrip() {
     assert_eq!(decoded, b"\x89PNG\r\n\x1a\n");
 
     let commands = server.commands().await;
-    assert_eq!(commands.len(), 4);
-    assert_eq!(commands[3].method, "Page.captureScreenshot");
-    assert_eq!(commands[3].params["captureBeyondViewport"], true);
+    let non_setup: Vec<_> = commands
+        .iter()
+        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .collect();
+    assert_eq!(non_setup.len(), 4);
+    assert_eq!(non_setup[3].method, "Page.captureScreenshot");
+    assert_eq!(non_setup[3].params["captureBeyondViewport"], true);
     client.close().await.unwrap();
 }
 
@@ -269,7 +382,11 @@ async fn click_type_and_dialog_commands_roundtrip() {
         .unwrap();
 
     let commands = server.commands().await;
-    assert_eq!(commands.len(), 7);
+    let non_setup: Vec<_> = commands
+        .iter()
+        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .collect();
+    assert_eq!(non_setup.len(), 7);
     let click = commands
         .iter()
         .find(|command| {
@@ -411,6 +528,199 @@ async fn command_timeouts_close_socket_for_clean_subsequent_failures() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
-    // Only the hung command ever reached the server.
-    assert_eq!(server.commands().await.len(), 1);
+    // Only the hung command (after the 5 isolated target setup commands) reached the server.
+    let commands = server.commands().await;
+    let non_setup: Vec<_> = commands
+        .iter()
+        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .collect();
+    assert_eq!(non_setup.len(), 1);
+}
+
+#[tokio::test]
+async fn fetch_request_paused_fails_closed_on_denied_urls_and_continues_allowed() {
+    let server = MockCdpServer::start().await;
+    let policy = BrowserUrlPolicy::new()
+        .with_domain_denylist(["evil.example"])
+        .unwrap();
+    let client = CdpClient::connect(server.config())
+        .await
+        .unwrap()
+        .with_url_policy(policy);
+    *server.paused_fetches.lock().await = vec![
+        (
+            None,
+            "req-meta".to_owned(),
+            "http://169.254.169.254/latest/meta-data/".to_owned(),
+        ),
+        (
+            None,
+            "req-loopback".to_owned(),
+            "http://127.0.0.1:8080/internal".to_owned(),
+        ),
+        (
+            None,
+            "req-denied".to_owned(),
+            "https://evil.example/redirect".to_owned(),
+        ),
+        (
+            None,
+            "req-allowed".to_owned(),
+            "https://8.8.8.8/ok".to_owned(),
+        ),
+    ];
+
+    let response = client.navigate("https://8.8.8.8/start").await.unwrap();
+    assert_eq!(response["frameId"], "main");
+    // Flush one more round trip so the mock has received every Fetch reply before inspecting.
+    client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap();
+
+    let commands = server.commands().await;
+    let nav_sid = commands
+        .iter()
+        .find(|c| c.method == "Page.navigate")
+        .and_then(|c| c.session_id.clone());
+    for blocked in ["req-meta", "req-loopback", "req-denied"] {
+        let reply = commands
+            .iter()
+            .find(|c| {
+                c.method == "Fetch.failRequest" && c.params["requestId"].as_str() == Some(blocked)
+            })
+            .unwrap_or_else(|| panic!("missing Fetch.failRequest for {blocked}: {commands:?}"));
+        assert_eq!(reply.params["errorReason"], "BlockedByClient");
+        assert_eq!(reply.session_id, nav_sid);
+    }
+    let allowed = commands
+        .iter()
+        .find(|c| {
+            c.method == "Fetch.continueRequest"
+                && c.params["requestId"].as_str() == Some("req-allowed")
+        })
+        .unwrap_or_else(|| panic!("missing Fetch.continueRequest: {commands:?}"));
+    assert_eq!(allowed.session_id, nav_sid);
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn target_attached_enables_fetch_resumes_and_blocks_denied_child_requests() {
+    let server = MockCdpServer::start().await;
+    let policy = BrowserUrlPolicy::new()
+        .with_domain_denylist(["evil.example"])
+        .unwrap();
+    let client = CdpClient::connect(server.config())
+        .await
+        .unwrap()
+        .with_url_policy(policy);
+
+    // Include one malformed `Target.attachedToTarget` lacking `sessionId` to verify
+    // it is ignored cleanly without hanging, followed by a real child session.
+    *server.attached_targets.lock().await = vec![None, Some("child-sid-1".to_owned())];
+    *server.paused_fetches.lock().await = vec![
+        (
+            Some("child-sid-1".to_owned()),
+            "child-req-meta".to_owned(),
+            "http://169.254.169.254/latest/meta-data/".to_owned(),
+        ),
+        (
+            Some("child-sid-1".to_owned()),
+            "child-req-ok".to_owned(),
+            "https://8.8.8.8/child-ok".to_owned(),
+        ),
+    ];
+
+    let response = client.navigate("https://8.8.8.8/start").await.unwrap();
+    assert_eq!(response["frameId"], "main");
+    // Flush one round trip so the mock records every mid-command message before assertions.
+    client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap();
+
+    let commands = server.commands().await;
+    let child_fetch_enable_pos = commands
+        .iter()
+        .position(|c| c.method == "Fetch.enable" && c.session_id.as_deref() == Some("child-sid-1"))
+        .unwrap_or_else(|| panic!("missing Fetch.enable for child-sid-1: {commands:?}"));
+    assert_eq!(
+        commands[child_fetch_enable_pos].params,
+        json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+    );
+    let child_auto_attach_pos = commands
+        .iter()
+        .position(|c| {
+            c.method == "Target.setAutoAttach" && c.session_id.as_deref() == Some("child-sid-1")
+        })
+        .unwrap_or_else(|| panic!("missing Target.setAutoAttach for child-sid-1: {commands:?}"));
+    assert_eq!(
+        commands[child_auto_attach_pos].params,
+        json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true})
+    );
+    let child_resume_pos = commands
+        .iter()
+        .position(|c| {
+            c.method == "Runtime.runIfWaitingForDebugger"
+                && c.session_id.as_deref() == Some("child-sid-1")
+        })
+        .unwrap_or_else(|| {
+            panic!("missing Runtime.runIfWaitingForDebugger for child-sid-1: {commands:?}")
+        });
+    assert!(
+        child_auto_attach_pos > child_fetch_enable_pos && child_resume_pos > child_auto_attach_pos,
+        "Fetch.enable -> Target.setAutoAttach -> Runtime.runIfWaitingForDebugger order required on child session"
+    );
+
+    let denied = commands
+        .iter()
+        .find(|c| {
+            c.method == "Fetch.failRequest"
+                && c.params["requestId"].as_str() == Some("child-req-meta")
+        })
+        .unwrap_or_else(|| panic!("missing Fetch.failRequest for child-req-meta: {commands:?}"));
+    assert_eq!(denied.session_id.as_deref(), Some("child-sid-1"));
+    assert_eq!(denied.params["errorReason"], "BlockedByClient");
+
+    let allowed = commands
+        .iter()
+        .find(|c| {
+            c.method == "Fetch.continueRequest"
+                && c.params["requestId"].as_str() == Some("child-req-ok")
+        })
+        .unwrap_or_else(|| panic!("missing Fetch.continueRequest for child-req-ok: {commands:?}"));
+    assert_eq!(allowed.session_id.as_deref(), Some("child-sid-1"));
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cdp_client_close_times_out_when_peer_stalls_close_handshake() {
+    async fn stall_upgrade(websocket: WebSocketUpgrade) -> impl IntoResponse {
+        websocket.on_upgrade(|socket| async move {
+            // Keep socket alive without reading so no WebSocket Close frame is echoed.
+            let _held = socket;
+            std::future::pending::<()>().await;
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route("/ws", get(stall_upgrade));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let config = CdpConfig::new(format!("http://{address}"));
+    let client = CdpClient::connect_websocket(config, &format!("ws://{address}/ws"))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let result = client.close().await;
+    let elapsed = started.elapsed();
+    // On a stalled peer that never echoes Close, close() must return within the 2s bound.
+    assert!(elapsed < Duration::from_secs(4), "close took {elapsed:?}");
+    let _ = result;
+    // Subsequent close is idempotent and returns immediately.
+    client.close().await.unwrap();
+    server.abort();
 }

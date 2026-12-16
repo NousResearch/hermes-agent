@@ -2,16 +2,26 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
+use base64::Engine as _;
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::{Redactor, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
 
 /// Maximum number of entries accepted by either optional domain list.
 pub const MAX_DOMAIN_RULES: usize = 1_024;
+
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(DNS_LOOKUP_CONCURRENCY)));
 
 /// A URL whose literal authority and every resolved address passed SSRF checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,13 +172,25 @@ impl BrowserUrlPolicy {
         }
         let raw = parsed.as_str().to_owned();
         let allow_private = self.allow_private;
-        let (url, addresses) = tokio::task::spawn_blocking(move || {
+        let deadline = Instant::now()
+            .checked_add(DNS_LOOKUP_TIMEOUT)
+            .ok_or_else(|| {
+                HermesError::Timeout("browser DNS lookup timeout overflow".to_owned())
+            })?;
+        let permit = timeout_at(deadline, Arc::clone(&DNS_LOOKUP_SEMAPHORE).acquire_owned())
+            .await
+            .map_err(|_| HermesError::Timeout("browser DNS resolution slot timed out".to_owned()))?
+            .map_err(|error| HermesError::Tool(format!("browser DNS semaphore failed: {error}")))?;
+        let task = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             SsrfPolicy::resolve_and_validate_url(&raw, allow_private)
-        })
-        .await
-        .map_err(|error| {
-            HermesError::Tool(format!("browser DNS resolution task failed: {error}"))
-        })??;
+        });
+        let (url, addresses) = timeout_at(deadline, task)
+            .await
+            .map_err(|_| HermesError::Timeout("browser DNS resolution timed out".to_owned()))?
+            .map_err(|error| {
+                HermesError::Tool(format!("browser DNS resolution task failed: {error}"))
+            })??;
         Ok(ValidatedBrowserUrl { url, addresses })
     }
 
@@ -251,24 +273,40 @@ impl VaultPreviewRedactor {
     /// Redact with both the configured scope and an invocation-specific scope.
     #[must_use]
     pub fn redact_with_scope(&self, input: &str, scope: &SecretScope) -> String {
-        let first = self.redact(input);
-        Redactor::redact_text(&first, Some(scope))
+        if let Some(configured) = self.secrets.as_deref() {
+            let first = configured.redact(input);
+            Redactor::redact_text(&first, Some(scope))
+        } else {
+            Redactor::redact_text(input, Some(scope))
+        }
     }
 
     /// Recursively redact every string in a JSON value.
     #[must_use]
     pub fn redact_json(&self, value: &Value) -> Value {
-        redact_json_value(value, &|text| self.redact(text))
+        redact_json_value(value, &|text| self.redact(text), false)
     }
 
     /// Recursively redact JSON with an additional invocation-specific scope.
     #[must_use]
     pub fn redact_json_with_scope(&self, value: &Value, scope: &SecretScope) -> Value {
-        redact_json_value(value, &|text| self.redact_with_scope(text, scope))
+        redact_json_value(value, &|text| self.redact_with_scope(text, scope), false)
+    }
+
+    /// Recursively redact JSON with an additional invocation-specific scope,
+    /// exempting only a trusted top-level `image_base64` string when it is a
+    /// strictly valid base64 PNG payload.
+    ///
+    /// Intended solely for tool outputs that directly embed a captured
+    /// screenshot (`screenshot` and `annotate_preview`), never for untrusted
+    /// page data such as `evaluate` or `navigate`.
+    #[must_use]
+    pub fn redact_json_with_scope_exempt_image(&self, value: &Value, scope: &SecretScope) -> Value {
+        redact_json_value(value, &|text| self.redact_with_scope(text, scope), true)
     }
 }
 
-fn redact_json_value<F>(value: &Value, redact: &F) -> Value
+fn redact_json_value<F>(value: &Value, redact: &F, allow_top_level_image_base64: bool) -> Value
 where
     F: Fn(&str) -> String,
 {
@@ -277,17 +315,76 @@ where
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| redact_json_value(item, redact))
+                .map(|item| redact_json_value(item, redact, false))
                 .collect(),
         ),
         Value::Object(entries) => Value::Object(
             entries
                 .iter()
-                .map(|(key, item)| (key.clone(), redact_json_value(item, redact)))
+                .map(|(key, item)| {
+                    let redacted_key = redact(key);
+                    let redacted_value = if allow_top_level_image_base64
+                        && is_screenshot_field(key)
+                        && item.as_str().is_some_and(is_valid_base64_png)
+                    {
+                        item.clone()
+                    } else {
+                        redact_json_value(item, redact, false)
+                    };
+                    (redacted_key, redacted_value)
+                })
                 .collect(),
         ),
         Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
     }
+}
+
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const PNG_IHDR_LENGTH_AND_TYPE: &[u8; 8] = b"\x00\x00\x00\x0dIHDR";
+
+fn is_screenshot_field(key: &str) -> bool {
+    key == "image_base64"
+}
+
+/// Return `true` when `value` is strictly valid standard base64 starting with
+/// the 8-byte PNG signature (`\x89PNG\r\n\x1a\n`), and for payloads beyond the
+/// 12-byte signature-only sentinel (`"iVBORw0KGgo="`), a standard 13-byte
+/// `IHDR` chunk header at decoded bytes `8..16`.
+fn is_valid_base64_png(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 12 || !bytes.len().is_multiple_of(4) || !bytes.starts_with(b"iVBORw0KGgo") {
+        return false;
+    }
+    let body_end = if bytes.ends_with(b"==") {
+        bytes.len() - 2
+    } else if bytes.last() == Some(&b'=') {
+        bytes.len() - 1
+    } else {
+        bytes.len()
+    };
+    if !bytes[..body_end]
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+    {
+        return false;
+    }
+    if bytes == b"iVBORw0KGgo=" {
+        return true;
+    }
+    if bytes.len() <= 16 {
+        return false;
+    }
+    // 24 base64 characters decode to 16..=18 bytes, covering both the 8-byte
+    // PNG signature (0..8) and the 13-byte IHDR length + chunk type (8..16).
+    let Some(header_b64) = bytes.get(..24) else {
+        return false;
+    };
+    let Ok(header) = base64::engine::general_purpose::STANDARD.decode(header_b64) else {
+        return false;
+    };
+    header.len() >= 16
+        && &header[..8] == PNG_SIGNATURE
+        && &header[8..16] == PNG_IHDR_LENGTH_AND_TYPE
 }
 
 fn normalize_domain_rules<I, S>(domains: I) -> HermesResult<BTreeSet<String>>
@@ -426,5 +523,103 @@ mod tests {
         assert!(!output.contains("vault-secret-42"));
         assert!(!output.contains("abcdef123456"));
         assert_eq!(output.matches("[REDACTED]").count(), 3);
+    }
+
+    #[test]
+    fn vault_redactor_redacts_object_keys_and_skips_valid_base64_png() {
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("KEY_SECRET", "key-secret-value-99").unwrap();
+        let redactor = VaultPreviewRedactor::with_secrets(Arc::new(secrets));
+        let valid_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let mut fake_png_secrets = SecretScope::in_memory();
+        fake_png_secrets
+            .set("FAKE_PNG", "sk-secret1234567890abcdef")
+            .unwrap();
+        // Register a substring that actually appears inside the PNG base64 to prove it is bypassed.
+        fake_png_secrets.set("PNG_SUB", "AAAANSUhEUgAAAAE").unwrap();
+        let non_ihdr_png = "iVBORw0KGgoAAAAAAAAAAAAA";
+        let input = serde_json::json!({
+            "key-secret-value-99": "ok",
+            "password=topsecretkey": "value",
+            "image_base64": valid_png,
+            "data": valid_png,
+            "screenshot": valid_png,
+            "nested": {
+                "image_base64": valid_png,
+                "data": valid_png,
+                "screenshot": valid_png,
+            },
+            "bad_data": "iVBORw0KGgo=not-base64 sk-secret1234567890abcdef",
+            "bad_screenshot": "iVBORw0KGgo!",
+            "plain_field": "AAAANSUhEUgAAAAE",
+        });
+
+        // Default `redact_json_with_scope` never exempts any field, even top-level `image_base64`.
+        let strict = redactor.redact_json_with_scope(&input, &fake_png_secrets);
+        assert!(
+            strict["image_base64"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(strict["data"].as_str().unwrap().contains("[REDACTED]"));
+        assert!(
+            strict["screenshot"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            strict["nested"]["image_base64"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+
+        // `redact_json_with_scope_exempt_image` preserves only trusted top-level `image_base64`.
+        let redacted = redactor.redact_json_with_scope_exempt_image(&input, &fake_png_secrets);
+        let rendered = redacted.to_string();
+        assert!(!rendered.contains("key-secret-value-99"), "{rendered}");
+        assert!(!rendered.contains("topsecretkey"), "{rendered}");
+        assert!(
+            !rendered.contains("sk-secret1234567890abcdef"),
+            "{rendered}"
+        );
+        assert_eq!(redacted["image_base64"], valid_png);
+        assert!(redacted["data"].as_str().unwrap().contains("[REDACTED]"));
+        assert!(
+            redacted["screenshot"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            redacted["nested"]["image_base64"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            redacted["nested"]["data"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            redacted["nested"]["screenshot"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert_eq!(redacted["plain_field"], "[REDACTED]");
+        assert!(!redacted["bad_data"].as_str().unwrap().contains("sk-secret"));
+        assert!(is_valid_base64_png("iVBORw0KGgo="));
+        assert!(is_valid_base64_png(valid_png));
+        assert!(!is_valid_base64_png(non_ihdr_png));
+        assert!(!is_valid_base64_png("iVBORw0KGgoAAAAA"));
+        assert!(!is_valid_base64_png("iVBORw0KGgoAAAAAAAAA"));
+        assert!(!is_valid_base64_png("iVBORw0KGgo"));
+        assert!(!is_valid_base64_png("iVBORw0KGgo=a"));
+        assert!(!is_valid_base64_png("notapng12345"));
     }
 }

@@ -44,7 +44,8 @@ def _scan_gate_env(monkeypatch, tmp_path, *, verdict="dangerous", installed=None
         verdict=verdict, findings=[finding, finding]))
     installs: list = []
 
-    def _install(q, name, category, b, result):
+    def _install(q, name, category, b, result, *, expected_hash=None):
+        assert expected_hash == (installed or {}).get("content_hash")
         installs.append(name)
         d = tmp_path / "skills" / name
         d.mkdir(parents=True, exist_ok=True)
@@ -118,7 +119,7 @@ def test_update_enforces_the_scan_verdict_it_prints(monkeypatch, tmp_path, capsy
 def test_update_still_replaces_an_installed_skill_the_scan_allows(monkeypatch, tmp_path):
     import tools.skills_hub_install as hub_install
     installs, _audit = _scan_gate_env(monkeypatch, tmp_path, verdict="safe",
-                                      installed={"install_path": "risky-skill"})
+                                      installed={"install_path": "risky-skill", "content_hash": "reviewed"})
     monkeypatch.setattr(hub_install, "check_for_skill_updates", lambda **_kw: [{
         "name": "risky-skill", "identifier": "org/repo/risky-skill", "source": "skills-sh",
         "status": "update_available"}])

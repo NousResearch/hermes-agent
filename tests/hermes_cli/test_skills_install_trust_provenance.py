@@ -155,7 +155,8 @@ def test_index_stamped_official_row_gets_external_panel_and_flat_category(tmp_pa
 
     installs = []
 
-    def _install(q_path, name, category, b, result):
+    def _install(q_path, name, category, b, result, *, expected_hash=None):
+        assert expected_hash is None
         installs.append(category)
         (skills_hub.SKILLS_DIR / name).mkdir(parents=True, exist_ok=True)
         return skills_hub.SKILLS_DIR / name

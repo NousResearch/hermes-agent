@@ -1464,6 +1464,17 @@ function rollBackFailedDraftPick(owner: AgentProfileRoute): void {
   requestPreservedDraftReconcile()
 }
 
+// Retry of a rolled-back pick hands the new chat back to the pick's owner the
+// same way: park the restored owner's draft and resume the one parked for the
+// pick, so a Retry that lands never sends the restored owner's words there.
+function resumeRetriedDraftPick(target: string, connectionId: null | string): void {
+  parkLeavingNewChat()
+  $newChatProfile.set(target)
+  $newChatRoute.set(null)
+  $newChatConnectionId.set(connectionId)
+  nextFreshDraftKey(newChatOwnerKey() ?? undefined)
+}
+
 export function newSessionInProfile(name: string): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
@@ -1480,6 +1491,8 @@ export function newSessionInProfile(name: string): void {
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
   const connectionId = pickConnectionId ?? LOCAL_CONNECTION_ID
+  // A failure handed the draft back to the preserved owner; the next Retry takes it back.
+  let rolledBack = false
   // #81094: surface the failed dial instead of failing silently.
   runRailSwitch(
     target,
@@ -1497,10 +1510,16 @@ export function newSessionInProfile(name: string): void {
     () => {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
         rollBackFailedDraftPick(preservedDraftOwner)
+        rolledBack = true
       }
     },
     () => {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        if (rolledBack) {
+          rolledBack = false
+          resumeRetriedDraftPick(target, pickConnectionId)
+        }
+
         beginPendingDraftPick(intent)
       }
     },

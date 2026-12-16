@@ -322,6 +322,17 @@ def test_prefetch_skipped_for_trivial_user_message():
     assert ctx.ext_prefetch_cache == ""
 
 
+def test_refused_budget_does_not_send_prompt_to_memory_provider():
+    from agent.spend_ceiling import bind
+
+    agent, mm = _agent_with_memory_manager()
+    bind(agent, 1.0, True, unattributed=True)
+    ctx = _build(agent, user_message="What did we decide about the deploy pipeline?")
+    mm.on_turn_start.assert_not_called()
+    mm.prefetch_all.assert_not_called()
+    assert ctx.ext_prefetch_cache == ""
+
+
 def test_prefetch_runs_for_substantive_user_message():
     agent, mm = _agent_with_memory_manager()
     query = "what did we decide about the deploy pipeline?"

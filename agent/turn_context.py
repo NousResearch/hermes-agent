@@ -1136,6 +1136,10 @@ def _memory_turn_start_and_prefetch(
     Returns the prefetch text (``""`` when nothing was injected)."""
     if not agent._memory_manager:
         return ""
+    # Memory providers can forward the prompt before the model loop checks its budget.
+    from agent.spend_ceiling import bound_ceiling, stop_before_call, unenforceable_refusal
+    if bound_ceiling(agent) is not None and (unenforceable_refusal(agent) or stop_before_call(agent, 0)):
+        return ""
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
     _author = turn_author if isinstance(turn_author, dict) else {}

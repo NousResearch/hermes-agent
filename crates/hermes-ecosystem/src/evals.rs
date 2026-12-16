@@ -210,13 +210,16 @@ impl EvalRunner {
     }
 
     /// Override the default batch concurrency used by [`EvalRunner::run_suite`].
+    ///
+    /// Returns a validation error for `0` and clamps values above
+    /// `tokio::sync::Semaphore::MAX_PERMITS` to that ceiling.
     pub fn with_concurrency(mut self, max_concurrency: usize) -> HermesResult<Self> {
         if max_concurrency == 0 {
             return Err(HermesError::Validation(
                 "eval concurrency must be >= 1".to_owned(),
             ));
         }
-        self.default_concurrency = max_concurrency;
+        self.default_concurrency = max_concurrency.min(Semaphore::MAX_PERMITS);
         Ok(self)
     }
 
@@ -405,6 +408,9 @@ pub struct BatchRunner {
 
 impl BatchRunner {
     /// Construct a [`BatchRunner`] permitting at most `max_concurrency` in-flight evaluations.
+    ///
+    /// Returns a validation error for `0` and clamps values above
+    /// `tokio::sync::Semaphore::MAX_PERMITS` to that ceiling.
     pub fn new(max_concurrency: usize) -> HermesResult<Self> {
         if max_concurrency == 0 {
             return Err(HermesError::Validation(
@@ -412,7 +418,7 @@ impl BatchRunner {
             ));
         }
         Ok(Self {
-            max_concurrency,
+            max_concurrency: max_concurrency.min(Semaphore::MAX_PERMITS),
             preview_max_chars: DEFAULT_PREVIEW_MAX_CHARS,
         })
     }
@@ -459,7 +465,8 @@ impl BatchRunner {
             return Ok(EvalReport::from_results(Vec::new()));
         }
 
-        let semaphore = Arc::new(Semaphore::new(self.max_concurrency));
+        let permits = self.max_concurrency.clamp(1, Semaphore::MAX_PERMITS);
+        let semaphore = Arc::new(Semaphore::new(permits));
         let preview_max_chars = self.preview_max_chars;
         let mut join_set: JoinSet<(usize, EvalResult)> = JoinSet::new();
         let mut ordered: Vec<Option<EvalResult>> = vec![None; total];
@@ -554,6 +561,7 @@ mod tests {
     use std::time::Duration;
 
     use hermes_core::HermesError;
+    use tokio::sync::Semaphore;
 
     use super::{BatchRunner, EvalCase, EvalRunner, MAX_EVAL_CASES};
 
@@ -620,5 +628,64 @@ mod tests {
         for (i, res) in report.results.iter().enumerate() {
             assert_eq!(res.case_id, format!("c{i}"));
         }
+    }
+
+    #[test]
+    fn concurrency_bounds_clamp_high_values_and_reject_zero() {
+        assert!(matches!(
+            BatchRunner::new(0),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            EvalRunner::new().with_concurrency(0),
+            Err(HermesError::Validation(_))
+        ));
+
+        let over_limit = Semaphore::MAX_PERMITS.saturating_add(1);
+        for requested in [Semaphore::MAX_PERMITS, over_limit, usize::MAX] {
+            let batch = BatchRunner::new(requested).unwrap();
+            assert_eq!(batch.max_concurrency(), Semaphore::MAX_PERMITS);
+
+            let runner = EvalRunner::new().with_concurrency(requested).unwrap();
+            assert_eq!(runner.default_concurrency, Semaphore::MAX_PERMITS);
+        }
+
+        assert_eq!(BatchRunner::new(1).unwrap().max_concurrency(), 1);
+        assert_eq!(
+            EvalRunner::new()
+                .with_concurrency(1)
+                .unwrap()
+                .default_concurrency,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn runners_execute_with_clamped_usize_max_concurrency_without_panicking() {
+        let case = EvalCase {
+            id: "c0".to_owned(),
+            prompt: "hi".to_owned(),
+            expected_contains: vec!["ok".to_owned()],
+            expected_regex: None,
+            tags: Vec::new(),
+        };
+        let cb = Arc::new(|_case: EvalCase| async { Ok::<String, HermesError>("ok".to_owned()) });
+
+        let batch_report = BatchRunner::new(usize::MAX)
+            .unwrap()
+            .run(vec![case.clone()], Arc::clone(&cb))
+            .await
+            .unwrap();
+        assert_eq!(batch_report.total, 1);
+        assert_eq!(batch_report.passed, 1);
+
+        let suite_report = EvalRunner::new()
+            .with_concurrency(Semaphore::MAX_PERMITS.saturating_add(1))
+            .unwrap()
+            .run_suite(vec![case], cb)
+            .await
+            .unwrap();
+        assert_eq!(suite_report.total, 1);
+        assert_eq!(suite_report.passed, 1);
     }
 }

@@ -221,15 +221,7 @@ impl KanbanStore {
     /// and creates the file atomically on the first mutation.
     pub fn open(path: impl Into<PathBuf>) -> HermesResult<Self> {
         let path = path.into();
-        reject_symlink(&path)?;
-        let board = match read_to_string_bounded(&path, MAX_BOARD_FILE_BYTES, "kanban board") {
-            Ok(raw) => serde_json::from_str::<KanbanBoard>(&raw)?,
-            Err(HermesError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-                KanbanBoard::default()
-            }
-            Err(error) => return Err(error),
-        };
-        validate_board(&board)?;
+        let board = load_board_from_disk(&path)?;
         let _serialized = serialize_board(&board)?;
         Ok(Self {
             path,
@@ -279,91 +271,76 @@ impl KanbanStore {
             updated_at: now,
         };
         validate_card(&card)?;
-        let mut guard = self.lock_board()?;
-        let mut next = guard.clone();
-        next.cards.push(card.clone());
-        validate_board(&next)?;
-        self.persist_locked(&next)?;
-        *guard = next;
-        Ok(card)
+        self.mutate_locked(|next| {
+            next.cards.push(card.clone());
+            Ok(card)
+        })
     }
 
     /// Move an existing card to `column` and persist atomically.
     pub fn move_card(&self, id: &str, column: KanbanColumn) -> HermesResult<KanbanCard> {
-        let mut guard = self.lock_board()?;
-        let mut next = guard.clone();
-        let card = next
-            .cards
-            .iter_mut()
-            .find(|card| card.id == id)
-            .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
-        card.column = column;
-        card.updated_at = Utc::now();
-        let updated = card.clone();
-        validate_board(&next)?;
-        self.persist_locked(&next)?;
-        *guard = next;
-        Ok(updated)
+        self.mutate_locked(|next| {
+            let card = next
+                .cards
+                .iter_mut()
+                .find(|card| card.id == id)
+                .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
+            card.column = column;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
     }
 
     /// Apply a [`KanbanCardPatch`] to an existing card and persist atomically.
     pub fn update_card(&self, id: &str, patch: KanbanCardPatch) -> HermesResult<KanbanCard> {
-        let mut guard = self.lock_board()?;
-        let mut next = guard.clone();
-        let card = next
-            .cards
-            .iter_mut()
-            .find(|card| card.id == id)
-            .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
+        self.mutate_locked(|next| {
+            let card = next
+                .cards
+                .iter_mut()
+                .find(|card| card.id == id)
+                .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
 
-        if let Some(title) = patch.title {
-            let trimmed = title.trim();
-            if trimmed.is_empty() {
-                return Err(HermesError::Validation(
-                    "kanban card title must not be empty".to_owned(),
-                ));
+            if let Some(title) = patch.title {
+                let trimmed = title.trim();
+                if trimmed.is_empty() {
+                    return Err(HermesError::Validation(
+                        "kanban card title must not be empty".to_owned(),
+                    ));
+                }
+                trimmed.clone_into(&mut card.title);
             }
-            trimmed.clone_into(&mut card.title);
-        }
-        if let Some(description) = patch.description {
-            card.description = description;
-        }
-        if let Some(column) = patch.column {
-            card.column = column;
-        }
-        if let Some(priority) = patch.priority {
-            card.priority = priority;
-        }
-        if let Some(assignee_opt) = patch.assignee {
-            card.assignee = assignee_opt
-                .map(|a| a.trim().to_owned())
-                .filter(|a| !a.is_empty());
-        }
-        if let Some(labels) = patch.labels {
-            card.labels = sanitize_labels(labels);
-        }
-        card.updated_at = Utc::now();
-        let updated = card.clone();
-        validate_board(&next)?;
-        self.persist_locked(&next)?;
-        *guard = next;
-        Ok(updated)
+            if let Some(description) = patch.description {
+                card.description = description;
+            }
+            if let Some(column) = patch.column {
+                card.column = column;
+            }
+            if let Some(priority) = patch.priority {
+                card.priority = priority;
+            }
+            if let Some(assignee_opt) = patch.assignee {
+                card.assignee = assignee_opt
+                    .map(|a| a.trim().to_owned())
+                    .filter(|a| !a.is_empty());
+            }
+            if let Some(labels) = patch.labels {
+                card.labels = sanitize_labels(labels);
+            }
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
     }
 
     /// Delete a card by ID, returning the removed card, and persist atomically.
     pub fn delete_card(&self, id: &str) -> HermesResult<KanbanCard> {
-        let mut guard = self.lock_board()?;
-        let mut next = guard.clone();
-        let pos = next
-            .cards
-            .iter()
-            .position(|card| card.id == id)
-            .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
-        let removed = next.cards.remove(pos);
-        validate_board(&next)?;
-        self.persist_locked(&next)?;
-        *guard = next;
-        Ok(removed)
+        self.mutate_locked(|next| {
+            let pos = next
+                .cards
+                .iter()
+                .position(|card| card.id == id)
+                .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
+            Ok(next.cards.remove(pos))
+        })
     }
 
     /// Retrieve one card by ID if present.
@@ -395,12 +372,41 @@ impl KanbanStore {
             .map_err(|_| HermesError::Storage("kanban board mutex poisoned".to_owned()))
     }
 
+    fn mutate_locked<T, F>(&self, mutate: F) -> HermesResult<T>
+    where
+        F: FnOnce(&mut KanbanBoard) -> HermesResult<T>,
+    {
+        let mut guard = self.lock_board()?;
+        let _lock_file = lock_file(&self.path)?;
+        let mut next = load_board_from_disk(&self.path)?;
+        let outcome = mutate(&mut next)?;
+        validate_board(&next)?;
+        let bytes = serialize_board(&next)?;
+        atomic_write_private(&self.path, &bytes)?;
+        *guard = next;
+        Ok(outcome)
+    }
+
+    #[cfg(test)]
     fn persist_locked(&self, board: &KanbanBoard) -> HermesResult<()> {
         validate_board(board)?;
         let bytes = serialize_board(board)?;
         let _lock_file = lock_file(&self.path)?;
         atomic_write_private(&self.path, &bytes)
     }
+}
+
+fn load_board_from_disk(path: &Path) -> HermesResult<KanbanBoard> {
+    reject_symlink(path)?;
+    let board = match read_to_string_bounded(path, MAX_BOARD_FILE_BYTES, "kanban board") {
+        Ok(raw) => serde_json::from_str::<KanbanBoard>(&raw)?,
+        Err(HermesError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            KanbanBoard::default()
+        }
+        Err(error) => return Err(error),
+    };
+    validate_board(&board)?;
+    Ok(board)
 }
 
 fn sanitize_labels(labels: Vec<String>) -> Vec<String> {
@@ -1172,5 +1178,91 @@ mod tests {
         assert_eq!(bare.file_name(), dot_rel.file_name());
         assert_eq!(bare.file_name(), abs.file_name());
         assert_ne!(abs.file_name(), other.file_name());
+    }
+
+    #[test]
+    fn separate_store_instances_reload_under_lock_without_lost_updates() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let store_a = KanbanStore::open(&path).unwrap();
+        let store_b = KanbanStore::open(&path).unwrap();
+
+        let task_1 = store_a
+            .create_card(
+                "task 1",
+                "created by A",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let task_2 = store_b
+            .create_card(
+                "task 2",
+                "created by B",
+                KanbanColumn::Backlog,
+                KanbanPriority::High,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        let fresh = KanbanStore::open(&path).unwrap();
+        let ids: Vec<String> = fresh
+            .list_cards()
+            .unwrap()
+            .into_iter()
+            .map(|card| card.id)
+            .collect();
+        assert_eq!(ids, vec![task_1.id.clone(), task_2.id.clone()]);
+        assert_eq!(store_b.list_cards().unwrap().len(), 2);
+
+        store_a
+            .update_card(
+                &task_2.id,
+                KanbanCardPatch {
+                    title: Some("task 2 updated".to_owned()),
+                    ..KanbanCardPatch::default()
+                },
+            )
+            .unwrap();
+        store_a.move_card(&task_2.id, KanbanColumn::Done).unwrap();
+
+        let removed = store_b.delete_card(&task_1.id).unwrap();
+        assert_eq!(removed.id, task_1.id);
+        assert!(matches!(
+            store_a.delete_card(&task_1.id),
+            Err(HermesError::NotFound(_))
+        ));
+
+        let final_cards = KanbanStore::open(&path).unwrap().list_cards().unwrap();
+        assert_eq!(final_cards.len(), 1);
+        assert_eq!(final_cards[0].id, task_2.id);
+        assert_eq!(final_cards[0].title, "task 2 updated");
+        assert_eq!(final_cards[0].column, KanbanColumn::Done);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mutation_rejects_symlink_swapped_after_open() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let store = KanbanStore::open(&path).unwrap();
+        let target = dir.path().join("target.json");
+        write_board(&target, &KanbanBoard::default());
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(matches!(
+            store.create_card(
+                "after swap",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            ),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(store.list_cards().unwrap().len(), 0);
     }
 }

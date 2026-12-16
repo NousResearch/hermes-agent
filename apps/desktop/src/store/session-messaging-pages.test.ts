@@ -41,7 +41,12 @@ describe('reconcileMessagingRefresh', () => {
       ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))
     ]
 
-    const result = reconcileMessagingRefresh([gone, ...paged, otherProfile], seed, messagingWindowEdge(seed, 100), DEFAULT)
+    const result = reconcileMessagingRefresh(
+      [gone, ...paged, otherProfile],
+      seed,
+      messagingWindowEdge(seed, 100),
+      DEFAULT
+    )
     const feishu = result.filter(s => s.source === 'feishu').map(s => s.id)
 
     expect(feishu).toEqual(paged.map(s => s.id))
@@ -55,7 +60,10 @@ describe('reconcileMessagingRefresh', () => {
   it('reads the window edge from the raw page, so appended older rows do not hide paged chats', () => {
     const paged = Array.from({ length: 13 }, (_, i) => row(`f-${i}`, 'feishu', { last_active: 100 - i }))
     const gone = row('f-gone', 'feishu', { last_active: 99 })
-    const window = [...paged.slice(0, 4), ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))]
+    const window = [
+      ...paged.slice(0, 4),
+      ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))
+    ]
     // The backend appends a pinned chat the window missed; a failed profile's cached row is carried in too.
     const pinned = row('t-pinned', 'telegram', { last_active: 1, pinned: true })
     const carried = row('t-carried', 'telegram', { last_active: 2 })
@@ -75,7 +83,10 @@ describe('reconcileMessagingRefresh', () => {
     const pagedThere = row('shared', 'telegram', { last_active: 5, profile: 'work', _lineage_root_id: 'root' })
     const incoming = [...seed.slice(0, 99), sameIdHere]
 
-    const result = reconcileMessagingRefresh([...incoming, pagedThere], incoming, messagingWindowEdge(incoming, 100), { connectionId: null, profile: 'all' })
+    const result = reconcileMessagingRefresh([...incoming, pagedThere], incoming, messagingWindowEdge(incoming, 100), {
+      connectionId: null,
+      profile: 'all'
+    })
 
     expect(result.filter(s => s.id === 'shared').map(s => s.profile)).toEqual(['default', 'work'])
   })
@@ -92,7 +103,9 @@ describe('reconcileMessagingRefresh', () => {
     ])
     // And back: homelab's own rows stay on homelab.
     expect(
-      reconcileMessagingRefresh([leftBehind, here], seed, edge, { connectionId: 'homelab', profile: 'default' }).map(s => s.id)
+      reconcileMessagingRefresh([leftBehind, here], seed, edge, { connectionId: 'homelab', profile: 'default' }).map(
+        s => s.id
+      )
     ).toContain('s-old')
   })
 })

@@ -16,11 +16,14 @@ import {
 } from '@/store/kept-apps'
 import { notify } from '@/store/notifications'
 
+import { KeptAppProposals } from './kept-app-proposals'
+
 interface KeptAppActionsProps {
   actions: readonly KeptAppAction[]
   appId: string
   appTitle: string
   onApproved: (action: KeptAppAction) => void
+  onRevoked: (actionId: string) => void
   owner: KeptAppsOwner
 }
 
@@ -29,7 +32,7 @@ interface KeptAppActionsProps {
  * has no way to press them. Each press asks first, naming the agent and the one item it adds;
  * the request id is minted when the confirmation opens, so a double click proposes one item.
  */
-export function KeptAppActions({ actions, appId, appTitle, onApproved, owner }: KeptAppActionsProps) {
+export function KeptAppActions({ actions, appId, appTitle, onApproved, onRevoked, owner }: KeptAppActionsProps) {
   const { t } = useI18n()
   const copy = t.artifactPreview.keepApp.actions
   const [running, setRunning] = useState<null | { action: KeptAppAction; requestId: string }>(null)
@@ -38,6 +41,7 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, owner }: 
   const [label, setLabel] = useState('')
   const [target, setTarget] = useState('')
   const [snapshot, setSnapshot] = useState<KeptAppSnapshotResult | null>(null)
+  const [reviewing, setReviewing] = useState(false)
 
   return (
     <>
@@ -56,6 +60,9 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, owner }: 
       ))}
       <Button data-slot="kept-app-approve" onClick={() => setApproving(true)} size="sm" variant="secondary">
         {copy.approve}
+      </Button>
+      <Button data-slot="kept-app-proposals" onClick={() => setReviewing(true)} size="sm" variant="secondary">
+        {copy.proposals}
       </Button>
       <Button
         data-slot="kept-app-snapshot"
@@ -109,6 +116,15 @@ export function KeptAppActions({ actions, appId, appTitle, onApproved, owner }: 
           <Input data-slot="kept-app-action-target" onChange={event => setTarget(event.target.value)} value={target} />
         </Field>
       </ConfirmDialog>
+
+      <KeptAppProposals
+        actions={actions}
+        appId={appId}
+        onClose={() => setReviewing(false)}
+        onRevoked={onRevoked}
+        open={reviewing}
+        owner={owner}
+      />
 
       <ConfirmDialog
         confirmLabel={copy.snapshotSave}

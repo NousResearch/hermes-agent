@@ -3,6 +3,7 @@ import type {
   KeptAppAction,
   KeptAppActionResult,
   KeptAppGetResult,
+  KeptAppProposalsResult,
   KeptAppReceipt,
   KeptAppReceiptResult,
   KeptAppResult,
@@ -154,6 +155,18 @@ export async function runKeptAppAction(
   })
 
   return receipt
+}
+
+/** Items the app's approved buttons proposed, oldest first; read from the host, never the page. */
+export async function listKeptAppProposals(owner: KeptAppsOwner, id: string): Promise<KeptAppReceipt[]> {
+  const { items } = await request<KeptAppProposalsResult>(owner, 'apps.proposals', { id })
+
+  return items
+}
+
+/** Withdraw an approved button: later presses are refused, items it already proposed stay. */
+export async function revokeKeptAppAction(owner: KeptAppsOwner, id: string, action: string): Promise<void> {
+  await request(owner, 'apps.action.revoke', { action, id })
 }
 
 export function exportKeptAppSnapshot(owner: KeptAppsOwner, id: string): Promise<KeptAppSnapshotResult> {

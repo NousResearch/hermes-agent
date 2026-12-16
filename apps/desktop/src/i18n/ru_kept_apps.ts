@@ -63,6 +63,21 @@ export const ruKeptApps: KeptAppsCopy = {
       'Один офлайн-файл с текущими записями. Без живых данных и кнопок, поэтому открывший его никогда не действует от вашего имени.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · агент ${agent} · ${when} · сохранённых записей: ${entries}`,
-    snapshotSave: 'Сохранить файл'
+    snapshotSave: 'Сохранить файл',
+    proposals: 'Предложенное',
+    proposalsTitle: 'Предложения и кнопки',
+    proposalsDescription:
+      'Что предложили одобренные кнопки этого приложения; хранится на этом компьютере. Страница не может читать или менять этот список.',
+    proposalsFailed: 'Не удалось прочитать предложения',
+    buttonsHeading: 'Одобренные кнопки',
+    noButtons: 'Одобренных кнопок нет.',
+    buttonLine: (label, target, when) => `${label} · добавляет в ${target} · одобрено ${when}`,
+    revoke: 'Отозвать',
+    revokeTitle: label => `Отозвать «${label}»?`,
+    revokeDescription: (label, target) =>
+      `«${label}» исчезнет, дальнейшие нажатия будут отклонены. Уже предложенное в ${target} останется.`,
+    itemsHeading: 'Предложено',
+    noProposals: 'Пока ничего не предложено.',
+    proposalLine: (value, target, agent, when) => `${value} · в ${target} · от агента ${agent} · ${when}`
   }
 }

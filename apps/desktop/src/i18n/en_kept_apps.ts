@@ -60,6 +60,21 @@ export const enKeptApps: KeptAppsCopy = {
       'One offline file with the entries as they are now. It carries no live data and no buttons, so whoever opens it never acts as you.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · from agent ${agent} · ${when} · ${entries} saved entries`,
-    snapshotSave: 'Save file'
+    snapshotSave: 'Save file',
+    proposals: 'Proposed items',
+    proposalsTitle: 'Proposed items and buttons',
+    proposalsDescription:
+      'What this app’s approved buttons proposed, kept on this computer. The page cannot read or change this list.',
+    proposalsFailed: 'Could not read proposed items',
+    buttonsHeading: 'Approved buttons',
+    noButtons: 'No approved buttons.',
+    buttonLine: (label, target, when) => `${label} · adds to ${target} · approved ${when}`,
+    revoke: 'Revoke',
+    revokeTitle: label => `Revoke “${label}”?`,
+    revokeDescription: (label, target) =>
+      `“${label}” disappears and later presses are refused. Items it already proposed on ${target} stay.`,
+    itemsHeading: 'Proposed',
+    noProposals: 'Nothing proposed yet.',
+    proposalLine: (value, target, agent, when) => `${value} · on ${target} · as agent ${agent} · ${when}`
   }
 }

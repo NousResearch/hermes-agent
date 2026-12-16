@@ -797,3 +797,9 @@
 .library-snapshot-line {
   white-space: normal;
 }
+
+/* Section headings inside a kept app's "Proposed items" dialog. */
+.library-proposals-heading {
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}

@@ -64,6 +64,21 @@ export const frKeptApps: KeptAppsCopy = {
       'Un fichier hors ligne avec les entrées actuelles. Sans données en direct ni boutons : qui l’ouvre n’agit jamais en votre nom.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · de l’agent ${agent} · ${when} · ${entries} entrées enregistrées`,
-    snapshotSave: 'Enregistrer le fichier'
+    snapshotSave: 'Enregistrer le fichier',
+    proposals: 'Éléments proposés',
+    proposalsTitle: 'Propositions et boutons',
+    proposalsDescription:
+      'Ce que les boutons approuvés de cette app ont proposé, conservé sur cet ordinateur. La page ne peut ni lire ni modifier cette liste.',
+    proposalsFailed: 'Impossible de lire les propositions',
+    buttonsHeading: 'Boutons approuvés',
+    noButtons: 'Aucun bouton approuvé.',
+    buttonLine: (label, target, when) => `${label} · ajoute à ${target} · approuvé ${when}`,
+    revoke: 'Révoquer',
+    revokeTitle: label => `Révoquer « ${label} » ?`,
+    revokeDescription: (label, target) =>
+      `« ${label} » disparaît et les appuis suivants sont refusés. Les éléments déjà proposés sur ${target} restent.`,
+    itemsHeading: 'Proposé',
+    noProposals: 'Rien de proposé pour l’instant.',
+    proposalLine: (value, target, agent, when) => `${value} · sur ${target} · en tant qu’agent ${agent} · ${when}`
   }
 }

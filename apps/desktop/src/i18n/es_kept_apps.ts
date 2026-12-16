@@ -63,6 +63,21 @@ export const esKeptApps: KeptAppsCopy = {
       'Un archivo sin conexión con las entradas actuales. No lleva datos en vivo ni botones, así que quien lo abra nunca actúa como tú.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · del agente ${agent} · ${when} · ${entries} entradas guardadas`,
-    snapshotSave: 'Guardar archivo'
+    snapshotSave: 'Guardar archivo',
+    proposals: 'Elementos propuestos',
+    proposalsTitle: 'Propuestas y botones',
+    proposalsDescription:
+      'Lo que propusieron los botones aprobados de esta app, guardado en este equipo. La página no puede leer ni cambiar esta lista.',
+    proposalsFailed: 'No se pudieron leer las propuestas',
+    buttonsHeading: 'Botones aprobados',
+    noButtons: 'No hay botones aprobados.',
+    buttonLine: (label, target, when) => `${label} · añade a ${target} · aprobado ${when}`,
+    revoke: 'Revocar',
+    revokeTitle: label => `¿Revocar «${label}»?`,
+    revokeDescription: (label, target) =>
+      `«${label}» desaparece y se rechazan las pulsaciones posteriores. Lo que ya propuso en ${target} se conserva.`,
+    itemsHeading: 'Propuesto',
+    noProposals: 'Aún no hay propuestas.',
+    proposalLine: (value, target, agent, when) => `${value} · en ${target} · como agente ${agent} · ${when}`
   }
 }

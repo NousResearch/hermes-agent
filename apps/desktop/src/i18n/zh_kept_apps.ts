@@ -58,6 +58,19 @@ export const zhKeptApps: KeptAppsCopy = {
     snapshotDescription: '包含当前条目的离线文件。不含实时数据和按钮,打开它的人不会以你的身份操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 来自代理 ${agent} · ${when} · ${entries} 条已保存条目`,
-    snapshotSave: '保存文件'
+    snapshotSave: '保存文件',
+    proposals: '已提议的条目',
+    proposalsTitle: '提议与按钮',
+    proposalsDescription: '此应用已批准按钮提议的内容，保存在这台电脑上。页面无法读取或更改此列表。',
+    proposalsFailed: '无法读取提议',
+    buttonsHeading: '已批准的按钮',
+    noButtons: '没有已批准的按钮。',
+    buttonLine: (label, target, when) => `${label} · 添加到 ${target} · 批准于 ${when}`,
+    revoke: '撤销',
+    revokeTitle: label => `撤销“${label}”？`,
+    revokeDescription: (label, target) => `“${label}”将消失，之后的点击会被拒绝。已在 ${target} 提议的条目会保留。`,
+    itemsHeading: '已提议',
+    noProposals: '尚无提议。',
+    proposalLine: (value, target, agent, when) => `${value} · 于 ${target} · 代理 ${agent} · ${when}`
   }
 }

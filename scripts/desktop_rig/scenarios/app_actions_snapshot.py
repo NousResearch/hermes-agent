@@ -150,3 +150,54 @@ def _drive(leg) -> None:
     leg.shot("snapshot-dialog")
     click_button(leg, "Cancel", "document.querySelector('[role=\"dialog\"]')")
     leg.hold(1.0)
+    _review_and_revoke(leg)
+
+
+def approved_actions(leg) -> list:
+    home = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "apps"
+    files = sorted(home.glob("*/app.json"))
+    if not files:
+        return []
+    return json.loads(files[-1].read_text(encoding="utf-8-sig")).get("actions") or []
+
+
+def _review_and_revoke(leg) -> None:
+    """Proposed items and revoke (DEV-060 follow-up): the host lists what the buttons proposed and
+    revokes a button only after its own confirmation. A build without the list records 0 and stops."""
+    present = leg.eval("document.querySelectorAll('[data-slot=\"kept-app-proposals\"]').length")
+    leg.record("proposals_button", present)
+    if not present:
+        leg.shot("no-proposals-list")
+        leg.hold(2.0)
+        return
+    leg.click(selector='[data-slot="kept-app-proposals"]')
+    leg.wait_for(visible("[data-proposal]"), 30, "the proposed items list")
+    leg.hold(1.5)
+    leg.record("listed_proposals", leg.eval(
+        "[...document.querySelectorAll('[data-proposal]')].map(e => e.innerText)"))
+    leg.record("listed_buttons", leg.eval("document.querySelectorAll('[data-approved-action]').length"))
+    leg.shot("proposals-dialog")
+
+    # Revoke asks first: cancelling keeps the button.
+    leg.click(selector="[data-revoke-action]")
+    leg.wait_text("later presses are refused", 30)
+    leg.record("revoke_text", leg.eval("document.querySelector('[role=\"dialog\"]').innerText"))
+    leg.shot("revoke-confirm")
+    click_button(leg, "Cancel", "document.querySelector('[role=\"dialog\"]')")
+    leg.hold(1.5)
+    leg.record("actions_after_revoke_cancel", len(approved_actions(leg)))
+
+    leg.wait_for(visible("[data-revoke-action]"), 30, "the proposals list again")
+    leg.click(selector="[data-revoke-action]")
+    leg.wait_text("later presses are refused", 30)
+    click_button(leg, "Revoke", "document.querySelector('[role=\"dialog\"]')")
+    leg.wait_for(visible('[data-slot="kept-app-no-actions"]'), 30, "the list without the revoked button")
+    leg.hold(1.5)
+    leg.shot("after-revoke-list")
+    leg.record("actions_after_revoke", len(approved_actions(leg)))
+    leg.record("proposals_after_revoke", len(proposals(leg)))
+    leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    leg.cdp("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    leg.hold(1.5)
+    leg.record("buttons_after_revoke", leg.eval("document.querySelectorAll('[data-app-action]').length"))
+    leg.shot("app-after-revoke")

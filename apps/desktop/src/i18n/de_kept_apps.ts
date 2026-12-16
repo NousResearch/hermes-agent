@@ -64,6 +64,21 @@ export const deKeptApps: KeptAppsCopy = {
       'Eine Offline-Datei mit den aktuellen Einträgen. Ohne Live-Daten und ohne Schaltflächen, daher handelt niemand, der sie öffnet, in deinem Namen.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · von Agent ${agent} · ${when} · ${entries} gespeicherte Einträge`,
-    snapshotSave: 'Datei speichern'
+    snapshotSave: 'Datei speichern',
+    proposals: 'Vorgeschlagene Einträge',
+    proposalsTitle: 'Vorschläge und Schaltflächen',
+    proposalsDescription:
+      'Was die freigegebenen Schaltflächen dieser App vorgeschlagen haben, gespeichert auf diesem Computer. Die Seite kann diese Liste weder lesen noch ändern.',
+    proposalsFailed: 'Vorschläge konnten nicht gelesen werden',
+    buttonsHeading: 'Freigegebene Schaltflächen',
+    noButtons: 'Keine freigegebenen Schaltflächen.',
+    buttonLine: (label, target, when) => `${label} · fügt zu ${target} hinzu · freigegeben ${when}`,
+    revoke: 'Widerrufen',
+    revokeTitle: label => `„${label}“ widerrufen?`,
+    revokeDescription: (label, target) =>
+      `„${label}“ verschwindet, spätere Klicks werden abgelehnt. Bereits auf ${target} vorgeschlagene Einträge bleiben.`,
+    itemsHeading: 'Vorgeschlagen',
+    noProposals: 'Noch nichts vorgeschlagen.',
+    proposalLine: (value, target, agent, when) => `${value} · auf ${target} · als Agent ${agent} · ${when}`
   }
 }

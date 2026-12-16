@@ -60,6 +60,21 @@ export const arKeptApps: KeptAppsCopy = {
       'ملف واحد دون اتصال يضم الإدخالات الحالية. لا يحمل بيانات حية ولا أزرارًا، فلا يتصرف من يفتحه باسمك أبدًا.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · من الوكيل ${agent} · ${when} · ${entries} إدخالات محفوظة`,
-    snapshotSave: 'حفظ الملف'
+    snapshotSave: 'حفظ الملف',
+    proposals: 'العناصر المقترحة',
+    proposalsTitle: 'المقترحات والأزرار',
+    proposalsDescription:
+      'ما اقترحته الأزرار المعتمدة لهذا التطبيق، محفوظ على هذا الحاسوب. لا تستطيع الصفحة قراءة هذه القائمة أو تغييرها.',
+    proposalsFailed: 'تعذّرت قراءة المقترحات',
+    buttonsHeading: 'الأزرار المعتمدة',
+    noButtons: 'لا توجد أزرار معتمدة.',
+    buttonLine: (label, target, when) => `${label} · يضيف إلى ${target} · اعتُمد ${when}`,
+    revoke: 'إلغاء',
+    revokeTitle: label => `إلغاء «${label}»؟`,
+    revokeDescription: (label, target) =>
+      `يختفي «${label}» وتُرفض الضغطات اللاحقة. تبقى العناصر التي اقترحها على ${target}.`,
+    itemsHeading: 'المقترح',
+    noProposals: 'لا مقترحات بعد.',
+    proposalLine: (value, target, agent, when) => `${value} · على ${target} · بصفة الوكيل ${agent} · ${when}`
   }
 }

@@ -273,6 +273,15 @@ export function KeptAppView({
                     }
                 )
               }
+              onRevoked={actionId =>
+                setOpened(
+                  current =>
+                    current && {
+                      ...current,
+                      app: { ...current.app, actions: (current.app.actions ?? []).filter(a => a.id !== actionId) }
+                    }
+                )
+              }
               owner={owner}
             />
           )}

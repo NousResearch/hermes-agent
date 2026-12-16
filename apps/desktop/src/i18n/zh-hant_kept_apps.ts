@@ -58,6 +58,19 @@ export const zhHantKeptApps: KeptAppsCopy = {
     snapshotDescription: '包含目前項目的離線檔案。不含即時資料和按鈕,開啟它的人不會以你的身分操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 來自代理 ${agent} · ${when} · ${entries} 筆已儲存項目`,
-    snapshotSave: '儲存檔案'
+    snapshotSave: '儲存檔案',
+    proposals: '已提議的項目',
+    proposalsTitle: '提議與按鈕',
+    proposalsDescription: '此應用程式已核准按鈕提議的內容，儲存在這台電腦上。頁面無法讀取或變更此清單。',
+    proposalsFailed: '無法讀取提議',
+    buttonsHeading: '已核准的按鈕',
+    noButtons: '沒有已核准的按鈕。',
+    buttonLine: (label, target, when) => `${label} · 加入 ${target} · 核准於 ${when}`,
+    revoke: '撤銷',
+    revokeTitle: label => `撤銷「${label}」？`,
+    revokeDescription: (label, target) => `「${label}」將消失，之後的點擊會被拒絕。已在 ${target} 提議的項目會保留。`,
+    itemsHeading: '已提議',
+    noProposals: '尚無提議。',
+    proposalLine: (value, target, agent, when) => `${value} · 於 ${target} · 代理 ${agent} · ${when}`
   }
 }

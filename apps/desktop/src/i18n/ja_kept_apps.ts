@@ -61,6 +61,21 @@ export const jaKeptApps: KeptAppsCopy = {
       '現在のエントリーを含むオフラインのファイルです。ライブデータもボタンも含まないため、開いた人があなたとして操作することはありません。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · エージェント ${agent} · ${when} · 保存済み ${entries} 件`,
-    snapshotSave: 'ファイルを保存'
+    snapshotSave: 'ファイルを保存',
+    proposals: '提案された項目',
+    proposalsTitle: '提案とボタン',
+    proposalsDescription:
+      'このアプリの承認済みボタンが提案した内容です。このコンピューターに保存され、ページからは読み取りも変更もできません。',
+    proposalsFailed: '提案を読み込めませんでした',
+    buttonsHeading: '承認済みボタン',
+    noButtons: '承認済みボタンはありません。',
+    buttonLine: (label, target, when) => `${label} · ${target} に追加 · ${when} に承認`,
+    revoke: '取り消す',
+    revokeTitle: label => `「${label}」を取り消しますか？`,
+    revokeDescription: (label, target) =>
+      `「${label}」は消え、以降の押下は拒否されます。${target} に提案済みの項目は残ります。`,
+    itemsHeading: '提案済み',
+    noProposals: 'まだ提案はありません。',
+    proposalLine: (value, target, agent, when) => `${value} · ${target} · エージェント ${agent} · ${when}`
   }
 }

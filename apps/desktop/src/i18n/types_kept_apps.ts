@@ -61,4 +61,17 @@ export interface KeptAppActionsCopy {
   snapshotDescription: string
   snapshotPanel: (source: string, agent: string, when: string, entries: number) => string
   snapshotSave: string
+  proposals: string
+  proposalsTitle: string
+  proposalsDescription: string
+  proposalsFailed: string
+  buttonsHeading: string
+  noButtons: string
+  buttonLine: (label: string, target: string, when: string) => string
+  revoke: string
+  revokeTitle: (label: string) => string
+  revokeDescription: (label: string, target: string) => string
+  itemsHeading: string
+  noProposals: string
+  proposalLine: (value: string, target: string, agent: string, when: string) => string
 }

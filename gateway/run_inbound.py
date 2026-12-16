@@ -1193,10 +1193,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            return await self._hm_slash_confirm_reply(event, _quick_key)
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
             _reply = await self._hm_clarify_reply(event, source, _quick_key)

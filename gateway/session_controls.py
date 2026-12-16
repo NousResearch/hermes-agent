@@ -951,6 +951,8 @@ class AuthorityConnection:
                           and staged_key not in self._admitted_staged)
         consumed_staged = list(submission.payload.get('attachments') or ()) if records_staged else []
         self.authority.authorize(self.actor, ref, 'session:submit')
+        from gateway.session_commands import refuse_route_moving_turn
+        await refuse_route_moving_turn(self.authority, ref, params.get('text'))
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The

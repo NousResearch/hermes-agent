@@ -303,3 +303,55 @@ def test_abandoning_a_claim_counts_no_attempt_and_touches_only_its_unsettled_gen
     other = _WebhookDeliveryIdentity.from_parts(None, "alerts", "d-2")
     store.release(store.claim(other, "push", 1_000.0, max_attempts=1), other, "batch was not admitted")
     assert store.claim(other, "push", 1_001.0, max_attempts=1) == Exhausted(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_at", ["start_run", "admit_job_for_event"])
+async def test_a_cron_request_cut_short_never_strands_its_run_or_fires_twice(cut_at):
+    """The request is cancelled the moment its run-start mark (or the job's admission) lands. Before
+    admission nothing fired: the mark is cleared and the retry runs it once. After admission the job
+    runs once anyway and the retry is answered from its receipt; a fresh delivery is never blocked."""
+    fired, reached, release = [], threading.Event(), threading.Event()
+
+    def block(result):
+        reached.set()
+        release.wait(10)
+        return result
+
+    def admit(_ref):
+        result = {"claimed": True, "job": {"id": "count"}}
+        return block(result) if cut_at == "admit_job_for_event" and not fired else result
+
+    gateway = _gateway([])
+    gateway._max_delivery_attempts = 1
+    store = gateway._receipts
+    start_run = store.start_run
+    handlers, handle_webhook = [], gateway._handle_webhook
+
+    async def handle(request):  # the request's own task, to cut it short like a dropped connection
+        handlers.append(asyncio.current_task())
+        return await handle_webhook(request)
+
+    gateway._handle_webhook = handle
+    with patch("tools.cronjob_tools.admit_job_for_event", side_effect=admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}), \
+            patch.object(store, "start_run", side_effect=lambda *a: block(start_run(*a))
+                         if cut_at == "start_run" and not reached.is_set() else start_run(*a)):
+        cut = asyncio.ensure_future(_post_cron(gateway, "nightly"))
+        await async_wait_until(reached.is_set, timeout=10)
+        handlers[0].cancel()
+        release.set()
+        await asyncio.gather(cut, return_exceptions=True)
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+        assert fired == ([] if cut_at == "start_run" else ["count"])
+        retried = await _post_cron(gateway, "nightly")
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+        fresh = await _post_cron(gateway, "nightly", n=2)
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    if cut_at == "start_run":
+        assert retried[0] == 202, retried
+    else:
+        assert retried[0] == 200 and retried[1]["receipt"]["run"] == "completed", retried
+    assert fresh[0] == 202 and fired == ["count", "count"], fresh
+    assert not store._running and not store._live

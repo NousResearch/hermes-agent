@@ -830,48 +830,96 @@ class WebhookAdapter(BasePlatformAdapter):
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
-        row_id = receipt.claim_row
-        # The run's progress rides on the claim so a restart can tell it was cut short. It must read
-        # "run started" durably before the job is claimed or acked: a run nobody recorded would replay
-        # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired.
-        if row_id is not None and not await self._mark_cron_run_started(row_id, receipt, delivery_id):
-            return self._cron_trigger_unavailable()
-        claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
-        if claimed_job is None:
-            if row_id is not None:  # never fired: the 503's receipt gives the claim back
-                self._receipts.abandon_run(row_id)
-            return self._cron_trigger_unavailable()
-
-        if row_id is not None:  # the 202's receipt is filed before the run may overwrite it
+        accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,
+                                      "event": event_type, "delivery_id": delivery_id}, status=202)
+        if receipt.claim_row is not None:  # the answer is filed before the run may overwrite it
             receipt.filed = asyncio.Event()
+        # A worker, not this request, owns the delivery from the run-start mark on: a request cut
+        # short there cannot strand a marked run or an admitted job's fire claim.
+        admission: asyncio.Future = asyncio.get_running_loop().create_future()
+        requester_gone = asyncio.Event()
+        worker = asyncio.create_task(self._own_cron_delivery(
+            job_ref, route_name, profile, receipt, delivery_id, event_context, admission, requester_gone,
+            accepted))
+        self._background_tasks.add(worker)
+        worker.add_done_callback(self._background_tasks.discard)
+        try:
+            admitted = await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            receipts.CURRENT.set(None)  # the worker files this delivery's answer; the request drops nothing
+            requester_gone.set()
+            raise
+        return accepted if admitted else self._cron_trigger_unavailable()
 
-        async def _run_admitted() -> None:
-            if row_id is not None:
-                await receipt.filed.wait()  # ty: ignore[missing-union-attribute]
-            error: Optional[str] = "run raised"
-            try:
-                from tools.cronjob_tools import _run_claimed_job
-                # A cron job is a full agent run (minutes) — keep it off the gateway event loop.
-                with self._profile_scope(profile):
-                    result = await asyncio.to_thread(_run_claimed_job, claimed_job, event_context)
-                error = None if result.get("success") else str(result.get("error") or "no detail")
-                if error is not None:
-                    logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
-                                   route_name, error)
-            except Exception:
-                logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
-            if row_id is None:
-                return
-            try:
-                await asyncio.to_thread(self._receipts.finish_run, row_id, error)
-            except sqlite3.Error:
-                logger.warning("[webhook] Could not record the cron run for delivery %s", delivery_id, exc_info=True)
+    async def _own_cron_delivery(self, job_ref: str, route_name: str, profile, receipt: receipts.DeliveryReceipt,
+                                 delivery_id: str, event_context: str, admission: asyncio.Future,
+                                 requester_gone: asyncio.Event, accepted: web.Response) -> None:
+        """Mark the run started, admit the job, then run it once its answer is filed. Owned by the
+        adapter, so the request ending early changes only who files the answer: before admission
+        nothing fires (the run mark is cleared and the claim given back); after it, the job runs."""
+        row_id = receipt.claim_row
+        claimed_job = None
+        try:
+            # The run's progress rides on the claim so a restart can tell it was cut short. It must read
+            # "run started" durably before the job is claimed or acked: a run nobody recorded would replay
+            # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired.
+            if row_id is None or await self._mark_cron_run_started(row_id, receipt, delivery_id):
+                if requester_gone.is_set():
+                    if row_id is not None:
+                        self._receipts.abandon_run(row_id)
+                        await self._abandon_rows([row_id], "the request ended before cron admission; nothing ran")
+                    return
+                claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
+                if claimed_job is None and row_id is not None:
+                    self._receipts.abandon_run(row_id)  # never fired: the 503's receipt gives the claim back
+        finally:
+            if not admission.done():
+                admission.set_result(claimed_job is not None)
+        if row_id is not None:
+            answer = accepted if claimed_job is not None else self._cron_trigger_unavailable()
+            await self._cron_answer_filed(receipt, requester_gone, answer)
+        if claimed_job is not None:
+            await self._run_admitted_cron_job(claimed_job, job_ref, route_name, profile, row_id, delivery_id,
+                                              event_context)
 
-        task = asyncio.create_task(_run_admitted())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        return web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref, "event": event_type,
-                                  "delivery_id": delivery_id}, status=202)
+    async def _cron_answer_filed(self, receipt: receipts.DeliveryReceipt, requester_gone: asyncio.Event,
+                                 answer: web.Response) -> None:
+        """Wait until the request files its answer, or file it here when the request ended first."""
+        filed = asyncio.ensure_future(receipt.filed.wait())  # ty: ignore[missing-union-attribute]
+        gone = asyncio.ensure_future(requester_gone.wait())
+        try:
+            await asyncio.wait({filed, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            filed.cancel()
+            gone.cancel()
+        if receipt.filed.is_set():  # ty: ignore[missing-union-attribute]
+            return
+        try:
+            await receipts.file_receipt(self._receipts, receipt, answer)
+        finally:
+            self._receipts.let_go([receipt.claim_row])
+            receipt.filed.set()  # ty: ignore[missing-union-attribute]
+
+    async def _run_admitted_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, profile,
+                                     row_id: Optional[int], delivery_id: str, event_context: str) -> None:
+        error: Optional[str] = "run raised"
+        try:
+            from tools.cronjob_tools import _run_claimed_job
+            # A cron job is a full agent run (minutes) — keep it off the gateway event loop.
+            with self._profile_scope(profile):
+                result = await asyncio.to_thread(_run_claimed_job, claimed_job, event_context)
+            error = None if result.get("success") else str(result.get("error") or "no detail")
+            if error is not None:
+                logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
+                               route_name, error)
+        except Exception:
+            logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+        if row_id is None:
+            return
+        try:
+            await asyncio.to_thread(self._receipts.finish_run, row_id, error)
+        except sqlite3.Error:
+            logger.warning("[webhook] Could not record the cron run for delivery %s", delivery_id, exc_info=True)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:
         """Route + profile lookup for a POST; ``(route_name, route_config, profile, error_response)``."""

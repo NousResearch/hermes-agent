@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.recovery import partial_batch_results
 
 logger = logging.getLogger(__name__)
 
@@ -1631,6 +1632,14 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
             if tid:
                 answered.update(tool_result_id_variants(tid))
         kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
+        pending = []
+        # A persisted sibling distinguishes a partially recorded batch from live work.
+        if (kept_calls and len(kept_calls) < len(msg["tool_calls"]) and msg.get(_DB_PERSISTED_MARKER)
+                and messages[i + 1].get(_DB_PERSISTED_MARKER)):
+            pending = list(partial_batch_results(msg["tool_calls"], answered))
+            repairs += len(pending)
+            answered.update(row["tool_call_id"] for row in pending)
+            kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1
             if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):
@@ -1645,6 +1654,7 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
             # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
             msg.pop(_DB_PERSISTED_MARKER, None)
         pruned.append(msg)
+        pruned.extend(pending)
     _retire_leading_drops(pruned, leading)
     return pruned, repairs
 

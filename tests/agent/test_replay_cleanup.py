@@ -104,6 +104,29 @@ from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
+def test_resume_keeps_unknown_action_with_completed_sibling(tmp_path):
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(db, "s", "cli")
+        batch = _assistant_tc("terminal")
+        batch["tool_calls"].append(dict(_assistant_tc("read_file")["tool_calls"][0], id="c2"))
+        seed_messages(db, "s", _user("start"), batch,
+                      {"role": "tool", "tool_call_id": "c2", "content": "receipt"}, _user("resume"))
+        views = db.messages.read_resume_conversations("s")
+        history = [row.as_openai_message() for row in views.model]
+        results = {row["tool_call_id"]: row for row in history if row["role"] == "tool"}
+        assert results["c2"]["content"] == "receipt"
+        assert results["c1"]["effect_disposition"] == "unknown"
+        assert "Inspect current state before retrying" in results["c1"]["content"]
+        assert history[-1]["content"] == "resume"
+        wire = _wire(_send(_SendAgent(), history))
+        assert "UNKNOWN" in wire and "receipt" in wire and "_projected_orphan" not in wire
+        assert len(views.display) == 4
+        assert db.messages.read_resume_conversations("s") == views
+    finally:
+        db.close()
+
+
 class _SendAgent:
     api_mode = "chat_completions"
     ephemeral_system_prompt = None

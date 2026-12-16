@@ -120,7 +120,8 @@ def held_archive_coverage(
     unresolved: list[dict[str, Any]] = []
     for batch in (messages or (), verbatim_tail or ()):
         for message in batch:
-            if not isinstance(message, dict):
+            # Replay-only notices skip the append scan but have no durable row to claim.
+            if not isinstance(message, dict) or message.get("_projected_orphan"):
                 continue
             row_id = _positive_id(message.get("_row_id"))
             if row_id is None:

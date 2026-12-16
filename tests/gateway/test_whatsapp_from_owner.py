@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from hermes_constants import get_hermes_home
 from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
 
@@ -43,6 +44,8 @@ def _make_adapter():
     adapter._mention_patterns = []
     adapter._free_response_chats = set()
     adapter._whatsapp_free_response_chats = lambda: set()
+    adapter._last_inbound_by_chat = {}
+    adapter._profile_home = get_hermes_home()  # mirror __init__
     return adapter
 
 

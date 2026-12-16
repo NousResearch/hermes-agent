@@ -367,11 +367,11 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_version_env
-from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
+from gateway.whatsapp_identity import canonical_whatsapp_identifier, normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
 )
-from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
+from gateway.platforms.helpers import bounded_put, cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import caption_is_command
@@ -650,6 +650,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     _DEFAULT_BRIDGE_DIR = None  # resolved in __init__
     splits_long_messages = True  # send() chunks via truncate_message()
     serial_receive_loop = True  # the bridge poll loop awaits each media message before the next
+    _LAST_INBOUND_CHATS_MAX = 200
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.WHATSAPP)
@@ -696,6 +697,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Text debounce batching: rapid bursts (forwards, paste-splits) would otherwise each trigger a separate agent turn.
         # Telegram cadence and ceilings (#44883); ``0`` dispatches each message immediately.
         self._configure_text_batch_delays()
+        # Latest inbound (message_id, from_me) per chat, bounded: lets a reaction default to the turn's message.
+        self._last_inbound_by_chat: dict[str, tuple[str, bool]] = {}
 
     def _bridge_url(self, path: str) -> str:
         return f"http://127.0.0.1:{self._bridge_port}/{path}"
@@ -1253,6 +1256,51 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
+    def _reaction_chat_key(self, chat_id: str) -> str:
+        """Key by identity, not JID form: the bridge may surface one DM as a phone JID or a LID."""
+        return canonical_whatsapp_identifier(chat_id, self._profile_home) or to_whatsapp_jid(chat_id)
+
+    def _record_last_inbound(self, chat_id: Optional[str], message_id: Optional[str], from_me: bool = False) -> None:
+        # from_me rides along: a reaction key must match its target's fromMe, and owner-typed messages arrive fromMe.
+        if chat_id and message_id:
+            bounded_put(self._last_inbound_by_chat, self._reaction_chat_key(chat_id), (message_id, from_me),
+                        self._LAST_INBOUND_CHATS_MAX)
+
+    def _last_inbound_target(self, chat_id: str, message_id: Optional[str]) -> Optional[tuple[str, bool]]:
+        """The ``(message_id, from_me)`` a reaction targets; a caller-supplied id is taken as someone else's message."""
+        return (message_id, False) if message_id else self._last_inbound_by_chat.get(self._reaction_chat_key(chat_id))
+
+    @_needs_bridge
+    async def send_reaction(self, chat_id: str, message_id: str, emoji: str, *, from_me: bool = False) -> SendResult:
+        """React via the bridge's ``/react``; an empty ``emoji`` retracts ours (WhatsApp's native unreact)."""
+        payload = {"chatId": to_whatsapp_jid(chat_id), "messageId": message_id, "emoji": emoji, "fromMe": from_me}
+        return await self._post_bridge_message("react", payload, timeout=15)
+
+    # -- Agent-facing reactions: without a message_id they target the chat's latest inbound message.
+
+    async def add_reaction(self, chat_id: str, emoji: str, message_id: Optional[str] = None) -> dict[str, Any]:
+        """React with ``emoji`` to a message in ``chat_id`` (default: the one the agent is responding to)."""
+        target = self._last_inbound_target(chat_id, message_id)
+        if not target:
+            return {"success": False, "error": "no message to react to — pass message_id (no "
+                    "inbound message seen in this chat since the gateway started)"}
+        msg_id, from_me = target
+        result = await self.send_reaction(chat_id, msg_id, emoji, from_me=from_me)
+        if not result.success:
+            return {"success": False, "error": result.error or "reaction failed"}
+        return {"success": True, "message_id": msg_id}
+
+    async def remove_reaction(self, chat_id: str, message_id: Optional[str] = None) -> dict[str, Any]:
+        """Retract our reaction; WhatsApp models an unreact as re-reacting with an empty emoji."""
+        target = self._last_inbound_target(chat_id, message_id)
+        if not target:
+            return {"success": False, "error": "no message to unreact — pass message_id"}
+        msg_id, from_me = target
+        result = await self.send_reaction(chat_id, msg_id, "", from_me=from_me)
+        if not result.success:
+            return {"success": False, "error": result.error or "unreact failed"}
+        return {"success": True, "message_id": msg_id}
+
     @_needs_bridge
     async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None) -> SendResult:
         if not os.path.exists(file_path):
@@ -1597,6 +1645,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 metadata["whatsapp_from_owner"] = True
                 if not body.startswith(_OWNER_REPLY_PREFIX):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
+            # Default reaction target; fromOwner is our own (fromMe) message. A reaction itself is not reactable.
+            if data.get("nativeType") != "reactionMessage":
+                self._record_last_inbound(data.get("chatId"), data.get("messageId"), from_me=bool(data.get("fromOwner")))
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import Platform
+from hermes_constants import get_hermes_home
 
 @pytest.fixture(autouse=True)
 def _whatsapp_open_optin(monkeypatch):
@@ -59,6 +60,8 @@ def _make_adapter():
     adapter._allow_from = set()
     adapter._group_policy = "open"
     adapter._group_allow_from = set()
+    adapter._last_inbound_by_chat = {}
+    adapter._profile_home = get_hermes_home()  # mirror __init__
     return adapter
 
 class _AsyncCM:

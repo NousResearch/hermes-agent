@@ -478,6 +478,7 @@
     "plugins/platforms/whatsapp/adapter.py gateway.platforms.whatsapp_common.resolve_whatsapp_bridge_dir": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.rich_sent_store": 2,
     "plugins/platforms/whatsapp/adapter.py gateway.status._pid_exists": 2,
+    "plugins/platforms/whatsapp/adapter.py gateway.whatsapp_identity.canonical_whatsapp_identifier": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.whatsapp_identity.normalize_whatsapp_mention_jid": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.whatsapp_identity.to_whatsapp_jid": 1,
     "plugins/platforms/whatsapp/adapter.py hermes_cli._subprocess_compat.windows_detach_flags": 1,

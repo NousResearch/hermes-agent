@@ -486,6 +486,11 @@ class CredentialPoolAdd(BaseModel):
 class MemoryProviderSelect(BaseModel):
     provider: str  # "" or "built-in" disables the external provider
 
+class MemoryDocumentUpdate(BaseModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content: str = Field(max_length=1_048_576, repr=False)
+
+
 class MemoryReset(BaseModel):
     target: str = "all"  # "all" | "memory" | "user"
 

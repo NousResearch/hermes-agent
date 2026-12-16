@@ -2,6 +2,11 @@ import type { MemoryLayersTranslations } from './types_memory_layers'
 
 // Settings > Memory & Context and Command Center > Maintenance (#145175).
 export const enMemoryLayers: MemoryLayersTranslations = {
+  editorHint: 'Separate entries with § on its own line. Changes apply to new sessions only.',
+  editorChars: 'characters',
+  editorConflict: 'Review and merge the latest text below. Your draft is preserved.',
+  editorReviewed: 'Reviewed latest version',
+  editorDiscard: 'Discard changes?',
   activeProvider: 'Active memory provider',
   selectedProvider: 'Selected memory provider',
   selectedDesc: current => `Not active yet: sessions keep using ${current} until this choice is saved.`,

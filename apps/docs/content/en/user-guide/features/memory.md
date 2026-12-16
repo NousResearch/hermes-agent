@@ -33,6 +33,12 @@ by the limit: a patch that lengthens an entry can still overflow, so the new
 text must be shortened (or another entry removed) to fit.
 :::
 
+## Edit Built-in Memory in the Webapp
+
+In `hermes webapp`, open an agent's **Settings → Memory & Context**. Edit `MEMORY.md` or `USER.md` for that agent. Separate entries with `§` on its own line. The editor shows the configured character limit, and new sessions use the saved version.
+
+If the file changes while you edit, the Webapp keeps your draft and shows the latest text on disk. Reconcile the two before saving again. The existing Reset action is separate.
+
 ## How Memory Appears in the System Prompt
 
 At the start of every session, memory entries are loaded from disk and rendered into the system prompt as a frozen block:

@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const deMemoryLayers: MemoryLayersTranslations = {
+  editorHint: 'Einträge mit § in einer eigenen Zeile trennen. Änderungen gelten erst für neue Sitzungen.',
+  editorChars: 'Zeichen',
+  editorConflict: 'Neuen Text unten prüfen und zusammenführen. Der Entwurf bleibt erhalten.',
+  editorReviewed: 'Neueste Version geprüft',
+  editorDiscard: 'Änderungen verwerfen?',
   activeProvider: 'Aktiver Speicheranbieter',
   selectedProvider: 'Ausgewählter Speicheranbieter',
   selectedDesc: current => `Noch nicht aktiv: Sitzungen nutzen weiter ${current}, bis diese Auswahl gespeichert ist.`,

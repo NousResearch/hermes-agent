@@ -40,6 +40,7 @@ export interface CodeEditorApi {
 
 interface CodeEditorProps {
   apiRef?: RefObject<CodeEditorApi | null>
+  ariaLabel?: string
   className?: string
   /** Read-only: block edits (e.g. while a save is in flight) without unmounting. */
   disabled?: boolean
@@ -177,6 +178,7 @@ const FRAMED_THEME = EditorView.theme({
 // light/dark mode is followed live without losing the cursor.
 export function CodeEditor({
   apiRef,
+  ariaLabel,
   className,
   disabled = false,
   formatJson = false,
@@ -221,7 +223,8 @@ export function CodeEditor({
     const isDark = resolvedMode === 'dark'
 
     const save = () => {
-      onSaveRef.current?.()
+      if (!onSaveRef.current) return false
+      onSaveRef.current()
 
       return true
     }
@@ -245,10 +248,9 @@ export function CodeEditor({
         drawSelection(),
         indentOnInput(),
         bracketMatching(),
+        ...(ariaLabel ? [EditorView.contentAttributes.of({ 'aria-label': ariaLabel })] : []),
         keymap.of([
-          ...defaultKeymap,
-          ...historyKeymap,
-          indentWithTab,
+          // These bindings must win over CodeMirror defaults (Mod-Enter inserts a line).
           { key: 'Mod-s', preventDefault: true, run: save },
           { key: 'Mod-Enter', preventDefault: true, run: save },
           ...(formatJson ? [{ key: 'Mod-Shift-f', preventDefault: true, run: runFormatJson }] : []),
@@ -263,7 +265,10 @@ export function CodeEditor({
 
               return true
             }
-          }
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+          indentWithTab
         ]),
         languageConf.current.of([]),
         themeConf.current.of(githubEditorTheme(isDark)),

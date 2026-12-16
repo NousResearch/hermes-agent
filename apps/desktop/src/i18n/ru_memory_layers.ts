@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const ruMemoryLayers: MemoryLayersTranslations = {
+  editorHint: 'Разделяйте записи строкой с одним знаком §. Изменения действуют только в новых сеансах.',
+  editorChars: 'символов',
+  editorConflict: 'Сверьте текст с последней версией ниже и объедините изменения. Черновик сохранён.',
+  editorReviewed: 'Последняя версия проверена',
+  editorDiscard: 'Отменить изменения?',
   activeProvider: 'Активный провайдер памяти',
   selectedProvider: 'Выбранный провайдер памяти',
   selectedDesc: current => `Ещё не активен: сеансы продолжают использовать ${current}, пока этот выбор не сохранён.`,

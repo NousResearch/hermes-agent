@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 383
   },
   "rpc": {
    "authority": 125,
@@ -141,6 +141,7 @@
   {"current_path": "hermes_cli.web_routers.files:get_media", "decision": "undecided", "handler": "GET /api/media", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:proxy_remote_media", "decision": "undecided", "handler": "GET /api/media/proxy", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:get_memory_status", "decision": "undecided", "handler": "GET /api/memory", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.ops:get_memory_document", "decision": "undecided", "handler": "GET /api/memory/files/{target}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_providers:get_memory_provider_config", "decision": "undecided", "handler": "GET /api/memory/providers/{name}/config", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.memory_oauth:memory_oauth_status", "decision": "undecided", "handler": "GET /api/memory/providers/{provider}/oauth/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging:get_messaging_platforms", "decision": "undecided", "handler": "GET /api/messaging/platforms", "kind": "http", "ref": ""},
@@ -387,6 +388,7 @@
   {"current_path": "hermes_cli.web_routers.mcp:replace_mcp_servers", "decision": "undecided", "handler": "PUT /api/mcp/servers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_enabled", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/enabled", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_tools", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/tools", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.ops:put_memory_document", "decision": "undecided", "handler": "PUT /api/memory/files/{target}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:set_memory_provider", "decision": "undecided", "handler": "PUT /api/memory/provider", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_providers:update_memory_provider_config", "decision": "undecided", "handler": "PUT /api/memory/providers/{name}/config", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging:update_messaging_platform", "decision": "undecided", "handler": "PUT /api/messaging/platforms/{platform_id}", "kind": "http", "ref": ""},

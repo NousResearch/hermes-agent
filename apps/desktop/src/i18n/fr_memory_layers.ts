@@ -1,6 +1,12 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const frMemoryLayers: MemoryLayersTranslations = {
+  editorHint:
+    'Séparez les entrées par § sur une ligne à part. Les modifications prennent effet dans les nouvelles sessions.',
+  editorChars: 'caractères',
+  editorConflict: 'Vérifiez et fusionnez le texte ci-dessous. Votre brouillon est conservé.',
+  editorReviewed: 'Dernière version vérifiée',
+  editorDiscard: 'Abandonner les modifications ?',
   activeProvider: 'Fournisseur de mémoire actif',
   selectedProvider: 'Fournisseur de mémoire sélectionné',
   selectedDesc: current =>

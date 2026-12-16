@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
@@ -29,7 +29,7 @@ from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
     BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
-    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
+    MemoryDocumentUpdate, MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
@@ -552,6 +552,61 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
     return await asyncio.to_thread(_run)
 
 
+def _memory_document(target: str, update: Optional[MemoryDocumentUpdate] = None):
+    """Called only under the selected profile scope. No client-supplied paths."""
+    from tools.context import host_feature_enabled
+    from tools.memory_tool import get_builtin_memory_config, get_builtin_memory_store_flags
+    from tools.memory_tool_store import FAILURE_CLASS, MemoryStore
+
+    if target not in {"memory", "user"}:
+        raise HTTPException(400, "Expected memory or user.")
+    if not host_feature_enabled("builtin_memory"):
+        raise HTTPException(403, "Built-in memory unavailable.")
+    path = MemoryStore._path_for(target)
+    if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise HTTPException(403, "Expected a regular memory file in this profile.")
+    cfg = load_config()
+    mem = get_builtin_memory_config(cfg)
+    enabled, user_enabled = get_builtin_memory_store_flags(cfg)
+    try:
+        store = MemoryStore(int(mem.get("memory_char_limit", 2200)), int(mem.get("user_char_limit", 1375)),
+                            memory_enabled=enabled, user_profile_enabled=user_enabled)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Invalid memory limits in this profile.") from None
+    if update is None:
+        result = store.read_document(target)
+        if not result["success"]:
+            raise HTTPException(500, "Unable to read memory as UTF-8.")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    if not store.target_enabled(target):
+        raise HTTPException(403, "This memory target is disabled.")
+    try:
+        result = store.save_document(target, update.content, update.revision)
+    except (OSError, RuntimeError):
+        raise HTTPException(500, "Could not write memory.") from None
+    if not result["success"]:
+        reason = FAILURE_CLASS.get()
+        if reason == "stale_document":
+            raise HTTPException(409, result["error"])
+        # Other store errors may include filesystem paths or excerpts of private memory.
+        if reason in {"missing_content", "over_budget", "scan_blocked"}:
+            raise HTTPException(400, result["error"])
+        raise HTTPException(400, "Could not save. Check duplicate entries, file access and memory limits.")
+    return {"ok": True}
+
+
+@router.get("/api/memory/files/{target}")
+async def get_memory_document(target: str, profile: Optional[str] = None):
+    profile = destructive_profile(profile, "GET /api/memory/files")
+    return await config_scoped_to_thread(profile, lambda: _memory_document(target))
+
+
+@router.put("/api/memory/files/{target}")
+async def put_memory_document(target: str, body: MemoryDocumentUpdate, profile: Optional[str] = None):
+    profile = destructive_profile(profile, "PUT /api/memory/files")
+    return await config_scoped_to_thread(profile, lambda: _memory_document(target, body))
+
+
 @router.post("/api/memory/reset")
 async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
     target = (body.target or "all").strip().lower()
@@ -561,13 +616,19 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
 
     def _run():
         mem_dir = get_hermes_home() / "memories"
+        from tools.memory_tool_store import MemoryStore
+
+        if mem_dir.is_symlink():
+            raise HTTPException(403, "Expected a memory directory in this profile.")
         deleted = []
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             if target in {"all", key} and path.exists():
                 try:
-                    path.unlink()
-                    deleted.append(fname)
+                    with MemoryStore._file_lock(path):
+                        if path.exists():
+                            path.unlink()
+                            deleted.append(fname)
                 except OSError as exc:
                     raise HTTPException(status_code=500, detail=f"Could not delete {fname}: {exc}")
         return {"ok": True, "deleted": deleted}

@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const zhHantMemoryLayers: MemoryLayersTranslations = {
+  editorHint: '請用單獨一行的 § 分隔條目。修改只在新工作階段中生效。',
+  editorChars: '字元',
+  editorConflict: '已保留草稿，請核對並合併下方的最新內容。',
+  editorReviewed: '已核對最新版本',
+  editorDiscard: '放棄修改？',
   activeProvider: '目前的記憶提供者',
   selectedProvider: '已選的記憶提供者',
   selectedDesc: current => `尚未生效：在儲存此選擇之前，工作階段仍使用 ${current}。`,

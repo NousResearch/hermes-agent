@@ -543,10 +543,7 @@ def _install_plugin_core(
             validate_install_consent(manifest, installed_revision, capability_consent)
         plugin_name = manifest.get("name") or (
             subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
-        if expected_name is not None and str(plugin_name) != expected_name:
-            raise _pc().PluginOperationError(
-                f"This source now provides plugin '{plugin_name}', not '{expected_name}' as reviewed; "
-                "nothing was installed.", failure_class="invalid_source")
+        _refuse_other_name(str(plugin_name), expected_name)
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
             from hermes_cli.plugins_cmd_catalog import raise_if_removed
             raise_if_removed(identifier, git_url, str(plugin_name), *((catalog["name"],) if catalog else ()))
@@ -708,13 +705,25 @@ def recorded_install(install: Callable[[], tuple], *, catalog_name: Optional[str
     return result
 
 
-def _announce_source(identifier: str, console, *, brief: bool) -> tuple[Optional[Any], str]:
+def _refuse_other_name(plugin_name: str, expected_name: Optional[str]) -> None:
+    """Refuse a cloned tree whose plugin name is not the reviewed *expected_name* (None: no hold)."""
+    if expected_name is not None and plugin_name != expected_name:
+        raise _pc().PluginOperationError(
+            f"This source now provides plugin '{plugin_name}', not '{expected_name}' as reviewed; "
+            "nothing was installed.", failure_class="invalid_source")
+
+
+def _announce_source(identifier: str, console, *, brief: bool,
+                     reviewed: tuple = ()) -> tuple[Optional[Any], str]:
     """``(catalog entry or None, install identifier)``, printing where the install comes from: the
-    catalog pin (plus the entry's description unless *brief*) or the custom-source warning."""
+    catalog pin (plus the entry's description unless *brief*) or the custom-source warning. Any set
+    *reviewed* identity value (name, commit) needs a Git source, so a catalog name is refused."""
     from hermes_cli import plugins_cmd_catalog as catalog
     if not catalog.looks_like_catalog_name(identifier):
         console.print("[yellow]Warning:[/yellow] custom (unreviewed) source — not from the Hermes catalog.")
         return None, identifier
+    if any(reviewed):
+        _pc()._fail(console, "[red]Error:[/red] a reviewed identity needs a Git source, not a catalog name.")
     entry = catalog.resolve_catalog_name(identifier, console)
     console.print(f"[bold]{entry.name}[/bold] [cyan]\\[{entry.tier}][/cyan] [dim]pinned @ {entry.sha[:8]}[/dim]")
     if not brief:
@@ -767,9 +776,7 @@ def cmd_install(
 
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
-    entry, identifier = _announce_source(identifier, console, brief=brief)
-    if entry is not None and (expected_name or inspected_sha):
-        _pc()._fail(console, "[red]Error:[/red] a reviewed identity needs a Git source, not a catalog name.")
+    entry, identifier = _announce_source(identifier, console, brief=brief, reviewed=(expected_name, inspected_sha))
     if allow_removed:
         console.print(
             "[bold red]WARNING:[/bold red] [red]--allow-removed set — skipping the catalog kill-list check. "

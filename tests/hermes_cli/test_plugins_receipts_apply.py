@@ -19,7 +19,7 @@ import pytest
 import hermes_yaml as yaml
 
 from tests.fakes.providers.oauth_token_server import make_test_ca
-from tests.pm._fixtures import client, isolated_python
+from tests.pm._fixtures import client as client, isolated_python as isolated_python  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 
 def _git(cwd: Path, *args: str) -> str:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from agent import sleep_clock
 from agent.proxy_bypass import is_loopback_host, split_host_port
@@ -74,23 +74,39 @@ class CompressionClock:
     def __init__(self, monotonic):
         self.monotonic = monotonic
         # Publish one snapshot to concurrent host polls, including during silent prefill.
-        self._state = (0.0, None)
+        self._state: tuple[float, Callable[[], float] | None, float] = (0.0, None, 0.0)
 
     def credit(self) -> float:
-        saved, start = self._state
-        if start is None:
+        saved, sample, start = self._state
+        if sample is None:
             return saved
-        gap = self.monotonic() - sleep_clock.awake_seconds() - start
+        gap = sample() - start
         # Ignore sampling jitter between the two clock reads.
         return saved + (gap if gap >= 0.1 else 0.0)
 
-    @contextlib.contextmanager
     def local_call(self):
-        self._state = (self.credit(), self.monotonic() - sleep_clock.awake_seconds())
+        return self._track(lambda: self.monotonic() - sleep_clock.awake_seconds())
+
+    def share_with_waiter(self):
+        """Follow this pass's live credit only from the moment the host joins."""
+        waiter = _fence_clock.get()
+        return waiter._track(self.credit) if waiter is not None else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def _track(self, sample: Callable[[], float]):
+        self._state = (self.credit(), sample, sample())
         try:
             yield
         finally:
-            self._state = (self.credit(), None)
+            self._state = (self.credit(), None, 0.0)
+
+    @contextlib.contextmanager
+    def bind(self):
+        token = _fence_clock.set(self)
+        try:
+            yield
+        finally:
+            _fence_clock.reset(token)
 
 
 # The protected provider daemon inherits the caller's copied context.
@@ -118,9 +134,8 @@ def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
     if fence is None:
         yield
         return
-    token = _fence_clock.set(fence.clock)
-    try:
-        with aux_stream_deadline(lambda: fence.deadline_monotonic), prompt_reading_hook(fence.extend_deadline):
-            yield
-    finally:
-        _fence_clock.reset(token)
+    with (
+        fence.clock.bind(), aux_stream_deadline(lambda: fence.deadline_monotonic),
+        prompt_reading_hook(fence.extend_deadline),
+    ):
+        yield

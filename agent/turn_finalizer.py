@@ -733,8 +733,8 @@ def finalize_turn(
     )
 
     spend_calls, stop = summary_spend(agent, before_summary, api_call_count, interrupted)
-    if stop:
-        _turn_exit_reason, final_response, spend_ceiling_report = stop
+    outcome = _turn_exit_reason, final_response, spend_ceiling_report
+    _turn_exit_reason, final_response, spend_ceiling_report = stop or outcome
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the

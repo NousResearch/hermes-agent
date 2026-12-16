@@ -21,7 +21,8 @@ def member_files(plugin_dir: Path) -> list[str]:
     """The build inputs below *plugin_dir*: sorted POSIX paths relative to it.
 
     A plugin dir that is a git checkout (its own ``.git``) gives what git keeps: tracked files and
-    the untracked ones its ignore rules (``.gitignore``, ``.git/info/exclude``) admit. A
+    the untracked ones its ignore rules (``.gitignore``, ``.git/info/exclude``, and the user's
+    global exclude file, which still applies here) admit. A
     development checkout's ignored notes, renders and worktrees are not build inputs. Any other
     dir, or a git that cannot answer, is walked. Either way the PM exclusions apply, and a symlink
     is one entry that is never followed.

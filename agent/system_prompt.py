@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -377,6 +378,11 @@ def _auto_load_meeting_cleared(agent: Any) -> bool:
         store = agent_interface(agent) or getattr(agent, "_session_db", None)
         if not session_id or store is None:
             raise LookupError("no saved session to mark")
+        # A fresh agent creates its own row lazily, after this first build: create it now (idempotent; the
+        # built prompt is persisted onto it right after) so the marker has a session to land on.
+        if not getattr(agent, "_session_db_created", True):
+            with getattr(agent, "_session_persist_lock", None) or nullcontext():
+                agent._ensure_db_session()
         mark_session(session_id, store=store)
     except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
         logger.warning("skills.auto_load: meeting skill withheld; session %s could not be marked as "

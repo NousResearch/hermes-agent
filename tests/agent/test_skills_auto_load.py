@@ -152,6 +152,27 @@ class TestMeetingSkillMarksSession:
             assert "OTHER SKILL BYTES" in plain._build_system_prompt()
         assert not is_meeting(store, "unrelated")
 
+    def test_fresh_agent_creates_its_row_before_marking(self, tmp_path, monkeypatch):
+        """An agent that creates its own session row lazily (after the first prompt build) still gets the
+        pinned meeting skill: the row is created before the mark, and the first build is the cached one."""
+        from agent.meeting_recall import is_meeting
+
+        monkeypatch.delenv("HERMES_IGNORE_RULES", raising=False)
+        skills, store = self._setup(tmp_path)
+        cfg = {"skills": {"auto_load": ["meeting-action-items", "other-skill"]}}
+        with patch("tools.skills_tool.SKILLS_DIR", skills), \
+             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            agent = self._agent(store, "fresh")
+            agent.persistence = store
+            agent._persist_disabled = False
+            agent._session_db_created = False
+            agent._session_init_model_config = None
+            agent._parent_session_id = None
+            assert store.sessions.get("fresh") is None
+            assert "MEETING SKILL BYTES" in agent._build_system_prompt()
+        assert agent._session_db_created and store.sessions.get("fresh") is not None
+        assert is_meeting(store, "fresh")
+
     def test_unmarkable_session_withholds_only_the_meeting_skill(self, tmp_path, monkeypatch):
         from agent.meeting_recall import is_meeting
 

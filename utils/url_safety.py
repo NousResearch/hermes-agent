@@ -275,8 +275,8 @@ class _Policy(NamedTuple):
     """The ``security.*`` URL policy one check applies, read once for the whole check.
 
     ``unknown``: the config could not be read (no last good copy), so pins and lists are unknown;
-    the guard then refuses only where losing them could open something, i.e. with
-    ``allow_private_urls`` in effect. ``malformed``: a pin setting is present but unusable, so every
+    the guard then refuses only with ``allow_private_urls`` in effect, where losing them opens
+    private space (without it, private answers stay blocked; only a pin's hold on public answers is lost). ``malformed``: a pin setting is present but unusable, so every
     request is refused until it is fixed (a pin the operator wrote must never silently vanish)."""
     fake_ip_ranges: tuple = ()
     allowed_networks: tuple = ()
@@ -457,11 +457,17 @@ def _read_policy_sources() -> tuple[dict, dict, dict, str]:
     except Exception as exc:
         _warn_once("Managed config.yaml cannot be read (%s): private-network policy unknown", type(exc).__name__)
         managed, unknown = {}, "the managed config.yaml cannot be read, so the private-network policy is unknown"
-    profile = read_raw_config()
-    if isinstance(profile, FailedConfigRead):
-        profile = load_user_config_raw_last_good()
-        if not profile:
-            unknown = unknown or "config.yaml cannot be read and has no last good copy, so the private-network policy is unknown"
+    try:
+        profile = read_raw_config()
+        failed = isinstance(profile, FailedConfigRead)
+        if failed:
+            profile = load_user_config_raw_last_good()
+    # health: allow BLE001 -- a config read that raises leaves the policy unknown, like an unreadable file (logged)
+    except Exception as exc:
+        _warn_once("config.yaml cannot be read (%s): private-network policy unknown", type(exc).__name__)
+        profile, failed = {}, True
+    if failed and not profile:
+        unknown = unknown or "config.yaml cannot be read and has no last good copy, so the private-network policy is unknown"
     return (managed, _security_section(managed, "managed"),
             _expand_env_vars(_security_section(profile, "config.yaml")), unknown)
 
@@ -484,7 +490,7 @@ def _load_policy() -> _Policy:
     layers, malformed = [], ""
     for raw, grants, label in ((managed.get("allowed_private_hosts"), True, "the managed config"),
                                (profile.get("allowed_private_hosts"),
-                                not closed and not _is_set(managed.get("allowed_private_hosts")), "config.yaml")):
+                                not closed and managed.get("allowed_private_hosts") is None, "config.yaml")):
         if _is_set(raw):
             layer, why = _parse_pin_layer(raw, grants=grants, label=label)
             malformed = malformed or why

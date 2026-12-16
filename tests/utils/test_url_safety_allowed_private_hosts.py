@@ -287,6 +287,20 @@ def test_a_fixed_config_applies_without_a_restart(managed_dir, tmp_path, monkeyp
     assert _verdicts(OTHER) == (False, False)
 
 
+def test_a_config_read_that_raises_is_an_unknown_policy(profile, monkeypatch, caplog):
+    """A read that raises instead of returning a fallback degrades like an unreadable file: public
+    fetches go on, and with ``allow_private_urls`` in effect everything is refused, logged without
+    the URL."""
+    profile("security: {}\n")
+    monkeypatch.setattr("hermes_cli.config.read_raw_config", lambda: (_ for _ in ()).throw(RuntimeError("no file")))
+    assert _verdicts("93.184.216.34", host="example.com") == (True, True)
+    monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
+    _reset()
+    with caplog.at_level(logging.WARNING, logger="utils.url_safety"), _resolves_to("93.184.216.34"):
+        assert is_safe_url("https://example.com/x?sig=PIN-TEST-SECRET") is False
+    assert "PIN-TEST-SECRET" not in caplog.text
+
+
 def test_unreadable_managed_config_fails_closed(profile, managed_dir):
     """A managed config.yaml that cannot be parsed must not silently drop the administrator's pins
     while the profile opts into private URLs."""
@@ -321,6 +335,15 @@ def test_managed_pins_open_and_profile_pins_still_restrict(profile, managed_dir)
     assert _verdicts("93.184.216.34") == (False, False)  # but still refuses a spoofed answer
     assert _verdicts("10.0.0.12", host="both.home.example") == (False, False)
     assert _verdicts(SERVER, host="both.home.example") == (False, False)
+
+
+def test_an_empty_managed_pin_list_still_takes_over_from_the_profile(profile, managed_dir):
+    """A managed ``allowed_private_hosts: []`` is the administrator saying "no pins open anything",
+    as a managed ``allowed_private_networks: []`` replaces the profile's list."""
+    (managed_dir / "config.yaml").write_text("security:\n  allowed_private_hosts: []\n", encoding="utf-8")
+    profile(_pins({SERVER: [HOST]}))
+    assert _verdicts(SERVER) == (False, False)
+    assert _verdicts("93.184.216.34") == (False, False)  # the profile pin still restricts
 
 
 def test_pins_follow_the_active_profile(managed_dir, tmp_path):

@@ -540,6 +540,7 @@ interface CandidateRowProps {
 function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
   const pasteConflict = inPaste(candidate)
   const pending = candidate.kind === 'duplicate' && candidate.reason === 'pending'
+  const repeated = candidate.kind === 'duplicate' && !candidate.existing && !pending
   const checkable = candidate.kind === 'new' || candidate.kind === 'action' || pasteConflict
   const id = `preference-import-${candidate.kind}-${encodeURIComponent(candidate.text).slice(0, 40)}`
 
@@ -562,7 +563,13 @@ function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
             {candidate.text}
           </span>
           <Badge variant={KIND_VARIANT[candidate.kind]}>
-            {pasteConflict ? p.kindInPaste : pending ? p.kindPending : p.kind[candidate.kind]}
+            {pasteConflict
+              ? p.kindInPaste
+              : pending
+                ? p.kindPending
+                : repeated
+                  ? p.kindRepeated
+                  : p.kind[candidate.kind]}
           </Badge>
         </div>
         {candidate.existing && candidate.kind !== 'new' ? (

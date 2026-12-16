@@ -33,6 +33,7 @@ export const arPreferenceImport: PreferenceImportTranslations = {
     refused: 'لا يمكن استيراده'
   },
   savedAs: entry => `محفوظ: «${entry}»`,
+  kindRepeated: 'مكرر في هذه الإجابة',
   kindPending: 'بانتظار الموافقة',
   pendingAs: entry => `بانتظار الموافقة: «${entry}»`,
   kindInPaste: 'يتعارض مع سطر آخر',
@@ -52,7 +53,7 @@ export const arPreferenceImport: PreferenceImportTranslations = {
   savedTitle: 'تم الاستيراد',
   saved: (added, replaced, agent) =>
     `أُضيف ${added}${replaced ? ` واستُبدل ${replaced}` : ''} إلى USER.md الخاص بـ ${agent}.`,
-  skippedDuplicates: count => `${count} محفوظة مسبقًا وتم تخطيها.`,
+  skippedDuplicates: count => `التكرارات التي تم تخطيها: ${count}`,
   newChatsNote: 'تستخدمها المحادثات الجديدة. تحتفظ المحادثات المفتوحة بالذاكرة التي بدأت بها.',
   stagedTitle: 'بانتظار موافقتك',
   staged: agent =>

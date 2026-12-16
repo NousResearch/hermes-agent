@@ -35,6 +35,7 @@ export interface PreferenceImportTranslations {
   savedAs: (entry: string) => string
   /** Badge for a fact already awaiting approval (not saved yet). */
   kindPending: string
+  kindRepeated: string
   /** The awaiting-approval write a pending duplicate matches. */
   pendingAs: (entry: string) => string
   /** Badge for a line that another line of the same paste contradicts (nothing saved is involved). */

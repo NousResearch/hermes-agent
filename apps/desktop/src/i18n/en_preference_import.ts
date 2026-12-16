@@ -35,6 +35,7 @@ export const enPreferenceImport: PreferenceImportTranslations = {
     refused: 'Can’t import'
   },
   savedAs: entry => `Saved: “${entry}”`,
+  kindRepeated: 'Repeated in this answer',
   kindPending: 'Waiting for approval',
   pendingAs: entry => `Waiting for approval: “${entry}”`,
   kindInPaste: 'Disagrees with another line',
@@ -62,8 +63,7 @@ export const enPreferenceImport: PreferenceImportTranslations = {
 
     return `${parts.join(', ')} to ${agent}’s USER.md.`
   },
-  skippedDuplicates: count =>
-    count === 1 ? '1 fact was already saved and was skipped.' : `${count} facts were already saved and were skipped.`,
+  skippedDuplicates: count => `Duplicates skipped: ${count}`,
   newChatsNote: 'New chats use them. Chats already open keep the memory they started with.',
   stagedTitle: 'Waiting for your approval',
   staged: agent =>

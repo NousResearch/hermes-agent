@@ -36,6 +36,7 @@ export const frPreferenceImport: PreferenceImportTranslations = {
     refused: 'Import impossible'
   },
   savedAs: entry => `Enregistré : « ${entry} »`,
+  kindRepeated: 'Répété dans cette réponse',
   kindPending: 'En attente d’approbation',
   pendingAs: entry => `En attente d’approbation : « ${entry} »`,
   kindInPaste: 'Contredit une autre ligne',
@@ -56,10 +57,7 @@ export const frPreferenceImport: PreferenceImportTranslations = {
   savedTitle: 'Importé',
   saved: (added, replaced, agent) =>
     `${added === 1 ? '1 information ajoutée' : `${added} informations ajoutées`}${replaced ? `, ${replaced} remplacées` : ''} au USER.md de ${agent}.`,
-  skippedDuplicates: count =>
-    count === 1
-      ? '1 information était déjà enregistrée et a été ignorée.'
-      : `${count} informations étaient déjà enregistrées et ont été ignorées.`,
+  skippedDuplicates: count => `Doublons ignorés : ${count}`,
   newChatsNote:
     'Les nouvelles discussions les utilisent. Celles déjà ouvertes gardent la mémoire avec laquelle elles ont commencé.',
   stagedTitle: 'En attente de ton approbation',

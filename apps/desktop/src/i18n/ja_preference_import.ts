@@ -35,6 +35,7 @@ export const jaPreferenceImport: PreferenceImportTranslations = {
     refused: '取り込めません'
   },
   savedAs: entry => `保存済み：「${entry}」`,
+  kindRepeated: 'この回答内で重複',
   kindPending: '承認待ち',
   pendingAs: entry => `承認待ち:「${entry}」`,
   kindInPaste: '別の行と食い違っています',
@@ -55,7 +56,7 @@ export const jaPreferenceImport: PreferenceImportTranslations = {
   savedTitle: '取り込みました',
   saved: (added, replaced, agent) =>
     `${agent} の USER.md に ${added} 件を追加しました${replaced ? `（${replaced} 件を置き換え）` : ''}。`,
-  skippedDuplicates: count => `${count} 件はすでに保存済みのためスキップしました。`,
+  skippedDuplicates: count => `重複のためスキップした件数: ${count}`,
   newChatsNote: '新しいチャットで使われます。すでに開いているチャットは開始時のメモリのままです。',
   stagedTitle: '承認待ち',
   staged: agent =>

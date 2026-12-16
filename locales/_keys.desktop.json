@@ -5991,6 +5991,7 @@
     "settings.preferenceImport.kind.refused",
     "settings.preferenceImport.kindInPaste",
     "settings.preferenceImport.kindPending",
+    "settings.preferenceImport.kindRepeated",
     "settings.preferenceImport.machineChanged",
     "settings.preferenceImport.newChatsNote",
     "settings.preferenceImport.nothingFound",

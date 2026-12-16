@@ -35,6 +35,7 @@ export const ruPreferenceImport: PreferenceImportTranslations = {
     refused: 'Нельзя импортировать'
   },
   savedAs: entry => `Сохранено: «${entry}»`,
+  kindRepeated: 'Повтор в этом ответе',
   kindPending: 'Ожидает одобрения',
   pendingAs: entry => `Ожидает одобрения: «${entry}»`,
   kindInPaste: 'Противоречит другой строке',
@@ -55,7 +56,7 @@ export const ruPreferenceImport: PreferenceImportTranslations = {
   savedTitle: 'Импортировано',
   saved: (added, replaced, agent) =>
     `В USER.md агента ${agent} добавлено: ${added}${replaced ? `, заменено: ${replaced}` : ''}.`,
-  skippedDuplicates: count => `Уже сохранено и пропущено: ${count}.`,
+  skippedDuplicates: count => `Пропущено повторов: ${count}`,
   newChatsNote: 'Новые чаты их используют. Уже открытые чаты сохраняют память, с которой начались.',
   stagedTitle: 'Ожидает вашего подтверждения',
   staged: agent =>

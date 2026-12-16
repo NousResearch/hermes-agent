@@ -33,6 +33,7 @@ export const zhHantPreferenceImport: PreferenceImportTranslations = {
     refused: '無法匯入'
   },
   savedAs: entry => `已儲存：「${entry}」`,
+  kindRepeated: '此回答中有重複',
   kindPending: '等待核准',
   pendingAs: entry => `等待核准：「${entry}」`,
   kindInPaste: '與另一行不一致',
@@ -52,7 +53,7 @@ export const zhHantPreferenceImport: PreferenceImportTranslations = {
   savedTitle: '已匯入',
   saved: (added, replaced, agent) =>
     `已向 ${agent} 的 USER.md 新增 ${added} 則${replaced ? `，取代 ${replaced} 則` : ''}。`,
-  skippedDuplicates: count => `${count} 則已儲存過，已略過。`,
+  skippedDuplicates: count => `已略過 ${count} 則重複內容。`,
   newChatsNote: '新對話會使用它們。已開啟的對話保留開始時的記憶。',
   stagedTitle: '等待你核准',
   staged: agent => `${agent} 會在儲存前審核記憶寫入，因此本次匯入作為一項待處理變更等待中。用 /memory pending 核准。`,

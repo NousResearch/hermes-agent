@@ -35,6 +35,7 @@ export const esPreferenceImport: PreferenceImportTranslations = {
     refused: 'No se puede importar'
   },
   savedAs: entry => `Guardado: «${entry}»`,
+  kindRepeated: 'Se repite en esta respuesta',
   kindPending: 'Pendiente de aprobación',
   pendingAs: entry => `Pendiente de aprobación: «${entry}»`,
   kindInPaste: 'Contradice otra línea',
@@ -54,8 +55,7 @@ export const esPreferenceImport: PreferenceImportTranslations = {
   savedTitle: 'Importado',
   saved: (added, replaced, agent) =>
     `${added === 1 ? '1 dato añadido' : `${added} datos añadidos`}${replaced ? `, ${replaced} reemplazados` : ''} al USER.md de ${agent}.`,
-  skippedDuplicates: count =>
-    count === 1 ? '1 dato ya estaba guardado y se omitió.' : `${count} datos ya estaban guardados y se omitieron.`,
+  skippedDuplicates: count => `Duplicados omitidos: ${count}`,
   newChatsNote: 'Los chats nuevos los usan. Los chats ya abiertos mantienen la memoria con la que empezaron.',
   stagedTitle: 'Esperando tu aprobación',
   staged: agent =>

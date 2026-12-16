@@ -35,6 +35,7 @@ export const dePreferenceImport: PreferenceImportTranslations = {
     refused: 'Nicht importierbar'
   },
   savedAs: entry => `Gespeichert: „${entry}“`,
+  kindRepeated: 'In dieser Antwort wiederholt',
   kindPending: 'Wartet auf Freigabe',
   pendingAs: entry => `Wartet auf Freigabe: „${entry}“`,
   kindInPaste: 'Widerspricht einer anderen Zeile',
@@ -55,10 +56,7 @@ export const dePreferenceImport: PreferenceImportTranslations = {
   savedTitle: 'Importiert',
   saved: (added, replaced, agent) =>
     `${added === 1 ? '1 Angabe hinzugefügt' : `${added} Angaben hinzugefügt`}${replaced ? `, ${replaced} ersetzt` : ''} in der USER.md von ${agent}.`,
-  skippedDuplicates: count =>
-    count === 1
-      ? '1 Angabe war schon gespeichert und wurde übersprungen.'
-      : `${count} Angaben waren schon gespeichert und wurden übersprungen.`,
+  skippedDuplicates: count => `Übersprungene Duplikate: ${count}`,
   newChatsNote: 'Neue Chats nutzen sie. Bereits offene Chats behalten das Gedächtnis, mit dem sie begonnen haben.',
   stagedTitle: 'Wartet auf deine Freigabe',
   staged: agent =>

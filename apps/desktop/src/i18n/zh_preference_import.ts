@@ -33,6 +33,7 @@ export const zhPreferenceImport: PreferenceImportTranslations = {
     refused: '无法导入'
   },
   savedAs: entry => `已保存：“${entry}”`,
+  kindRepeated: '此回答中有重复',
   kindPending: '等待批准',
   pendingAs: entry => `等待批准：“${entry}”`,
   kindInPaste: '与另一行不一致',
@@ -52,7 +53,7 @@ export const zhPreferenceImport: PreferenceImportTranslations = {
   savedTitle: '已导入',
   saved: (added, replaced, agent) =>
     `已向 ${agent} 的 USER.md 添加 ${added} 条${replaced ? `，替换 ${replaced} 条` : ''}。`,
-  skippedDuplicates: count => `${count} 条已保存过，已跳过。`,
+  skippedDuplicates: count => `已跳过 ${count} 条重复内容。`,
   newChatsNote: '新对话会使用它们。已打开的对话保留开始时的记忆。',
   stagedTitle: '等待你批准',
   staged: agent => `${agent} 会在保存前审核记忆写入，因此本次导入作为一项待处理更改等待中。用 /memory pending 批准。`,

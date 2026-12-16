@@ -94,7 +94,7 @@ describe('import from another assistant', () => {
       added: 1,
       ok: true,
       replaced: 1,
-      skipped: { duplicate: [], refused: [] },
+      skipped: { duplicate: ['Prefers short answers'], refused: [] },
       staged: false,
       usage: { limit: 1375, used: 60 }
     })
@@ -107,11 +107,13 @@ describe('import from another assistant', () => {
     expect(await screen.findByText('Pick what worker should know')).toBeTruthy()
     expect(previewPreferenceImport).toHaveBeenCalledWith({ connectionId: 'remote-a', profile: 'worker' }, '- anything')
 
+    expect(screen.getByText('Repeated in this answer')).toBeTruthy()
     const conflictRow = screen.getByText('Name: Sam').closest('li') as HTMLElement
     fireEvent.click(within(conflictRow).getByText('Replace'))
     fireEvent.click(screen.getByText('Save 2 facts'))
 
     await screen.findByText('Imported')
+    expect(screen.getByText('Duplicates skipped: 1')).toBeTruthy()
     expect(applyPreferenceImport).toHaveBeenCalledWith(
       { connectionId: 'remote-a', profile: 'worker' },
       { previewToken: 'tok-1', text: '- anything' },

@@ -77,8 +77,11 @@ def test_a_fresh_park_is_named_when_the_age_filter_is_off(tmp_path, capsys):
     assert "still in git stash:" in out
     assert "check `git status` before applying" in out
     assert "git stash show -p --include-untracked <sha>" in out
+    assert "git diff <sha>^1 <sha>^2" in out
     assert "git stash apply <sha>" in out
+    assert "--index" in out
     assert "git stash list --format='%gd %H %s'" in out
+    assert "match <sha>" in out
     assert short_sha in out
     assert name in out
 
@@ -220,3 +223,28 @@ def test_unparseable_autostash_timestamp_left_alone(tmp_path, capsys):
 def test_git_failure_is_nonfatal(tmp_path):
     # Not a git repo at all — must return 0, not raise.
     assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path) == 0
+
+
+def test_ordinary_wip_stash_mentioning_prefix_is_ignored_at_zero_age(tmp_path, capsys):
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "tracked.txt").write_text("v1\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "fix hermes-update-autostash- warning")
+
+    # Ordinary unnamed WIP stash whose commit subject mentions the prefix.
+    (tmp_path / "tracked.txt").write_text("wip change\n")
+    _git(tmp_path, "stash", "push")
+
+    # User stash whose own message mentions the prefix later in the string.
+    (tmp_path / "tracked.txt").write_text("user change\n")
+    _git(tmp_path, "stash", "push", "-m", "notes on hermes-update-autostash-20200101-000000")
+
+    assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=0) == 0
+    assert update_cmd._warn_orphaned_update_autostashes(["git"], tmp_path, max_age_days=None) == 0
+    assert "leftover update autostash" not in capsys.readouterr().out

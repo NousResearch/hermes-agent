@@ -20,6 +20,7 @@ logger = logging.getLogger("hermes_cli.update_cmd")
 #: Autostash subject contract: this prefix + UTC YYYYMMDD-HHMMSS stamp
 #: (producer _stash_local_changes_if_needed, consumer _warn_orphaned_update_autostashes).
 _AUTOSTASH_NAME_PREFIX = "hermes-update-autostash-"
+_AUTOSTASH_SUBJECT_RE = re.compile(r"^(?:On [^:]+:\s+)?" + re.escape(_AUTOSTASH_NAME_PREFIX))
 
 #: Age past which a leftover autostash is called out. Younger entries are normal
 #: (recent --keep-stash park); older ones are almost always forgotten.
@@ -488,10 +489,10 @@ def _warn_orphaned_update_autostashes(
             if len(parts) < 3:
                 continue
             selector, full_sha, subject = parts
-            pos = subject.find(_AUTOSTASH_NAME_PREFIX)
-            if pos < 0:
+            match = _AUTOSTASH_SUBJECT_RE.match(subject)
+            if match is None:
                 continue
-            rest = subject[pos + len(_AUTOSTASH_NAME_PREFIX):].strip()
+            rest = subject[match.end():].strip()
             stamp = rest.split()[0] if rest else ""
             if threshold_days <= 0:
                 stale.append((selector, full_sha[:12], stamp))
@@ -523,9 +524,9 @@ def _warn_orphaned_update_autostashes(
             suffix = f"{_AUTOSTASH_NAME_PREFIX}{stamp}" if stamp else _AUTOSTASH_NAME_PREFIX
             print(f"    {selector}  {short_sha}  ({suffix})")
         print("  They may hold changes you have not restored; check `git status` before applying.")
-        print("  Review with:  git stash show -p --include-untracked <sha>")
-        print("  Restore with: git stash apply <sha>")
-        print("  Discard with: git stash list --format='%gd %H %s'  (then git stash drop <stash@{n}>)")
+        print("  Review with:  git stash show -p --include-untracked <sha>  (staged-only: git diff <sha>^1 <sha>^2)")
+        print("  Restore with: git stash apply <sha>  (add --index to restore staged state too)")
+        print("  Discard with: git stash list --format='%gd %H %s'  (match <sha>, then git stash drop <stash@{n}>)")
         return len(stale)
     except Exception as exc:
         logger.debug("Autostash age check failed: %s", exc)

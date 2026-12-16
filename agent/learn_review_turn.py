@@ -148,7 +148,7 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
 def _reader(scope: ProposalScope):
     def read(kind: LessonKind, destination: str) -> Optional[str]:
         path = _target(scope, kind, destination)
-        return path.read_text(encoding="utf-8") if path.is_file() else None
+        return path.read_text(encoding="utf-8-sig") if path.is_file() else None
     return read
 
 

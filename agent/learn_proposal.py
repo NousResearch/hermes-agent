@@ -241,7 +241,7 @@ class ProposalStore:
 
     def _read_file(self, session_id: str) -> dict:
         try:
-            data = json.loads(self._file(session_id).read_text(encoding="utf-8"))
+            data = json.loads(self._file(session_id).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}

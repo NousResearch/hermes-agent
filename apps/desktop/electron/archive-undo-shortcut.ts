@@ -9,13 +9,22 @@ import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
 // what a focused text field in another window does with ⌘Z.
 const archiveUndoWindows = new Set<number>()
 
-ipcMain.on('hermes:archiveUndoShortcutActive', (event, active) => {
-  if (active) {
-    archiveUndoWindows.add(event.sender.id)
-  } else {
-    archiveUndoWindows.delete(event.sender.id)
-  }
-})
+/**
+ * Wire the IPC claim and per-window key listener. Called from main once startup
+ * has cleared its single-instance gate, NOT at module evaluation: the bundle
+ * startup test supplies minimal Electron stubs and imports this module before
+ * that gate, where `app.on` does not exist yet.
+ */
+export function registerArchiveUndoShortcut(): void {
+  ipcMain.on('hermes:archiveUndoShortcutActive', (event, active) => {
+    if (active) {
+      archiveUndoWindows.add(event.sender.id)
+    } else {
+      archiveUndoWindows.delete(event.sender.id)
+    }
+  })
+  app.on('web-contents-created', (_event, contents) => installArchiveUndoShortcut(contents))
+}
 
 function requestArchiveUndo(contents: WebContents): void {
   contents.send('hermes:undo-shortcut')
@@ -64,4 +73,3 @@ export function requestUndo(): void {
   contents.undo()
 }
 
-app.on('web-contents-created', (_event, contents) => installArchiveUndoShortcut(contents))

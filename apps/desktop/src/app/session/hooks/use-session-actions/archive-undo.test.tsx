@@ -9,9 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getSession, type SessionInfo, setSessionArchived } from '@/hermes'
 import { resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
+import { beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $sessions, setSessions } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
+import {
+  $removedSessionIds,
+  $sessionMutationsInFlight,
+  beginSessionMutation,
+  endSessionMutation
+} from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 import type { ClientSessionState } from '../../../types'
@@ -101,6 +107,8 @@ describe('archive undo toast', () => {
     $archivedSessions.set([])
     clearNotifications()
     resetArchiveUndoHistory()
+    $removedSessionIds.set(new Set())
+    $sessionMutationsInFlight.set(new Set())
     vi.mocked(setSessionArchived).mockReset()
   })
 
@@ -108,6 +116,8 @@ describe('archive undo toast', () => {
     cleanup()
     clearNotifications()
     resetArchiveUndoHistory()
+    $removedSessionIds.set(new Set())
+    $sessionMutationsInFlight.set(new Set())
     setSessions([])
     $archivedSessions.set([])
   })
@@ -149,7 +159,10 @@ describe('archive undo toast', () => {
 
     // The toast holds the entry for its lifetime; the click consumes it, so a
     // later ⌘Z has nothing to re-restore.
-    expect(takeLastArchivedSession()).toEqual({ row: expect.objectContaining({ id: 's-1' }), sessionId: 's-1' })
+    expect(takeLastArchivedSession()).toMatchObject({
+      row: expect.objectContaining({ id: 's-1' }),
+      sessionId: 's-1'
+    })
     resetArchiveUndoHistory()
 
     await act(() => handle.archiveSession('s-2', sessionRow({ id: 's-2' })))
@@ -158,6 +171,45 @@ describe('archive undo toast', () => {
     })
 
     expect(takeLastArchivedSession()).toBeUndefined()
+  })
+
+  it('does not publish a late archive after switching gateways', async () => {
+    const handle = await mountHarness()
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    vi.mocked(setSessionArchived).mockReturnValueOnce(pending.promise)
+
+    await act(async () => {
+      const archive = handle.archiveSession('s-1', sessionRow())
+      expect(setSessionArchived).toHaveBeenCalledWith('s-1', true, 'sage')
+      endGatewaySwitch(beginGatewaySwitch())
+      pending.resolve({ ok: true })
+      await archive
+    })
+
+    expect(takeLastArchivedSession()).toBeUndefined()
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('leaves a newer gateway’s same-id mutation claim in flight', async () => {
+    const handle = await mountHarness()
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    vi.mocked(setSessionArchived).mockReturnValueOnce(pending.promise)
+
+    await act(async () => {
+      const archive = handle.archiveSession('s-1', sessionRow())
+      expect($sessionMutationsInFlight.get().has('s-1')).toBe(true)
+
+      endGatewaySwitch(beginGatewaySwitch())
+      const newerLease = beginSessionMutation(['s-1'])
+
+      pending.resolve({ ok: true })
+      await archive
+
+      expect($sessionMutationsInFlight.get().has('s-1')).toBe(true)
+      endSessionMutation(['s-1'], newerLease)
+    })
+
+    expect($sessionMutationsInFlight.get().has('s-1')).toBe(false)
   })
 
   it('re-lists a chat resolved by id outside the current sidebar page', async () => {

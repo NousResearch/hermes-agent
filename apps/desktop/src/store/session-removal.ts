@@ -241,8 +241,61 @@ function mutateInFlight(ids: Array<null | string | undefined>, add: boolean): vo
   }
 }
 
-export const beginSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, true)
-export const endSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, false)
+/** Per-id claim epoch so a superseded mutation (e.g. one that began on the
+ *  outgoing gateway and settled after a switch) cannot release a newer
+ *  operation's same-id claim when it ends. */
+export interface SessionMutationLease {
+  readonly tokens: ReadonlyMap<string, number>
+}
+
+let mutationLeaseSerial = 0
+const mutationLeaseTokens = new Map<string, number>()
+
+/** Claim the ids and return a lease; pass it to endSessionMutation to release
+ *  only claims this operation still owns. */
+export const beginSessionMutation = (ids: Array<null | string | undefined>): SessionMutationLease => {
+  mutateInFlight(ids, true)
+
+  const tokens = new Map<string, number>()
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (trimmed) {
+      const token = ++mutationLeaseSerial
+      mutationLeaseTokens.set(trimmed, token)
+      tokens.set(trimmed, token)
+    }
+  }
+
+  return { tokens }
+}
+
+export const endSessionMutation = (ids: Array<null | string | undefined>, lease?: SessionMutationLease): void => {
+  const current = $sessionMutationsInFlight.get()
+  const next = new Set(current)
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (!trimmed) {
+      continue
+    }
+
+    // Without a lease, release unconditionally (the historical contract).
+    // With one, an id this operation no longer owns belongs to a newer claim.
+    if (lease && mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)) {
+      continue
+    }
+
+    next.delete(trimmed)
+    mutationLeaseTokens.delete(trimmed)
+  }
+
+  if (next.size !== current.size) {
+    $sessionMutationsInFlight.set(next)
+  }
+}
 
 /** The session is on its way out: already tombstoned, or its delete/archive RPC
  *  is still in flight. Either way the durable row is doomed, so nothing may

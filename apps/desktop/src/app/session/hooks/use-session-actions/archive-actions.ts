@@ -4,6 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
 import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
+import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
@@ -24,6 +25,7 @@ import type { SessionActionsOptions } from './options'
 import {
   dropListedSession,
   findListedSession,
+  type ListedSessionSlice,
   resolveSessionProfile,
   resolveStoredSession,
   restoreListedSession,
@@ -36,6 +38,59 @@ type ArchiveActionOptions = Pick<
 > & {
   /** Drop to a fresh draft when the archived session was the one on screen. */
   startFreshSessionDraft: (options?: boolean | FreshSessionDraftOptions) => void
+}
+
+interface ArchiveTarget {
+  archived: SessionInfo | undefined
+  profile: string | undefined
+  stampedProfile: string | undefined
+}
+
+/** A row whose stamped profile already names its backend needs no lookup:
+ *  archive synchronously so the sidebar and the in-flight mutation claim update
+ *  before any backend round-trip. */
+function stampedArchiveTarget(known: SessionInfo): ArchiveTarget | undefined {
+  const stampedProfile = known.profile?.trim()
+
+  return stampedProfile ? { archived: known, profile: stampedProfile, stampedProfile } : undefined
+}
+
+/** Resolve the row and owning profile an archive should route by. An id-only
+ *  archive can resolve outside Recents; keep that row for Undo, but never
+ *  surface a hidden session or an internal child in the sidebar. */
+async function resolveArchiveTarget(storedSessionId: string, known: SessionInfo | undefined): Promise<ArchiveTarget> {
+  const stampedProfile = known?.profile?.trim()
+  const resolved = stampedProfile ? undefined : await resolveStoredSession(storedSessionId)
+  const profile = stampedProfile || resolved?.profile?.trim() || undefined
+  const archived = known ?? (resolved?.hidden || resolved?.is_internal_child ? undefined : resolved)
+
+  return { archived, profile, stampedProfile }
+}
+
+/** Ambiguous profile rows cannot be routed: refuse rather than guess a backend. */
+function archiveOwnerIsAmbiguous(
+  listed: { session: SessionInfo; slice: ListedSessionSlice } | undefined,
+  stampedProfile: string | undefined,
+  profile: string | undefined
+): boolean {
+  return Boolean(
+    listed && !stampedProfile && !profile?.trim() && $profiles.get().filter(item => item.name.trim()).length > 1
+  )
+}
+
+/** Undo the optimistic hide when the archive RPC failed (or was superseded). */
+function rollbackArchivedLocally(
+  archived: SessionInfo | undefined,
+  listed: { session: SessionInfo; slice: ListedSessionSlice } | undefined,
+  archivedIds: Array<null | string | undefined>,
+  previousPinned: string[]
+): void {
+  if (archived) {
+    restoreListedSession(archived, listed?.slice)
+  }
+
+  untombstoneSessions(archivedIds)
+  $pinnedSessionIds.set(previousPinned)
 }
 
 // Archive + restore live together because both sides of the undo toast share
@@ -56,11 +111,22 @@ export function useArchiveActions({
   // row, and resurface the session in the sidebar without a full refresh.
   const unarchiveSession = useCallback(
     async (storedSessionId: string, ownerRow?: SessionInfo) => {
+      const switchToken = currentGatewaySwitchToken()
       const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
       const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
 
+      // The lookup above can outlive a Settings gateway switch; a restore for
+      // the outgoing backend must not ride the new connection.
+      if (!isCurrentGatewaySwitch(switchToken)) {
+        return false
+      }
+
       try {
         await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
+
+        if (!isCurrentGatewaySwitch(switchToken)) {
+          return false
+        }
 
         // Restored, however it was asked for: a stale undo entry for this chat
         // must not fire a second restore later. Only the matching gateway/
@@ -89,6 +155,10 @@ export function useArchiveActions({
 
         return true
       } catch (err) {
+        if (!isCurrentGatewaySwitch(switchToken)) {
+          return false
+        }
+
         notifyError(err, copy.unarchiveFailed)
 
         return false
@@ -99,23 +169,22 @@ export function useArchiveActions({
 
   const archiveSession = useCallback(
     async (storedSessionId: string, ownerRow?: SessionInfo) => {
+      const switchToken = currentGatewaySwitchToken()
       clearNotifications()
 
       const listed = findListedSession(storedSessionId)
       const known = ownerRow ?? listed?.session
-      const stampedProfile = known?.profile?.trim()
-      const resolved = stampedProfile ? undefined : await resolveStoredSession(storedSessionId)
-      const profile = stampedProfile || resolved?.profile?.trim() || undefined
-      // An id-only archive can resolve outside Recents. Keep that row for Undo,
-      // but never surface a hidden session or an internal child in the sidebar.
-      const archived = known ?? (resolved?.hidden || resolved?.is_internal_child ? undefined : resolved)
+      const { archived, profile, stampedProfile } =
+        (known && stampedArchiveTarget(known)) ?? (await resolveArchiveTarget(storedSessionId, known))
 
-      if (
-        listed &&
-        !stampedProfile &&
-        !profile?.trim() &&
-        $profiles.get().filter(item => item.name.trim()).length > 1
-      ) {
+      // The lookup above can straddle a Settings gateway switch: the row it
+      // resolved belongs to the outgoing backend, so a late continuation must
+      // not touch the new gateway's lists or publish its Undo toast.
+      if (!isCurrentGatewaySwitch(switchToken)) {
+        return
+      }
+
+      if (archiveOwnerIsAmbiguous(listed, stampedProfile, profile)) {
         notifyError(new Error('Session ownership could not be resolved'), copy.archiveFailed)
 
         return
@@ -131,7 +200,7 @@ export function useArchiveActions({
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds, archived ?? profile)
-      beginSessionMutation(archivedIds)
+      const mutationLease = beginSessionMutation(archivedIds)
       $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
 
       if (wasSelected) {
@@ -140,6 +209,14 @@ export function useArchiveActions({
 
       try {
         await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
+
+        // A gateway switch during the RPC already wiped every binding to the
+        // outgoing backend; this archive's continuation stays silent on the
+        // new one rather than re-seeding Undo with an unrouteable entry.
+        if (!isCurrentGatewaySwitch(switchToken)) {
+          return
+        }
+
         reloadOpenArchivedView()
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
@@ -155,8 +232,10 @@ export function useArchiveActions({
         }
 
         // Keep the archived chat restoreable for a beat: the toast's Undo and
-        // ⌘Z both pop this entry and run the ordinary unarchive path.
-        rememberArchivedSession({ row: archived, sessionId: storedSessionId })
+        // ⌘Z both pop this entry and run the ordinary unarchive path. The
+        // handle pins the toast to this exact archive request, so a later
+        // same-id archive on another connection cannot hijack it.
+        const handle = rememberArchivedSession({ row: archived, sessionId: storedSessionId })
 
         notify({
           action: {
@@ -164,7 +243,7 @@ export function useArchiveActions({
             onClick: () => {
               // One operation for both entry points: a failed restore keeps
               // the entry (and this toast) available for a retry.
-              void undoArchiveEntry(storedSessionId, unarchiveSession)
+              void undoArchiveEntry(handle, unarchiveSession)
             }
           },
           durationMs: 5_000,
@@ -172,15 +251,16 @@ export function useArchiveActions({
           message: copy.archived
         })
       } catch (err) {
-        if (archived) {
-          restoreListedSession(archived, listed?.slice)
+        if (!isCurrentGatewaySwitch(switchToken)) {
+          return
         }
 
-        untombstoneSessions(archivedIds)
-        $pinnedSessionIds.set(previousPinned)
+        rollbackArchivedLocally(archived, listed, archivedIds, previousPinned)
         notifyError(err, copy.archiveFailed)
       } finally {
-        endSessionMutation(archivedIds)
+        // Ownership-scoped: a same-id archive started on the next gateway after
+        // a switch keeps its own in-flight claim.
+        endSessionMutation(archivedIds, mutationLease)
       }
     },
     [

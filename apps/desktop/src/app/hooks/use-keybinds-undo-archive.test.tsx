@@ -107,7 +107,7 @@ it('claims the native menu undo only while an archive is pending outside text', 
   const { rememberArchivedSession } = await import('@/store/archive-undo')
   const { undoArchivedSession } = await mountKeybinds()
 
-  act(() => rememberArchivedSession({ sessionId: 'archived-once' }))
+  void act(() => rememberArchivedSession({ sessionId: 'archived-once' }))
   expect(bridge.active).toHaveBeenLastCalledWith(true)
 
   act(() => bridge.request())
@@ -120,5 +120,58 @@ it('claims the native menu undo only while an archive is pending outside text', 
   expect(bridge.active).toHaveBeenLastCalledWith(false)
 
   act(() => bridge.request())
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+})
+
+it('respects a cleared native undo binding', async () => {
+  const bridge = installUndoBridge()
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { setBinding } = await import('@/store/keybinds')
+  const { undoArchivedSession } = await mountKeybinds()
+
+  act(() => {
+    setBinding('session.undoArchive', [])
+    rememberArchivedSession({ sessionId: 'archived-once' })
+    bridge.request()
+  })
+
+  expect(undoArchivedSession).not.toHaveBeenCalled()
+})
+
+it('records the forwarded chord instead of restoring while capturing', async () => {
+  const bridge = installUndoBridge()
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { $capture, $comboIndex, beginCapture } = await import('@/store/keybinds')
+  const { undoArchivedSession } = await mountKeybinds()
+
+  act(() => {
+    beginCapture('session.archive')
+    rememberArchivedSession({ sessionId: 'archived-once' })
+    bridge.request()
+  })
+
+  expect(undoArchivedSession).not.toHaveBeenCalled()
+  expect($capture.get()).toBeNull()
+  expect($comboIndex.get().get('mod+z')).toContain('session.archive')
+})
+
+it('routes the native macOS undo bridge through the saved ⌘Z binding', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+  const bridge = installUndoBridge()
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { undoArchivedSession } = await mountKeybinds()
+  let forwarded: KeyboardEvent | undefined
+  const record = (event: Event) => {
+    forwarded = event as KeyboardEvent
+  }
+
+  window.document.addEventListener('keydown', record, { capture: true })
+  void act(() => rememberArchivedSession({ sessionId: 'archived-once' }))
+  act(() => bridge.request())
+  window.document.removeEventListener('keydown', record, { capture: true })
+
+  expect(forwarded?.code).toBe('KeyZ')
+  expect(forwarded?.metaKey).toBe(true)
+  expect(forwarded?.ctrlKey).toBe(false)
   expect(undoArchivedSession).toHaveBeenCalledTimes(1)
 })

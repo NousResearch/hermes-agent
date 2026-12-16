@@ -2,23 +2,32 @@ import { atom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
 
+/** Opaque, monotonic per-archive handle (see ArchiveUndoEntry.handle). */
+export type ArchiveUndoHandle = number
+
 /** One archived chat the user can still restore. */
 export interface ArchiveUndoEntry {
-  /** The row that was archived, when one was in hand: it carries the owning profile/connection. */
+  /** Unique handle for this archive request. The toast captures it so an older
+   *  toast restores the exact row it archived, not a newer same-id copy. */
+  handle: ArchiveUndoHandle
+  /** The row that was archived, if one was available: its connection/profile
+   *  names the copy this entry refers to. */
   row?: SessionInfo
   sessionId: string
 }
 
-// A chat archived from the sidebar hotkey or the row menu leaves the sidebar at
-// once. Keep the most recent handful in memory so the Undo toast and ⌘Z can put
-// them back through the ordinary unarchive path. Bounded because the toast
-// lifetime is short and an unbounded list would just grow forever.
+// A chat archived from the sidebar hotkey or the row action is removed from the
+// list immediately. Keep the last few archived chats in memory so the Undo
+// toast and the keyboard shortcut can restore them through the normal
+// unarchive path. The list is bounded because toast lifetimes are short and an
+// unbounded list would grow forever.
 const MAX_TRACKED_ARCHIVES = 10
 
 /** True while at least one chat is restoreable, so the native menu path can claim ⌘Z. */
 export const $archiveUndoPending = atom(false)
 
 let entries: ArchiveUndoEntry[] = []
+let nextHandle = 0
 
 function publish(): void {
   $archiveUndoPending.set(entries.length > 0)
@@ -33,10 +42,15 @@ function sameOwner(a: SessionInfo | undefined, b: SessionInfo | undefined): bool
   return owner(a) === owner(b)
 }
 
-export function rememberArchivedSession(entry: ArchiveUndoEntry): void {
+/** Track an archive and return the handle callers use to restore it. */
+export function rememberArchivedSession(entry: Omit<ArchiveUndoEntry, 'handle'>): ArchiveUndoHandle {
   forgetArchivedSession(entry.sessionId, entry.row)
-  entries = [entry, ...entries].slice(0, MAX_TRACKED_ARCHIVES)
+
+  const handle = ++nextHandle
+  entries = [{ ...entry, handle }, ...entries].slice(0, MAX_TRACKED_ARCHIVES)
   publish()
+
+  return handle
 }
 
 /** Remove and return the newest tracked archive, or undefined when nothing is pending. */
@@ -55,44 +69,53 @@ export function forgetArchivedSession(sessionId: string, row?: SessionInfo): voi
   publish()
 }
 
+function forgetArchivedHandle(handle: ArchiveUndoHandle): void {
+  entries = entries.filter(item => item.handle !== handle)
+  publish()
+}
+
 export type ArchiveRestore = (sessionId: string, row?: SessionInfo) => unknown
 
 // The toast and ⌘Z share one operation: a failed restore keeps the entry
-// retryable, and a second request cannot fire while one is in flight.
-let undoInFlight = false
+// retryable, and a second request cannot fire while one is in flight. The lock
+// belongs to the entry being undone, so a superseded operation settling late
+// cannot release a newer one's claim.
+let undoInFlight: ArchiveUndoEntry | undefined
 
 /**
- * Restore the tracked entry for `sessionId` through `restore` (the hook's
- * `unarchiveSession`). Returns false when nothing is tracked, another undo is
- * running, or the restore reported failure — the entry stays for a retry.
+ * Restore `handle` through `restore` (the hook's `unarchiveSession`). Returns
+ * false when the entry is gone, another undo is running, or the restore
+ * reported failure — the entry stays for a retry.
  */
-export async function undoArchiveEntry(sessionId: string, restore: ArchiveRestore): Promise<boolean> {
+export async function undoArchiveEntry(handle: ArchiveUndoHandle, restore: ArchiveRestore): Promise<boolean> {
   if (undoInFlight) {
     return false
   }
 
-  const entry = entries.find(item => item.sessionId === sessionId)
+  const entry = entries.find(item => item.handle === handle)
 
   if (!entry) {
     return false
   }
 
-  undoInFlight = true
+  undoInFlight = entry
 
   try {
     const restored = await restore(entry.sessionId, entry.row)
 
-    if (restored === false) {
+    if (undoInFlight !== entry || restored === false) {
       return false
     }
 
-    forgetArchivedSession(entry.sessionId, entry.row)
+    forgetArchivedHandle(entry.handle)
 
     return true
   } catch {
     return false
   } finally {
-    undoInFlight = false
+    if (undoInFlight === entry) {
+      undoInFlight = undefined
+    }
   }
 }
 
@@ -108,13 +131,13 @@ export function undoLastArchive(restore: ArchiveRestore): boolean {
     return false
   }
 
-  void undoArchiveEntry(entry.sessionId, restore)
+  void undoArchiveEntry(entry.handle, restore)
 
   return true
 }
 
 export function resetArchiveUndoHistory(): void {
   entries = []
-  undoInFlight = false
+  undoInFlight = undefined
   publish()
 }

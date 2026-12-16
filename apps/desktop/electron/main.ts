@@ -60,6 +60,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import { registerArchiveUndoShortcut } from './archive-undo-shortcut'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
@@ -14656,6 +14657,11 @@ registerPreviewSignins({
   },
   exportSignins: async profile => runSigninExport(await ensureRuntime(await resolveHermesBackend(['--profile', profile, 'browser', 'export-signins', '--json']), () => undefined), resolveHermesCwd(), HERMES_HOME, profileBackendParentEnv({ hermesHome: HERMES_HOME, profile }))
 })
+
+// Registered after the single-instance gate above (like the F12 bridge beside
+// it): the bundle startup test stops at the gate with minimal Electron stubs,
+// so nothing may subscribe to `app` at module-evaluation time.
+registerArchiveUndoShortcut()
 
 ipcMain.on('hermes:f12ShortcutActive', (event, active) => {
   if (active) {

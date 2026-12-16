@@ -8,6 +8,7 @@ import {
   rememberArchivedSession,
   resetArchiveUndoHistory,
   takeLastArchivedSession,
+  undoArchiveEntry,
   undoLastArchive
 } from './archive-undo'
 
@@ -97,6 +98,48 @@ describe('archive undo history', () => {
     await vi.waitFor(() => expect($archiveUndoPending.get()).toBe(false))
     expect(restore).toHaveBeenCalledTimes(2)
     expect(takeLastArchivedSession()).toBeUndefined()
+  })
+
+  it('gives every archive its own handle so an older toast restores its own copy', async () => {
+    const localHandle = rememberArchivedSession({ row: row('shared', 'local'), sessionId: 'shared' })
+    const remoteHandle = rememberArchivedSession({ row: row('shared', 'remote-b'), sessionId: 'shared' })
+
+    expect(localHandle).not.toBe(remoteHandle)
+
+    const restore = vi.fn()
+
+    await undoArchiveEntry(localHandle, restore)
+
+    expect(restore).toHaveBeenCalledWith('shared', row('shared', 'local'))
+    // The overlapping same-id archive on the other connection is untouched.
+    expect(takeLastArchivedSession()?.row?.connection_id).toBe('remote-b')
+  })
+
+  it('does not let a superseded undo clear the next undo lock', async () => {
+    const oldHandle = rememberArchivedSession({ sessionId: 'old' })
+    const superseded = Promise.withResolvers<boolean>()
+    const supersededRun = undoArchiveEntry(oldHandle, () => superseded.promise)
+
+    // A gateway switch wipes history while the outgoing restore is still out.
+    resetArchiveUndoHistory()
+
+    const nextHandle = rememberArchivedSession({ sessionId: 'next' })
+    const next = Promise.withResolvers<boolean>()
+    const nextRun = undoArchiveEntry(nextHandle, () => next.promise)
+    const later = vi.fn()
+
+    superseded.resolve(true)
+    await supersededRun
+
+    // The stale restore must not release the newer operation's claim.
+    expect(await undoArchiveEntry(nextHandle, later)).toBe(false)
+    expect(later).not.toHaveBeenCalled()
+
+    next.resolve(true)
+    await nextRun
+
+    expect(takeLastArchivedSession()).toBeUndefined()
+    expect($archiveUndoPending.get()).toBe(false)
   })
 
   it('forgets a chat restored by another path', () => {

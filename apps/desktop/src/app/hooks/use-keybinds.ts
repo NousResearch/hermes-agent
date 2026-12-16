@@ -675,11 +675,21 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   useEffect(
     () =>
       window.hermesDesktop?.onUndoShortcut?.(() => {
-        if (!$archiveUndoPending.get() || isEditableTarget(document.activeElement)) {
-          return
-        }
-
-        handlersRef.current['session.undoArchive']?.()
+        // Main forwards the physical ⌘Z after this window claimed it. Replay it
+        // through the same keydown dispatcher as the page path (as the F12
+        // bridge above does), so a cleared/rebound chord and an active capture
+        // are respected instead of firing the action unconditionally.
+        const target = document.activeElement ?? document.body ?? document.documentElement
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            code: 'KeyZ',
+            ctrlKey: !IS_MAC,
+            key: 'z',
+            metaKey: IS_MAC
+          })
+        )
       }),
     []
   )

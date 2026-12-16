@@ -72,6 +72,37 @@ interface SessionContextDriftArgs {
    * the SAME owner are honored; omit to ignore pins entirely.
    */
   pinOwner?: string
+  /**
+   * The fresh-chat lifecycle key active when a new-chat submit/create began
+   * (`freshDraftScope()`). Two sequential new chats share the `/new` route
+   * and `null` stored selection, so comparing `startFreshDraftKey` against
+   * `nowFreshDraftKey` catches a fresh-to-fresh rotation mid-create before
+   * the view settles onto `submitTargetStoredId`.
+   */
+  startFreshDraftKey?: string | null
+  nowFreshDraftKey?: string | null
+}
+
+function freshDraftDrift(args: SessionContextDriftArgs, targetNow: RouteTarget): string | null {
+  const { startSelectedStoredId, startFreshDraftKey, nowFreshDraftKey, nowSelectedStoredId, submitTargetStoredId } = args
+
+  if (
+    startSelectedStoredId !== null ||
+    !startFreshDraftKey ||
+    !nowFreshDraftKey ||
+    nowFreshDraftKey === startFreshDraftKey
+  ) {
+    return null
+  }
+
+  if (
+    submitTargetStoredId == null ||
+    (nowSelectedStoredId !== submitTargetStoredId && targetNow !== submitTargetStoredId)
+  ) {
+    return `fresh:${startFreshDraftKey}->${nowFreshDraftKey}`
+  }
+
+  return null
 }
 
 // Pins are OWNED (#85590 review): a drift check honors only pins created by the
@@ -120,16 +151,17 @@ export function pinnedOwnerCount(): number {
  * Returns null when nothing genuinely drifted, or a short reason string
  * (`route:<from>-><to>` / `selection:<from>-><to>`) for the abort log.
  */
-export function sessionContextDrift({
-  startRouteToken,
-  nowRouteToken,
-  startSelectedStoredId,
-  nowSelectedStoredId,
-  submitTargetStoredId,
-  composerScope,
-  submitTargetComposerScope,
-  pinOwner
-}: SessionContextDriftArgs): string | null {
+export function sessionContextDrift(args: SessionContextDriftArgs): string | null {
+  const {
+    startRouteToken,
+    nowRouteToken,
+    startSelectedStoredId,
+    nowSelectedStoredId,
+    submitTargetStoredId,
+    composerScope,
+    submitTargetComposerScope,
+    pinOwner
+  } = args
   const activePins = pinOwner ? pinnedStoredSessionIdsForOwner(pinOwner) : NO_PINS
 
   // Composer prong: the composer's loaded scope disagrees with the resolved
@@ -171,5 +203,5 @@ export function sessionContextDrift({
     return `selection:${startSelectedStoredId}->${nowSelectedStoredId}`
   }
 
-  return null
+  return freshDraftDrift(args, targetNow)
 }

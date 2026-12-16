@@ -219,4 +219,72 @@ describe('sessionContextDrift', () => {
 
     expect(reason).toBeNull()
   })
+
+  it('drifts when a new-chat submit/create rotates to another fresh draft before settling', () => {
+    const reason = sessionContextDrift({
+      startRouteToken: routeToken(NEW_CHAT_ROUTE),
+      nowRouteToken: routeToken(NEW_CHAT_ROUTE),
+      startSelectedStoredId: null,
+      nowSelectedStoredId: null,
+      submitTargetStoredId: 'stored-a',
+      startFreshDraftKey: '__new__:fresh-a',
+      nowFreshDraftKey: '__new__:fresh-b'
+    })
+
+    expect(reason).toBe('fresh:__new__:fresh-a->__new__:fresh-b')
+  })
+
+  it('drifts pre-create even over an overlay route when the fresh draft key rotates', () => {
+    const reason = sessionContextDrift({
+      startRouteToken: routeToken(SETTINGS_ROUTE),
+      nowRouteToken: routeToken(SETTINGS_ROUTE),
+      startSelectedStoredId: null,
+      nowSelectedStoredId: null,
+      submitTargetStoredId: null,
+      startFreshDraftKey: '__new__:fresh-a',
+      nowFreshDraftKey: '__new__:fresh-b'
+    })
+
+    expect(reason).toBe('fresh:__new__:fresh-a->__new__:fresh-b')
+  })
+
+  it('does not count fresh rotation as drift once selection or route has settled onto the created target', () => {
+    expect(
+      sessionContextDrift({
+        startRouteToken: routeToken(NEW_CHAT_ROUTE),
+        nowRouteToken: routeToken(NEW_CHAT_ROUTE),
+        startSelectedStoredId: null,
+        nowSelectedStoredId: SESS_A,
+        submitTargetStoredId: SESS_A,
+        startFreshDraftKey: '__new__:fresh-a',
+        nowFreshDraftKey: '__new__:fresh-b'
+      })
+    ).toBeNull()
+
+    expect(
+      sessionContextDrift({
+        startRouteToken: routeToken(NEW_CHAT_ROUTE),
+        nowRouteToken: routeToken(sessionRoute(SESS_A)),
+        startSelectedStoredId: null,
+        nowSelectedStoredId: null,
+        submitTargetStoredId: SESS_A,
+        startFreshDraftKey: '__new__:fresh-a',
+        nowFreshDraftKey: '__new__:fresh-b'
+      })
+    ).toBeNull()
+  })
+
+  it('ignores freshDraftKey differences when the submit began on an existing stored session', () => {
+    expect(
+      sessionContextDrift({
+        startRouteToken: routeToken(sessionRoute(SESS_A)),
+        nowRouteToken: routeToken(sessionRoute(SESS_A)),
+        startSelectedStoredId: SESS_A,
+        nowSelectedStoredId: SESS_A,
+        submitTargetStoredId: SESS_A,
+        startFreshDraftKey: '__new__:fresh-a',
+        nowFreshDraftKey: '__new__:fresh-b'
+      })
+    ).toBeNull()
+  })
 })

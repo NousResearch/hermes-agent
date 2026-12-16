@@ -510,4 +510,21 @@ describe('new-session draft handoff announcements', () => {
     expect(adoptNewSessionDraft('stored-1', freshA)).toBe(true)
     expect(takeSessionDraft('stored-1').text).toBe('draft in A')
   })
+
+  it('keeps a delayed announcement bound to its explicit originating fresh key after rotation', () => {
+    const freshA = rotateFreshDraftKey()
+    keysToClear.push(freshA)
+    const freshB = rotateFreshDraftKey()
+    keysToClear.push(freshB)
+    stashSessionDraft(freshB, 'private draft in B', [])
+
+    // Delayed caller resolves after fresh B rotated and passes A's captured key.
+    announceNewSessionDraftKey('stored-1', freshA)
+
+    expect(newSessionDraftAnnouncedFor('stored-1')).toBe(false)
+    expect(pendingNewSessionDraftKey()).toBeNull()
+    expect(adoptNewSessionDraft('stored-1', freshB)).toBe(false)
+    expect(takeSessionDraft('stored-1').text).toBe('')
+    expect(takeSessionDraft(freshB).text).toBe('private draft in B')
+  })
 })

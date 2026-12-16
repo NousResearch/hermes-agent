@@ -19,6 +19,7 @@ import {
   type ComposerAttachment,
   type ComposerAttachmentPatch,
   freezeComposerTransportPayload,
+  freshDraftScope,
   mainComposerScope,
   patchMainComposerAttachmentOccurrence,
   revokeDiscardedAttachmentPreviews
@@ -511,6 +512,39 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+interface SubmitSessionDriftSnapshot {
+  composerScope: string | null | undefined
+  nowFreshDraftKey: string
+  nowRouteToken: string
+  nowSelectedStoredId: string | null
+  startFreshDraftKey: string
+  startRouteToken: string
+  startSelectedStoredId: string | null
+  submitTargetStoredId: string | null
+  targetStartedInCurrentView: boolean
+}
+
+function checkSubmitSessionDrift(snapshot: SubmitSessionDriftSnapshot): string | null {
+  if (!snapshot.targetStartedInCurrentView) {
+    return null
+  }
+
+  // The composer keys drafts/attachments on the durable lineage root (survives
+  // auto-compression tip rotation), while submitTargetStoredId is the live tip —
+  // resolve the target into the same lineage-root domain before comparing.
+  return sessionContextDrift({
+    composerScope: snapshot.composerScope,
+    nowFreshDraftKey: snapshot.nowFreshDraftKey,
+    nowRouteToken: snapshot.nowRouteToken,
+    nowSelectedStoredId: snapshot.nowSelectedStoredId,
+    startFreshDraftKey: snapshot.startFreshDraftKey,
+    startRouteToken: snapshot.startRouteToken,
+    startSelectedStoredId: snapshot.startSelectedStoredId,
+    submitTargetComposerScope: resolveComposerSessionKey(snapshot.submitTargetStoredId, $sessions.get()),
+    submitTargetStoredId: snapshot.submitTargetStoredId
+  })
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -822,35 +856,20 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // the routed target: an already-stale ref is not evidence that the user
       // switched chats while this submit was in flight.
       let startingSelectedStoredSessionId = selectedStoredSessionId
+      const startingFreshDraftKey = freshDraftScope()
 
-      // Reason string (or null) for why the session context genuinely drifted
-      // under this in-flight submit. sessionContextDrift ignores the churn a
-      // busy gateway produces (selection null-resets on a gateway/profile
-      // switch, search/hash-only route changes, background active-ref
-      // retargets) so a second-session send doesn't silently abort — it fires
-      // only on a real move to a DIFFERENT chat. Reads the live refs/route each
-      // call and measures against the (mutable) baseline, which is re-pinned to
-      // the created chat after createBackendSessionForSend. submitTargetStoredId
-      // is the stored session this submit targets, so a move ONTO it (the
-      // pipeline's own re-home) is never counted as drift.
       const sessionDriftReason = (): string | null =>
-        targetStartedInCurrentView
-          ? sessionContextDrift({
-              startRouteToken: startingRouteToken,
-              nowRouteToken: getRouteToken(),
-              startSelectedStoredId: startingSelectedStoredSessionId,
-              nowSelectedStoredId: selectedStoredSessionIdRef.current,
-              submitTargetStoredId: startingStoredSessionId,
-              composerScope: options?.composerScope,
-              // The composer keys drafts/attachments on the durable lineage
-              // root (survives auto-compression tip rotation), while
-              // startingStoredSessionId is the live tip — resolve the target
-              // into the same lineage-root domain before comparing, or every
-              // submit into a session that has ever compressed would
-              // false-positive-abort.
-              submitTargetComposerScope: resolveComposerSessionKey(startingStoredSessionId, $sessions.get())
-            })
-          : null
+        checkSubmitSessionDrift({
+          composerScope: options?.composerScope,
+          nowFreshDraftKey: freshDraftScope(),
+          nowRouteToken: getRouteToken(),
+          nowSelectedStoredId: selectedStoredSessionIdRef.current,
+          startFreshDraftKey: startingFreshDraftKey,
+          startRouteToken: startingRouteToken,
+          startSelectedStoredId: startingSelectedStoredSessionId,
+          submitTargetStoredId: startingStoredSessionId,
+          targetStartedInCurrentView
+        })
 
       const targetIsCurrentView = (): boolean => targetStartedInCurrentView && !sessionDriftReason()
 

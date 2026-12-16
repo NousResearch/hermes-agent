@@ -642,10 +642,10 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 let announcedNewSessionDraftKey: string | null = null
 let announcedNewSessionDraftFromKey: string | null = null
 
-export function announceNewSessionDraftKey(toKey: string | null | undefined): void {
+export function announceNewSessionDraftKey(toKey: string | null | undefined, fromScope?: string | null): void {
   const normalized = toKey?.trim() || null
   announcedNewSessionDraftKey = normalized
-  announcedNewSessionDraftFromKey = normalized ? freshDraftScope() : null
+  announcedNewSessionDraftFromKey = normalized ? fromScope?.trim() || freshDraftScope() : null
 }
 
 const announcementMatchesActiveFreshScope = (): boolean =>

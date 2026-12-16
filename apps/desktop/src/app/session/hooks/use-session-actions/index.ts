@@ -34,7 +34,7 @@ import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
+import { announceGoneSessionDraft, freshDraftScope, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -164,7 +164,7 @@ import {
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
-import { holdCreatedSessionView, publishCreatedSessionView } from './publish-created-view'
+import { deliverCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -550,6 +550,7 @@ export function useSessionActions({
     async (preview: string | null = null, createOverrides?: SessionCreateOverrides): Promise<string | null> => {
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
+      const startingFreshDraftKey = freshDraftScope()
       const createIntent = (createIntentRef.current ??= randomUuid())
 
       creatingSessionRef.current = true
@@ -622,7 +623,9 @@ export function useSessionActions({
           nowRouteToken: getRouteToken(),
           startSelectedStoredId: startingStoredSessionId,
           nowSelectedStoredId: selectedStoredSessionIdRef.current,
-          submitTargetStoredId: stored
+          submitTargetStoredId: stored,
+          startFreshDraftKey: startingFreshDraftKey,
+          nowFreshDraftKey: freshDraftScope()
         })
 
         if (drift) {
@@ -678,6 +681,7 @@ export function useSessionActions({
           stored,
           capturedRoute,
           capturedProfile,
+          originFreshDraftKey: startingFreshDraftKey,
           runtimeStartedAt,
           createOverrides,
           navigate,
@@ -685,12 +689,7 @@ export function useSessionActions({
           updateSessionState
         }
 
-        if (yoloArmed || !createOverrides?.holdViewPublish) {
-          publishCreatedSessionView(view)
-        } else {
-          const guard = { getRouteToken, selectedStoredSessionIdRef, pendingCreatedStoredSessionIdRef }
-          holdCreatedSessionView(view, createOverrides.holdViewPublish, guard)
-        }
+        deliverCreatedSessionView(view, yoloArmed, { getRouteToken, pendingCreatedStoredSessionIdRef, selectedStoredSessionIdRef, startingFreshDraftKey })
 
         // User may have armed YOLO on the new-chat draft before the runtime
         // session existed — apply it to the freshly created session.

@@ -6393,6 +6393,7 @@
     "shell.gatewayMenu.address",
     "shell.gatewayMenu.checkAgain",
     "shell.gatewayMenu.checkingInference",
+    "shell.gatewayMenu.cloudMachine",
     "shell.gatewayMenu.collapseAgentsFor",
     "shell.gatewayMenu.connected",
     "shell.gatewayMenu.connecting",

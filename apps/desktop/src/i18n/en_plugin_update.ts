@@ -21,7 +21,7 @@ export const enPluginUpdate: PluginUpdateTranslations = {
     excludedTruncated: 'Only part of this folder was checked; the same rules still apply to everything in it.',
     excludedLoadFailed: 'Could not check what this folder keeps out.',
     enforcementScope: (name: string) =>
-      `These limits apply when ${name} opens files through its folder access. ${name}'s own code is not sandboxed and is not held to them.`,
+      `These limits apply when ${name} opens files through its folder access. The plugin's own code is not sandboxed and is not held to them.`,
     pickerTitle: (name: string) => `Choose a folder for ${name}`,
     pickerButton: 'Allow access',
     refusedProtected: (name: string) =>

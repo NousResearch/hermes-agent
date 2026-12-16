@@ -63,7 +63,7 @@ describe('PluginFolderAccess', () => {
     expect(await screen.findByText('.ssh/')).toBeTruthy()
     expect(screen.getByText('deep/.npmrc')).toBeTruthy()
     expect(exclusions).toHaveBeenCalledWith('plexus', 'f1')
-    expect(screen.getByText(/Plexus's own code is not sandboxed/)).toBeTruthy()
+    expect(screen.getByText(/The plugin's own code is not sandboxed/)).toBeTruthy()
     view.unmount()
     queryClient.clear()
 
@@ -77,7 +77,7 @@ describe('PluginFolderAccess', () => {
 
     expect(await screen.findByText('/home/me/Vault')).toBeTruthy()
     expect(screen.queryByText(/Nothing inside is kept out/)).toBeNull()
-    expect(screen.getByText(/Plexus's own code is not sandboxed/)).toBeTruthy()
+    expect(screen.getByText(/The plugin's own code is not sandboxed/)).toBeTruthy()
   })
 
   it('a failed read says so and can be retried, instead of looking like no access', async () => {

@@ -1057,13 +1057,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if app is None or getattr(self, "is_slash_worker", False):
             return "unavailable"
         try:
-            if app.current_buffer.text.strip():
+            if app.current_buffer.text:
                 return "occupied"
-        except Exception:
+            # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
+            self._prefill_input_buffer(text)  # ty: ignore[missing-attribute]
+            return "placed" if app.current_buffer.text == text else "unavailable"
+        except (AttributeError, RuntimeError):
             return "unavailable"
-        # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
-        self._prefill_input_buffer(text)  # ty: ignore[missing-attribute]
-        return "placed" if app.current_buffer.text == text else "unavailable"
 
     def _handle_blueprint_command(self, cmd: str):
         """Handle /blueprint — set up an automation from a blueprint template (shared handler).

@@ -33,7 +33,8 @@ describe('image pin API adapter', () => {
 
   it('routes target and edit to the chat owner and sends the real file path, digest and confirmed target', async () => {
     resolveSessionOwner.mockResolvedValue({ connectionId: 'box-2', profile: 'designer', targetProfile: 'art' })
-    hermesApi.mockResolvedValueOnce({ notice: 'approx', reason: null, supports_edit: true, target: TARGET })
+    const target = { ...TARGET, recipient: { binding: 'rcpt_opaque', origin: 'https://images.example' } }
+    hermesApi.mockResolvedValueOnce({ notice: 'approx', reason: null, supports_edit: true, target })
 
     const capability = await imagePinApiAdapter.capability({
       path: 'file:///home/u/.hermes/cache/images/a.png',
@@ -46,7 +47,11 @@ describe('image pin API adapter', () => {
       path: '/api/image-pins/target?profile=art',
       profile: 'art'
     })
-    expect(capability).toMatchObject({ kind: 'supported', model: 'edit-1', provider: 'W30 edit fixture' })
+    expect(capability).toMatchObject({
+      kind: 'supported',
+      model: 'edit-1',
+      provider: 'W30 edit fixture · https://images.example'
+    })
 
     hermesApi.mockResolvedValueOnce({ image: '/home/u/.hermes/cache/images/edit.png', notice: 'approx' })
     const result = await imagePinApiAdapter.submit({
@@ -62,7 +67,7 @@ describe('image pin API adapter', () => {
         confirmed: true,
         pins: [{ note: 'red cup', x: 0.25, y: 0.6 }],
         source: { path: '/home/u/.hermes/cache/images/a.png', sha256: SHA },
-        target: TARGET
+        target
       },
       connectionId: 'box-2',
       method: 'POST',
@@ -185,8 +190,15 @@ describe('removal brush API contract', () => {
   })
 
   it('reports the backend refusal and never retries through /edit', async () => {
-    hermesApi.mockResolvedValueOnce({ removal_mask: { format: 'alpha-transparent' }, supports_edit: true, target: TARGET })
-    const capability = await imagePinApiAdapter.capability({ path: '/home/u/.hermes/cache/images/a.png', sessionId: 's1' })
+    hermesApi.mockResolvedValueOnce({
+      removal_mask: { format: 'alpha-transparent' },
+      supports_edit: true,
+      target: TARGET
+    })
+    const capability = await imagePinApiAdapter.capability({
+      path: '/home/u/.hermes/cache/images/a.png',
+      sessionId: 's1'
+    })
     hermesApi.mockRejectedValueOnce(new Error('409: {"detail":{"code":"source_changed","message":"file changed"}}'))
     const doc = createMaskDocument({ height: 2, width: 2 }, 1)
     const result = await imagePinApiAdapter.submitRemoval!({

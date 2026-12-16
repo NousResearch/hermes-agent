@@ -29,6 +29,7 @@ export interface ImagePinTarget {
   model: string
   provider: string
   provider_id: string
+  recipient?: { binding: string; origin: string } | null
 }
 
 /** The (connection, profile) the edit is routed to, resolved once from the session owner. */

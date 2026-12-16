@@ -257,7 +257,7 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
       kind: 'supported',
       model: target.model,
       notice: state.notice,
-      provider: target.provider,
+      provider: target.recipient ? `${target.provider} · ${target.recipient.origin}` : target.provider,
       removalMask: removalMaskFrom(state),
       route,
       sourcePath,

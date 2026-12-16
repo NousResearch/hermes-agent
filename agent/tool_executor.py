@@ -1279,28 +1279,30 @@ class _ToolOutcome:
     data_use: frozenset[str] = frozenset()
 
 
-def _start_order_gate_timeout(batch_timeout: float | None) -> float:
-    """The gate bound must sit UNDER the batch deadline, else parked workers are falsely
-    reported timed out without starting. A disabled deadline keeps the stock bound."""
-    if batch_timeout is None:
-        return _START_ORDER_GATE_TIMEOUT_S
-    return min(_START_ORDER_GATE_TIMEOUT_S, batch_timeout / 2)
-
-
 class _StartOrderGate:
     """Serialize worker dispatch by submit order (prompts appear in call order); ``abandon()``
     releases every parked worker so none dispatches a tool the turn already gave up on."""
 
-    def __init__(self, timeout: float) -> None:
+    def __init__(self, batch_timeout: float | None) -> None:
         self._condition = threading.Condition()
         self._next_order = 0
-        self._timeout = timeout
+        # Release parked workers before the batch deadline, even for short batches.
+        self._timeout = _START_ORDER_GATE_TIMEOUT_S
+        if batch_timeout is not None:
+            self._timeout = min(self._timeout, batch_timeout / 2)
+        self._active: dict[int, str] = {}
         self.abandoned = threading.Event()
 
     def abandon(self) -> None:
         self.abandoned.set()
         with self._condition:
             self._condition.notify_all()
+
+    def finish(self, order: int, agent) -> None:
+        # Restore the last started tool still running. Detached workers must not overwrite a later batch.
+        with self._condition:
+            if self._active.pop(order, None) is not None and not self.abandoned.is_set():
+                agent._current_tool = next(reversed(self._active.values()), None)
 
     def begin_in_order(self, order: int, callback=None, *, tool_name: str = "") -> bool:
         """Wait for ``order``, run ``callback``, advance. Returns False if abandoned."""
@@ -1320,6 +1322,7 @@ class _StartOrderGate:
                 )
             try:
                 if callback is not None:
+                    self._active[order] = tool_name
                     callback()
             finally:
                 self._next_order = max(self._next_order, order + 1)
@@ -1356,7 +1359,7 @@ class _ConcurrentBatch:
         for i, pc in enumerate(parsed_calls):
             if pc.parse_error is not None:
                 self.results[i] = _ToolOutcome(pc.ref(effective_task_id), pc.parse_error, 0.0, True, True)
-        self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
+        self.gate = _StartOrderGate(timeout_s)
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.timed_out_indices: set[int] = set()
 
@@ -1430,6 +1433,7 @@ class _ConcurrentBatch:
                 if outcome is not None:
                     self.results[index] = outcome
             finally:
+                self.gate.finish(start_order, agent)
                 with contextlib.suppress(_BatchAbandoned):
                     start_gate.advance()  # keep later-ordered workers moving
 
@@ -1631,7 +1635,6 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     timeout_s = batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls)
     batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s)
-    agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
 
     spinner = _start_quiet_tool_spinner(agent, "", {}, label=f"⚡ running {num_tools} tools concurrently")

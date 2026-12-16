@@ -125,11 +125,12 @@ async def test_first_status_uses_routed_profile_until_turn_starts(monkeypatch, t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["ordinary", "inline", "background"])
+@pytest.mark.parametrize("mode", ["ordinary", "parallel", "inline", "background"])
 async def test_progress_while_tool_blocked(monkeypatch, tmp_path, mode, request):
     monkeypatch.setattr(process_registry, "completion_queue", queue.Queue())
     request.addfinalizer(background._reset_for_tests)
     started = threading.Event()
+    searched = threading.Event()
     release = threading.Event()
     original = calls.handle_function_call
     private = tmp_path / "private-tool-argument"
@@ -139,11 +140,18 @@ async def test_progress_while_tool_blocked(monkeypatch, tmp_path, mode, request)
         if name == "read_file":
             started.set()
             assert release.wait(30)
-        return original(name, *args, **kwargs)
+        result = original(name, *args, **kwargs)
+        if name == "search_files":
+            searched.set()
+        return result
 
     def respond(request):
         if request["body"]["messages"][-1]["role"] == "tool":
             return Text("Child finished" if GOAL in _first_user_text(request) else "Parent finished")
+        if mode == "parallel":
+            return ToolCall("read_file", {"path": str(private)}, parallel=[
+                ("search_files", {"path": str(tmp_path), "pattern": "done"}),
+            ])
         if mode == "ordinary" or GOAL in _first_user_text(request):
             return ToolCall("read_file", {"path": str(private)})
         return ToolCall("delegate_task", {"tasks": [{"goal": GOAL}]})
@@ -179,6 +187,10 @@ async def test_progress_while_tool_blocked(monkeypatch, tmp_path, mode, request)
         await chat.handle_message(_make_event("Check the file"))
         try:
             assert await asyncio.to_thread(started.wait, 10), chat.sent
+            if mode == "parallel":
+                assert await asyncio.to_thread(searched.wait, 10), chat.sent
+                agent = runner._running_agents[entry.session_key]
+                await async_wait_until(lambda: len(agent._tool_worker_threads) == 1, 5)
             if mode == "background":
                 await async_wait_until(lambda: "Parent finished" in chat.sent, 5)
             before = len(srv.requests), entry.updated_at, store.load_transcript(entry.session_id)
@@ -190,7 +202,8 @@ async def test_progress_while_tool_blocked(monkeypatch, tmp_path, mode, request)
                 replies.append(chat.sent[-1])
             for reply in replies:
                 assert re.search(r"`read_file` · \d+s · active \d+s ago", reply), replies
-                assert reply.count("child 1") == int(mode != "ordinary")
+                assert reply.count("child 1") == int(mode in ("inline", "background"))
+                assert "search_files" not in reply
                 assert ("`delegate_task`" in reply) == (mode == "inline")
                 assert GOAL not in reply and private.name not in reply
             assert "**Agent Running:** Yes" in replies[0]

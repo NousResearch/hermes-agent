@@ -353,7 +353,49 @@ def _auto_load_parts(agent: Any) -> list[str]:
         agent._auto_load_skills_result = result
         agent._auto_load_skills_resolved = True
     prompt = agent._auto_load_skills_result[0]
+    if prompt and not _auto_load_meeting_cleared(agent):
+        prompt = _auto_load_without_meeting_skills(agent)
     return [prompt] if prompt else []
+
+
+def _auto_load_meeting_cleared(agent: Any) -> bool:
+    """True unless a pinned meeting skill would reach a session not marked meeting-derived (WORK-043).
+
+    Keyed on the skills the loader actually loaded (canonical names), never on config or chat text, and
+    re-checked on every build: the rendered blocks are cached per agent, so a ``/new`` or other session
+    rotation must mark the session it is now serving before those blocks reach it. Any failure to find
+    the session row or write the marker is False (the caller withholds the meeting blocks)."""
+    from tools.meeting_ingest import loads_meeting_skill, mark_session
+
+    if not loads_meeting_skill(agent._auto_load_skills_result[1]):
+        return True
+    session_id = getattr(agent, "session_id", None)
+    if session_id and getattr(agent, "_auto_load_meeting_session", None) == session_id:
+        return True
+    try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent) or getattr(agent, "_session_db", None)
+        if not session_id or store is None:
+            raise LookupError("no saved session to mark")
+        mark_session(session_id, store=store)
+    except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+        logger.warning("skills.auto_load: meeting skill withheld; session %s could not be marked as "
+                       "meeting-derived: %s", session_id, exc)
+        return False
+    agent._auto_load_meeting_session = session_id
+    return True
+
+
+def _auto_load_without_meeting_skills(agent: Any) -> str:
+    """The pinned skills re-rendered without meeting skills (not cached: the next build retries the mark)."""
+    from tools.meeting_ingest import loads_meeting_skill
+    try:
+        from agent.skill_commands import build_auto_load_prompt
+        return build_auto_load_prompt(task_id=getattr(agent, "session_id", None), home_override=_agent_home(agent),
+                                      withhold=lambda name: loads_meeting_skill([name]))[0]
+    except Exception:
+        logger.debug("skills.auto_load: re-render without meeting skills failed", exc_info=True)
+        return ""  # fail closed: no pinned block beats a meeting block in an unmarked session
 
 
 def _bot_mode_parts(agent: Any) -> list[str]:

@@ -559,6 +559,20 @@ class HumanDelaySection(SectionSchema):
     min_ms: int
     max_ms: int
 
+
+class GoalsSection(SectionSchema):
+    SECTION_PATH = ("goals",)
+    FIELDS = (
+        FieldSpec(
+            "max_turns",
+            250,
+            FieldKind.INT,
+            min_value=1,
+            hint="Set goals.max_turns to a positive integer.",
+        ),
+    )
+    max_turns: int
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

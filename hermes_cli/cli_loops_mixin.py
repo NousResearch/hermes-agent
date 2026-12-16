@@ -631,9 +631,9 @@ class CLILoopsMixin:
         """GoalManager bound to the current session_id (see ``_session_bound_manager``)."""
         def max_turns():
             from hermes_cli.config import load_config
+            from hermes_cli.config_schema import GoalsSection
             try:
-                goals_cfg = (load_config() or {}).get("goals") or {}
-                return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
+                return GoalsSection.from_config(load_config()).max_turns
             except Exception:  # health: allow BLE001 -- main's fallback: an unreadable goals config is the default budget
                 return DEFAULT_MAX_TURNS
 

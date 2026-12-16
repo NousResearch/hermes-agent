@@ -40,17 +40,19 @@ class GatewayGoalsMixin:
     def _goal_max_turns_from_config(self) -> int:
         """Configured /goal turn budget. GatewayRunner.config is a GatewayConfig dataclass, so the
         top-level ``goals`` block is only reachable via hermes_cli.config.load_config()."""
+        from hermes_cli.config_schema import GoalsSection
+
         try:
             goals_cfg = (
                 (self.config or {}).get("goals", {})
                 if isinstance(self.config, dict)
                 else getattr(self.config, "goals", {}) or {}
             )
-            if not goals_cfg:
-                from hermes_cli.config import load_config
+            if goals_cfg:
+                return GoalsSection.parse(goals_cfg).max_turns
+            from hermes_cli.config import load_config
 
-                goals_cfg = (load_config() or {}).get("goals") or {}
-            return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
+            return GoalsSection.from_config(load_config()).max_turns
         except Exception:
             return DEFAULT_MAX_TURNS
 

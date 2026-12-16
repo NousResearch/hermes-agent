@@ -999,7 +999,7 @@ describe('the catalog renders per-model pricing', () => {
     // Both facts sit on the row: the plan multiplier never cedes the slot.
     expect(screen.getByText('3×')).toBeTruthy()
     // A free row is labelled once, by the multiplier chip — the price column does not repeat it.
-    expect(screen.getAllByText('Free')).toHaveLength(1)
+    expect(screen.getAllByText(/^free$/i)).toHaveLength(1)
   })
 
   it('shows $/Mtok input/output and the sale tag when the provider ships pricing', async () => {

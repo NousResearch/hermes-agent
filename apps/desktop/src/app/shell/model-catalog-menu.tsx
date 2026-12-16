@@ -53,6 +53,7 @@ import {
   catalogProviderMatches,
   compareCatalogProviders,
   modelOptionsQueryKey,
+  modelSetupOwner,
   persistentReasoningOffered,
   requestModelOptions
 } from '@/lib/model-options'
@@ -490,7 +491,7 @@ export function ModelCatalogMenu({
   // section below it (custom slug) would sit under two separators.
   // Favorites count: a catalog whose every curated family is starred has
   // groups but no group rows, and the section must still paint.
-  const hasSections = groups.length > 0 || shownDownloads.length > 0 || favoriteRows.length > 0
+  const hasSections = [groups, shownDownloads, favoriteRows].some(rows => rows.length > 0)
   const hasList = !hideCatalog && (hasSections || expired.length > 0)
 
   // A typed id no provider lists is still a model to the backend. Offer it as
@@ -516,7 +517,7 @@ export function ModelCatalogMenu({
 
   const reauthenticate = (provider: ModelOptionProvider) => {
     closeMenu()
-    startManualProviderOAuth(provider.slug, { connectionId: ownerConnectionId, profile: setupProfile ?? profile })
+    startManualProviderOAuth(provider.slug, modelSetupOwner(ownerConnectionId, profile, setupProfile))
   }
 
   // ── Keyboard selection (cmdk semantics on a Radix menu) ───────────────────

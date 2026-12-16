@@ -25,6 +25,7 @@ import {
   compareCatalogProviders,
   findCatalogProvider,
   modelOptionsQueryKey,
+  modelSetupOwner,
   requestModelOptions
 } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
@@ -220,10 +221,16 @@ export function ModelPickerDialog({
   // Reuses the entire onboarding flow (OAuth rows, API-key form, device-code,
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
-  const ownerProfile = setupProfile ?? profile
-  const setupScope = ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: ownerProfile } : ownerProfile
-  const addProvider = () => {
-    startManualOnboarding(undefined, setupScope)
+  const openProviderSetup = (slug?: string) => {
+    const target = modelSetupOwner(ownerConnectionId, profile, setupProfile)
+    const scope = ownerConnectionId === undefined ? target.profile : target
+
+    if (slug === undefined) {
+      startManualOnboarding(undefined, scope)
+    } else {
+      startManualProviderOAuth(slug, scope)
+    }
+
     onOpenChange(false)
   }
 
@@ -270,10 +277,7 @@ export function ModelPickerDialog({
               loading={loading}
               loadingModels={loadingModels}
               offerCustom={slugEntry}
-              onReauth={slug => {
-                startManualProviderOAuth(slug, setupScope)
-                onOpenChange(false)
-              }}
+              onReauth={openProviderSetup}
               onSelectCustomModel={selectCustomModel}
               onSelectModel={selectModel}
               owner={owner}
@@ -287,7 +291,7 @@ export function ModelPickerDialog({
           <Button className="mr-auto" onClick={enterSlug} variant="ghost">
             {copy.addCustomModelAction}
           </Button>
-          <Button onClick={addProvider} variant="ghost">
+          <Button onClick={() => openProviderSetup()} variant="ghost">
             {copy.addProvider}
           </Button>
           <Button onClick={() => onOpenChange(false)} variant="outline">

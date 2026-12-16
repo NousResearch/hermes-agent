@@ -12,6 +12,7 @@ import {
   markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
+  modelSetupOwner,
   queueCatalogPick,
   requestModelOptions,
   withoutRouteUsage
@@ -478,7 +479,7 @@ export function useModelControls({
       const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
       const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
-      const owner = { connectionId: cacheOwnerConnectionId, profile: setupProfile ?? liveGatewayProfile }
+      const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
 
       const paintSelection = () => {
         if (touchesPrimary) {

@@ -238,6 +238,11 @@ export interface ModelOptionsRequest {
   sessionId?: null | string
 }
 
+/** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
+export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
+  return { connectionId, profile: setupProfile ?? catalogProfile }
+}
+
 export function modelOptionsQueryKey(
   profile: null | string | undefined,
   sessionId?: null | string,

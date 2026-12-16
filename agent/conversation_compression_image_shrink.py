@@ -110,7 +110,12 @@ def _iter_data_url_parts(api_messages: list):
                 yield msg_idx, part_idx, part, url
 
 
-def _water_fill_per_image_budget(lengths: list[int], total_budget: int) -> Optional[int]:
+def _water_fill_per_image_budget(
+    lengths: list[int],
+    total_budget: int,
+    *,
+    min_per_image: int = _MIN_413_PER_IMAGE_BYTES,
+) -> Optional[int]:
     """Per-image ceiling that fits ``lengths`` within ``total_budget`` without taxing small parts."""
     remaining = total_budget
     pending = sorted(lengths)
@@ -119,7 +124,7 @@ def _water_fill_per_image_budget(lengths: list[int], total_budget: int) -> Optio
         if size <= share:
             remaining -= size
         else:
-            target = max(_MIN_413_PER_IMAGE_BYTES, min(_IMAGE_SHRINK_TARGET_BYTES, share))
+            target = max(min_per_image, min(_IMAGE_SHRINK_TARGET_BYTES, share))
             return target if max(pending) > target else None
     return None
 
@@ -137,17 +142,16 @@ def compute_payload_image_target_bytes(
     if not lengths:
         return None
     total_img = sum(lengths)
-    if total_img < _MIN_413_IMAGE_BYTES:
-        return None
-    # Tiny icons in a text-dominated 413 cannot rescue the body; let compaction run directly.
-    if (
-        max(lengths) <= _IMAGE_SHRINK_TARGET_BYTES
-        and total_img < 1024 * 1024
-        and total_serialized_bytes > 0
-        and total_img < total_serialized_bytes * 0.15
+    limit_bytes = parse_payload_limit_bytes(error_msg)
+    # Even a small image can push a turn over a declared body cap; only apply the small-image
+    # shortcuts when removing images wouldn't bring the serialized body back below the limit.
+    crosses_cap = limit_bytes is not None and total_serialized_bytes - total_img < limit_bytes <= total_serialized_bytes
+    if not crosses_cap and (
+        total_img < _MIN_413_IMAGE_BYTES
+        or (total_img < 1024 * 1024 and total_img < total_serialized_bytes * 0.15)
     ):
         return None
-    limit_bytes = parse_payload_limit_bytes(error_msg)
+    min_per_image = _MIN_413_PER_IMAGE_BYTES
     if limit_bytes is not None:
         non_image = max(0, total_serialized_bytes - total_img)
         # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
@@ -159,15 +163,19 @@ def compute_payload_image_target_bytes(
             return None
         if not aggressive:
             headroom = safe_body - non_image if non_image < safe_body else int((limit_bytes - non_image) * 0.85)
-            budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), headroom)
+            if crosses_cap and headroom > 0:
+                min_per_image = min(_MIN_413_PER_IMAGE_BYTES, max(16 * 1024, headroom // len(lengths)))
+            budget_from_cap = max(min_per_image * len(lengths), headroom)
             total_budget = min(budget_from_cap, int(total_img * 0.65))
         else:
+            if crosses_cap and limit_bytes > non_image:
+                min_per_image = min(_MIN_413_PER_IMAGE_BYTES, max(16 * 1024, int((limit_bytes - non_image) * 0.60) // len(lengths)))
             total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
     elif aggressive:
         total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
     else:
         total_budget = min(_DEFAULT_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.45))
-    return _water_fill_per_image_budget(lengths, total_budget)
+    return _water_fill_per_image_budget(lengths, total_budget, min_per_image=min_per_image)
 
 
 def snapshot_image_urls(api_messages: list) -> dict[tuple[int, int], str]:

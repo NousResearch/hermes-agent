@@ -570,36 +570,34 @@ class TestEndToEnd413ImageShrinkRecovery:
         assert img_part["image_url"]["url"] == modest_png
         assert not getattr(agent, "_shrunk_image_cache", None)
 
-    def test_text_above_70pct_margin_but_below_cap_still_shrinks_image(self):
-        """Regression for Greptile P1: 800 KiB text + 400 KiB PNG against a 1 MiB cap exceeds the
-        70% safety heuristic (716 KiB) but still fits below 1 MiB once the PNG shrinks to JPEG."""
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
-
+    @pytest.mark.parametrize(
+        "cap_mib,text_kib,width,height",
+        [
+            (1, 800, 360, 280),   # text > 70% safety margin, PNG ~400 KiB
+            (2, 1850, 300, 240),  # PNG < 15% of body
+            (1, 900, 200, 240),   # PNG < 256 KiB small-image floor
+            (1, 960, 160, 180),   # PNG < 128 KiB per-image floor
+        ],
+    )
+    def test_text_above_70pct_margin_but_below_cap_still_shrinks_image(self, cap_mib, text_kib, width, height):
+        """A PNG that pushes a turn over a declared body cap still shrinks to JPEG even when
+        text exceeds the 70% margin or the PNG sits below the 15%, 256 KiB, or 128 KiB floors."""
         agent = _new_test_agent()
-        png = _make_noisy_png_data_url(360, 280, seed=77)
-        assert 350_000 <= len(png) <= 500_000
-
-        cap = 1024 * 1024
+        png = _make_noisy_png_data_url(width, height, seed=77)
+        cap = cap_mib * 1024 * 1024
+        rejection = f"Request in excess of {cap_mib}MB. That's too big."
         user_msg = [
-            {"type": "text", "text": "X" * (800 * 1024)},
+            {"type": "text", "text": "X" * (text_kib * 1024)},
             {"type": "image_url", "image_url": {"url": png}},
         ]
-        probe_msgs = [{"role": "user", "content": user_msg}]
-        target = compute_payload_image_target_bytes(
-            probe_msgs,
-            total_serialized_bytes=serialized_messages_bytes(probe_msgs),
-            error_msg="Request in excess of 1MB. That's too big.",
-        )
-        assert target is not None
-
         sent_sizes = []
 
         def _fake_create(**kwargs):
             size = serialized_messages_bytes(kwargs["messages"])
             sent_sizes.append(size)
             if size > cap:
-                raise _make_413("Request in excess of 1MB. That's too big.")
-            return _mock_response(content="Recovered by shrinking PNG below 1 MiB")
+                raise _make_413(rejection)
+            return _mock_response(content="Recovered by shrinking PNG below cap")
 
         agent.client.chat.completions.create.side_effect = _fake_create
         with (
@@ -610,7 +608,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         ):
             result = agent.run_conversation(user_msg, conversation_history=[])
 
-        assert result["completed"] is True
+        assert result["completed"] is True, sent_sizes
         assert mock_compress.call_count == 0
         assert len(sent_sizes) == 2
         assert sent_sizes[0] > cap

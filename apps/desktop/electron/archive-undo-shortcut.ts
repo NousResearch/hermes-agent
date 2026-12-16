@@ -26,10 +26,6 @@ export function registerArchiveUndoShortcut(): void {
   app.on('web-contents-created', (_event, contents) => installArchiveUndoShortcut(contents))
 }
 
-function requestArchiveUndo(contents: WebContents): void {
-  contents.send('hermes:undo-shortcut')
-}
-
 /** Watch one renderer for the archive's ⌘Z claim. Registered per webContents so
  *  the handler disappears with the window that owns it. */
 export function installArchiveUndoShortcut(contents: WebContents): void {
@@ -65,7 +61,8 @@ export function requestUndo(): void {
   }
 
   if (archiveUndoWindows.has(contents.id)) {
-    contents.send('hermes:undo-shortcut')
+    // Tagged: the menu names the Undo command, not whatever owns ⌘Z now.
+    contents.send('hermes:undo-shortcut', 'menu')
 
     return
   }

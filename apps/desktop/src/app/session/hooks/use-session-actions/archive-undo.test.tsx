@@ -16,7 +16,8 @@ import {
   $removedSessionIds,
   $sessionMutationsInFlight,
   beginSessionMutation,
-  endSessionMutation
+  endSessionMutation,
+  tombstoneSessions
 } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -188,6 +189,46 @@ describe('archive undo toast', () => {
 
     expect(takeLastArchivedSession()).toBeUndefined()
     expect($notifications.get()).toEqual([])
+  })
+
+  it('releases its removal markers when a failed archive settles after a switch', async () => {
+    const handle = await mountHarness()
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    vi.mocked(setSessionArchived).mockReturnValueOnce(pending.promise)
+
+    await act(async () => {
+      const archive = handle.archiveSession('s-1', sessionRow())
+      expect($removedSessionIds.get().has('s-1')).toBe(true)
+
+      // The wipe drops every binding to the outgoing backend, but not the
+      // tombstones the assignment armed. A failure is not an archive: once the
+      // user comes back to this gateway, the chat must not stay filtered out.
+      endGatewaySwitch(beginGatewaySwitch())
+      pending.reject(new Error('gateway went away'))
+      await archive
+    })
+
+    expect($removedSessionIds.get().has('s-1')).toBe(false)
+    expect($notifications.get()).toEqual([])
+    expect($sessionMutationsInFlight.get().has('s-1')).toBe(false)
+  })
+
+  it('keeps a same-id tombstone the next gateway owns', async () => {
+    const handle = await mountHarness()
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    vi.mocked(setSessionArchived).mockReturnValueOnce(pending.promise)
+
+    await act(async () => {
+      const archive = handle.archiveSession('s-1', sessionRow())
+      endGatewaySwitch(beginGatewaySwitch())
+      // Another agent's copy of the same id: this failure must not lift it.
+      tombstoneSessions(['s-1'], 'other-profile')
+
+      pending.reject(new Error('gateway went away'))
+      await archive
+    })
+
+    expect($removedSessionIds.get().has('s-1')).toBe(true)
   })
 
   it('leaves a newer gateway’s same-id mutation claim in flight', async () => {

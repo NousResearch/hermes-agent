@@ -25,12 +25,12 @@ afterEach(() => {
 
 /** Stand in for the preload bridge main uses to route its native Edit → Undo. */
 function installUndoBridge() {
-  let requested: (() => void) | undefined
+  let requested: ((source?: 'menu') => void) | undefined
   const active = vi.fn()
 
   Object.assign(window, {
     hermesDesktop: {
-      onUndoShortcut: (callback: () => void) => {
+      onUndoShortcut: (callback: (source?: 'menu') => void) => {
         requested = callback
 
         return () => {
@@ -41,17 +41,18 @@ function installUndoBridge() {
     }
   })
 
-  return { active, request: () => requested?.() }
+  return { active, request: (source?: 'menu') => requested?.(source) }
 }
 
 async function mountKeybinds() {
   const { useKeybinds } = await import('./use-keybinds')
   const undoArchivedSession = vi.fn()
+  const archiveSelectedSession = vi.fn()
 
   renderHook(
     () =>
       useKeybinds({
-        archiveSelectedSession: vi.fn(),
+        archiveSelectedSession,
         openNewSessionTab: vi.fn(),
         requestGateway: vi.fn(),
         startFreshSession: vi.fn(),
@@ -78,8 +79,49 @@ async function mountKeybinds() {
     return event
   }
 
-  return { pressUndo, undoArchivedSession }
+  return { archiveSelectedSession, pressUndo, undoArchivedSession }
 }
+
+it('keeps Edit → Undo separate from a reassigned archive chord', async () => {
+  const bridge = installUndoBridge()
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { setBinding } = await import('@/store/keybinds')
+  const { archiveSelectedSession, undoArchivedSession } = await mountKeybinds()
+
+  act(() => {
+    setBinding('session.undoArchive', [])
+    setBinding('session.archive', ['mod+z'])
+    rememberArchivedSession({ sessionId: 'previous' })
+    bridge.request('menu')
+  })
+
+  // The menu item is the Undo command: it restores even though the chord it
+  // used to own now archives. Only the physical ⌘Z follows the saved binding.
+  expect(archiveSelectedSession).not.toHaveBeenCalled()
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+
+  act(() => {
+    bridge.request()
+  })
+
+  expect(archiveSelectedSession).toHaveBeenCalledTimes(1)
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a captured Edit → Undo from restoring', async () => {
+  const bridge = installUndoBridge()
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { beginCapture } = await import('@/store/keybinds')
+  const { undoArchivedSession } = await mountKeybinds()
+
+  act(() => {
+    beginCapture('session.archive')
+    rememberArchivedSession({ sessionId: 'archived-once' })
+    bridge.request('menu')
+  })
+
+  expect(undoArchivedSession).not.toHaveBeenCalled()
+})
 
 it('runs the undo chord from the page', async () => {
   const { pressUndo, undoArchivedSession } = await mountKeybinds()

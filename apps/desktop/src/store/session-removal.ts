@@ -297,6 +297,43 @@ export const endSessionMutation = (ids: Array<null | string | undefined>, lease?
   }
 }
 
+/**
+ * Lift the removal markers a settled mutation still owns. A failed archive that
+ * settles after a gateway switch must not repaint the new gateway's lists or
+ * pins, but the tombstones it armed are still its own: leaving them makes the
+ * returning gateway filter out a chat the backend never archived.
+ *
+ * Owner-safe: an id a newer operation re-claimed (stale lease) or tombstoned
+ * for another agent's same-id copy (different owner tags) stays hidden.
+ */
+export function releaseOwnedTombstones(
+  ids: Array<null | string | undefined>,
+  lease: SessionMutationLease,
+  source: SessionRemovalOwnerSource
+): void {
+  const owner = removalOwner(source)
+
+  const owned = ids.filter((id) => {
+    const trimmed = id?.trim()
+
+    if (
+      !trimmed ||
+      lease.tokens.get(trimmed) === undefined ||
+      mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)
+    ) {
+      return false
+    }
+
+    const recorded = removalOwners.get(trimmed)
+
+    return owner
+      ? Boolean(recorded && recorded.connectionId === owner.connectionId && recorded.profile === owner.profile)
+      : recorded === undefined
+  })
+
+  untombstoneSessions(owned)
+}
+
 /** The session is on its way out: already tombstoned, or its delete/archive RPC
  *  is still in flight. Either way the durable row is doomed, so nothing may
  *  resume it — a resume would 404 and toast "Resume failed / Session not found"

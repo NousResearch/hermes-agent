@@ -476,7 +476,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
   onUndoShortcut: callback => {
-    const listener = () => callback()
+    const listener = (_event: Electron.IpcRendererEvent, source?: 'menu') => callback(source)
     ipcRenderer.on('hermes:undo-shortcut', listener)
 
     return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)

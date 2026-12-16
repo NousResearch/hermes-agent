@@ -513,8 +513,8 @@ declare global {
       setF12ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's archive undo should claim ⌘Z. */
       setArchiveUndoShortcutActive?: (active: boolean) => void
-      /** macOS Edit → Undo (and the claimed ⌘Z): run the archive restore. */
-      onUndoShortcut?: (callback: () => void) => () => void
+      /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
+      onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean

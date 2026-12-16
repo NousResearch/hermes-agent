@@ -674,7 +674,18 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
   useEffect(
     () =>
-      window.hermesDesktop?.onUndoShortcut?.(() => {
+      window.hermesDesktop?.onUndoShortcut?.(source => {
+        // Edit → Undo names the archive restore, not whatever owns ⌘Z now: a
+        // reassigned archive chord or cleared undo binding must not decide what
+        // the menu item does. Text focus and an active capture still keep it.
+        if (source === 'menu') {
+          if (!$capture.get() && !isEditableTarget(document.activeElement)) {
+            handlersRef.current['session.undoArchive']?.()
+          }
+
+          return
+        }
+
         // Main forwards the physical ⌘Z after this window claimed it. Replay it
         // through the same keydown dispatcher as the page path (as the F12
         // bridge above does), so a cleared/rebound chord and an active capture

@@ -110,6 +110,7 @@ describe('archive undo shortcut routing', () => {
 
     requestUndo()
     expect(fake.send).toHaveBeenCalledTimes(2)
+    expect(fake.send).toHaveBeenLastCalledWith('hermes:undo-shortcut', 'menu')
     expect(fake.undo).not.toHaveBeenCalled()
 
     claim({ sender: { id: 7 } }, false)

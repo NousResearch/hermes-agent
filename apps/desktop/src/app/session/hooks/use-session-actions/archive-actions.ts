@@ -12,6 +12,7 @@ import { sessionPinId } from '@/store/session'
 import {
   beginSessionMutation,
   endSessionMutation,
+  releaseOwnedTombstones,
   tombstoneSessions,
   untombstoneSessions
 } from '@/store/session-removal'
@@ -252,6 +253,13 @@ export function useArchiveActions({
         })
       } catch (err) {
         if (!isCurrentGatewaySwitch(switchToken)) {
+          // A gateway switch already wiped every binding to the outgoing
+          // backend, so the rollback's list and pin repaint would land on the
+          // new one. The removal markers this request armed are still its own:
+          // leaving them hides a chat the backend never archived once the user
+          // returns to that gateway.
+          releaseOwnedTombstones(archivedIds, mutationLease, archived ?? profile)
+
           return
         }
 

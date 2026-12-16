@@ -30,7 +30,6 @@ from hermes_cli.gateway_connections_ssh_transport import (
     validate_key_path,
     validate_ssh_target,
 )
-from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
@@ -109,6 +108,10 @@ def _format_target(entry: dict[str, Any]) -> str:
     if kind == "local":
         return "this machine"
     if kind == "ssh":
+        # Lazy: tools.user_device pulls in the terminal backends (~0.3 s), and this module is
+        # imported by every `hermes` parser build just to register `hermes machines`.
+        from tools.user_device.machines import machine_target
+
         return f"ssh://{machine_target(entry)}"
     return str(entry.get("url") or "")
 

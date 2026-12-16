@@ -41,6 +41,9 @@ interface Dictation {
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
   live?: () => Promise<DictationStreamSession | null>
+  /** False once audio captured before the live session opened overflowed its buffer: the live
+   *  text misses those words, so the recorded clip is transcribed instead. */
+  liveComplete?: () => boolean
 }
 
 export function useVoiceRecorder({
@@ -206,7 +209,7 @@ export function useVoiceRecorder({
   const liveTranscript = async (dictation: Dictation): Promise<null | string> => {
     const session = await dictation.live?.()
 
-    if (!session) {
+    if (!session || dictation.liveComplete?.() === false) {
       return null
     }
 
@@ -241,7 +244,7 @@ export function useVoiceRecorder({
     const owner = resolveOwnerNow(ownerRef.current)
     let dictation: Dictation
     const stream = liveStream(owner, () => dictationRef.current === dictation)
-    dictation = { live: stream.session, owner, warmup: Promise.resolve() }
+    dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
 
     try {
@@ -315,6 +318,7 @@ export function useVoiceRecorder({
   const liveStream = (owner: ResolvedOwner, isActive: () => boolean) => {
     let session: DictationStreamSession | null = null
     let settled = false
+    let overflowed = false
     let buffered: ArrayBuffer[] = []
     let opening: Promise<DictationStreamSession | null> | null = null
 
@@ -355,10 +359,12 @@ export function useVoiceRecorder({
         session.pushAudio(chunk)
       } else if (!settled && buffered.length < 64) {
         buffered.push(chunk)
+      } else if (!settled) {
+        overflowed = true
       }
     }
 
-    return { open, push, session: () => opening ?? Promise.resolve(null) }
+    return { complete: () => !overflowed, open, push, session: () => opening ?? Promise.resolve(null) }
   }
 
   // Dismiss a take without transcribing it (the strip's × and Esc). The mic closes, the audio is

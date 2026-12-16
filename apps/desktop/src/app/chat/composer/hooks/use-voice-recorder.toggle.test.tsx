@@ -138,6 +138,35 @@ describe('dictation on/off', () => {
     }
   })
 
+  it('a live session that opened after its buffer overflowed: the recorded clip is the text', async () => {
+    vi.mocked(openDictationStream)
+      .mockClear()
+      .mockImplementationOnce(async () => ({
+        cancel: vi.fn(),
+        pushAudio: vi.fn(),
+        stop: vi.fn(async () => 'for two')
+      }))
+    rig.handle.start.mockImplementation(
+      async (options: { onPcm?: (chunk: ArrayBuffer) => void; onPcmRate?: (rate: number) => void }) => {
+        rig.recording.value = true
+        options.onPcmRate?.(16_000)
+
+        // More audio than the buffer holds arrives before the gate and socket answer.
+        for (let i = 0; i < 80; i++) {
+          options.onPcm?.(new ArrayBuffer(8))
+        }
+      }
+    )
+    const { onTranscript, view } = mount(vi.fn().mockResolvedValue('book a table for two'))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    await waitFor(() => expect(openDictationStream).toHaveBeenCalled())
+    act(() => view.result.current.dictate())
+
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('book a table for two'))
+  })
+
   it('a call taking the mic: resolves once the mic is released and the words are in the draft', async () => {
     let transcribe!: (text: string) => void
     const { onTranscript, onTranscriptAndSend, view } = mount(

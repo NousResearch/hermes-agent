@@ -1,0 +1,30 @@
+name: hermes-scribe
+title: Hermes Scribe
+repo: https://github.com/Mastadon85/hermes-scribe
+sha: 3d675a72eb25c912157c3f08010b05f58ad98305
+description: "Companion Pinboard and strictly read-only LCM-X Session Notes viewer with a two-tab Hermes Desktop side pane. Tab 1 (Pinboard) provides an editable, token-budgeted WAL SQLite pinboard (pinboard.db) with Google Keep-style check-off and queryable checked archive, three configurable prompt sync modes (header_plus_tail_delta, header_rewrite, pull_tool_with_flag), highlight-to-pin provenance, and optional clarify decision tracking. Tab 2 (Session Notes) displays a read-only DAG Tree/Flat view of hermes-lcm-x summary nodes with Promote to Pinboard and an in-pane Verbatim Turn Drawer. Works standalone for Pinboard and pairs cleanly alongside hermes-lcm-x (context.engine: lcm-x) with zero collision. Disclosure — persists session Pinboard items, checked-off archive rows, and sync metrics locally in $HERMES_HOME/plugin-data/hermes-scribe/pinboard.db; opens $HERMES_HOME/lcm.db (if present) and $HERMES_HOME/state.db strictly read-only (URI mode=ro, PRAGMA query_only=ON) to render Session Notes, Verbatim Turn Drawer excerpts, and message provenance; injects active Pinboard context via pre_llm_call or ephemeral llm_request middleware, observes clarify tool calls (post_tool_call) and optionally attaches a JSON scribe_hint key in agent_nudge mode (transform_tool_result); exposes /api/plugins/hermes-scribe/* routes on the Hermes plugin host for the Desktop pane; makes zero external network calls, zero background LLM calls, runs zero shell commands, stores no credentials or secrets, and has no self-updater."
+maintainer: Mastadon85
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Mastadon85/hermes-scribe#readme
+version: "0.1.0"
+image: https://raw.githubusercontent.com/Mastadon85/hermes-scribe/3d675a72eb25c912157c3f08010b05f58ad98305/assets/banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/Mastadon85/hermes-scribe/3d675a72eb25c912157c3f08010b05f58ad98305/assets/screenshot-pinboard.png
+  - https://raw.githubusercontent.com/Mastadon85/hermes-scribe/3d675a72eb25c912157c3f08010b05f58ad98305/assets/screenshot-session-notes.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - scribe_pinboard
+  provides_hooks:
+    - pre_llm_call
+    - post_compaction
+    - post_tool_call
+    - transform_tool_result
+    - on_session_start
+    - on_session_reset
+  provides_middleware:
+    - llm_request
+  requires_env: []

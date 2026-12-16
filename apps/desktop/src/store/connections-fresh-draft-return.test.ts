@@ -46,16 +46,9 @@ import {
   serveFreshDraftKey
 } from '@/app/session/hooks/use-session-actions/fresh-draft-handoff'
 
-import {
-  type ComposerAttachment,
-  forgetFreshDraftsForConnection,
-  freshDraftScope,
-  nextFreshDraftKey,
-  resetParkedFreshDrafts,
-  stashSessionDraft,
-  takeSessionDraft
-} from './composer'
+import { type ComposerAttachment, freshDraftScope, stashSessionDraft, takeSessionDraft } from './composer'
 import { $activeConnectionId, _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
+import { forgetFreshDraftsForConnection, nextFreshDraftKey, resetParkedFreshDrafts } from './fresh-draft-owners'
 import {
   closeSecondaryGateways,
   configureGatewayRegistry,
@@ -242,6 +235,30 @@ it('keeps text and files with their own machine across sequential switches', asy
 
   await selectConnection('local')
   expect(shownDraft()).toBe('device text')
+  expect(shownFiles()).toEqual(['device.pdf'])
+})
+
+it('keeps the restored draft available when activation fails and is retried', async () => {
+  await selectConnection('homelab')
+  typeDraft('home note')
+  await selectConnection('local')
+  typeDraft('device note', [file('device.pdf')])
+  await selectConnection('homelab')
+  let refused = false
+  dialGate.dropped = url => url.includes('local') && newChatOwnerKey() === 'local::default'
+  dialGate.hold = url => {
+    if (url.includes('local') && newChatOwnerKey() === 'local::default') {
+      refused = true
+      return Promise.reject(new Error('offline during activation'))
+    }
+  }
+  await expect(selectConnection('local')).rejects.toThrow()
+  expect(refused).toBe(true)
+  expect(shownDraft()).toBe('home note')
+  dialGate.dropped = null
+  dialGate.hold = null
+  await selectConnection('local')
+  expect(shownDraft()).toBe('device note')
   expect(shownFiles()).toEqual(['device.pdf'])
 })
 

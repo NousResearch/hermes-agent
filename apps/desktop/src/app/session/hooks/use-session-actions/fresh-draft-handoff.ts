@@ -1,5 +1,5 @@
 import { $dismissedMainDraftKey } from '@/app/chat/sidebar/provisional-chats'
-import { nextFreshDraftKey, retireFreshDraft } from '@/store/composer'
+import { nextFreshDraftKey, retireFreshDraft } from '@/store/fresh-draft-owners'
 
 const dismissed = (key: string): boolean => key === $dismissedMainDraftKey.get()
 

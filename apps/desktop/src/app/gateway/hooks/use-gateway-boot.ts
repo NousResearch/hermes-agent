@@ -41,11 +41,11 @@ import {
   resumeDesktopBootForRetry,
   setDesktopBootStep
 } from '@/store/boot'
-import { forgetFreshDraftsForConnection } from '@/store/composer'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
 import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
+import { forgetFreshDraftsForConnection } from '@/store/fresh-draft-owners'
 import {
   $gateway,
   activeGateway,

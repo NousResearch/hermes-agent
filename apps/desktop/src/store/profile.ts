@@ -19,7 +19,6 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { freshDraftOwnerKey, parkFreshDraft } from '@/store/composer'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
 import {
@@ -29,6 +28,7 @@ import {
   noteCommittedDraftOwner,
   requestPreservedDraftReconcile
 } from '@/store/draft-url-sync'
+import { freshDraftOwnerKey, parkFreshDraft } from '@/store/fresh-draft-owners'
 import {
   $gateway,
   activeGatewayConnectionId,

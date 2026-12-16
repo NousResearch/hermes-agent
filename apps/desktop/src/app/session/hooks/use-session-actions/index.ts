@@ -275,9 +275,7 @@ export function useSessionActions({
 
   useEffect(() => retireDismissedFreshDrafts(), [])
 
-  // Stored id we just created/forked and navigated to. creatingSessionRef stays
-  // true until routedSessionId + selection both agree on this id — clearing via
-  // setTimeout(0) let use-route-resume resume the stale route as "stuck" (#66057).
+  // Keep creatingSessionRef set until both route and selection reach this id; a timer allowed stale resumes (#66057).
   const pendingCreatedStoredSessionIdRef = useRef<string | null>(null)
   // Route id at the moment we armed pending (often the stale previous session).
   // Distinguishes "router still lagging on A" from "user navigated to C".

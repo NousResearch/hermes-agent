@@ -1,8 +1,10 @@
 """Proposal-only staging for learned lessons: exact diffs, approval bound to version + digest.
 
-Pure API, no tools, no I/O of its own. The parent wires the runtime, slash commands and the
-real gated writers. Nothing here ever writes a destination; approval hands an immutable
-change list to a caller-supplied ``apply`` callback only after every target re-verified.
+No tools. Nothing here ever writes a destination; approval hands an immutable change list to a
+caller-supplied ``apply`` callback only after every target re-verified. With ``state_dir`` set,
+the pending record is kept as a private file there so a slash command in another process (the CLI
+talks to the gateway that ran the turn) can approve it; the digest covers the record's content,
+so an edited record never approves.
 
 Model JSON (parsed by the caller, validated here)::
 
@@ -47,6 +49,9 @@ import secrets
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+from utils import atomic_write_text
 
 MAX_LESSONS = 32
 MAX_TEXT_CHARS = 1_000_000
@@ -223,18 +228,84 @@ class _Record:
 class ProposalStore:
     """Private per-scope pending proposals. One live proposal per scope; versions never reused."""
 
-    def __init__(self) -> None:
+    def __init__(self, state_dir: Path | None = None) -> None:
         self._lock = threading.RLock()
         self._records: dict[ProposalScope, _Record] = {}
         self._versions = itertools.count(1)
+        self._dir = state_dir
+
+    # -- persistence (state_dir set): one private file per session, versions kept across consumes --
+    def _file(self, session_id: str) -> Path:
+        assert self._dir is not None
+        return self._dir / (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32] + ".json")
+
+    def _read_file(self, session_id: str) -> dict:
+        try:
+            data = json.loads(self._file(session_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _load(self, scope: ProposalScope) -> _Record | None:
+        if self._dir is None:
+            return self._records.get(scope)
+        data = self._read_file(scope.session_id).get("record")
+        if not isinstance(data, dict) or data.get("scope") != [scope.session_id, scope.profile, scope.project]:
+            return None
+        try:
+            lessons = parse_lessons({"lessons": data["lessons"]})
+            changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, x.before == "")
+                            for x in lessons if x.kind is not LessonKind.SKIP)
+            view = ProposalView(scope, int(data["version"]), str(data["digest"]), lessons,
+                                tuple(exact_diff(c) for c in changes), changes)
+            return _Record(view, str(data["nonce"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _store(self, scope: ProposalScope, record: _Record | None) -> None:
+        if self._dir is None:
+            if record is None:
+                self._records.pop(scope, None)
+            else:
+                self._records[scope] = record
+            return
+        body: dict = {"last_version": self._read_file(scope.session_id).get("last_version", 0), "record": None}
+        if record is not None:
+            v = record.view
+            body["last_version"] = v.version
+            body["record"] = {"scope": [scope.session_id, scope.profile, scope.project], "version": v.version,
+                              "digest": v.digest, "nonce": record.nonce,
+                              "lessons": [{f: (x.kind.value if f == "kind" else getattr(x, f)) for f in _FIELDS}
+                                          for x in v.lessons]}
+        self._dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(self._file(scope.session_id), json.dumps(body, ensure_ascii=False), mode=0o600)
+
+    def _next_version(self, scope: ProposalScope) -> int:
+        if self._dir is None:
+            return next(self._versions)
+        last = self._read_file(scope.session_id).get("last_version", 0)
+        return (last if isinstance(last, int) else 0) + 1
+
+    def scope_for_session(self, session_id: str) -> ProposalScope | None:
+        """The scope of the session's pending proposal (persisted stores), for a slash command."""
+        with self._lock:
+            if self._dir is None:
+                return next((s for s in self._records if s.session_id == session_id), None)
+            data = self._read_file(session_id).get("record")
+            raw = data.get("scope") if isinstance(data, dict) else None
+            try:
+                return ProposalScope(*raw) if isinstance(raw, list) and len(raw) == 3 else None
+            except (TypeError, ProposalError):
+                return None
 
     def stage(self, scope: ProposalScope, payload: object, reader: Reader) -> ProposalView:
         """Stage a new proposal or a revision; always invalidates the scope's previous one."""
         with self._lock:
-            self._records.pop(scope, None)  # a failed revision still kills the old approval
+            version = self._next_version(scope)
+            self._store(scope, None)  # a failed revision still kills the old approval
             lessons = parse_lessons(payload)
             changes = tuple(_to_change(x, reader) for x in lessons if x.kind is not LessonKind.SKIP)
-            version, nonce = next(self._versions), secrets.token_hex(16)
+            nonce = secrets.token_hex(16)
             view = ProposalView(
                 scope=scope,
                 version=version,
@@ -243,22 +314,24 @@ class ProposalStore:
                 diffs=tuple(exact_diff(c) for c in changes),
                 changes=changes,
             )
-            self._records[scope] = _Record(view, nonce)
+            self._store(scope, _Record(view, nonce))
             return view
 
     def pending(self, scope: ProposalScope) -> ProposalView | None:
         with self._lock:
-            record = self._records.get(scope)
+            record = self._load(scope)
             return record.view if record else None
 
     def discard(self, scope: ProposalScope) -> bool:
         with self._lock:
-            return self._records.pop(scope, None) is not None
+            had = self._load(scope) is not None
+            self._store(scope, None)
+            return had
 
     def approve(self, scope: ProposalScope, version: int, digest: str, reader: Reader, apply: Applier) -> tuple[StagedChange, ...]:
         """Verify version, digest and every target, then call ``apply`` once, under the lock."""
         with self._lock:
-            record = self._records.get(scope)
+            record = self._load(scope)
             if record is None:
                 raise ProposalError("no pending proposal for this session/profile/project")
             view = record.view
@@ -270,7 +343,7 @@ class ProposalStore:
                 raise ProposalError("approval digest does not match the reviewed proposal")
             for change in view.changes:
                 _verify(change, reader)
-            del self._records[scope]  # one-shot: consumed before any write is attempted
+            self._store(scope, None)  # one-shot: consumed before any write is attempted
             if view.changes:
                 apply(view.changes)
             return view.changes

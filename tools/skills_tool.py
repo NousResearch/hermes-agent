@@ -17,6 +17,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.learn_review_turn import active_mode
 from hermes_constants import get_hermes_home
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
@@ -982,7 +983,6 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            from agent.learn_review_turn import active_mode
             # A /learn proposal turn's overlap reads are not use: they must not move curator timers.
             if (resolved := parsed.get("name") or name) and active_mode() is None:
                 from tools.skill_usage import bump_use, bump_view

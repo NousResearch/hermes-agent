@@ -52,7 +52,7 @@ class TestProposalMode:
         proposal = " ".join(prompt[prompt.index("PROPOSAL ONLY"):].split())
         assert "Do not change any file, skill or memory in this turn" in proposal
         assert "unified diff" in proposal and "Proposal v1" in proposal
-        assert "approval naming an older version is not approval" in proposal
+        assert "only the user's /learn --approve of the current version saves it" in proposal
 
 
 class TestLearnRegistryWiring:

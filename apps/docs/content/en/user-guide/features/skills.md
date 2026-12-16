@@ -196,22 +196,20 @@ proposed destination, and any overlap with what is already written down.
 
 ### Review a proposal before anything is written (`/learn --propose`)
 
-`/learn --propose <what to learn from>` runs the same discovery read-only and
-stops at a proposal: the lesson table, then for every lesson the exact change
-with its source and destination (a unified diff against the destination's
-current text, the full content of a new file or skill, or the exact memory
-entry), labelled `Proposal v1`. Ask for changes in chat and you get the whole
-revised proposal as `Proposal v2`, `v3`, and so on, re-diffed against the
-current files. The agent is told to write nothing until you approve the current
-version by its label ("apply v2") and to show the current one again when you
-approve an older version. Once approved, the changes go through the normal writers, so the
-instruction-file approval prompt and the [skill write-approval
-gate](#gating-agent-skill-writes-skillswrite_approval) still apply.
+`/learn --propose <what to learn from>` runs a read-only turn: the agent can only
+read files, search, view skills and fetch a page; any other tool call is refused, and
+the turn writes no memory and starts no background review. Its answer is shown as
+`Proposal v1 (digest …)` with the exact unified diff of every project-rule or skill
+change. `/learn --revise <what to change>` produces the whole revised proposal as
+`Proposal v2`; every new or failed revision withdraws the previous one.
 
-`--propose` is an instruction to the agent, not a lock: during that turn Hermes
-does not block skill or memory writes by itself. Writes to `AGENTS.md`,
-`CLAUDE.md` and `.cursorrules` always ask you first; turn on `skills.write_approval` or `memory.write_approval`
-if you also want skill and memory writes held for review.
+Nothing is saved until you run `/learn --approve v<N> <digest>` in the CLI with the
+current version and the digest printed under it. Hermes then re-reads every target and
+saves only if each still matches the text the proposal was diffed against; an older
+version, a wrong digest, or a file edited since the review is refused and nothing is
+written. Personal facts are not saved from a proposal (they are listed as skipped, for
+memory). Approval is CLI-only for now: in the gateway, TUI and Desktop, `--approve`
+is refused.
 
 ## Progressive Disclosure
 

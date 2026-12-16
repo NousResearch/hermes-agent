@@ -133,3 +133,37 @@ def test_a_review_turn_preserves_tool_schemas_and_triggers_no_learning_side_effe
         learn_review_turn.end_turn(agent, token)
     agent._sync_external_memory_for_turn.assert_called_once()
     agent._spawn_background_review.assert_called_once()
+
+
+def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_path, monkeypatch):
+    """Propose and revise write nothing; a stale version or a target edited since review is refused;
+    approving the current version saves exactly the reviewed text (record shared via HERMES_HOME)."""
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    rules = repo / "AGENTS.md"
+    rules.write_text("# Rules\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_CWD", str(repo))
+    agent = SimpleNamespace(session_id="s1", _learn_review_mode=None)
+
+    def review(marker, after):
+        answer = json.dumps({"lessons": [{"kind": "rule", "destination": "AGENTS.md", "evidence": "user said so",
+                                          "reason": "repo convention", "before": "# Rules\n", "after": after}]})
+        token = learn_review_turn.begin_turn(agent, f"[/learn:{marker}] ...")
+        try:
+            shown = learn_review_turn.render_review(agent, "m", answer)
+        finally:
+            learn_review_turn.end_turn(agent, token)
+        version, digest = shown.split("/learn --approve ")[1].split()[:2]
+        return version, digest
+
+    v1 = review("propose", "# Rules\n- run scripts/run_tests.sh\n")
+    v2 = review("revise", "# Rules\n- run tests with scripts/run_tests.sh, never bare pytest\n")
+    assert rules.read_text() == "# Rules\n"
+    assert "stale approval" in learn_review_turn.approve_command("s1", " ".join(v1))
+    rules.write_text("# Rules\n- edited meanwhile\n")
+    assert "target changed" in learn_review_turn.approve_command("s1", " ".join(v2))
+    rules.write_text("# Rules\n")
+    assert learn_review_turn.approve_command("s1", " ".join(v2)).startswith("Saved Proposal v2")
+    assert rules.read_text() == "# Rules\n- run tests with scripts/run_tests.sh, never bare pytest\n"
+    assert "No pending" in learn_review_turn.approve_command("s1", " ".join(v2))

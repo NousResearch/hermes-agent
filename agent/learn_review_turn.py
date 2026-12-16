@@ -14,14 +14,27 @@ module enforces it in the runtime, for that one turn only.
 * Tool definitions stay stable across turns for prompt caching. Enforcement happens at dispatch.
 * :func:`suppresses_learning_side_effects` turns off the turn-end memory sync and the background
   memory/skill review, which would otherwise write from the proposal turn.
-* :func:`render_review` is the single hook for the final answer of a review turn.
+* :func:`render_review` stages the turn's JSON answer as the session's pending proposal
+  (:class:`agent.learn_proposal.ProposalStore`, kept under ``$HERMES_HOME/learn/proposals``) and
+  replaces the answer with the exact diffs, the version and the digest. Nothing is written.
+* :func:`approve_command` is the only save path: the user's own ``/learn --approve v<N> <digest>``
+  (a host-side slash handler, never a model turn). Every target is re-read and must still match the
+  text the proposal was diffed against before anything is written.
 """
 
 from __future__ import annotations
 
 import contextvars
+import json
+import os
 import re
+from pathlib import Path
 from typing import Any, Optional
+
+from agent.learn_proposal import LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange
+from gateway.session_context import get_session_env
+from hermes_constants import get_hermes_home
+from utils import atomic_write_text
 
 PROPOSE = "propose"
 REVISE = "revise"
@@ -99,20 +112,93 @@ def unsupported_runtime_message(agent: Any) -> Optional[str]:
     return None
 
 
-def render_review(agent: Any, user_message: Any, answer: Any) -> Any:
-    """The final answer of a review turn, through ``agent.learn_prompt.render_review_answer`` when
-    that hook exists. Rendering never blocks the answer: a failing hook returns it unchanged."""
-    mode = active_mode(agent)
-    if mode is None or not isinstance(answer, str) or not answer:
-        return answer
-    try:
-        from agent import learn_prompt
+# Project rules go only to the repository's own instruction files; skills only by plain name.
+RULE_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".cursorrules", ".hermes.md"})
+_SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_APPROVE_RE = re.compile(r"v?(\d+)\s+([0-9a-f]{12,64})")
+_STORES: dict[Path, ProposalStore] = {}
 
-        hook = getattr(learn_prompt, "render_review_answer", None)
-        if callable(hook):
-            rendered = hook(agent=agent, user_message=user_message, answer=answer, mode=mode)
-            if isinstance(rendered, str) and rendered:
-                return rendered
-    except Exception:
-        pass
-    return answer
+
+def _store() -> ProposalStore:
+    state_dir = get_hermes_home() / "learn" / "proposals"
+    return _STORES.setdefault(state_dir, ProposalStore(state_dir))
+
+
+def _project_root() -> str:
+    cwd = Path(get_session_env("TERMINAL_CWD") or os.getcwd()).resolve()
+    return str(next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd))
+
+
+def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
+    """Trusted resolution of a model-chosen destination; anything else is refused."""
+    if kind is LessonKind.RULE and destination in RULE_FILES:
+        return Path(scope.project) / destination
+    if kind is LessonKind.SKILL and _SKILL_NAME.fullmatch(destination):
+        skills = Path(scope.profile) / "skills"
+        found = sorted(p for p in skills.rglob("SKILL.md") if p.parent.name == destination) if skills.is_dir() else []
+        return found[0] if found else skills / destination / "SKILL.md"
+    raise ProposalError(f"{kind.value} destination {destination!r} cannot be saved from a proposal")
+
+
+def _reader(scope: ProposalScope):
+    def read(kind: LessonKind, destination: str) -> Optional[str]:
+        path = _target(scope, kind, destination)
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    return read
+
+
+def _applier(scope: ProposalScope):
+    def apply(changes: tuple[StagedChange, ...]) -> None:
+        for change in changes:
+            path = _target(scope, change.kind, change.destination)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(path, change.after, preserve_mode=True)
+    return apply
+
+
+def _format_view(view: ProposalView) -> str:
+    rows = [f"Proposal v{view.version} (digest {view.digest[:12]}): nothing has been written.", ""]
+    for n, lesson in enumerate(view.lessons, 1):
+        where = f"{lesson.kind.value} -> {lesson.destination}" if lesson.kind is not LessonKind.SKIP else "skip"
+        rows.append(f"{n}. {where}: {lesson.reason} (evidence: {lesson.evidence})")
+    for diff in view.diffs:
+        rows += ["", "```diff", diff.rstrip("\n"), "```"]
+    rows += ["", f"Save exactly this: /learn --approve v{view.version} {view.digest[:12]}",
+             "Ask for changes: /learn --revise <what to change>"]
+    return "\n".join(rows)
+
+
+def render_review(agent: Any, user_message: Any, answer: Any) -> Any:
+    """Stage a review turn's JSON answer as the pending proposal and show its exact diffs.
+
+    Any revision, even an invalid one, withdraws the previous proposal so it can no longer be saved."""
+    if active_mode(agent) is None or not isinstance(answer, str) or not answer:
+        return answer
+    scope = ProposalScope(str(getattr(agent, "session_id", "") or "default"), str(get_hermes_home()), _project_root())
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.strip())
+    try:
+        view = _store().stage(scope, json.loads(text), _reader(scope))
+    except ValueError as exc:  # JSONDecodeError and ProposalError
+        _store().discard(scope)
+        return f"{answer}\n\nProposal not staged: {exc}. Nothing was written and no earlier proposal can be saved."
+    return _format_view(view)
+
+
+def approve_command(session_id: str, arg: str) -> str:
+    """``/learn --approve v<N> <digest>``: the user's consent to save exactly the reviewed version."""
+    match = _APPROVE_RE.fullmatch(arg.strip())
+    if not match:
+        return "Usage: /learn --approve v<N> <digest> (both are printed under the proposal)."
+    store = _store()
+    scope = store.scope_for_session(session_id)
+    view = store.pending(scope) if scope else None
+    if scope is None or view is None:
+        return "No pending /learn proposal in this session. Nothing was written."
+    version, prefix = int(match.group(1)), match.group(2)
+    digest = view.digest if view.digest.startswith(prefix) else prefix
+    try:
+        changes = store.approve(scope, version, digest, _reader(scope), _applier(scope))
+    except ProposalError as exc:
+        return f"Not saved: {exc}. Nothing was written."
+    saved = ", ".join(str(_target(scope, c.kind, c.destination)) for c in changes) or "nothing (every lesson was skip)"
+    return f"Saved Proposal v{version}: {saved}"

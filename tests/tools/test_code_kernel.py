@@ -70,6 +70,7 @@ class TestSessionStatePersistence(unittest.TestCase):
         with _kernel_config():
             first = _run("x = 41")
             self.assertEqual(first["status"], "success", first)
+            self.assertNotIn("entry_cwd", first["kernel"])
             self.assertEqual(first["kernel"]["reused"], False)
             second = _run("print(x + 1)")
         self.assertEqual(second["status"], "success", second)
@@ -202,6 +203,14 @@ class TestSessionStatePersistence(unittest.TestCase):
                 os.chdir(previous)
                 shutdown_all_kernels()
                 clear_session_cwd("kernel-test")
+
+    def test_entry_cwd_is_before_cell_code(self):
+        with tempfile.TemporaryDirectory() as dest, _kernel_config(mode="project"):
+            first = _run(f"import os; print(os.getcwd()); os.chdir({dest!r})")
+            second = _run("print(os.getcwd())")
+            self.assertEqual(first["kernel"]["entry_cwd"], first["output"].rstrip())
+            self.assertEqual(second["kernel"]["entry_cwd"], str(Path(dest).resolve()))
+            shutdown_all_kernels()
 
     def test_reset_discards_state(self):
         with _kernel_config():

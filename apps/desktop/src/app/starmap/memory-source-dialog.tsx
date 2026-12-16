@@ -107,9 +107,11 @@ function SourceRow({
   return (
     <li className="flex items-center gap-3 rounded-md border border-border/60 px-3 py-2">
       <div className="min-w-0 flex-1">
-        <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">{isChat ? copy.chat : copy.file}</div>
+        <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
+          {isChat ? copy.chat : copy.file}
+        </div>
         <div className="truncate text-sm" title={name}>
-          {name}
+          {isChat ? name : name?.split(/[\\/]/).pop()}
         </div>
         {!sourceRef.available ? (
           <div className="text-xs text-muted-foreground">
@@ -139,7 +141,7 @@ function VersionBlock({
   const savedAt = version.saved_at ? Date.parse(version.saved_at) : NaN
 
   return (
-    <section className="grid gap-2">
+    <section className="grid min-w-0 gap-2">
       <div className="text-sm font-medium">
         {originLabel(version.origin, copy)}
         {Number.isFinite(savedAt) ? (
@@ -147,7 +149,7 @@ function VersionBlock({
         ) : null}
       </div>
       {version.sources.length ? (
-        <ul className="grid gap-2">
+        <ul className="grid min-w-0 gap-2">
           {version.sources.map(ref => (
             <SourceRow
               copy={copy}
@@ -166,7 +168,7 @@ function VersionBlock({
 
 function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: () => void; state: TranscriptState }) {
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="truncate text-sm font-medium">
           {state.status === 'ready' ? state.title || copy.untitledChat : copy.chat}
@@ -182,7 +184,7 @@ function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: ()
       ) : (
         <>
           <p className="text-xs text-muted-foreground">{copy.readOnlyNote}</p>
-          <ol aria-label={copy.chat} className="grid max-h-[50vh] gap-2 overflow-y-auto">
+          <ol aria-label={copy.chat} className="grid min-w-0 max-h-[50vh] gap-2 overflow-y-auto">
             {state.messages
               .filter(message => message.role === 'user' || message.role === 'assistant')
               .map((message, i) => (
@@ -190,7 +192,7 @@ function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: ()
                   <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
                     {message.role === 'user' ? copy.roleUser : copy.roleAssistant}
                   </div>
-                  <div className="whitespace-pre-wrap break-words text-sm">{messageText(message)}</div>
+                  <div className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{messageText(message)}</div>
                 </li>
               ))}
           </ol>
@@ -280,7 +282,7 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
 
   return (
     <Dialog onOpenChange={value => !value && onClose()} open={Boolean(view)}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-lg grid-cols-1">
         <DialogHeader>
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="truncate">{view?.label}</DialogDescription>
@@ -290,11 +292,13 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
         ) : !source ? (
           <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
         ) : source.attributed ? (
-          <div className="grid gap-4">
+          <div className="grid min-w-0 gap-4">
             <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
             {source.history.length ? (
-              <div className="grid gap-3 border-t border-border/60 pt-3">
-                <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">{copy.earlierVersions}</div>
+              <div className="grid min-w-0 gap-3 border-t border-border/60 pt-3">
+                <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
+                  {copy.earlierVersions}
+                </div>
                 {source.history.map((version, i) => (
                   <VersionBlock copy={copy} key={i} onViewChat={ref => void viewChat(ref)} version={version} />
                 ))}

@@ -82,7 +82,7 @@ describe('Where this came from', () => {
     const [current, earlier] = screen.getAllByRole('button', { name: 'View chat' }) as HTMLButtonElement[]
     expect(current.disabled).toBe(false)
     expect(earlier.disabled).toBe(true)
-    expect(screen.getByText('/work/lease.txt')).toBeTruthy()
+    expect(screen.getByText('lease.txt').title).toBe('/work/lease.txt')
     expect(screen.queryByRole('button', { name: 'Show in folder' })).toBeNull()
     expect(screen.getByText('Unavailable: the file is gone')).toBeTruthy()
     expect(screen.getByText('Unavailable: the chat was deleted')).toBeTruthy()

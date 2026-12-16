@@ -20,8 +20,8 @@ from hermes_constants import is_termux as _is_termux_environment
 from rich.markup import escape as _escape
 from utils import base_url_hostname
 
-from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice
-from hermes_cli.cli_modal_mixin import _gated_confirm, _persist_always
+from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice, mcp_reload_opt_out
+from hermes_cli.cli_modal_mixin import _gated_confirm
 from hermes_cli.colors import Colors as _Colors
 
 CONFIG_WATCH_INTERVAL = 5.0  # seconds between config.yaml stat() calls
@@ -1032,16 +1032,14 @@ class CLIInfoMixin:
                 title=t("cli.reload_mcp.title"),
                 detail=t("cli.reload_mcp.detail"),
                 choices=_reload_mcp_choices(),
-                unchanged=t("cli.reload_mcp.unchanged"),
-                always_msg=t("cli.reload_mcp.always_msg"),
-                save_always=False)
+                unchanged=t("cli.reload_mcp.unchanged"))
         if choice is None:
             return
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._reload_mcp()
-        if choice == "always":
-            _persist_always(MCP_RELOAD_GATE, always_msg=t("cli.reload_mcp.always_msg"),
-                            once_verb=t("cli.reload_mcp.once_verb"))
+        # The gateway's own rule and words: saved, the prompt is now off; not saved, it stays on.
+        if line := mcp_reload_opt_out(choice)[1]:
+            print(f"  {line}")
 
     def _reload_gateway_mcp(self, connection):
         """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's

@@ -1284,7 +1284,8 @@ class GatewaySlashCommandsMixin(
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``. A word typed
         after it (``/reload mcp now|always|cancel``) is that answer, as on the RPC transports."""
-        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, mcp_reload_choice, mcp_reload_opt_out
+        from approval.slash_confirm import (MCP_RELOAD_GATE, clear, gate_on, get_pending, mcp_reload_choice,
+                                            mcp_reload_opt_out)
         session_key = self._session_key_for_source(event.source)
 
         async def _on_confirm(choice: str) -> Optional[str]:
@@ -1299,6 +1300,10 @@ class GatewaySlashCommandsMixin(
 
         typed = (event.get_command_args().split(maxsplit=1) + [""])[1]
         if (choice := mcp_reload_choice({"answer": typed})) is not None:
+            # A typed answer settles an earlier /reload mcp prompt too: left live, its button or a bare
+            # "yes" would reload a second time.
+            if (pending := get_pending(session_key)) and pending.get("command") == "reload mcp":
+                clear(session_key, confirm_id=pending["confirm_id"])
             return await _on_confirm(choice)
         # Read the gate fresh from disk so a prior "always" click takes effect on the next
         # invocation without restarting the gateway.

@@ -143,5 +143,5 @@ it('keeps a missing connection identifier out of the Markdown error', async () =
   mount()
   fireEvent.click(await screen.findByRole('button', { name: 'brief-2.md · Another machine' }))
   await screen.findByRole('button', { name: 'Retry' })
-  expect(document.body.textContent).not.toContain('b77unregistered')
+  expect(screen.queryAllByText(/b77unregistered/)).toHaveLength(0)
 })

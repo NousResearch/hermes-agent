@@ -279,8 +279,8 @@ class SubagentLedger(Protocol):
         """Right before dispatch, in one write: None while the row is ``claimed`` by an automatic continue whose parent still wants it; a superseded parent notes the row ``superseded`` (as an unstarted claim) and answers ``"<AUTO_RESUME_CANCELLED>: <note>"``; any other row answers :data:`AUTO_RESUME_CANCELLED`."""
         ...
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
-        """A continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
+        """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:

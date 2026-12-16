@@ -1,0 +1,24 @@
+/* Model picker menu: pinned chrome, flexible list.
+   The content is a flex column, so the search/filter row and the footer keep
+   their natural height while the model list takes whatever is left. Before
+   this, the list was capped at 30dvh, which left a tall window using a third
+   of its height for rows and the rest empty. The list keeps that cap in its own
+   classes and releases it only under the catalog surface marker, so a host
+   without the marker is unchanged. */
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] > :not([data-slot='model-catalog-menu']) {
+  flex: 0 0 auto;
+}
+
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] > [data-slot='model-catalog-menu'] {
+  flex: 1 1 auto;
+  max-height: none;
+  /* The 150px floor the old cap always kept. Without it a tall footer and a short window let the
+     flex row squeeze the list to a couple of pixels; when the chrome and this floor exceed the
+     room, the menu scrolls instead. */
+  min-height: 150px;
+}

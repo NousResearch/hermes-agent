@@ -49,9 +49,10 @@ def forecast_checks(
             fires.append(stored)
         cursor = stored.isoformat()
     if parsed["kind"] == "once":
-        # The parsed instant itself: ``compute_next_run`` judges a one-shot against the wall clock,
-        # not against ``start``.
-        run_at = _aware(parsed.get("run_at"))
+        # The saved fire when there is one (``saved_next_fire`` keeps a one-shot the scan still
+        # runs), else the parsed instant itself: ``compute_next_run`` judges a one-shot against the
+        # wall clock, not against ``start``.
+        run_at = _aware(next_run_at) or _aware(parsed.get("run_at"))
         fires = [run_at] if run_at is not None and start <= run_at <= end else []
     elif stored is None or stored <= end:
         while len(fires) < _MAX_CHECKS:
@@ -81,11 +82,14 @@ def _aware(stamp: Optional[str]) -> Optional[datetime]:
 
 def saved_next_fire(job: dict[str, Any], now: datetime) -> Optional[str]:
     """The saved job's next fire as the due scan reads it, for ``forecast_checks(next_run_at=)``. A
-    legacy naive stamp is a wall clock in the job's zone. A fire already past still runs at the next
-    tick (returned as ``now``) when it is within the job's grace or the job catches up; otherwise the
-    scheduler skips it and None lets the count restart from now."""
+    legacy naive stamp goes through the scan's ``_ensure_aware`` (system-local wall time, converted
+    into the job's zone). Lateness is elapsed real time, never a wall-clock difference, so a
+    daylight-saving change neither hides nor invents an hour. A fire already past still runs at the
+    next tick (returned as ``now``) within its grace (a one-shot's is ``ONESHOT_GRACE_SECONDS``) or
+    when the job catches up (a one-shot only with an explicit ``catch_up``); otherwise the scheduler
+    skips it and None lets the count restart from now."""
     from cron import jobs_time
-    from cron.jobs import _compute_grace_seconds, _ensure_aware
+    from cron.jobs import ONESHOT_GRACE_SECONDS, _compute_grace_seconds, _elapsed_seconds, _ensure_aware
     from cron.missed_runs import job_catches_up
 
     stamp = job.get("next_run_at")
@@ -95,10 +99,13 @@ def saved_next_fire(job: dict[str, Any], now: datetime) -> Optional[str]:
         fire = _ensure_aware(datetime.fromisoformat(stamp), jobs_time.zone_for_job(job))
     except ValueError:
         return None
-    if fire >= now:
+    late = _elapsed_seconds(now, fire)
+    if late <= 0:
         return fire.isoformat()
-    late = (now - fire).total_seconds()
-    if late <= _compute_grace_seconds(job.get("schedule") or {}, job.get("grace_minutes")) or job_catches_up(job):
+    schedule = job.get("schedule") or {}
+    grace = (ONESHOT_GRACE_SECONDS if schedule.get("kind") == "once"
+             else _compute_grace_seconds(schedule, job.get("grace_minutes")))
+    if late <= grace or job_catches_up(job):
         return now.isoformat()
     return None
 

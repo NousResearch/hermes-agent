@@ -174,13 +174,46 @@ def test_forecast_reads_a_saved_fire_the_way_the_due_scan_does(owner):
         jobs.update_job(job_id, {'next_run_at': next_run_at, **fields})
         return cron_routes._cron_forecast_sync('every 2d', None, 0, None, 'default', job_id)['checks']
 
-    # A legacy naive stamp is a wall clock in the job's zone, as the scheduler reads it.
+    # A legacy naive stamp reads as the scheduler reads it (no naive-vs-aware TypeError).
     assert checks((now + timedelta(hours=1)).replace(tzinfo=None).isoformat()) == 1
     # A fire the ticker has not reached yet still runs at the next tick.
     assert checks((now - timedelta(seconds=30)).isoformat()) == 1
     # Past its grace it runs once only when the job catches up; otherwise the scheduler skips it.
     assert checks((now - timedelta(hours=3)).isoformat(), catch_up=True) == 1
     assert checks((now - timedelta(hours=3)).isoformat(), catch_up=False) == 0
+
+
+@pytest.mark.parametrize(('schedule', 'stored', 'at', 'catch_up'), [
+    ('every 2h', '2026-03-08T06:30:00+00:00', '2026-03-08T07:10:00+00:00', False),  # spring forward
+    ('every 2h', '2026-11-01T04:50:00+00:00', '2026-11-01T06:10:00+00:00', False),  # fall back
+    ('every 30m', '2026-11-01T05:20:00+00:00', '2026-11-01T06:10:00+00:00', True),  # repeated hour
+    (None, '2026-06-01T13:00:00+00:00', '2026-06-01T13:00:30+00:00', None),  # one-shot in its grace
+    (None, '2026-06-01T13:00:00+00:00', '2026-06-01T13:10:00+00:00', True),  # one-shot catching up
+    (None, '2026-06-01T13:00:00+00:00', '2026-06-01T13:10:00+00:00', None),  # one-shot missed
+])
+def test_forecast_counts_a_check_now_exactly_when_the_due_scan_runs_it(owner, monkeypatch, schedule, stored, at,
+                                                                        catch_up):
+    # New York wall clocks: lateness is elapsed time, so a daylight-saving hour neither hides nor
+    # invents a due fire.
+    ny = ZoneInfo('America/New_York')
+    clock = {'now': datetime(2026, 1, 1, tzinfo=ny)}
+    monkeypatch.setattr(hermes_time, 'get_timezone', lambda: ny)
+    monkeypatch.setattr(cron_routes, '_get_timezone', lambda: ny)
+    monkeypatch.setattr(hermes_time, 'now', lambda: clock['now'])
+    monkeypatch.setattr(jobs, '_hermes_now', lambda: clock['now'])
+    schedule = schedule or datetime.fromisoformat(stored).astimezone(ny).isoformat()
+    job_id = jobs.create_job(prompt='p', name='dst', schedule=schedule)['id']
+    fields = {'next_run_at': datetime.fromisoformat(stored).astimezone(ny).isoformat()}
+    if catch_up is not None:
+        fields['catch_up'] = catch_up
+    jobs.update_job(job_id, fields)
+    clock['now'] = datetime.fromisoformat(at).astimezone(ny)
+    first = cron_routes._cron_forecast_sync(schedule, None, 0, None, 'default', job_id)['first_at']
+    runs = any(job['id'] == job_id for job in jobs.get_due_jobs())
+    # Timestamps: PEP 495 makes an inter-zone ``==`` false inside the repeated hour.
+    first_ts, now_ts = first and datetime.fromisoformat(first).timestamp(), clock['now'].timestamp()
+    assert (first_ts == now_ts) == runs
+    assert first_ts is None or first_ts >= now_ts
 
 
 def test_saving_an_unchanged_interval_keeps_the_fire_its_forecast_showed(owner):

@@ -1,0 +1,19 @@
+name: scheduled-messages
+repo: https://github.com/sadeghvalian/hermes-scheduled-messages
+sha: 19c1cdb4bb19a8bf1f556095b1f85f7be814fbba
+title: "Scheduled Messages"
+description: "Queue a message in any chat and have it sent once, at the time you choose, from a clock button next to Send. Each message is a one-shot, no-agent Hermes cron job; at the set time it resumes that chat with the message, and an optional retry re-sends it 30 minutes later (up to 3 times) when the provider was rate-limited, out of credits or unavailable. Disclosure — creates and removes the user's own Hermes cron jobs; writes a shared runner and a one-line stub per message to HERMES_HOME/scripts/scheduled-messages/ (cron runs scripts only from there); stores messages and send logs in HERMES_HOME/plugin-data/scheduled-messages/; at the scheduled time runs hermes chat --resume <chat> --query-file <message> -Q as a detached background process with the user's normal approval settings (never --yolo). No network calls of its own, no credentials, no telemetry."
+maintainer: sadeghvalian
+tier: community
+category: automation
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/sadeghvalian/hermes-scheduled-messages#readme
+version: "0.1.0"
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/sadeghvalian/hermes-scheduled-messages/19c1cdb4bb19a8bf1f556095b1f85f7be814fbba/docs/preview.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

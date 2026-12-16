@@ -360,7 +360,7 @@ it('a redial to the same endpoint keeps the draft and sends it there', async () 
 it('a primary socket redialed in place for a named door moves that door like a secondary dial', async () => {
   const { freshDraftEndpointGeneration } = await import('./fresh-draft-owners')
   const door = '@profile-door::research'
-  const primary = (baseUrl: string) => ({ connectionId: null, mode: 'remote' as const, profile: 'research', baseUrl })
+  const primary = (baseUrl: string) => ({ mode: 'remote' as const, profile: 'research', baseUrl })
   setPrimaryGatewayConnection(primary('http://a.invalid:9119'), 'research')
   setPrimaryGatewayConnection(primary('http://a.invalid:9119'), 'research')
   expect(freshDraftEndpointGeneration(door)).toBe(0)

@@ -228,7 +228,27 @@ class _GitHold:
                              f"and {self._held_looks} looks "
                              f"(index.lock={lock.is_file()}, git children: {gits or 'none'})"))
             return None
+        _freeze_gits(proc)
         return f"git {seen[0]} (pid {seen[1]}) held writing {self.path}, .git/index.lock held"
+
+
+def _freeze_gits(proc) -> None:
+    """Suspend every git of the update tree at the held point, before the tree kill.
+
+    ``taskkill /T`` ends the tree one process at a time, leaves first, so the hold filter can die
+    before the git it holds. A smudge filter that fails is not ``required``: git then writes the
+    unfiltered blob and carries on, so a slow walk let the held git write the very file the cell
+    needs unlinked (``hermes_bootstrap.py`` present at the target, index.lock and HEAD still
+    pre-update). A suspended git runs nothing more and still dies to the same taskkill, like the
+    whole tree at once in a power cut. A git that already exited is skipped; any other refusal is a
+    harness verdict (``_kill_when`` kills the tree and re-raises).
+    """
+    for child in descendants(proc):
+        try:
+            if "git" in child.name().lower():
+                child.suspend()
+        except psutil.NoSuchProcess:
+            continue
 
 
 HOLD_SETTLE_SECONDS = 30.0

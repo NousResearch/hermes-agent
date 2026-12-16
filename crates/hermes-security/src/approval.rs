@@ -525,9 +525,13 @@ impl ApprovalEngine {
                 RiskLevel::Medium,
                 format!("tool '{tool_name}' mutates persistent state"),
             ),
-            "read_file" | "search_files" | "todo" => {
+            "read_file" | "search_files" => {
                 self.decide_by_risk(RiskLevel::Low, format!("tool '{tool_name}' is read-only"))
             }
+            "todo" => self.decide_by_risk(
+                RiskLevel::Low,
+                "tool 'todo' mutates only bounded session-local in-memory state".to_owned(),
+            ),
             unknown => {
                 self.decide_by_risk(RiskLevel::Medium, format!("unrecognized tool '{unknown}'"))
             }

@@ -1,7 +1,9 @@
 //! Planning, persistent state, skills, clarification, and delegation tools.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -16,10 +18,31 @@ use crate::trait_def::{Tool, ToolContext, ToolResult};
 
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
+const MAX_SEARCH_QUERY_BYTES: usize = 512;
+const DEFAULT_MEMORY_LIST_LIMIT: usize = 50;
+const MAX_MEMORY_LIST_LIMIT: usize = 100;
 const MAX_MEMORY_KEY_BYTES: usize = 128;
 const MAX_MEMORY_CONTENT_BYTES: usize = 4_096;
 const MAX_MEMORY_TAGS: usize = 16;
 const MAX_MEMORY_TAG_BYTES: usize = 48;
+const MAX_STRING_ARRAY_ITEMS: usize = 64;
+const MAX_STRING_ARRAY_ITEM_BYTES: usize = 256;
+const MAX_TODO_SESSIONS: usize = 256;
+const MAX_TODO_ITEMS_PER_SESSION: usize = 128;
+const MAX_TODO_TEXT_BYTES: usize = 1_024;
+const MAX_CRON_JOBS_PER_SESSION: usize = 64;
+const MAX_CRON_NAME_BYTES: usize = 128;
+const MAX_CRON_SCHEDULE_BYTES: usize = 256;
+const MAX_CRON_PROMPT_BYTES: usize = 8_192;
+const MAX_CRON_PLATFORM_BYTES: usize = 64;
+const MAX_SKILL_VIEW_BYTES: usize = 128 * 1024;
+const MAX_DELEGATE_TASK_BYTES: usize = 16 * 1024;
+const MAX_DELEGATE_CONTEXT_BYTES: usize = 16 * 1024;
+const MAX_DELEGATE_LABEL_BYTES: usize = 64;
+const MAX_DELEGATE_CHILDREN_PER_SESSION: usize = 16;
+const MAX_DELEGATE_SESSIONS: usize = 256;
+const DELEGATE_CAPPED_TTL: Duration = Duration::from_hours(24);
+const MAX_PARENT_WALK_HOPS: usize = 64;
 
 /// One item in the in-memory planning checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,12 +55,48 @@ pub struct TodoItem {
     pub done: bool,
 }
 
-type SessionChecklistMap = HashMap<SessionId, (u64, Vec<TodoItem>)>;
+#[derive(Debug)]
+struct SessionChecklist {
+    next_id: u64,
+    last_touched: u64,
+    items: Vec<TodoItem>,
+}
 
-/// Session-scoped task checklists shared by clones of the tool.
+#[derive(Debug, Default)]
+struct TodoStore {
+    tick: u64,
+    sessions: HashMap<SessionId, SessionChecklist>,
+}
+
+impl TodoStore {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn evict_oldest_if_full(&mut self, incoming: &SessionId) {
+        if self.sessions.contains_key(incoming) || self.sessions.len() < MAX_TODO_SESSIONS {
+            return;
+        }
+        let oldest = self
+            .sessions
+            .iter()
+            .min_by(|(left_id, left), (right_id, right)| {
+                left.last_touched
+                    .cmp(&right.last_touched)
+                    .then_with(|| left_id.as_str().cmp(right_id.as_str()))
+            })
+            .map(|(id, _)| id.clone());
+        if let Some(id) = oldest {
+            self.sessions.remove(&id);
+        }
+    }
+}
+
+/// Bounded, session-scoped task checklists shared by clones of the tool.
 #[derive(Debug, Clone)]
 pub struct TodoTool {
-    sessions: Arc<Mutex<SessionChecklistMap>>,
+    sessions: Arc<Mutex<TodoStore>>,
 }
 
 impl Default for TodoTool {
@@ -51,11 +110,19 @@ impl TodoTool {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(TodoStore::default())),
         }
     }
 
-    fn sessions(&self) -> HermesResult<MutexGuard<'_, SessionChecklistMap>> {
+    /// Remove and discard any checklist stored for `session_id`, returning
+    /// `true` when an entry was removed.
+    pub fn evict_session(&self, session_id: &SessionId) -> bool {
+        self.sessions
+            .lock()
+            .is_ok_and(|mut store| store.sessions.remove(session_id).is_some())
+    }
+
+    fn sessions(&self) -> HermesResult<MutexGuard<'_, TodoStore>> {
         self.sessions
             .lock()
             .map_err(|_| HermesError::Tool("todo checklist mutex is poisoned".to_owned()))
@@ -81,7 +148,7 @@ impl Tool for TodoTool {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["add", "list", "toggle", "clear"]},
-                "text": {"type": "string"},
+                "text": {"type": "string", "maxLength": MAX_TODO_TEXT_BYTES},
                 "id": {"type": "integer", "minimum": 1}
             },
             "required": ["action"],
@@ -92,13 +159,28 @@ impl Tool for TodoTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         match action(&args)? {
             "add" => {
-                let text = required_any_string(&args, &["text", "item", "task"])?;
-                let mut sessions = self.sessions()?;
-                let (next_id, items) = sessions
+                let raw_text = raw_required_any_string(&args, &["text", "item", "task"])?;
+                validate_inline_text("todo", "text", raw_text, MAX_TODO_TEXT_BYTES)?;
+                let text = raw_text.trim();
+                let mut store = self.sessions()?;
+                store.evict_oldest_if_full(&ctx.session_id);
+                let touched = store.next_tick();
+                let checklist = store
+                    .sessions
                     .entry(ctx.session_id.clone())
-                    .or_insert_with(|| (1, Vec::new()));
-                let id = *next_id;
-                *next_id = next_id.checked_add(1).ok_or_else(|| {
+                    .or_insert_with(|| SessionChecklist {
+                        next_id: 1,
+                        last_touched: touched,
+                        items: Vec::new(),
+                    });
+                checklist.last_touched = touched;
+                if checklist.items.len() >= MAX_TODO_ITEMS_PER_SESSION {
+                    return Err(HermesError::Validation(format!(
+                        "todo list cannot exceed {MAX_TODO_ITEMS_PER_SESSION} items per session"
+                    )));
+                }
+                let id = checklist.next_id;
+                checklist.next_id = checklist.next_id.checked_add(1).ok_or_else(|| {
                     HermesError::Tool("todo item identifier space exhausted".to_owned())
                 })?;
                 let item = TodoItem {
@@ -106,25 +188,43 @@ impl Tool for TodoTool {
                     text: text.to_owned(),
                     done: false,
                 };
-                items.push(item.clone());
+                checklist.items.push(item.clone());
                 json_output(json!({"action": "add", "item": item}))
             }
             "list" => {
-                let sessions = self.sessions()?;
-                let items = sessions
-                    .get(&ctx.session_id)
-                    .map_or_else(Vec::new, |(_, items)| items.clone());
+                let mut store = self.sessions()?;
+                let items = if store.sessions.contains_key(&ctx.session_id) {
+                    let touched = store.next_tick();
+                    store
+                        .sessions
+                        .get_mut(&ctx.session_id)
+                        .map_or_else(Vec::new, |checklist| {
+                            checklist.last_touched = touched;
+                            checklist.items.clone()
+                        })
+                } else {
+                    Vec::new()
+                };
                 json_output(json!({"action": "list", "items": items, "count": items.len()}))
             }
             "toggle" => {
-                let id = args.get("id").and_then(Value::as_u64).ok_or_else(|| {
-                    HermesError::Validation("toggle requires a positive integer 'id'".to_owned())
-                })?;
-                let mut sessions = self.sessions()?;
-                let Some((_, items)) = sessions.get_mut(&ctx.session_id) else {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .filter(|value| *value >= 1)
+                    .ok_or_else(|| {
+                        HermesError::Validation(
+                            "toggle requires a positive integer 'id'".to_owned(),
+                        )
+                    })?;
+                let mut store = self.sessions()?;
+                let touched = store.next_tick();
+                let Some(checklist) = store.sessions.get_mut(&ctx.session_id) else {
                     return Err(HermesError::NotFound(format!("todo item {id}")));
                 };
-                let item = items
+                checklist.last_touched = touched;
+                let item = checklist
+                    .items
                     .iter_mut()
                     .find(|item| item.id == id)
                     .ok_or_else(|| HermesError::NotFound(format!("todo item {id}")))?;
@@ -134,8 +234,9 @@ impl Tool for TodoTool {
             "clear" => {
                 let removed = self
                     .sessions()?
+                    .sessions
                     .remove(&ctx.session_id)
-                    .map_or(0, |(_, items)| items.len());
+                    .map_or(0, |checklist| checklist.items.len());
                 json_output(json!({"action": "clear", "removed": removed, "items": []}))
             }
             other => Err(unsupported_action("todo", other)),
@@ -178,8 +279,9 @@ impl Tool for MemoryTool {
                 "key": {"type": "string"},
                 "content": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
-                "query": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 0, "maximum": MAX_SEARCH_LIMIT}
+                "query": {"type": "string", "maxLength": MAX_SEARCH_QUERY_BYTES},
+                "limit": {"type": "integer", "minimum": 0, "maximum": MAX_MEMORY_LIST_LIMIT},
+                "offset": {"type": "integer", "minimum": 0}
             },
             "required": ["action"],
             "additionalProperties": false
@@ -195,8 +297,26 @@ impl Tool for MemoryTool {
         match action(&args)? {
             "list" => {
                 let scope = optional_scope(&args)?;
-                let entries = ctx.store.list_memory(scope)?;
-                json_output(json!({"action": "list", "entries": entries, "count": entries.len()}))
+                let limit = optional_usize(
+                    &args,
+                    "limit",
+                    DEFAULT_MEMORY_LIST_LIMIT,
+                    MAX_MEMORY_LIST_LIMIT,
+                )?;
+                let offset = optional_usize(&args, "offset", 0, usize::MAX)?;
+                let all_entries = ctx.store.list_memory(scope)?;
+                let total = all_entries.len();
+                let entries: Vec<_> = all_entries.into_iter().skip(offset).take(limit).collect();
+                let truncated = offset.saturating_add(entries.len()) < total;
+                json_output(json!({
+                    "action": "list",
+                    "entries": entries,
+                    "count": entries.len(),
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit,
+                    "truncated": truncated,
+                }))
             }
             "upsert" => {
                 let scope = optional_scope(&args)?.unwrap_or(MemoryScope::Agent);
@@ -227,7 +347,7 @@ impl Tool for MemoryTool {
                 )
             }
             "search" => {
-                let query = required_string(&args, "query")?;
+                let query = validated_search_query(&args)?;
                 let limit = search_limit(&args)?;
                 let entries = ctx.store.search_memory(query, limit)?;
                 json_output(
@@ -269,7 +389,7 @@ impl Tool for SessionSearchTool {
         json!({
             "type": "object",
             "properties": {
-                "query": {"type": "string"},
+                "query": {"type": "string", "maxLength": MAX_SEARCH_QUERY_BYTES},
                 "limit": {"type": "integer", "minimum": 0, "maximum": MAX_SEARCH_LIMIT}
             },
             "required": ["query"],
@@ -278,7 +398,7 @@ impl Tool for SessionSearchTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        let query = required_string(&args, "query")?;
+        let query = validated_search_query(&args)?;
         let limit = search_limit(&args)?;
         let hits = ctx.store.search_session(&ctx.session_id, query, limit)?;
         json_output(json!({"query": query, "hits": hits, "count": hits.len()}))
@@ -344,7 +464,31 @@ impl Tool for SkillsTool {
                 json_output(json!({"action": "list", "skills": skills, "count": skills.len()}))
             }
             "search" => {
-                let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let query = match raw_optional_string(&args, "query")? {
+                    None | Some("") => "",
+                    Some(raw) if raw.trim().is_empty() => {
+                        if raw.len() > MAX_SEARCH_QUERY_BYTES {
+                            return Err(HermesError::Validation(format!(
+                                "skills query must not exceed {MAX_SEARCH_QUERY_BYTES} bytes"
+                            )));
+                        }
+                        if raw.chars().any(|character| {
+                            character.is_control()
+                                || is_unicode_line_break(character)
+                                || is_dangerous_invisible(character)
+                        }) {
+                            return Err(HermesError::Validation(
+                                "skills query contains a forbidden control or line-break character"
+                                    .to_owned(),
+                            ));
+                        }
+                        ""
+                    }
+                    Some(raw) => {
+                        validate_inline_text("skills", "query", raw, MAX_SEARCH_QUERY_BYTES)?;
+                        raw.trim()
+                    }
+                };
                 let skills = ctx.skills.search(query)?;
                 json_output(
                     json!({"action": "search", "query": query, "skills": skills, "count": skills.len()}),
@@ -354,9 +498,16 @@ impl Tool for SkillsTool {
                 let name = required_string(&args, "name")?;
                 let result = ctx.skills.get(name)?;
                 match result {
-                    Some((record, body)) => json_output(json!({
-                        "action": "get", "found": true, "skill": record, "body": body
-                    })),
+                    Some((record, body)) => {
+                        let (body, truncated) = bounded_skill_body(&body);
+                        json_output(json!({
+                            "action": "get",
+                            "found": true,
+                            "skill": record,
+                            "body": body,
+                            "truncated": truncated,
+                        }))
+                    }
                     None => json_output(json!({"action": "get", "found": false, "name": name})),
                 }
             }
@@ -369,7 +520,7 @@ impl Tool for SkillsTool {
                     .map_err(|error| {
                         HermesError::Validation(format!("invalid skill frontmatter: {error}"))
                     })?;
-                let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+                let body = raw_optional_string(&args, "body")?.unwrap_or("");
                 let skill = ctx.skills.create(&frontmatter, body)?;
                 json_output(json!({"action": "create", "skill": skill}))
             }
@@ -395,7 +546,7 @@ impl Tool for SkillsTool {
     }
 }
 
-/// Load a complete skill rulebook without preview or result-budget truncation.
+/// Load a skill rulebook by name, capped at 128 KiB on UTF-8 boundaries.
 #[derive(Debug, Clone, Default)]
 pub struct SkillViewTool;
 
@@ -435,13 +586,16 @@ impl Tool for SkillViewTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let name = required_string(&args, "name")?;
         match ctx.skills.get(name)? {
-            Some((skill, body)) => json_output(json!({
-                "success": true,
-                "name": skill.name,
-                "skill": skill,
-                "content": body,
-                "truncated": false
-            })),
+            Some((skill, body)) => {
+                let (content, truncated) = bounded_skill_body(&body);
+                json_output(json!({
+                    "success": true,
+                    "name": skill.name,
+                    "skill": skill,
+                    "content": content,
+                    "truncated": truncated
+                }))
+            }
             None => json_output(json!({
                 "success": false,
                 "name": name,
@@ -483,10 +637,10 @@ impl Tool for CronTool {
             "properties": {
                 "action": {"type": "string", "enum": ["list", "create", "delete"]},
                 "id": {"type": "string"},
-                "name": {"type": "string"},
-                "schedule": {"type": "string", "description": "Five-field cron expression, @ macro, interval, or supported natural-language schedule"},
-                "prompt": {"type": "string"},
-                "platform": {"type": "string", "default": "cli"},
+                "name": {"type": "string", "maxLength": MAX_CRON_NAME_BYTES},
+                "schedule": {"type": "string", "maxLength": MAX_CRON_SCHEDULE_BYTES, "description": "Five-field cron expression, @ macro, interval, or supported natural-language schedule"},
+                "prompt": {"type": "string", "maxLength": MAX_CRON_PROMPT_BYTES},
+                "platform": {"type": "string", "default": "cli", "maxLength": MAX_CRON_PLATFORM_BYTES},
                 "target": {"type": "string"},
                 "enabled": {"type": "boolean", "default": true},
                 "next_run_at": {"type": "string", "format": "date-time"}
@@ -513,54 +667,69 @@ impl Tool for CronTool {
                         "'id' is assigned by the server and cannot be supplied".to_owned(),
                     ));
                 }
-                if args
-                    .get("target")
-                    .is_some_and(|value| !value.is_null() && !value.is_string())
-                {
-                    return Err(HermesError::Validation(
-                        "'target' must be a string matching the current session".to_owned(),
-                    ));
-                }
-                if args
-                    .get("next_run_at")
-                    .is_some_and(|value| !value.is_null() && !value.is_string())
-                {
-                    return Err(HermesError::Validation(
-                        "'next_run_at' must be an RFC 3339 string".to_owned(),
-                    ));
-                }
-                if optional_string(&args, "target")
+                if optional_string(&args, "target")?
                     .is_some_and(|target| target != ctx.session_id.as_str())
                 {
                     return Err(HermesError::Validation(
                         "'target' must match the current session".to_owned(),
                     ));
                 }
-                let name = required_string(&args, "name")?;
-                let schedule =
-                    hermes_cron::parse_schedule_input(required_string(&args, "schedule")?)?;
+                let raw_name = raw_required_string(&args, "name")?;
+                validate_inline_text("cron", "name", raw_name, MAX_CRON_NAME_BYTES)?;
+                let name = raw_name.trim();
+                let raw_schedule = raw_required_string(&args, "schedule")?;
+                validate_inline_text("cron", "schedule", raw_schedule, MAX_CRON_SCHEDULE_BYTES)?;
+                let schedule = hermes_cron::parse_schedule_input(raw_schedule.trim())?;
                 let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
                 let now = Utc::now();
-                let prompt = required_string(&args, "prompt")?;
-                let id = format!("cron-{}", Uuid::new_v4());
-                let platform = optional_string(&args, "platform").unwrap_or("cli");
-                let next_run_at = optional_string(&args, "next_run_at")
-                    .map(|raw| {
-                        DateTime::parse_from_rfc3339(raw)
-                            .map(|value| value.with_timezone(&Utc))
-                            .map_err(|error| {
-                                HermesError::Validation(format!(
-                                    "'next_run_at' must be RFC 3339: {error}"
-                                ))
-                            })
-                    })
-                    .transpose()?
-                    .or_else(|| parsed_expr.next_after(now));
-                if next_run_at.is_some_and(|run_at| run_at < now) {
+                let next_occurrence = parsed_expr.next_after(now).ok_or_else(|| {
+                    HermesError::Validation(format!(
+                        "cron schedule '{schedule}' has no future occurrence"
+                    ))
+                })?;
+                let raw_prompt = raw_required_string(&args, "prompt")?;
+                validate_multiline_text("cron", "prompt", raw_prompt, MAX_CRON_PROMPT_BYTES)?;
+                let prompt = raw_prompt.trim();
+                let platform = match raw_optional_string(&args, "platform")? {
+                    Some(raw_platform) => {
+                        validate_inline_text(
+                            "cron",
+                            "platform",
+                            raw_platform,
+                            MAX_CRON_PLATFORM_BYTES,
+                        )?;
+                        raw_platform.trim()
+                    }
+                    None => "cli",
+                };
+                let enabled = optional_bool(&args, "enabled", true)?;
+                let next_run_at = match optional_string(&args, "next_run_at")? {
+                    Some(raw) => DateTime::parse_from_rfc3339(raw)
+                        .map(|value| value.with_timezone(&Utc))
+                        .map_err(|error| {
+                            HermesError::Validation(format!(
+                                "'next_run_at' must be RFC 3339: {error}"
+                            ))
+                        })?,
+                    None => next_occurrence,
+                };
+                if next_run_at < now {
                     return Err(HermesError::Validation(
                         "'next_run_at' must not be in the past".to_owned(),
                     ));
                 }
+                let session_job_count = ctx
+                    .store
+                    .list_cron_jobs()?
+                    .into_iter()
+                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+                    .count();
+                if session_job_count >= MAX_CRON_JOBS_PER_SESSION {
+                    return Err(HermesError::Validation(format!(
+                        "cron job limit of {MAX_CRON_JOBS_PER_SESSION} per session reached"
+                    )));
+                }
+                let id = format!("cron-{}", Uuid::new_v4());
                 let job = CronJobRecord {
                     id,
                     name: name.to_owned(),
@@ -568,8 +737,8 @@ impl Tool for CronTool {
                     prompt: prompt.to_owned(),
                     platform: platform.to_owned(),
                     target: Some(ctx.session_id.as_str().to_owned()),
-                    enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                    next_run_at,
+                    enabled,
+                    next_run_at: Some(next_run_at),
                     last_run_at: None,
                     last_status: None,
                     created_at: now,
@@ -633,24 +802,120 @@ impl Tool for ClarifyTool {
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
         let question = required_string(&args, "question")?;
         let options = string_array(args.get("options"))?;
+        let context = optional_string(&args, "context")?;
         json_output(json!({
             "type": "clarification",
             "question": question,
             "options": options,
-            "context": optional_string(&args, "context"),
+            "context": context,
         }))
     }
 }
 
-/// Delegate a task to a configured subagent runner, subject to a depth cap.
-#[derive(Debug, Clone, Default)]
-pub struct DelegateTaskTool;
+#[derive(Debug, Clone, Copy)]
+struct DelegateEntry {
+    tick: u64,
+    count: usize,
+    last_touched_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct DelegateTracker {
+    tick: u64,
+    sessions: HashMap<SessionId, DelegateEntry>,
+}
+
+impl DelegateTracker {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn oldest_matching(&self, predicate: impl Fn(&DelegateEntry) -> bool) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .filter(|(_, entry)| predicate(entry))
+            .min_by(|(left_id, left), (right_id, right)| {
+                left.tick
+                    .cmp(&right.tick)
+                    .then_with(|| left_id.as_str().cmp(right_id.as_str()))
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    fn record_child(&mut self, root_session_id: &SessionId) -> HermesResult<()> {
+        self.record_child_at(root_session_id, Instant::now())
+    }
+
+    fn record_child_at(&mut self, root_session_id: &SessionId, now: Instant) -> HermesResult<()> {
+        if !self.sessions.contains_key(root_session_id)
+            && self.sessions.len() >= MAX_DELEGATE_SESSIONS
+        {
+            let victim = self
+                .oldest_matching(|entry| entry.count < MAX_DELEGATE_CHILDREN_PER_SESSION)
+                .or_else(|| {
+                    self.oldest_matching(|entry| {
+                        now.saturating_duration_since(entry.last_touched_at) >= DELEGATE_CAPPED_TTL
+                    })
+                })
+                .ok_or_else(|| {
+                    HermesError::Validation(
+                        "delegation session tracker capacity reached".to_owned(),
+                    )
+                })?;
+            self.sessions.remove(&victim);
+        }
+        if let Some(existing) = self.sessions.get(root_session_id)
+            && existing.count >= MAX_DELEGATE_CHILDREN_PER_SESSION
+        {
+            return Err(HermesError::Tool(format!(
+                "delegation fan-out cap reached: maximum {MAX_DELEGATE_CHILDREN_PER_SESSION} subtasks per session"
+            )));
+        }
+        let touched = self.next_tick();
+        let entry = self
+            .sessions
+            .entry(root_session_id.clone())
+            .or_insert(DelegateEntry {
+                tick: touched,
+                count: 0,
+                last_touched_at: now,
+            });
+        entry.tick = touched;
+        entry.count += 1;
+        entry.last_touched_at = now;
+        Ok(())
+    }
+}
+
+/// Delegate a task to a configured subagent runner, subject to depth and
+/// per-session fan-out caps.
+#[derive(Debug, Clone)]
+pub struct DelegateTaskTool {
+    tracker: Arc<Mutex<DelegateTracker>>,
+}
+
+impl Default for DelegateTaskTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl DelegateTaskTool {
-    /// Construct a delegation tool.
+    /// Construct a delegation tool with bounded per-session fan-out tracking.
     #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self {
+            tracker: Arc::new(Mutex::new(DelegateTracker::default())),
+        }
+    }
+
+    /// Discard tracked delegation fan-out state for `session_id`, returning
+    /// `true` when an entry was removed.
+    pub fn evict_session(&self, session_id: &SessionId) -> bool {
+        self.tracker
+            .lock()
+            .is_ok_and(|mut tracker| tracker.sessions.remove(session_id).is_some())
     }
 }
 
@@ -672,8 +937,10 @@ impl Tool for DelegateTaskTool {
         json!({
             "type": "object",
             "properties": {
-                "task": {"type": "string"},
-                "context": {"description": "Optional JSON context for the subagent"}
+                "task": {"type": "string", "maxLength": MAX_DELEGATE_TASK_BYTES},
+                "context": {"description": "Optional JSON context for the subagent"},
+                "role": {"type": "string", "maxLength": MAX_DELEGATE_LABEL_BYTES, "description": "Optional subagent role label"},
+                "label": {"type": "string", "maxLength": MAX_DELEGATE_LABEL_BYTES, "description": "Optional alias for the subagent label"}
             },
             "required": ["task"],
             "additionalProperties": false
@@ -687,21 +954,63 @@ impl Tool for DelegateTaskTool {
                 ctx.delegation_depth, ctx.max_delegation_depth
             )));
         }
-        let task = required_string(&args, "task")?;
+        let raw_task = raw_required_string(&args, "task")?;
+        validate_multiline_text("delegation", "task", raw_task, MAX_DELEGATE_TASK_BYTES)?;
+        let task = raw_task.trim();
+        let role = match raw_optional_string(&args, "role")? {
+            Some(raw) => {
+                validate_inline_text("delegation", "role", raw, MAX_DELEGATE_LABEL_BYTES)?;
+                Some(raw.trim().to_owned())
+            }
+            None => None,
+        };
+        let label_override = match raw_optional_string(&args, "label")? {
+            Some(raw) => {
+                validate_inline_text("delegation", "label", raw, MAX_DELEGATE_LABEL_BYTES)?;
+                Some(raw.trim().to_owned())
+            }
+            None => None,
+        };
+        let context_value = args
+            .get("context")
+            .filter(|value| !value.is_null())
+            .cloned();
+        let context_json = match context_value.as_ref() {
+            Some(value) => {
+                let compact = crate::bounded_compact_json(
+                    value,
+                    MAX_DELEGATE_CONTEXT_BYTES,
+                    "delegation context",
+                )
+                .map_err(|error| HermesError::Validation(error.to_string()))?;
+                Some(escape_delegation_context_json(&compact)?)
+            }
+            None => None,
+        };
         let next_depth = ctx
             .delegation_depth
             .checked_add(1)
             .ok_or_else(|| HermesError::Tool("delegation depth overflow".to_owned()))?;
+        let label = role
+            .or(label_override)
+            .unwrap_or_else(|| format!("subagent-d{next_depth}"));
+        let root_session_id = resolve_root_session_id(&ctx.store, &ctx.session_id)?;
+        self.tracker
+            .lock()
+            .map_err(|_| HermesError::Tool("delegation tracker mutex is poisoned".to_owned()))?
+            .record_child(&root_session_id)?;
         if let Some(runner) = ctx.subagent_runner.as_ref() {
-            let label = args
-                .get("role")
-                .or_else(|| args.get("label"))
-                .and_then(Value::as_str)
-                .map_or_else(|| format!("subagent-d{next_depth}"), str::to_owned);
-            let result = runner(task.to_owned(), label).await?;
+            let prompt = match context_json {
+                Some(context) => {
+                    format!("{task}\n\n<delegation_context>\n{context}\n</delegation_context>")
+                }
+                None => task.to_owned(),
+            };
+            let result = runner(prompt, label.clone()).await?;
             return json_output(json!({
                 "delegated": true,
                 "task": task,
+                "label": label,
                 "depth": next_depth,
                 "result": result,
             }));
@@ -711,7 +1020,8 @@ impl Tool for DelegateTaskTool {
             "depth": next_depth,
             "intent": {
                 "task": task,
-                "context": args.get("context").cloned().unwrap_or(Value::Null),
+                "label": label,
+                "context": context_value.unwrap_or(Value::Null),
             },
             "guidance": "No subagent runner is configured; an orchestrator may execute this intent at the indicated depth."
         }))
@@ -737,48 +1047,108 @@ fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
         .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a non-empty string")))
 }
 
-fn required_any_string<'a>(args: &'a Value, keys: &[&str]) -> HermesResult<&'a str> {
-    keys.iter()
-        .find_map(|key| {
-            args.get(*key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
-        .ok_or_else(|| HermesError::Validation(format!("'{}' must be a non-empty string", keys[0])))
+fn raw_required_any_string<'a>(args: &'a Value, keys: &[&str]) -> HermesResult<&'a str> {
+    for key in keys {
+        if let Some(value) = args.get(*key)
+            && !value.is_null()
+        {
+            let text = value.as_str().ok_or_else(|| {
+                HermesError::Validation(format!("'{key}' must be a non-empty string"))
+            })?;
+            if text.trim().is_empty() {
+                return Err(HermesError::Validation(format!(
+                    "'{key}' must be a non-empty string"
+                )));
+            }
+            return Ok(text);
+        }
+    }
+    Err(HermesError::Validation(format!(
+        "'{}' must be a non-empty string",
+        keys[0]
+    )))
 }
 
-fn optional_string<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key)
-        .and_then(Value::as_str)
+fn raw_optional_string<'a>(args: &'a Value, key: &str) -> HermesResult<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(HermesError::Validation(format!("'{key}' must be a string"))),
+    }
+}
+
+fn optional_string<'a>(args: &'a Value, key: &str) -> HermesResult<Option<&'a str>> {
+    Ok(raw_optional_string(args, key)?
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty()))
+}
+
+fn optional_bool(args: &Value, key: &str, default: bool) -> HermesResult<bool> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(HermesError::Validation(format!(
+            "'{key}' must be a boolean"
+        ))),
+    }
+}
+
+fn optional_usize(args: &Value, key: &str, default: usize, max: usize) -> HermesResult<usize> {
+    let raw = match args.get(key) {
+        None | Some(Value::Null) => return Ok(default),
+        Some(value) => value.as_u64().ok_or_else(|| {
+            HermesError::Validation(format!("'{key}' must be a non-negative integer"))
+        })?,
+    };
+    let parsed = usize::try_from(raw)
+        .map_err(|_| HermesError::Validation(format!("'{key}' is too large")))?;
+    if parsed > max {
+        return Err(HermesError::Validation(format!(
+            "'{key}' must not exceed {max}"
+        )));
+    }
+    Ok(parsed)
+}
+
+fn validated_search_query(args: &Value) -> HermesResult<&str> {
+    let raw = raw_required_string(args, "query")?;
+    validate_inline_text("search", "query", raw, MAX_SEARCH_QUERY_BYTES)?;
+    Ok(raw.trim())
 }
 
 fn validate_memory_key(key: &str) -> HermesResult<()> {
-    validate_memory_inline_text("key", key, MAX_MEMORY_KEY_BYTES)
+    validate_inline_text("memory", "key", key, MAX_MEMORY_KEY_BYTES)
 }
 
 fn validate_memory_content(content: &str) -> HermesResult<()> {
-    if content.len() > MAX_MEMORY_CONTENT_BYTES {
+    validate_multiline_text("memory", "content", content, MAX_MEMORY_CONTENT_BYTES)
+}
+
+fn validate_multiline_text(
+    domain: &str,
+    field: &str,
+    value: &str,
+    max_bytes: usize,
+) -> HermesResult<()> {
+    if value.len() > max_bytes {
         return Err(HermesError::Validation(format!(
-            "memory content must not exceed {MAX_MEMORY_CONTENT_BYTES} bytes"
+            "{domain} {field} must not exceed {max_bytes} bytes"
         )));
     }
-    if content.chars().any(|character| {
+    if value.chars().any(|character| {
         (character.is_control() && character != '\n' && character != '\t')
             || is_unicode_line_break(character)
             || is_dangerous_invisible(character)
     }) {
-        return Err(HermesError::Validation(
-            "memory content contains a forbidden control or line-break character".to_owned(),
-        ));
+        return Err(HermesError::Validation(format!(
+            "{domain} {field} contains a forbidden control or line-break character"
+        )));
     }
     Ok(())
 }
 
 fn validated_memory_tags(value: Option<&Value>) -> HermesResult<Vec<String>> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
     let values = value.as_array().ok_or_else(|| {
@@ -794,21 +1164,26 @@ fn validated_memory_tags(value: Option<&Value>) -> HermesResult<Vec<String>> {
         let raw = item.as_str().ok_or_else(|| {
             HermesError::Validation("expected every array item to be a non-empty string".to_owned())
         })?;
-        validate_memory_inline_text("tag", raw, MAX_MEMORY_TAG_BYTES)?;
+        validate_inline_text("memory", "tag", raw, MAX_MEMORY_TAG_BYTES)?;
         tags.push(raw.trim().to_owned());
     }
     Ok(tags)
 }
 
-fn validate_memory_inline_text(field: &str, value: &str, max_bytes: usize) -> HermesResult<()> {
+fn validate_inline_text(
+    domain: &str,
+    field: &str,
+    value: &str,
+    max_bytes: usize,
+) -> HermesResult<()> {
     if value.trim().is_empty() {
         return Err(HermesError::Validation(format!(
-            "memory {field} must not be empty"
+            "{domain} {field} must not be empty"
         )));
     }
     if value.len() > max_bytes {
         return Err(HermesError::Validation(format!(
-            "memory {field} must not exceed {max_bytes} bytes"
+            "{domain} {field} must not exceed {max_bytes} bytes"
         )));
     }
     if value.chars().any(|character| {
@@ -817,7 +1192,7 @@ fn validate_memory_inline_text(field: &str, value: &str, max_bytes: usize) -> He
             || is_dangerous_invisible(character)
     }) {
         return Err(HermesError::Validation(format!(
-            "memory {field} contains a forbidden control or line-break character"
+            "{domain} {field} contains a forbidden control or line-break character"
         )));
     }
     Ok(())
@@ -844,7 +1219,7 @@ fn is_dangerous_invisible(character: char) -> bool {
 }
 
 fn optional_scope(args: &Value) -> HermesResult<Option<MemoryScope>> {
-    optional_string(args, "scope")
+    optional_string(args, "scope")?
         .map(|raw| {
             MemoryScope::parse(raw)
                 .ok_or_else(|| HermesError::Validation(format!("unsupported memory scope '{raw}'")))
@@ -853,42 +1228,117 @@ fn optional_scope(args: &Value) -> HermesResult<Option<MemoryScope>> {
 }
 
 fn search_limit(args: &Value) -> HermesResult<usize> {
-    let raw = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_SEARCH_LIMIT as u64);
-    let limit = usize::try_from(raw)
-        .map_err(|_| HermesError::Validation("search limit is too large".to_owned()))?;
-    if limit > MAX_SEARCH_LIMIT {
-        return Err(HermesError::Validation(format!(
-            "search limit must not exceed {MAX_SEARCH_LIMIT}"
-        )));
-    }
-    Ok(limit)
+    optional_usize(args, "limit", DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)
 }
 
 fn string_array(value: Option<&Value>) -> HermesResult<Vec<String>> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
     let values = value.as_array().ok_or_else(|| {
         HermesError::Validation("expected an array of non-empty strings".to_owned())
     })?;
+    if values.len() > MAX_STRING_ARRAY_ITEMS {
+        return Err(HermesError::Validation(format!(
+            "string array must not contain more than {MAX_STRING_ARRAY_ITEMS} entries"
+        )));
+    }
     values
         .iter()
         .map(|value| {
-            value
-                .as_str()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    HermesError::Validation(
-                        "expected every array item to be a non-empty string".to_owned(),
-                    )
-                })
+            let raw = value.as_str().ok_or_else(|| {
+                HermesError::Validation(
+                    "expected every array item to be a non-empty string".to_owned(),
+                )
+            })?;
+            validate_inline_text("tool", "option", raw, MAX_STRING_ARRAY_ITEM_BYTES)?;
+            Ok(raw.trim().to_owned())
         })
         .collect()
+}
+
+fn bounded_skill_body(body: &str) -> (&str, bool) {
+    if body.len() > MAX_SKILL_VIEW_BYTES {
+        (truncate_to_char_boundary(body, MAX_SKILL_VIEW_BYTES), true)
+    } else {
+        (body, false)
+    }
+}
+
+fn resolve_root_session_id(
+    store: &hermes_storage::StateStore,
+    session_id: &SessionId,
+) -> HermesResult<SessionId> {
+    let mut current = session_id.clone();
+    let mut visited = HashSet::new();
+    visited.insert(current.as_str().to_owned());
+    for _ in 0..MAX_PARENT_WALK_HOPS {
+        let Some(meta) = store.get_session(&current)? else {
+            return Ok(current);
+        };
+        let Some(parent) = meta.parent_session_id else {
+            return Ok(current);
+        };
+        if !visited.insert(parent.as_str().to_owned()) {
+            return Err(HermesError::Validation(
+                "delegation session lineage contains a cycle".to_owned(),
+            ));
+        }
+        current = parent;
+    }
+    if store
+        .get_session(&current)?
+        .is_some_and(|meta| meta.parent_session_id.is_some())
+    {
+        return Err(HermesError::Validation(format!(
+            "delegation session lineage exceeds {MAX_PARENT_WALK_HOPS} hops"
+        )));
+    }
+    Ok(current)
+}
+
+fn escape_delegation_context_json(compact_json: &str) -> HermesResult<String> {
+    let mut escaped = String::with_capacity(compact_json.len().min(MAX_DELEGATE_CONTEXT_BYTES));
+    let mut utf16 = [0_u16; 2];
+    for character in compact_json.chars() {
+        if character == '<' {
+            if escaped.len().saturating_add(6) > MAX_DELEGATE_CONTEXT_BYTES {
+                return Err(HermesError::Validation(format!(
+                    "delegation context exceeds the {MAX_DELEGATE_CONTEXT_BYTES}-byte limit after escaping"
+                )));
+            }
+            escaped.push_str("\\u003c");
+        } else if is_dangerous_invisible(character) || is_unicode_line_break(character) {
+            let encoded = character.encode_utf16(&mut utf16);
+            if escaped.len().saturating_add(encoded.len() * 6) > MAX_DELEGATE_CONTEXT_BYTES {
+                return Err(HermesError::Validation(format!(
+                    "delegation context exceeds the {MAX_DELEGATE_CONTEXT_BYTES}-byte limit after escaping"
+                )));
+            }
+            for unit in encoded {
+                let _ = write!(escaped, "\\u{unit:04x}");
+            }
+        } else {
+            if escaped.len().saturating_add(character.len_utf8()) > MAX_DELEGATE_CONTEXT_BYTES {
+                return Err(HermesError::Validation(format!(
+                    "delegation context exceeds the {MAX_DELEGATE_CONTEXT_BYTES}-byte limit after escaping"
+                )));
+            }
+            escaped.push(character);
+        }
+    }
+    Ok(escaped)
+}
+
+fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
 }
 
 fn unsupported_action(tool: &str, action: &str) -> HermesError {
@@ -903,4 +1353,61 @@ fn json_output(value: Value) -> HermesResult<ToolResult> {
         is_error: false,
         metadata: value,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod delegate_tracker_tests {
+    use super::*;
+
+    #[test]
+    fn expired_capped_entry_is_evicted_only_after_ttl() {
+        let mut tracker = DelegateTracker::default();
+        let start = Instant::now();
+        let second_wave = start + Duration::from_secs(60);
+
+        // Cap session 0 at `start` and sessions 1..256 at `start + 60s`.
+        let s0 = SessionId("root-0".to_owned());
+        for _ in 0..MAX_DELEGATE_CHILDREN_PER_SESSION {
+            tracker.record_child_at(&s0, start).unwrap();
+        }
+        for i in 1..MAX_DELEGATE_SESSIONS {
+            let sid = SessionId(format!("root-{i}"));
+            for _ in 0..MAX_DELEGATE_CHILDREN_PER_SESSION {
+                tracker.record_child_at(&sid, second_wave).unwrap();
+            }
+        }
+
+        // Just before 24h TTL expires, all 256 capped entries remain protected.
+        let before_expiry = start + DELEGATE_CAPPED_TTL.saturating_sub(Duration::from_secs(1));
+        let newcomer = SessionId("root-256".to_owned());
+        assert!(matches!(
+            tracker.record_child_at(&newcomer, before_expiry),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(tracker.sessions.contains_key(&s0));
+
+        // A rejected retry from s0 does not extend its TTL.
+        assert!(tracker.record_child_at(&s0, before_expiry).is_err());
+
+        // At 24h TTL for s0 (while root-1..255 are still unexpired), s0 is evicted
+        // for newcomer, and a second newcomer is rejected.
+        let at_expiry = start + DELEGATE_CAPPED_TTL;
+        tracker.record_child_at(&newcomer, at_expiry).unwrap();
+        assert!(!tracker.sessions.contains_key(&s0));
+        assert!(tracker.sessions.contains_key(&newcomer));
+        assert!(matches!(
+            tracker.record_child_at(&SessionId("root-1".to_owned()), at_expiry),
+            Err(HermesError::Tool(_))
+        ));
+        assert_eq!(tracker.sessions.len(), MAX_DELEGATE_SESSIONS);
+        // Cap newcomer too so all 256 are again unexpired capped entries.
+        for _ in 1..MAX_DELEGATE_CHILDREN_PER_SESSION {
+            tracker.record_child_at(&newcomer, at_expiry).unwrap();
+        }
+        assert!(matches!(
+            tracker.record_child_at(&SessionId("root-257".to_owned()), at_expiry),
+            Err(HermesError::Validation(_))
+        ));
+    }
 }

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hermes_core::{HermesResult, ToolsetsConfig};
+use hermes_core::{HermesResult, SecretScope, ToolsetsConfig};
 use hermes_security::{ApprovalDecision, Redactor};
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
@@ -92,8 +92,8 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Execute a registered tool after approval screening and with output
-    /// redaction applied.
+    /// Execute a registered tool after approval screening and with redaction
+    /// applied to both [`ToolResult::output`] and [`ToolResult::metadata`].
     ///
     /// An [`ApprovalDecision::Deny`] short-circuits with [`ToolError::Denied`].
     /// [`ApprovalDecision::RequireApproval`] is left for the interactive caller
@@ -123,9 +123,74 @@ impl ToolRegistry {
         }
 
         let mut result = tool.execute(args, ctx).await?;
-        result.output = Redactor::redact_text(&result.output, Some(ctx.secrets.as_ref()));
+        let secrets = Some(ctx.secrets.as_ref());
+        result.output = Redactor::redact_text(&result.output, secrets);
+        redact_json_value(&mut result.metadata, secrets);
         Ok(result)
     }
+}
+
+/// Iteratively redact every string leaf and object key inside `root` without
+/// risking stack overflow on deeply nested JSON values.
+fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            serde_json::Value::String(text) => {
+                *text = Redactor::redact_text(text, secrets);
+            }
+            serde_json::Value::Array(items) => {
+                for item in items.iter_mut() {
+                    stack.push(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let original = std::mem::take(map);
+                let mut redacted = serde_json::Map::with_capacity(original.len());
+                for (key, mut value) in original {
+                    if is_sensitive_json_key(&key)
+                        && let serde_json::Value::String(ref mut text) = value
+                        && !text.is_empty()
+                    {
+                        "[REDACTED]".clone_into(text);
+                    }
+                    redacted.insert(Redactor::redact_text(&key, secrets), value);
+                }
+                *map = redacted;
+                for value in map.values_mut() {
+                    stack.push(value);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+}
+
+/// Match JSON object keys carrying generic credential assignments aligned with
+/// `hermes_security::redact::ASSIGNMENT_KEYWORDS` while preserving counters
+/// such as `token_count` and `max_tokens`.
+fn is_sensitive_json_key(key: &str) -> bool {
+    const KEYWORDS: &[&str] = &["password", "secret", "token", "api_key", "api-key"];
+    let trimmed = key.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    KEYWORDS.iter().any(|keyword| {
+        lower.strip_suffix(keyword).is_some_and(|prefix| {
+            if prefix.is_empty() {
+                return true;
+            }
+            let Some(prev) = prefix.chars().next_back() else {
+                return true;
+            };
+            if !prev.is_alphanumeric() {
+                return true;
+            }
+            trimmed
+                .get(prefix.len()..)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(|first| prev.is_ascii_lowercase() && first.is_ascii_uppercase())
+        })
+    })
 }
 
 /// Return `true` when `actual` is enabled and not disabled by `cfg`.

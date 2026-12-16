@@ -319,6 +319,29 @@ async def test_retained_exit_reports_admission_of_each_batched_process_after_com
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('resume', [False, True])
+async def test_retained_exit_follows_only_its_own_conversation_across_route_changes(monkeypatch, resume):
+    from tests.gateway.test_authority_lane_moves_on import _app_turn, _chat
+    from tests.gateway.test_detached_conversation_lifecycle import _moved_on, _process_event
+    from tests.gateway.test_detached_conversation_results import _chat_started
+
+    runner, adapter, authority, source, sent, _, _, lane, ref = await _moved_on(monkeypatch)
+    assert await _app_turn(authority, ref, 'app on A') == ('terminal', 'completed')
+    owner = ref.session_id
+    if resume:
+        event = _process_event(runner, authority.sessions[owner], owner, exit_code=0, output='done')
+        await _chat(adapter, source, sent, '/resume First chat')
+    else:
+        event = _chat_started('process', lane, owner)
+    assert event['session_key'] != authority.sessions[owner].route
+    assert await runner._inject_watch_notification('[process finished]', dict(event)) is True
+    await asyncio.wait_for(authority.sessions[owner].task, 10)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+    for wrong in ('agent:main:discord:dm:99', f'agent:other:detached:{owner}', 'agent:main:detached:other'):
+        assert _poll_retained(dict(event, session_key=wrong))['completion_handoff']['admission'] == 'unknown'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('reset', [False, True])
 async def test_retained_exit_matches_only_the_settled_local_process_incarnation(gateway, reset):
     from gateway.session_authorities import owner_scope

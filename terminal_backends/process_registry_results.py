@@ -12,6 +12,7 @@ import re
 import time
 from hermes_dir_acl import make_user_dir
 
+from gateway.session_detached import detached_key
 from hermes_constants import assert_named_profile_home_live, get_hermes_home
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
@@ -38,6 +39,19 @@ def output_tail(session, n: int) -> str:
     return strip_ansi(session.output_buffer[-n:])
 
 
+def _completion_routes(db, owner: str, route: str):
+    """A job can start on the chat and finish detached after /new, or the reverse after /resume."""
+    yield route
+    conversation = db.sessions.get(owner)
+    if conversation and conversation.session_key:
+        chat = conversation.session_key
+        detached = detached_key(chat, owner)
+        if route == chat:
+            yield detached
+        elif route == detached:
+            yield chat
+
+
 def completion_handoff(session) -> dict:
     """Admission is evidence of a handoff, not of delivery. A missing row never authorizes replay."""
     started = session.started_at
@@ -47,18 +61,20 @@ def completion_handoff(session) -> dict:
     if not identity or not isinstance(session.session_key, str) or not session.session_key:
         return result
     encoded = json.dumps(identity, separators=(",", ":"))
-    principal = "automation:" + session.session_key
     try:
         with open_persistence_reader(profile_scope().profile_dir, patience_s=0.1, record_init_error=False) as db:
             lineage = db.lineage.lineage(session.parent_session_id)
             if not lineage:
                 return result
             owner = db.bindings.lineage_owner(lineage[0])
-            row = db.admissions.find(session_id=owner, principal_id=principal, request_id=encoded)
-            # A batch's row is keyed by its primary alone; a sibling is found only in the row's identities.
-            rows = [row] if row else db.admissions.match(session_id=owner, principal_id=principal)
-            if any(admits_identity(item.payload, encoded) for item in rows):
-                result["admission"] = "recorded"
+            for route in _completion_routes(db, owner, session.session_key):
+                principal = "automation:" + route
+                row = db.admissions.find(session_id=owner, principal_id=principal, request_id=encoded)
+                # A batch's row is keyed by its primary alone; a sibling is found only in the row's identities.
+                rows = [row] if row else db.admissions.match(session_id=owner, principal_id=principal)
+                if any(admits_identity(item.payload, encoded) for item in rows):
+                    result["admission"] = "recorded"
+                    break
     except (ConfigBackendUnavailable, OSError, ValueError, TypeError, *STORE_FAILURES):
         logger.debug("Could not inspect completion admission for %s", session.id, exc_info=True)
     return result

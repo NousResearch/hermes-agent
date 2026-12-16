@@ -20,8 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.runtime_cwd import process_cwd
+from agent.secret_scope import current_secret_scope
 from agent.turn_lineage import mark_turn_child_env
-from hermes_constants import get_process_hermes_home
+from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -516,6 +517,19 @@ def served_profile_child_env(
     resolve against in place of the live env (the plugin host passes the frozen env its launcher used)."""
     return drop_deployment_stamps(_profile_child_env(base, target_home, inherit_credentials, own_profile,
                                                      template_env))
+
+
+def served_model_cli_env() -> dict[str, str]:
+    """Env for a child that drives a model for the active (possibly served) profile: an ACP agent,
+    ``codex app-server``. It gets that profile's provider credentials (:func:`served_profile_child_env`),
+    never the launch profile's while a routed profile's turn runs. The profile's own Tier-1 secrets the
+    overlay carried (bot tokens, a vault bootstrap token) are stripped again, as for any child that is
+    not a gateway. With no home override and no scope bound it is the launch profile's child, as before
+    (no fail-closed raise: nothing here reads a credential for another profile)."""
+    base = None
+    if get_hermes_home_override() or current_secret_scope() is not None:
+        base = served_profile_child_env(inherit_credentials=True)
+    return hermes_subprocess_env(inherit_credentials=True, base_env=base)
 
 
 def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:

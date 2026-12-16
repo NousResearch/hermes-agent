@@ -57,6 +57,30 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toHaveLength(1)
   })
 
+  it.each(['/undo', '/retry'])('%s keeps a new prompt when the rewind reply arrives late', async command => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    const prompt: Msg = { role: 'user', text: 'same' }
+    const next = { ...prompt }
+    const echo: Msg = { role: 'system', text: command }
+    const rows: Msg[] = [prompt, { role: 'assistant', text: 'answer' }, echo]
+    ctx.local.getHistoryItems.mockReturnValue(rows)
+    ctx.local.getLastUserMsg.mockReturnValue(prompt.text)
+    ctx.transcript.trimLastExchange.mockImplementation((items: Msg[]) =>
+      items.slice(0, items.findLastIndex(row => row.role === 'user'))
+    )
+    ctx.gateway.rpc.mockResolvedValue({ removed: 2 })
+
+    createSlashHandler(ctx)(command)
+    rows.push(next)
+    await new Promise(resolve => setImmediate(resolve))
+
+    const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
+    const kept = update(rows)
+    expect(kept).toEqual([echo, next])
+    expect(kept[1]).toBe(next)
+  })
+
   it('opens the unified sessions overlay for /resume', () => {
     const ctx = buildCtx()
 

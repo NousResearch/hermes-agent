@@ -40,6 +40,7 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
+import { $showModelPricing } from '@/store/model-pricing'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
 import type { HermesGateway } from '../hermes'
@@ -327,6 +328,8 @@ function ModelResults({
 }): ReactElement {
   const { t } = useI18n()
   const copy = t.modelPicker
+  // Per-million-token prices are opt-in chrome; the usage-window multiplier/Free chip is not.
+  const showPricing = useStore($showModelPricing)
 
   if (loading) {
     return <LoadingResults />
@@ -474,15 +477,16 @@ function ModelResults({
                   {t.shell.modelMenu.modelResets(resetLabel)}
                 </Badge>
               )}
+              {showPricing && !(provider.plan_usage?.kind === 'usage_window' && price?.free) ? (
+                <ModelPrice isCurrent={isCurrent} price={price} />
+              ) : null}
               {provider.plan_usage?.kind === 'usage_window' ? (
                 <UsageMultiplierChip
                   basis={providerUsageBasis(provider)}
                   chip={usageChip(provider, model)}
                   isCurrent={isCurrent}
                 />
-              ) : (
-                <ModelPrice isCurrent={isCurrent} price={price} />
-              )}
+              ) : null}
             </CommandItem>
           )
         }

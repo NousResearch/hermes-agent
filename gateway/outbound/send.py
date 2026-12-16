@@ -420,14 +420,20 @@ def _ledger_outbound_send(platform_name, chat_id, thread_id, content, *, booked=
         from gateway.delivery_ledger import (  # health: allow PLC0415 -- best-effort ledger, kept off this module's import graph
             compute_obligation_id, ledger_enabled, record_delivered_obligation)
         from gateway.session_context import get_session_env  # health: allow PLC0415 -- session env goes in with the ledger
+        from hermes_cli.profiles import get_active_profile_name  # health: allow PLC0415 -- only needed to book the row
+        from hermes_constants import get_hermes_home, get_process_hermes_home  # health: allow PLC0415 -- same
         if not ledger_enabled():
             return
+        profile = get_session_env("HERMES_SESSION_PROFILE", "")
+        # A multiplexed host's scoped send (dashboard console) has no session: name the scoped home.
+        if not profile and get_hermes_home().resolve() != get_process_hermes_home().resolve():
+            profile = get_active_profile_name()
         session_key = f"outbound:{platform_name}:{chat_id}" + (f":{thread_id}" if thread_id else "")
         record_delivered_obligation(
             obligation_id=compute_obligation_id(session_key, f"outbound-{uuid.uuid4().hex[:12]}", content),
             session_key=session_key, platform=platform_name, chat_id=str(chat_id),
             thread_id=thread_id, content=content,
-            adapter_profile=get_session_env("HERMES_SESSION_PROFILE", "") or None)
+            adapter_profile=profile or None)
     except Exception:
         logger.debug("outbound send ledger record failed", exc_info=True)
 

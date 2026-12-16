@@ -453,6 +453,11 @@ export function refreshWindowPresence(): void {
   windowReporter?.refresh()
 }
 
+/** An unfocused window with no notification route withdraws its connection claim. */
+export function connectionCanAlert(): boolean {
+  return (documentVisible() && documentFocused()) || turnDoneHostCanAlert()
+}
+
 /** Start this window's reporter; called once by the hook that owns the gateway connection. */
 export function startPresenceReporter(): () => void {
   const reporter = createPresenceReporter({
@@ -463,7 +468,7 @@ export function startPresenceReporter(): () => void {
         return (documentVisible() && documentFocused() && mainChatShowing()) || turnDoneNotificationWouldFire(sessionId)
       }
 
-      return (documentVisible() && documentFocused()) || turnDoneHostCanAlert()
+      return connectionCanAlert()
     },
     focused: documentFocused,
     inputTarget: document,

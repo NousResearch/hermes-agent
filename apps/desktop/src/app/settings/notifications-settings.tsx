@@ -36,7 +36,7 @@ import {
   setNativeNotifyKind
 } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
-import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
+import { connectionCanAlert, type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { alertRoute } from './alert-route'
@@ -187,12 +187,24 @@ function CurrentAlertRoute({ test }: { test: { sent: boolean } }) {
     const refresh = () => setEvidence(windowPresenceReporter()?.evidence())
     refresh()
     const timer = setInterval(refresh, PRESENCE_READOUT_MS)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('blur', refresh)
+    document.addEventListener('visibilitychange', refresh)
 
-    return () => clearInterval(timer)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('blur', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [gateway, test])
 
   // Settings is not an open chat. A session-only backend receives no claim here.
-  const eligible = gateway?.connectionState === 'open' && gateway.clientActivity && gateway.clientActivityConnection
+  const eligible =
+    gateway?.connectionState === 'open' &&
+    gateway.clientActivity &&
+    gateway.clientActivityConnection &&
+    connectionCanAlert()
   const route = alertRoute({ alertsOn: enabled, presence: eligible ? evidence : undefined, shown: test.sent })
 
   const copy = t.settings.notifications.route

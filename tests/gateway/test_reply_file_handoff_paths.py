@@ -105,6 +105,34 @@ async def test_commentary_checks_cap_before_direct_send(platform, monkeypatch):
     adapter.send.assert_not_awaited()
 
 @pytest.mark.asyncio
+async def test_caption_only_commentary_reuses_discord_forum_post(monkeypatch):
+    from plugins.platforms.discord import adapter as dc
+
+    monkeypatch.setattr(dc, 'discord', SimpleNamespace(File=lambda path, filename: SimpleNamespace(filename=filename)))
+    adapter = dc.DiscordAdapter(PlatformConfig(enabled=True, token='fake'))
+    thread = SimpleNamespace(id=222, send=AsyncMock(return_value=SimpleNamespace(id=333)))
+    starter = SimpleNamespace(thread=thread, message=SimpleNamespace(id=222, attachments=[]))
+    forum = SimpleNamespace(id=111, create_thread=AsyncMock(return_value=starter))
+    adapter._client = SimpleNamespace()
+    adapter._resolve_channel = AsyncMock(side_effect={'111': forum, '222': thread}.get)
+    adapter._is_forum_parent = lambda channel: channel is forum
+    adapter.delete_message = AsyncMock()
+
+    text = _body(60000)
+    consumer = GatewayStreamConsumer(adapter, '111', metadata={'source': 'handoff'})
+    consumer.on_commentary(text)
+    consumer.finish(text)
+    await consumer.run()
+
+    forum.create_thread.assert_awaited_once()
+    assert forum.create_thread.await_args.kwargs['files']
+    adapter.delete_message.assert_not_awaited()
+    words = [word for call in thread.send.await_args_list
+             for word in call.kwargs['content'].split() if word.startswith('w')]
+    assert words == text.split()
+    assert consumer.metadata == {'source': 'handoff'}
+
+@pytest.mark.asyncio
 async def test_file_segment_remains_known_as_delivered():
     adapter = _telegram()
     text = _body(60000)

@@ -2747,7 +2747,7 @@ class TestReactions:
 
         add_calls = adapter._app.client.reactions_add.call_args_list
         assert len(add_calls) == 1
-        assert add_calls[0].kwargs["name"] == "eyes"
+        assert add_calls[0].kwargs["name"] == "robot_face"
 
         # Simulate the base class calling on_processing_complete
         from gateway.platforms.event import ProcessingOutcome
@@ -2759,7 +2759,7 @@ class TestReactions:
         assert len(add_calls) == 2
         assert add_calls[1].kwargs["name"] == "white_check_mark"
         assert len(remove_calls) == 1
-        assert remove_calls[0].kwargs["name"] == "eyes"
+        assert remove_calls[0].kwargs["name"] == "robot_face"
 
         # Message ID should be cleaned up
         assert "1234567890.000001" not in adapter._reacting_message_ids

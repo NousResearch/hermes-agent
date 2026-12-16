@@ -95,6 +95,7 @@ Navigate to **Features → OAuth & Permissions** in the sidebar. Scroll to **Sco
 | `users:read` | Look up user information |
 | `files:read` | Read and download attached files, including voice notes/audio |
 | `files:write` | Upload files (images, audio, documents) |
+| `reactions:write` | Add the lifecycle reactions to your message (`:robot_face:` while working, `:white_check_mark:` / `:x:` when done). Without it Slack rejects the calls and every marker is silently invisible. |
 
 :::caution[Missing scopes = missing features]
 Without `channels:history` and `groups:history`, the bot **will not receive messages in channels** —
@@ -729,7 +730,7 @@ Slack supports both patterns: `@mention` required to start a conversation by def
 :::
 
 :::caution[Group DMs (MPIMs) are shared surfaces, not 1:1 DMs]
-A **1:1 direct message** is a private conversation with one person, so it is mention-exempt. A **group DM (MPIM / multi-person DM)** is a *shared surface* — multiple people can see and trigger the bot — so it obeys the same operator controls as a channel: `require_mention`, `strict_mention`, `free_response_channels`, and `allowed_channels` all apply, and the bot only adds `:eyes:`/`:white_check_mark:` reactions when it is actually `@mentioned`. To let the bot respond freely in a specific group DM, add its channel ID (starts with `G`) to `free_response_channels`.
+A **1:1 direct message** is a private conversation with one person, so it is mention-exempt. A **group DM (MPIM / multi-person DM)** is a *shared surface* — multiple people can see and trigger the bot — so it obeys the same operator controls as a channel: `require_mention`, `strict_mention`, `free_response_channels`, and `allowed_channels` all apply, and the bot only adds its `:robot_face:`/`:white_check_mark:` lifecycle reactions to turns it actually accepts there (an `@mention` or a follow-up in an existing session). To let the bot respond freely in a specific group DM, add its channel ID (starts with `G`) to `free_response_channels`.
 :::
 
 #### Which mention option do I want?
@@ -806,6 +807,37 @@ Scope and safety:
 - The rest of the pipeline is unchanged: mention gating, `allowed_channels`,
   and `SLACK_ALLOWED_USERS` still apply to the (now human) sender.
 
+### Lifecycle Reactions (ack → done)
+
+Every message the gateway accepts for a turn is marked with emoji reactions on
+your own message, so you can tell a request was received without waiting for the
+reply:
+
+- `:robot_face:` — the gateway took the turn and is working on it
+- `:white_check_mark:` — the reply is out (the ack reaction is removed)
+- `:x:` — the turn failed
+
+Turns it accepts without a fresh `@mention` (thread follow-ups, DMs, free-response
+channels) get the same markers. Requires the `reactions:write` bot scope; without
+it Slack rejects the calls and nothing appears (Hermes logs one warning per
+process when that happens).
+
+Set **Settings → Platform Settings → Slack → extra** to retheme or disable a step
+(`""` drops that reaction entirely):
+
+```yaml
+platforms:
+  slack:
+    extra:
+      reactions: true                   # master switch (default true)
+      reaction_ack_emoji: robot_face    # default
+      reaction_done_emoji: white_check_mark
+      reaction_failed_emoji: x
+```
+
+Equivalent env vars: `SLACK_REACTIONS`, `SLACK_REACTION_ACK_EMOJI`,
+`SLACK_REACTION_DONE_EMOJI`, `SLACK_REACTION_FAILED_EMOJI`.
+
 ### Reaction Triggers (`reaction_triggers`)
 
 By default, emoji reactions are acknowledged and dropped — a 👍 on a bot
@@ -845,7 +877,7 @@ Behavior:
 - With `reaction_triggers: true`, only reactions on the bot's **own**
   messages route (approve/acknowledge flows). With an explicit emoji
   allowlist, the listed emojis route from any message.
-- The bot's own lifecycle reactions (`:eyes:` etc.) never feed back.
+- The bot's own lifecycle reactions (`:robot_face:`/`:white_check_mark:`/`:x:`) never feed back.
 - Independent of this opt-in, every human reaction fires the
   `reaction:added`/`reaction:removed` [gateway hooks](../features/hooks.md#available-events)
   for observers that don't need agent turns.

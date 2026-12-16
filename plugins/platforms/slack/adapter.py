@@ -1101,6 +1101,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # never reached the session. Keys follow the thread session-key scoping. See #63530.
         self._thread_rehydration_checked: set = set()
         self._reacting_message_ids: set = set()
+        # One warning per process when reactions.add/remove is rejected for a missing
+        # reactions:write scope (otherwise every marker fails silently).
+        self._reaction_scope_warned = False
         # Active Assistant statuses by (team_id, channel_id, thread_ts) so cleanup
         # can't clear an overlapping Slack Connect workspace; evicted oldest-thread-first.
         self._active_status_threads: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -3158,10 +3161,28 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     # ----- Reactions -----
 
+    # Lifecycle reaction emoji. ``ack`` lands the moment the gateway accepts the turn
+    # ("your message is being worked on"), ``done``/``failed`` replace it when the reply
+    # is out. Override per profile with ``extra.reaction_ack_emoji`` etc., or set one to
+    # "" to drop that step.
+    _REACTION_EMOJI_DEFAULTS = {
+        "ack": "robot_face",
+        "done": "white_check_mark",
+        "failed": "x"}
+
+    def _reaction_emoji(self, kind: str) -> str:
+        """Emoji name for a lifecycle step (``ack`` / ``done`` / ``failed``); "" disables it."""
+        default = self._REACTION_EMOJI_DEFAULTS[kind]
+        key = f"reaction_{kind}_emoji"
+        raw = _extra_or_secret(
+            self.config.extra, key, f"SLACK_{key.upper()}", default, blank_is_unset=False)
+        return str(raw or "").strip().strip(":")
+
     async def _react(
         self, channel: str, timestamp: str, emoji: str, team_id: str, *, remove: bool) -> bool:
-        """reactions.add / reactions.remove; True on success. Failures (already reacted,
-        missing scope) are debug-logged only."""
+        """reactions.add / reactions.remove; True on success. Failures (already reacted)
+        are debug-logged, except a missing ``reactions:write`` scope, which would otherwise
+        make every lifecycle marker invisible: that one warns once per process."""
         if not self._app:
             return False
         try:
@@ -3170,8 +3191,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             await method(channel=channel, timestamp=timestamp, name=emoji)
             return True
         except Exception as e:
-            logger.debug(
-                "[Slack] reactions.%s failed (%s): %s", "remove" if remove else "add", emoji, e)
+            text = str(e)
+            if not getattr(self, "_reaction_scope_warned", False) and any(
+                    token in text for token in (
+                        "missing_scope", "not_allowed_token_type", "invalid_auth")):
+                self._reaction_scope_warned = True
+                logger.warning(
+                    "[Slack] reactions.%s failed (%s): the bot token lacks the reactions:write "
+                    "OAuth scope, so ack/complete reaction markers never appear. Add "
+                    "reactions:write to the app manifest and reinstall the app.",
+                    "remove" if remove else "add", e)
+            else:
+                logger.debug(
+                    "[Slack] reactions.%s failed (%s): %s", "remove" if remove else "add", emoji, e)
             return False
 
     async def _add_reaction(
@@ -3197,7 +3229,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins, and route the replies of
+        """Add the in-progress (ack) reaction when message processing begins, and route the replies of
         the turn starting here to its own owner: a drain task or an in-band follow-up the runner
         drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
         will not admit, which a channel never answers."""
@@ -3207,8 +3239,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return
         ts, team_id, _marker = target
         channel_id = getattr(event.source, "chat_id", None)
-        if channel_id:
-            await self._react(channel_id, ts, "eyes", team_id, remove=False)
+        ack = self._reaction_emoji("ack")
+        if channel_id and ack:
+            await self._react(channel_id, ts, ack, team_id, remove=False)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for a final success/failure reaction."""
@@ -3220,10 +3253,15 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         channel_id = getattr(event.source, "chat_id", None)
         if not channel_id:
             return
-        await self._react(channel_id, ts, "eyes", team_id, remove=True)
-        final = {ProcessingOutcome.SUCCESS: "white_check_mark", ProcessingOutcome.FAILURE: "x"}
-        if outcome in final:
-            await self._react(channel_id, ts, final[outcome], team_id, remove=False)
+        ack = self._reaction_emoji("ack")
+        if ack:
+            await self._react(channel_id, ts, ack, team_id, remove=True)
+        final = {
+            ProcessingOutcome.SUCCESS: self._reaction_emoji("done"),
+            ProcessingOutcome.FAILURE: self._reaction_emoji("failed")}
+        final_emoji = final.get(outcome, "")
+        if final_emoji:
+            await self._react(channel_id, ts, final_emoji, team_id, remove=False)
 
     # ----- User identity resolution -----
 
@@ -3825,7 +3863,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _REACTION_EMOJI_MAP: ClassVar[dict[str, str]] = {
         "thumbsup": "👍", "+1": "👍", "thumbsdown": "👎", "-1": "👎", "white_check_mark": "✅",
         "heavy_check_mark": "✅", "x": "❌", "no_entry": "⛔", "warning": "⚠️", "rotating_light": "🚨",
-        "eyes": "👀", "rocket": "🚀", "tada": "🎉", "fire": "🔥", "wave": "👋"}
+        "eyes": "👀", "robot_face": "🤖", "rocket": "🚀", "tada": "🎉", "fire": "🔥", "wave": "👋"}
 
     async def _handle_slack_reaction(self, event: dict, removed: bool = False) -> None:
         """Forward reactions as a synthetic ``reaction:<added|removed>:<emoji>`` message
@@ -4763,9 +4801,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
                 channel_thread_followup=is_thread_reply and not is_dm,
                 addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
-        # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
-        if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
+        # Every message that reaches this point becomes a turn, so every one earns the
+        # ack → done/failed reaction pair — including thread follow-ups and MPIMs that were
+        # admitted without a fresh @mention. Feedback on "did the gateway take it?" must not
+        # depend on how the bot was summoned.
+        if str(ts or "") and self._reactions_enabled():
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.

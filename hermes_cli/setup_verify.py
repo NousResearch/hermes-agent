@@ -12,6 +12,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from queue import Empty, Queue
 from threading import Thread, get_ident
+from typing import Any
 from urllib.parse import urlsplit
 
 _SKIP = ContextVar("setup_skip_verify", default=False)
@@ -67,9 +68,15 @@ def _unsupported(runtime):
     if (runtime.get("api_mode") not in {"chat_completions", "codex_responses", "anthropic_messages"}
             or runtime.get("command") or runtime.get("provider") in {"moa", "bedrock", "vertex"}):
         return "its own runtime"
-    if runtime.get("provider") == "gemini":
-        from agent.gemini_urls import is_native_gemini_base_url
-        if is_native_gemini_base_url(runtime.get("base_url", "")):
+    from agent.gemini_urls import is_native_gemini_base_url
+    if is_native_gemini_base_url(runtime.get("base_url", "")):
+        return "its own runtime"
+    provider = runtime.get("provider", "")
+    if provider:
+        from providers import get_provider_profile
+        from providers.base import ProviderProfile
+        profile = get_provider_profile(provider)
+        if profile is not None and type(profile).create_client is not ProviderProfile.create_client:
             return "its own runtime"
     return ""
 
@@ -102,7 +109,13 @@ def _request(runtime, model, timeout):
         from agent.anthropic_credentials import anthropic_route_is_oauth
         from agent.auxiliary_client import AnthropicAuxiliaryClient
         client = AnthropicAuxiliaryClient(
-            build_anthropic_client(runtime["api_key"], runtime["base_url"], timeout=timeout),
+            build_anthropic_client(
+                runtime["api_key"],
+                runtime["base_url"],
+                timeout=timeout,
+                provider=runtime["provider"],
+                requested_provider=runtime.get("requested_provider"),
+            ),
             model, runtime["api_key"], runtime["base_url"],
             is_oauth=anthropic_route_is_oauth(runtime["base_url"], runtime["api_key"], provider=runtime["provider"]),
         )
@@ -111,11 +124,13 @@ def _request(runtime, model, timeout):
             "custom", model=model, explicit_base_url=runtime["base_url"], explicit_api_key=runtime["api_key"],
             api_mode=runtime["api_mode"], main_runtime=runtime,
         )
+    if client is None:
+        raise ValueError("Could not initialize provider client")
     headers = _endpoint_default_headers(runtime["base_url"], runtime["provider"]) or {}
     if runtime["provider"] == "openrouter":
         headers = {**build_or_headers(), **headers}
     headers.update(get_custom_provider_extra_headers(runtime["base_url"]))
-    kwargs = {"extra_headers": headers} if headers else {}
+    kwargs: dict[str, Any] = {"extra_headers": headers} if headers else {}
     from agent.provider_route_hooks import model_forces_max_completion_tokens
     kwargs["max_completion_tokens" if model_forces_max_completion_tokens(model) else "max_tokens"] = 16
     client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the word OK."}],

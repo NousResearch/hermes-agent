@@ -101,6 +101,9 @@ def test_no_provider_is_silent(route, capsys):
     ("plugin_wire", {}), ("chat_completions", {"command": "external-agent"}),
     ("chat_completions", {"provider": "moa"}),
     ("chat_completions", {"provider": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta"}),
+    ("chat_completions", {"provider": "google-ai-ultra", "base_url": "https://generativelanguage.googleapis.com/v1beta"}),
+    ("chat_completions", {"provider": "custom", "base_url": "https://generativelanguage.googleapis.com/v1beta"}),
+    ("chat_completions", {"provider": "custom", "base_url": "https://aiplatform.googleapis.com/v1beta1/publishers/google"}),
 ])
 def test_unsupported_runtime_skips_without_http(route, capsys, mode, extra):
     route.runtime.update(api_mode=mode, **extra)
@@ -110,6 +113,29 @@ def test_unsupported_runtime_skips_without_http(route, capsys, mode, extra):
     output = capsys.readouterr().out
     assert "Model check skipped: this route runs through" in output
     assert "your first message will confirm it" in output
+    route.factory.assert_not_called()
+    route.create.assert_not_called()
+
+
+def test_custom_create_client_profile_skips_without_http(route, monkeypatch, capsys):
+    import providers
+    from providers.base import ProviderProfile
+
+    class _CustomTransportProfile(ProviderProfile):
+        def create_client(self, **kwargs):  # pragma: no cover - never reached
+            return None
+
+    route.runtime.update(provider="custom-plugin-transport", base_url="https://plugin.invalid/v1")
+    monkeypatch.setattr(
+        providers,
+        "get_provider_profile",
+        lambda name: _CustomTransportProfile(name="custom-plugin-transport") if name == "custom-plugin-transport" else None,
+    )
+    result = route.verify.verify_model_route(CONFIG)
+    assert result.kind == "skipped" and result.detail == "its own runtime"
+    route.verify.print_verify_result(result)
+    output = capsys.readouterr().out
+    assert "Model check skipped: this route runs through its own runtime" in output
     route.factory.assert_not_called()
     route.create.assert_not_called()
 
@@ -325,6 +351,33 @@ def test_r2_anthropic_oauth_request_has_identity_transform(route, monkeypatch):
     assert result.ok
     assert messages.create.call_args.kwargs["system"][0]["text"] == adapter._CLAUDE_CODE_SYSTEM_PREFIX
     assert 0 < build.call_args.kwargs["timeout"] <= 20
+    assert build.call_args.kwargs["provider"] == "anthropic"
+    assert build.call_args.kwargs["requested_provider"] is None
+
+
+def test_anthropic_proxied_oauth_passes_provider_and_requested_provider(route, monkeypatch):
+    import agent.anthropic_adapter as adapter
+
+    model = "claude-sonnet-4-6"
+    route.runtime.update(
+        provider="anthropic",
+        requested_provider="claude",
+        api_mode="anthropic_messages",
+        base_url="https://proxy.invalid/anthropic",
+        api_key="sk-ant-oat-fixture",
+    )
+    messages = SimpleNamespace(
+        stream=Mock(side_effect=RuntimeError("streaming is not supported")),
+        create=Mock(return_value=SimpleNamespace(content=[], stop_reason="end_turn", usage=None)),
+    )
+    native = SimpleNamespace(messages=messages, base_url=route.runtime["base_url"])
+    build = Mock(return_value=native)
+    monkeypatch.setattr(adapter, "build_anthropic_client", build)
+    result = route.verify.verify_model_route({"model": {"provider": "claude", "default": model}})
+    assert result.ok
+    assert build.call_args.kwargs["provider"] == "anthropic"
+    assert build.call_args.kwargs["requested_provider"] == "claude"
+    assert messages.create.call_args.kwargs["system"][0]["text"] == adapter._CLAUDE_CODE_SYSTEM_PREFIX
 
 
 def test_r2_chat_completion_reasoning_model_uses_supported_token_cap(route):

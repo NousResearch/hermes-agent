@@ -103,6 +103,59 @@ describe('ReportReader', () => {
     expect(paragraph.ownerDocument.activeElement).toBe(paragraph)
   })
 
+  it('credits a heading with its subsections and table cells, never a sibling section', async () => {
+    const text = [
+      '# Ice report',
+      '',
+      '## Density',
+      '',
+      'Overview without a citation.',
+      '',
+      '### Findings',
+      '',
+      '| claim | n |',
+      '|---|---|',
+      '| Ice floats.[1] | 2 |',
+      '',
+      '## Temperature',
+      '',
+      'Liquid water is densest near four degrees.[2]',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats',
+      '[2] https://example.org/density — Water density tables'
+    ].join('\n')
+
+    const { container } = renderReader(text)
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+
+    const cited = async (heading: string) => {
+      const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+      fireEvent.click(within(nav).getByRole('button', { name: heading }))
+
+      const evidence = container.querySelector<HTMLElement>('[data-slot="report-section-evidence"]')!
+
+      return [...evidence.querySelectorAll('[data-citation-id]')].map(el => el.getAttribute('data-citation-id'))
+    }
+
+    expect(await cited('Findings')).toEqual(['1'])
+    expect(await cited('Density')).toEqual(['1'])
+    expect(await cited('Temperature')).toEqual(['2'])
+    expect(await cited('Ice report')).toEqual(['1', '2'])
+
+    // The parent counts its subsection's cells after its own paragraph.
+    await cited('Density')
+    const back = within(container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!).getByRole('button', {
+      name: 'Go to paragraph 4'
+    })
+
+    fireEvent.click(back)
+    expect((scrolled.at(-1) as HTMLElement).tagName).toBe('TD')
+  })
+
   it('leaves a plain note without a Sources list exactly as the preview renders it, reading no transcript', () => {
     const listeners = [$sessionStates.lc, PRIMARY_SESSION_VIEW.$messages.lc]
     const { container } = renderReader('# Notes\n\n## Findings\n\nNothing cited here [1].', 'owner-1')

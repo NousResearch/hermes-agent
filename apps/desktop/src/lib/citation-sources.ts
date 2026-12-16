@@ -41,10 +41,13 @@ const MAX_EXCERPT_CHARS = 320
 
 export const CITATION_HREF_PREFIX = '#cite/'
 
-/** An inline citation marker (`fact[2]`, `fact[1, 3]`): it follows a word or
- *  closing punctuation and is not the label of a Markdown link. The one rule
- *  every reader of reply or report prose uses. */
-export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+/** An inline citation marker (`fact[2]`, `fact[1, 3]`): it follows a word,
+ *  closing punctuation, a percent or an ellipsis, and is not the label of a
+ *  Markdown link. Closing emphasis (`**fact**[2]`, `_fact_[2]`) counts too, so
+ *  the reply's Markdown and the rendered report (where the `*`/`_` are gone)
+ *  read the same markers. The one rule every reader of reply or report prose
+ *  uses; inline code never reaches it. */
+export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…*_])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 
 /** The ids one matched marker names, in order. */
 export function citationMarkerIds(marker: string): string[] {

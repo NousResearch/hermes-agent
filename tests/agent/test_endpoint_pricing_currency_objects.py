@@ -82,6 +82,17 @@ class TestMissingCacheRateDoesNotSinkTheEntry:
         assert entry.cache_read_cost_per_million == entry.input_cost_per_million
 
 
+class TestPublishedFreeCacheRate:
+    def test_numeric_zero_cache_read_is_not_billed_at_the_input_rate(self):
+        row = {"id": "m", "pricing": {"prompt": 1e-6, "completion": 2e-6, "input_cache_read": 0}}
+        entry = _pricing_entry_from_metadata(
+            _parse_models_payload({"data": [row]}), "m",
+            source_url="https://example.invalid/v1/models", pricing_version="test",
+        )
+        assert entry is not None
+        assert entry.cache_read_cost_per_million == 0
+
+
 class TestEstimateIsEstimated:
     """The user-visible assertion: a session that reports cache reads must price."""
 

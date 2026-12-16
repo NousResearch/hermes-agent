@@ -87,12 +87,66 @@ class TestAuxiliaryLedger:
         assert report["api_calls"] == 3 and report["total_tokens"] == 1250  # main loop untouched
         assert report["auxiliary"]["by_task"] == {
             "title_generation": {"api_calls": 1, "input_tokens": 40, "output_tokens": 8, "cache_read_tokens": 0,
-                                 "cache_write_tokens": 0, "reasoning_tokens": 0, "estimated_cost_usd": 0.001},
+                                 "cache_write_tokens": 0, "reasoning_tokens": 0, "estimated_cost_usd": 0.001,
+                                 "actual_cost_usd": None, "cost_status": None},
         }
         assert report["auxiliary"]["total_tokens"] == 48
         assert report["total_including_auxiliary"] == {
             "api_calls": 4, "total_tokens": 1298, "estimated_cost_usd": pytest.approx(0.1244),
         }
+
+    def test_resumed_run_reports_only_its_own_reported_part_and_provable_status(self, tmp_path):
+        """After a resume the lineage aggregate holds earlier runs' calls too: this run's reported charge is
+        the aggregate's growth (a reported $0 stays an explicit 0.0, a mix keeps its reported part without
+        counting it twice), and a status is reported only when the aggregates prove it for this run."""
+        from hermes_cli.oneshot import _auxiliary_usage, _attach_auxiliary_usage
+        from persistence.conversation.usage import TokenCounts
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
+
+        def aux(task, model, *, estimate=None, actual=None, status=None):
+            handle.usage.record_auxiliary_usage("root", task, model=model, tokens=TokenCounts(input_tokens=10),
+                                                estimated_cost_usd=estimate, actual_cost_usd=actual,
+                                                cost_status=status)
+
+        handle = open_persistence(profile_scope(home=tmp_path))
+        try:
+            seed_session(handle, "root", "cli", model="main")
+            # Earlier run of the resumed session.
+            aux("compression", "c", actual=0.25)                     # every call reported so far
+            aux("vision", "v", estimate=0.04, status="estimated")    # catalog estimate only
+            aux("session_search", "s", status="unknown")              # unpriced
+            aux("skills_hub", "k", actual=0.0)                        # a reported $0
+            before = _auxiliary_usage(handle, "root", persistence=handle)
+            # This run.
+            aux("compression", "c", actual=0.10)                     # still all reported
+            aux("vision", "v2", actual=0.30)                         # reported beside the earlier estimate
+            aux("session_search", "s", estimate=0.02, status="estimated")  # was unknown before: unknowable now
+            aux("skills_hub", "k", actual=0.0)                        # another reported $0
+            aux("title_generation", "t", actual=0.0)                  # first call: explicit zero
+            aux("web_extract", "w", status="unknown")                 # first call: unpriced
+            result = _result(session_id="root")
+            _attach_auxiliary_usage(result, handle, before, persistence=handle)
+        finally:
+            handle.close()
+
+        path = tmp_path / "usage.json"
+        _write_usage_file(str(path), result)
+        report = json.loads(path.read_text())
+        cost = {task: (row["estimated_cost_usd"], row["actual_cost_usd"], row["cost_status"])
+                for task, row in report["auxiliary"]["by_task"].items()}
+        assert cost == {
+            "compression": (pytest.approx(0.10), pytest.approx(0.10), "actual"),
+            "vision": (pytest.approx(0.30), pytest.approx(0.30), None),   # mixed lineage: part kept, status not guessed
+            "session_search": (pytest.approx(0.02), None, None),
+            "skills_hub": (0.0, 0.0, "actual"),
+            "title_generation": (0.0, 0.0, "actual"),
+            "web_extract": (0.0, None, "unknown"),
+        }
+        assert report["auxiliary"]["estimated_cost_usd"] == pytest.approx(0.42)
+        assert report["auxiliary"]["actual_cost_usd"] == pytest.approx(0.40)  # never 0.65: earlier runs excluded
+        assert report["auxiliary"]["cost_status"] == "unknown"
+        assert report["total_including_auxiliary"]["estimated_cost_usd"] == pytest.approx(0.1234 + 0.42)
 
     def test_waits_for_in_flight_title_thread(self, tmp_path):
         import threading

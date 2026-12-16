@@ -234,17 +234,44 @@ def current_producer() -> Optional[tuple]:
 def record_producer(kind: str, key: str) -> None:
     """Remember the executing turn's producer for background work *key* (``kind``: process/delegation).
     A budgeted producer is also written to the profile's durable record, so a restart, this table's
-    eviction or a managed worker (its memory ends with the turn) still resolves it."""
+    eviction or a managed worker (its memory ends with the turn) still resolves it. A managed worker
+    hands an unbudgeted one to its owner instead (``relay_unbudgeted``): the durable record never unbinds."""
     producer = _PRODUCER.get()
     if producer is None or not key:
         return
+    _remember(kind, key, producer)
+    if producer[0] is not None:
+        _durable_update(lambda data: _bounded(data["work"], f"{kind}:{key}", list(producer)))
+    elif (relay := _RELAY[0]) is not None:
+        relay(kind, key)
+
+
+def _remember(kind: str, key: str, producer: tuple) -> None:
     with _PRODUCED_LOCK:
         _PRODUCED[(kind, key)] = producer
         _PRODUCED.move_to_end((kind, key))
         while len(_PRODUCED) > _PRODUCED_LIMIT:
             _PRODUCED.popitem(last=False)
-    if producer[0] is not None:
-        _durable_update(lambda data: _bounded(data["work"], f"{kind}:{key}", list(producer)))
+
+
+# A managed worker serves one turn: its unbudgeted records go to its owner over the worker's frame pipe.
+_RELAY: list = [None]
+
+
+@contextmanager
+def relay_unbudgeted(send):
+    """Hand every unbudgeted record made while active to ``send(kind, key)`` (a managed worker's owner)."""
+    _RELAY[0] = send
+    try:
+        yield
+    finally:
+        _RELAY[0] = None
+
+
+def note_unbudgeted(kind: str, key: str) -> None:
+    """Owner side of ``relay_unbudgeted``: background work a managed worker started under a known
+    unbudgeted producer, kept in this process's memory like an in-process turn's own record."""
+    _remember(kind, key, (None, None))
 
 
 def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:

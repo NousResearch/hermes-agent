@@ -471,21 +471,24 @@ async def test_a_plain_managed_run_after_a_ceiling_keeps_its_completion_unbound(
     import json
     from agent import spend_ceiling
     from gateway.session_cli_turn import cli_turn
-    from gateway.session_managed_worker import worker_turn_scope
+    from gateway.session_managed_worker import worker_producer_frame, worker_turn_scope
     runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
     try:
         target = _target(runner, authority, ref)
-        seen = []
+        seen, relayed = [], []
 
         async def managed_turn(event):  # the worker side of a managed turn, in its own memory
             seen.append((event.text, cli_turn(event.message_id).get('spend_ceiling')))
             if event.text in ('BUDGET', 'PLAIN'):
-                key = f'proc_{event.text.lower()}'
+                key, frames = f'proc_{event.text.lower()}', []
                 request = {'producer_v1': list(spend_ceiling.current_producer())}
-                with monkeypatch.context() as m, worker_turn_scope({'policy': {'request_json': json.dumps(request)}}):
+                with monkeypatch.context() as m, worker_turn_scope({'policy': {'request_json': json.dumps(request)}}), \
+                        spend_ceiling.relay_unbudgeted(lambda kind, k: frames.append({'type': 'producer', 'kind': kind, 'key': k})):
                     m.setattr('agent.runtime_session_store.is_worker_process', lambda: True)
                     spend_ceiling.record_producer('process', key)
                 spend_ceiling._PRODUCED.pop(('process', key), None)  # the worker exits with its turn
+                relayed.extend(frames)
+                assert all(worker_producer_frame(f) for f in frames)  # the owner's frame loop (execute_managed)
             return 'ok'
         runner._handle_message = managed_turn
         budgeted = await authority.attach(actor, ref)
@@ -495,6 +498,9 @@ async def test_a_plain_managed_run_after_a_ceiling_keeps_its_completion_unbound(
         await authority.detach(actor, budgeted.subscription_id)
         await authority.submit(actor, Submission('p-1', ref, {'text': 'PLAIN'}, 'queue'))
         await authority._drain(ref)
+        assert relayed == [{'type': 'producer', 'kind': 'process', 'key': 'proc_plain'}], 'only unbudgeted work is relayed'
+        assert not json.loads((tmp_path / 'spend_producers.json').read_text())['work'].get('process:proc_plain'), \
+            'the durable record still holds budgeted producers only'
 
         async def complete(name):
             evt = _process_event(authority, ref, target, name)
@@ -502,6 +508,9 @@ async def test_a_plain_managed_run_after_a_ceiling_keeps_its_completion_unbound(
             await authority._drain(ref)
             return seen[-1][1]
         assert await complete('proc_plain') is None, 'the plain run\'s completion runs unbound after its worker exits'
+        with spend_ceiling.producer_scope(('sub-w', 1.0)):  # a frame from a budgeted turn's worker
+            assert worker_producer_frame({'type': 'producer', 'kind': 'process', 'key': 'proc_budget'})
+        assert not worker_producer_frame({'type': 'producer', 'kind': 'watch', 'key': 'proc_budget'}), 'unknown kind'
         assert (await complete('proc_budget'))['unattributed'] is True, 'the budgeted run\'s work stays refused'
         assert await complete('proc_nowhere') == {'usd': 0.0, **UNATTRIBUTED}, 'unknown work still fails closed'
     finally:

@@ -162,6 +162,20 @@ def _worker_producer_scope(producer):
         yield
 
 
+def worker_producer_frame(frame):
+    """Owner side of the worker's ``producer`` frame (``agent.spend_ceiling.relay_unbudgeted``): background
+    work its turn started, kept in the owner's memory, since the worker's ends with the turn. Taken only
+    while the turn this owner bound is itself unbudgeted, so a frame can never unbind budgeted work."""
+    from agent.spend_ceiling import current_producer, note_unbudgeted
+    key = frame.get('key')
+    if set(frame) != {'type', 'kind', 'key'} or frame['kind'] not in ('process', 'delegation') \
+            or not isinstance(key, str) or not 0 < len(key) <= 256:
+        return False
+    if current_producer() == (None, None):
+        note_unbudgeted(frame['kind'], key)
+    return True
+
+
 @contextmanager
 def _turn_flags_scope(frame, turn):
     from gateway.session_finite import finite_turn_scope
@@ -783,6 +797,8 @@ async def execute_managed(authority, ref, row, policy):
                 authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
                 continue
             if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
+                continue
+            if kind == 'producer' and worker_producer_frame(frame):
                 continue
             if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
                 try:

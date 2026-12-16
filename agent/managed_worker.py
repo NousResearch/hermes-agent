@@ -445,8 +445,11 @@ def execute(frame, channel, controls_in=None):
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
+    from agent.spend_ceiling import relay_unbudgeted
     try:
-        with policy_scope(policy, home=frame['home']):
+        # Unbudgeted background work this turn starts is remembered by the owner (this memory ends with the turn).
+        with policy_scope(policy, home=frame['home']), \
+                relay_unbudgeted(lambda kind, key: channel.send('producer', kind=kind, key=key)):
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this

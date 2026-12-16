@@ -12,6 +12,10 @@ per-attempt hook (agent/turn_api_call.py) both ask ``stop_before_call``.
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -193,3 +197,43 @@ def exit_code_for(result: Any) -> Optional[int]:
     if not isinstance(stop, dict) or not stop.get("stop"):
         return None
     return UNPRICED_EXIT_CODE if stop["stop"] in ("unpriced", "unenforceable") else SPEND_CEILING_EXIT_CODE
+
+
+# Background producer provenance. The gateway binds, for the turn it executes, which invocation that
+# turn runs for (``producer_scope``): ``(subscription, ceiling)`` for a ``--max-budget-usd`` run still
+# attached through that gateway-assigned subscription, ``(None, None)`` for known unbudgeted work. A
+# background process or async delegation started inside it records that value under its own id
+# (``record_producer``), and the completion, watch match or folded batch that id later wakes resolves it
+# (``producer_of``). Held only in this process's memory: no row, environment or client field can name
+# a producer, and an id recorded nowhere (another process, a restart) stays unknown.
+_PRODUCER: ContextVar[Optional[tuple]] = ContextVar("spend_ceiling_producer", default=None)
+_PRODUCED: OrderedDict[tuple[str, str], tuple] = OrderedDict()
+_PRODUCED_LIMIT = 4096
+_PRODUCED_LOCK = threading.Lock()
+
+
+@contextmanager
+def producer_scope(producer: Optional[tuple]):
+    token = _PRODUCER.set(producer)
+    try:
+        yield
+    finally:
+        _PRODUCER.reset(token)
+
+
+def record_producer(kind: str, key: str) -> None:
+    """Remember the executing turn's producer for background work *key* (``kind``: process/delegation)."""
+    producer = _PRODUCER.get()
+    if producer is None or not key:
+        return
+    with _PRODUCED_LOCK:
+        _PRODUCED[(kind, key)] = producer
+        _PRODUCED.move_to_end((kind, key))
+        while len(_PRODUCED) > _PRODUCED_LIMIT:
+            _PRODUCED.popitem(last=False)
+
+
+def producer_of(kind: str, key: str) -> Optional[tuple]:
+    """The producer recorded for *key*, None when unknown."""
+    with _PRODUCED_LOCK:
+        return _PRODUCED.get((kind, key))

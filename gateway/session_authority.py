@@ -71,7 +71,11 @@ class LiveSession:
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     # Only the subscription that submitted an admitted, budgeted turn owns this marker.
-    spend_limits: dict[str, float] = field(default_factory=dict)
+    # Value: that run's limit and the gateway-held balance of the turns it owns (its own and the
+    # completions of work it started, ``session_cli_turn.attached_spend_row``).
+    spend_limits: dict[str, dict] = field(default_factory=dict)
+    # Budgeted admission id -> the subscription that submitted it (the producer of what it starts).
+    spend_owners: dict[str, str] = field(default_factory=dict)
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
     # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
@@ -1065,7 +1069,8 @@ class SessionAuthority:
             # The write can outlive a detach. Never attach a refused retry or a previous
             # connection's budget to a new subscription for the same actor.
             if created and row and ceiling and subscription is not None and subscription in live.subscribers:
-                live.spend_limits[subscription] = ceiling['usd']
+                from gateway.session_cli_turn import note_budgeted_admission
+                note_budgeted_admission(live, subscription, row['admission_id'], ceiling)
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:

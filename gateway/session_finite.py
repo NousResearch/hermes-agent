@@ -144,12 +144,21 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_ingress import execute_admission
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_surface import execution_surface_row, surface_turn_scope
-    from gateway.session_cli_turn import attached_spend_row, cli_turn_scope, turn_message_id
+    from gateway.session_cli_turn import attached_spend_row, cli_turn_scope, settle_attached_spend, turn_message_id
+    from agent.spend_ceiling import producer_scope
     row = await execution_surface_row(authority, ref, row)
-    with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
-                           row['payload'].get('hermes_launched') is True), \
-            surface_turn_scope(row['payload'].get('surface_v1')), \
-            display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
-            submission_turn_scope(row['admission_id'], row.get('request_id')), \
-            cli_turn_scope(turn_message_id(row), attached_spend_row(authority, ref, row)):
-        return await execute_admission(authority, ref, row)
+    committed, producer, subscription = attached_spend_row(authority, ref, row)
+    captured = None
+    try:
+        with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
+                               row['payload'].get('hermes_launched') is True), \
+                surface_turn_scope(row['payload'].get('surface_v1')), \
+                display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
+                submission_turn_scope(row['admission_id'], row.get('request_id')), \
+                cli_turn_scope(turn_message_id(row), committed), producer_scope(producer):
+            response = await execute_admission(authority, ref, row)
+        # The execution's own result, read as it returns: settlement later moves it out of pending_results.
+        captured = authority.pending_results.get(row['admission_id'])
+        return response
+    finally:
+        settle_attached_spend(authority, ref, subscription, captured)

@@ -276,24 +276,107 @@ def proxy_spend_refusal(message_id):
             'turn_exit_reason': UNENFORCEABLE_EXIT_REASON, 'spend_ceiling': report}
 
 
+def note_budgeted_admission(live, subscription, admission_id, ceiling):
+    """A ``--max-budget-usd`` submission admitted for *subscription* (gateway-assigned per attach, so a
+    reconnect never inherits it): its limit, and the higher of the client's reported total and the
+    balance this gateway already settled for that subscription."""
+    held = live.spend_limits.setdefault(subscription, {'spent_usd': 0.0, 'unmetered': False})
+    held.update(usd=ceiling['usd'], require_pricing=bool(ceiling.get('require_pricing')),
+                spent_usd=max(held['spent_usd'], float(ceiling.get('spent_usd') or 0.0)),
+                unmetered=held['unmetered'] or bool(ceiling.get('unmetered')))
+    live.spend_owners[admission_id] = subscription
+
+
+# Automation identity types (``session_automation._IDENTITY_ORIGINS``) whose producer id is background
+# work a turn started: a process (exit, watch match, liveness tick) or an async delegation.
+_BACKGROUND_KINDS = {'completion': 'process', 'watch_match': 'process', 'watch_disabled': 'process',
+                     'heartbeat': 'process', 'async_delegation': 'delegation'}
+_UNKNOWN = object()
+
+
+def _background_producers(automation):
+    """The recorded producer of every piece of background work this automation row carries (a fold
+    carries several), ``_UNKNOWN`` for one recorded nowhere. Empty for any other automation."""
+    import json
+    from agent.spend_ceiling import producer_of
+    found = []
+    for raw in {automation.get('identity'), *(automation.get('identities') or ())}:
+        try:
+            parts = json.loads(raw) if isinstance(raw, str) else None
+        except ValueError:
+            continue
+        kind = _BACKGROUND_KINDS.get(parts[0]) if isinstance(parts, list) and len(parts) == 3 else None
+        if kind is None or (parts[0] == 'heartbeat' and 'tick' not in automation):
+            continue  # a session heartbeat is not a process's
+        found.append(producer_of(kind, str(parts[1])) or _UNKNOWN)
+    return found
+
+
+def _refused(usd):
+    return {'usd': usd, 'require_pricing': True, 'spent_usd': 0.0, 'unmetered': True, 'unattributed': True}
+
+
 def attached_spend_row(authority, ref, row):
-    """The ``cli_turn_v1`` fields to bind for executing *row*. A completion the gateway admitted itself
-    (``local_automation_v1`` that resumes or wakes the parent: a background process's exit, an async
-    delegation's result) carries no producer invocation identity, so while a ``--max-budget-usd`` viewer
-    is attached it cannot be told apart from a process an earlier, unbudgeted turn (or another viewer)
-    started. It is never charged to a guessed run: it binds an ``unattributed`` ceiling, refused before
-    its first model call (``agent/spend_ceiling``), and settles into no balance. Heartbeat ticks, plugin
-    injections and notices never bind it; once every budgeted viewer detached, completions run as
-    before. Bound for this execution only (``cli_turn_scope``): the stored row never changes."""
+    """``(cli_turn_v1 fields to bind, producer, subscription to settle into)`` for executing *row*.
+
+    A submitted turn is its own producer: ``(subscription, limit)`` for a ``--max-budget-usd`` run,
+    ``(None, None)`` otherwise; background work it starts records that (``agent/spend_ceiling``). A
+    gateway-admitted completion, watch match or process tick (a fold too) runs as its producers did:
+    all known unbudgeted runs unbound, even beside an attached budgeted viewer; all one budgeted run
+    still attached runs under that run's limit and balance and settles into it. Anything else is
+    refused before its first model call, never charged to a guess or run unbounded: a budgeted run
+    that has since detached (no bypass by exiting), two runs' work folded together, or a producer
+    recorded nowhere while a budgeted viewer is attached. Bound for this execution only."""
     committed = row['payload'].get('cli_turn_v1') or {}
     live = authority.sessions.get(ref.session_id)
-    automation = row['payload'].get('local_automation_v1') or {}
-    if (live is None or not live.spend_limits or committed.get('spend_ceiling') is not None
-            or not (automation.get('resumes_parent') or automation.get('wakes_parent'))):
-        return committed
-    tightest = min(live.spend_limits.values())
-    return {**committed, 'spend_ceiling': {'usd': tightest, 'require_pricing': True, 'spent_usd': 0.0,
-                                           'unmetered': True, 'unattributed': True}}
+    limits = live.spend_limits if live is not None else {}
+    own = committed.get('spend_ceiling')
+    if own is not None:
+        subscription = live.spend_owners.get(row.get('admission_id')) if live is not None else None
+        held = limits.get(subscription)
+        if held is None:  # its connection is gone: the client owns its total; what it starts stays budgeted
+            return committed, (subscription or row.get('admission_id'), own['usd']), None
+        ceiling = {**own, 'spent_usd': max(float(own.get('spent_usd') or 0.0), held['spent_usd']),
+                   'unmetered': bool(own.get('unmetered')) or held['unmetered']}
+        return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription
+    automation = row['payload'].get('local_automation_v1')
+    if automation is None:
+        return committed, (None, None), None
+    producers = _background_producers(automation)
+    if not producers:
+        return committed, None, None  # plugin injections, notices, a session heartbeat
+    budgeted = {p for p in producers if p is not _UNKNOWN and p[0] is not None}
+    if not budgeted and _UNKNOWN not in producers:
+        return committed, (None, None), None
+    if not budgeted:  # unknown producer: refused only while a budgeted run could be its owner
+        if not limits:
+            return committed, None, None
+        return {**committed, 'spend_ceiling': _refused(min(h['usd'] for h in limits.values()))}, None, None
+    subscription, _usd = next(iter(budgeted))
+    held = limits.get(subscription)
+    if len(budgeted) > 1 or _UNKNOWN in producers or held is None:
+        return {**committed, 'spend_ceiling': _refused(min(u for _s, u in budgeted))}, None, None
+    ceiling = {'usd': held['usd'], 'require_pricing': held['require_pricing'],
+               'spent_usd': held['spent_usd'], 'unmetered': held['unmetered']}
+    return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription
+
+
+def settle_attached_spend(authority, ref, subscription, captured):
+    """Carry an executed turn's invocation total into its run's gateway-held balance (still attached
+    only). *captured*: its ``pending_results`` entry, None when it raised: spend unknown."""
+    live = authority.sessions.get(ref.session_id)
+    held = live.spend_limits.get(subscription) if live is not None and subscription else None
+    if held is None:
+        return
+    result = (captured or {}).get('result') or {}
+    report = result.get('spend_ceiling')
+    spent = report.get('estimated_usd') if isinstance(report, dict) else None
+    if captured is None or not (_dollars(spent) or not result.get('api_calls')):
+        held['unmetered'] = True
+    elif _dollars(spent):
+        held['spent_usd'] = max(held['spent_usd'], float(spent))
+        if report.get('cost_status') == 'unknown' and (report.get('model_calls') or 0) > 0:
+            held['unmetered'] = True
 
 
 def turn_message_id(row):

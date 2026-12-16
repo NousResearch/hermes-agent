@@ -127,6 +127,8 @@ def _apply_async_support(proc_session, result_data, notify_on_complete, watch_pa
     (``agent.turn_finite_completions``). Otherwise stamp gateway routing. Returns (notify, watch_patterns)."""
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
+    from agent.spend_ceiling import record_producer  # health: allow PLC0415 -- spawn path stays import-light
+    record_producer("process", proc_session.id)  # whose budget its completion / watch matches run under
     from gateway.session_context import async_delivery_supported, get_session_env
     from terminal_backends.hosted_scope import hosted_scope
     from tools.process_registry_wait_policy import finite_turn_delivers_completions  # health: allow PLC0415 -- lazy like the gateway import above (spawn path stays import-light)

@@ -51,9 +51,9 @@ async def test_completion_while_a_budgeted_run_is_attached_is_refused_not_charge
         await authority.submit(other, Submission('b-1', ref, {'text': 'B', 'finite': True, 'spend_ceiling': theirs}, 'queue'))
         await authority._drain(ref)
         assert seen[:2] == [('A', mine), ('B', theirs)], 'each viewer runs under exactly its own balance'
-        await _deliver(runner, authority, ref, _PROCESS)  # a producer turn that resumes nothing (plugin-injection shape)
+        await _deliver(runner, authority, ref, _PROCESS)  # a process notice that resumes nothing (watch-match shape)
         await authority._drain(ref)
-        assert seen[2][1] is None, 'non-completion automation never binds a budget'
+        assert seen[2][1] == {'usd': 1.0, **UNATTRIBUTED}, 'an unknown process\'s notice is refused too, not run unbounded'
         evt = _process_event(authority, ref, target, 'proc_shared')
         assert await runner._deliver_completion_notification('[finished] RESULT_proc_shared', evt) is True
         await authority._drain(ref)
@@ -132,3 +132,80 @@ def test_unattributed_ceiling_refuses_before_the_first_call():
     assert (reason, report['cause']) == (UNPRICED_EXIT_REASON, 'owner_unknown') and 'attributed' in message
     bind(agent, 1.0, True)  # the next turn binds afresh: nothing carries
     assert agent.spend_ceiling_unattributed is False
+
+
+def _spawning(runner, spawns):
+    """Each executed turn starts the background work named for its text, through the same recording
+    call the process and delegation spawn sites make (``agent.spend_ceiling.record_producer``)."""
+    from agent.spend_ceiling import record_producer
+    from gateway.session_cli_turn import cli_turn
+    seen = []
+
+    async def handle(event):
+        seen.append((event.text, cli_turn(event.message_id).get('spend_ceiling')))
+        for kind, key in spawns.get(event.text, ()):
+            record_producer(kind, key)
+        return 'ok'
+    runner._handle_message = handle
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_background_results_run_under_their_exact_producer(tmp_path, monkeypatch):
+    from gateway.session_contract import SessionActor
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        seen = _spawning(runner, {'PLAIN': [('process', 'proc_plain')],
+                                  'BUDGET': [('process', 'proc_budget'), ('process', 'proc_late')]})
+        plain = SessionActor(actor.subject, actor.profile_id, actor.capabilities, 'plain-client')
+        budgeted = await authority.attach(actor, ref)
+        await authority.attach(plain, ref)
+        mine = {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.25, 'unmetered': False}
+        await authority.submit(plain, Submission('p-1', ref, {'text': 'PLAIN'}, 'queue'))
+        await authority.submit(actor, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True,
+                                                               'spend_ceiling': mine}, 'queue'))
+        await authority._drain(ref)
+
+        async def complete(name):
+            evt = _process_event(authority, ref, target, name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            await authority._drain(ref)
+            return seen[-1][1]
+        assert await complete('proc_plain') is None, 'known unbudgeted work runs as before beside a budgeted viewer'
+        assert await complete('proc_budget') == mine, 'its own run\'s limit and balance, nobody else\'s'
+        assert await complete('proc_unknown') == {'usd': 1.0, **UNATTRIBUTED}, 'unknown producer: refused'
+        await authority.detach(actor, budgeted.subscription_id)
+        assert await complete('proc_late') == {'usd': 1.0, **UNATTRIBUTED}, 'detaching never unbudgets it'
+        assert await complete('proc_unknown_2') is None, 'no budgeted run left: unknown work runs as before'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_folded_and_watch_results_resolve_every_producer():
+    import json
+    from types import SimpleNamespace
+    from agent.spend_ceiling import producer_scope, record_producer
+    from gateway.session_cli_turn import attached_spend_row
+    held = {'usd': 2.0, 'require_pricing': True, 'spent_usd': 0.5, 'unmetered': False}
+    live = SimpleNamespace(spend_limits={'sub-a': dict(held)}, spend_owners={})
+    authority, ref = SimpleNamespace(sessions={'s': live}), SimpleNamespace(session_id='s')
+    with producer_scope(('sub-a', 2.0)):
+        record_producer('process', 'w-budget')
+        record_producer('delegation', 'd-budget')
+    with producer_scope((None, None)):
+        record_producer('process', 'w-plain')
+
+    def row(*identities):
+        ids = [json.dumps(list(i), separators=(',', ':')) for i in identities]
+        return {'payload': {'text': 't', 'local_automation_v1': {'identity': ids[0], 'identities': ids}}}
+    bound = lambda r: attached_spend_row(authority, ref, r)[0].get('spend_ceiling')
+    assert bound(row(('watch_match', 'w-plain', '1'))) is None
+    assert bound(row(('watch_match', 'w-budget', '1'), ('async_delegation', 'd-budget', ''))) == held
+    assert bound(row(('completion', 'w-budget', ''), ('completion', 'w-plain', ''))) == held, \
+        'one budgeted run plus known unbudgeted work stays that run\'s'
+    assert bound(row(('completion', 'w-budget', ''), ('completion', 'w-nowhere', ''))) == {'usd': 2.0, **UNATTRIBUTED}
+    with producer_scope(('sub-b', 5.0)):
+        record_producer('process', 'w-other')
+    assert bound(row(('completion', 'w-budget', ''), ('completion', 'w-other', ''))) == {'usd': 2.0, **UNATTRIBUTED}, \
+        'two runs folded together are never charged to either'

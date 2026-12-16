@@ -1311,24 +1311,21 @@ def _build_gateway_agent_history(
 
 def _select_cached_agent_history(
     persisted_history: list[dict[str, Any]], live_history: Any) -> list[dict[str, Any]]:
-    """Prefer the cached live transcript only when it is longer AND has a real, non-ephemeral unpersisted row.
+    """Prefer longer cached history with real unpersisted rows (#50502).
 
-    Guards FTS write-corruption amnesia (stale reload while the cached agent holds unpersisted rows). Length
-    alone is not enough: a longer all-durable list can be an expected replay-filtering delta.
-
-    Guards the FTS write-corruption case (#50502): when message writes fail silently through corrupt FTS
-    triggers, the next turn reloads a stale/empty ``conversation_history`` from disk even though the same
-    cached ``AIAgent`` still holds unpersisted real rows in ``_session_messages``. Replacing those rows with
-    the shorter persisted copy causes immediate same-session amnesia. Length alone does not trigger
-    retention.
+    Compare real rows only: a projected warning can hide a missing durable receipt.
+    A longer all-durable list can instead be an expected replay-filtering delta.
     """
-    if isinstance(live_history, list) and len(live_history) > len(persisted_history):
+    def real_length(rows):
+        return sum(not (isinstance(m, dict) and m.get("_projected_orphan")) for m in rows)
+
+    if isinstance(live_history, list):
         from session_rules.turns import _is_ephemeral_scaffolding
 
         has_unpersisted_row = any(
             isinstance(message, dict) and not message.get("_db_persisted")
             and not _is_ephemeral_scaffolding(message) for message in live_history)
-        if has_unpersisted_row:
+        if has_unpersisted_row and real_length(live_history) > real_length(persisted_history):
             return list(live_history)
     return persisted_history
 

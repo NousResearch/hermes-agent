@@ -88,6 +88,21 @@ def test_repaired_reload_commit_archives_only_held_rows(backend, scope_a, case):
         append_message(db, "sid", role, content, **fields)
 
     covered, unresolved = coverage_for_commit(db, "sid", held, persistence=store)
+    if case == "partial_batch_notice_does_not_claim_unseen_rows":
+        from agent.conversation_compression_archive import commit_compaction
+
+        # Carry batch + notice verbatim. The synthetic slot must neither rewind U2
+        # out of recall nor turn into a real result on the next reload.
+        tail = held[-4:]
+        assert any(m.get("_projected_orphan") for m in tail)
+        commit_compaction(db, store, "sid", [{"role": "user", "content": SUMMARY}, *tail],
+                          watermark=watermark, tail_count=len(tail), covered_ids=covered, unresolved_held=unresolved)
+        assert db._conn.execute("SELECT compacted FROM messages WHERE content='U2'").fetchone()[0] == 1
+        restored = get_messages_as_conversation(db, "sid", repair_alternation=True)
+        assert [m["tool_call_id"] for m in restored if m.get("_projected_orphan")] == ["b"]
+        assert [row["content"] for row in get_messages(db, "sid")] == [
+            SUMMARY, "batch", "result a", "U3", "UNSEEN_USER", "UNSEEN_REPLY"]
+        return
     archive_and_compact(
         db, "sid", [{"role": "user", "content": SUMMARY}, *held[len(held) - tail_count:]],
         watermark=watermark, tail_count=tail_count, covered_ids=covered, unresolved_held=unresolved)

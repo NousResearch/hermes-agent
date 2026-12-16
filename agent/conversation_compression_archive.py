@@ -86,6 +86,19 @@ def commit_compaction(
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
     become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
+    # A replay notice has no original to rewind or copy. The surviving partial
+    # batch regenerates its notice on the next read. Keep the caller's view intact.
+    def projected(m):
+        return isinstance(m, dict) and m.get("_projected_orphan")
+
+    if any(map(projected, compacted_messages)):
+        start = max(0, len(compacted_messages) - kwargs.get("tail_count", 0))
+        kwargs["tail_count"] = kwargs.get("tail_count", 0) - sum(
+            bool(projected(m)) for m in compacted_messages[start:])
+        compacted_messages = [m for m in compacted_messages if not projected(m)]
+    for key in ("held_for_cas", "carried_messages"):
+        if kwargs.get(key):
+            kwargs[key] = [m for m in kwargs[key] if not projected(m)]
     if persistence is None:
         session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
         return

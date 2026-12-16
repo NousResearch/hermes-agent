@@ -1,11 +1,21 @@
 import type { SessionMemorySnapshotResult } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
-import { requestFreshSession } from '@/store/profile'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
+import { useContextInvalidationGeneration } from '@/app/shell/hooks/use-context-breakdown'
+import { $focusedAgentOwner, type FocusedAgentOwner } from '@/store/focused-agent'
+import { newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedRuntimeId } from '@/store/session-states'
+import { $portalShell } from '@/store/shell-variant'
 
 interface MemorySnapshotOptions {
   busy: boolean
+  /** The chat's compaction count as this window knows it: a rise rebuilt its prompt (and the
+   *  memory block in it), so the receipt refetches like the context breakdown does. */
+  compressions?: number
   enabled: boolean
   requestGateway: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
   sessionId: null | string
@@ -16,23 +26,44 @@ interface MemorySnapshotOptions {
 export type MemorySnapshotStatus = 'error' | 'idle' | 'loading' | 'ready' | 'unsupported'
 
 export interface MemorySnapshotState {
+  /** The agent owning the chat the receipt describes: the one its fresh chat goes to. */
+  owner?: FocusedAgentOwner | null
   /** The chat the snapshot describes, so an action can check it still matches the focused chat. */
   sessionId: null | string
   snapshot: SessionMemorySnapshotResult | null
   status: MemorySnapshotStatus
 }
 
-/** The receipt's "start a new chat": the app's own New-chat command (the redesigned sidebar's row
- *  when mounted, else the plain fresh draft). It opens an empty draft and touches nothing in the
- *  chat the user leaves, so nothing typed or sent there is resent. Refuses when the chat the receipt
- *  describes is no longer the focused one (focus moved while the popover was open). */
-export function startFreshChatForMemory(target: string, focused: null | string): boolean {
-  if (!target || target !== focused) {
+const ownerKey = (owner: FocusedAgentOwner | null | undefined): null | string =>
+  owner ? `${owner.connectionId}::${owner.profile}` : null
+
+/** The runtime id the statusbar describes right now, read from the stores rather than a render, so a
+ *  click landing after focus moved but before the popover re-rendered is judged against live focus. */
+function liveFocusedRuntimeId(): null | string {
+  const focused = $focusedStoredSessionId.get()
+
+  return !focused || focused === $selectedStoredSessionId.get()
+    ? $activeSessionId.get()
+    : ($focusedRuntimeId.get() ?? null)
+}
+
+/** The receipt's "start a new chat": a new draft owned by the agent whose chat the receipt describes
+ *  (the agent whose current memory it compared against), never whichever agent the sidebar row or an
+ *  older new-chat pin would pick. It opens an empty draft and touches nothing in the chat the user
+ *  leaves, so nothing typed or sent there is resent or lost. Refuses when the live focus is no longer
+ *  that chat under that owner (focus moved while the popover was open). */
+export function startFreshChatForMemory(target: string, owner: FocusedAgentOwner | null | undefined): boolean {
+  if (!target || !owner || target !== liveFocusedRuntimeId() || ownerKey(owner) !== ownerKey($focusedAgentOwner.get())) {
     return false
   }
 
-  if (!requestSimplifiedNewSession()) {
-    requestFreshSession()
+  if ($portalShell.get()) {
+    // The redesigned sidebar's own New-chat command for this agent (scope, open intent, project).
+    startSimplifiedAgentSession(owner)
+  } else if (owner.connectionId) {
+    newSessionInAgent({ connectionId: owner.connectionId, profile: owner.profile })
+  } else {
+    newSessionInProfile(owner.profile)
   }
 
   return true
@@ -53,25 +84,38 @@ function isMethodNotFound(error: unknown): boolean {
 /** The focused chat's memory receipt: which built-in memory (agent notes, user profile) its prompt
  *  loaded, against what a new chat would load now. Content-free counts and fingerprints only.
  *
- *  Refetched when the focused chat changes and when a turn ends (a turn can rebuild the prompt at a
- *  compression boundary, and the agent may have written memory). Held keyed by the chat it
- *  describes: switching chats hands out nothing until the new chat's answer lands, and a late
- *  answer for the chat the user left is dropped. */
-export function useMemorySnapshot({ busy, enabled, requestGateway, sessionId }: MemorySnapshotOptions): MemorySnapshotState {
+ *  Refetched when the focused chat or the agent owning it changes, when a turn ends, and when its
+ *  prompt is rebuilt outside a turn (compression or reclaim: `invalidateContextBreakdown`, or a rise
+ *  in `compressions`). Held keyed by chat, owner and that revision: any change hands out nothing
+ *  until the matching answer lands, and a late answer for anything else is dropped. */
+export function useMemorySnapshot({
+  busy,
+  compressions,
+  enabled,
+  requestGateway,
+  sessionId
+}: MemorySnapshotOptions): MemorySnapshotState {
+  const owner = useStore($focusedAgentOwner)
+  const focusedOwnerKey = ownerKey(owner)
+  const generation = useContextInvalidationGeneration(sessionId)
+  // An ambiguous owner fails closed: no receipt, so no action that could open another agent's chat.
+  const key =
+    enabled && sessionId && focusedOwnerKey ? `${sessionId}\n${focusedOwnerKey}\n${generation}:${compressions ?? 0}` : null
+
   const [fetched, setFetched] = useState<{
-    sessionId: string
+    key: string
     snapshot: SessionMemorySnapshotResult | null
     status: MemorySnapshotStatus
   } | null>(null)
 
   useEffect(() => {
-    if (!enabled || !sessionId || busy) {
+    if (!key || !sessionId || busy) {
       return
     }
 
     let cancelled = false
 
-    setFetched(current => (current?.sessionId === sessionId ? current : { sessionId, snapshot: null, status: 'loading' }))
+    setFetched(current => (current?.key === key ? current : { key, snapshot: null, status: 'loading' }))
 
     void requestGateway<SessionMemorySnapshotResult>('session.memory_snapshot', { session_id: sessionId })
       .then(snapshot => {
@@ -80,24 +124,23 @@ export function useMemorySnapshot({ busy, enabled, requestGateway, sessionId }: 
           // about this chat's memory rather than guess.
           const valid = Array.isArray(snapshot?.scopes) && (snapshot.state === 'known' || snapshot.state === 'unknown')
 
-          setFetched({ sessionId, snapshot: valid ? snapshot : null, status: valid ? 'ready' : 'error' })
+          setFetched({ key, snapshot: valid ? snapshot : null, status: valid ? 'ready' : 'error' })
         }
       })
       .catch(error => {
         if (!cancelled) {
-          setFetched({ sessionId, snapshot: null, status: isMethodNotFound(error) ? 'unsupported' : 'error' })
+          setFetched({ key, snapshot: null, status: isMethodNotFound(error) ? 'unsupported' : 'error' })
         }
       })
 
     return () => {
       cancelled = true
     }
-  }, [busy, enabled, requestGateway, sessionId])
+  }, [busy, key, requestGateway, sessionId])
 
-  const current = enabled && sessionId && fetched?.sessionId === sessionId ? fetched : null
-  const idle = !enabled || !sessionId
+  const current = key && fetched?.key === key ? fetched : null
   const snapshot = current?.snapshot ?? null
-  const status: MemorySnapshotStatus = current?.status ?? (idle ? 'idle' : 'loading')
+  const status: MemorySnapshotStatus = current?.status ?? (key ? 'loading' : 'idle')
 
-  return useMemo(() => ({ sessionId, snapshot, status }), [sessionId, snapshot, status])
+  return useMemo(() => ({ owner, sessionId, snapshot, status }), [owner, sessionId, snapshot, status])
 }

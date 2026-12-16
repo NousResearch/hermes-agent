@@ -3,7 +3,9 @@ import type { SessionMemorySnapshotResult } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $freshSessionRequest } from '@/store/profile'
+import { setActiveSessionId } from '@/store/session'
 
 import { deferred } from '../../../test/deferred'
 
@@ -70,13 +72,18 @@ describe('useMemorySnapshot', () => {
     expect(result.current.snapshot).toBeNull()
   })
 
-  it('starts a fresh chat only while the receipt’s chat is still the focused one', () => {
+  it('starts a fresh chat only while the receipt’s chat and owner are still the focused ones', () => {
+    setActiveSessionId('a')
+    const owner = $focusedAgentOwner.get()
     const before = $freshSessionRequest.get()
 
-    expect(startFreshChatForMemory('a', 'b')).toBe(false)
+    expect(startFreshChatForMemory('b', owner)).toBe(false)
+    expect(startFreshChatForMemory('a', { connectionId: 'elsewhere', profile: 'other' })).toBe(false)
+    expect(startFreshChatForMemory('a', null)).toBe(false)
     expect($freshSessionRequest.get()).toBe(before)
 
-    expect(startFreshChatForMemory('a', 'a')).toBe(true)
+    expect(startFreshChatForMemory('a', owner)).toBe(true)
     expect($freshSessionRequest.get()).toBe(before + 1)
+    setActiveSessionId(null)
   })
 })

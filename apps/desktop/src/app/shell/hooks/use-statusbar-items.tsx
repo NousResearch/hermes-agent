@@ -430,9 +430,11 @@ export function useStatusbarItems({
   const compactConversation = useCompactConversation({ busy, sessionId: activeSessionId })
 
   // Which memory this chat loaded vs. what a new chat would load now (LIFE-027). Same gate as the
-  // breakdown: fetched only while the context gauge is on, refreshed when a turn ends.
+  // breakdown: fetched only while the context gauge is on, refreshed when a turn ends or the prompt
+  // is rebuilt outside one (compression, reclaim).
   const memorySnapshot = useMemorySnapshot({
     busy,
+    compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
     sessionId: activeSessionId
@@ -440,10 +442,10 @@ export function useStatusbarItems({
 
   const memoryReceipt = useMemo(
     () => ({
-      onStartFresh: (target: string) => void startFreshChatForMemory(target, activeSessionId),
+      onStartFresh: (target: string) => void startFreshChatForMemory(target, memorySnapshot.owner),
       state: memorySnapshot
     }),
-    [activeSessionId, memorySnapshot]
+    [memorySnapshot]
   )
 
   // The breakdown wins whenever we have one, for two reasons: it reports the

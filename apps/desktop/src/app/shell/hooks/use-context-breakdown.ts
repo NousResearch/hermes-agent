@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import type { ContextBreakdown } from '@/types/hermes'
 
@@ -90,6 +90,36 @@ export function _resetContextBreakdownInvalidationsForTests(): void {
   invalidationGenerations.clear()
 }
 
+/** The invalidation generation for `sessionId`: bumps when `invalidateContextBreakdown` fires for
+ *  it (post-compress, reclaim), including a bump that fired before this hook mounted. Every
+ *  reading of the session's prompt (the breakdown, the memory receipt) refetches on it. */
+export function useContextInvalidationGeneration(sessionId: null | string): number {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!sessionId) {
+        return () => {}
+      }
+
+      const listener = (id: string) => {
+        if (id === sessionId) {
+          notify()
+        }
+      }
+
+      invalidationListeners.add(listener)
+
+      return () => {
+        invalidationListeners.delete(listener)
+      }
+    },
+    [sessionId]
+  )
+
+  // Read synchronously, so a bump that fired before this render (while the meter was hidden, or
+  // between sessions) is already in the first fetch's key instead of forcing a second fetch.
+  return useSyncExternalStore(subscribe, () => (sessionId ? (invalidationGenerations.get(sessionId) ?? 0) : 0))
+}
+
 export function useContextBreakdown({
   busy,
   compressions,
@@ -109,34 +139,9 @@ export function useContextBreakdown({
   // change, turn end, or invalidation) starts a fresh ladder.
   const [attempt, setAttempt] = useState(0)
   const [exhausted, setExhausted] = useState(false)
-  const [generation, setGeneration] = useState(0)
-
-  // Subscribe to invalidation bumps for THIS session: a bump from
-  // invalidateContextBreakdown (post-compress, reclaim) re-runs the fetch
+  // A bump from invalidateContextBreakdown (post-compress, reclaim) re-runs the fetch
   // effect immediately, without waiting for a busy toggle or session switch.
-  useEffect(() => {
-    if (!sessionId) {
-      return
-    }
-
-    const listener = (id: string, next: number) => {
-      if (id === sessionId) {
-        setGeneration(current => (current === next ? current : next))
-      }
-    }
-
-    invalidationListeners.add(listener)
-
-    // Adopt any generation bumped before this effect subscribed (e.g. the
-    // invalidation fired while the meter was hidden, or between sessions).
-    const pending = invalidationGenerations.get(sessionId) ?? 0
-
-    setGeneration(current => (current === pending ? current : pending))
-
-    return () => {
-      invalidationListeners.delete(listener)
-    }
-  }, [sessionId])
+  const generation = useContextInvalidationGeneration(sessionId)
 
   // A session switch must not inherit the previous session's retry state —
   // its first successful fetch is authoritative for it. (The fetch effect's

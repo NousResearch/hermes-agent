@@ -14,6 +14,7 @@ import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $activeGatewayProfile,
   $legacyNewChatProfile,
@@ -213,15 +214,17 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
  *  the React Compiler keys a memo only on values the computation receives, so a
  *  machine switch that keeps the profile (`default` on both) would otherwise
  *  stay cached on the machine the user had left. The registry's active source
- *  is not an atom; it is re-read whenever the connection or the gateway route
- *  it mirrors into `$activeGatewayProfile` moves. */
+ *  is re-read on descriptor, primary route or foreground profile changes. */
 function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)
   const legacyProfile = useStore($legacyNewChatProfile)
   const activeProfile = useStore($activeGatewayProfile)
-  const activeConnection = useStoresSelector([$activeConnectionId, $activeGatewayProfile], activeGatewayConnectionId)
+  const activeConnection = useStoresSelector(
+    [$activeConnectionId, $primaryGatewayRoute, $activeGatewayProfile],
+    activeGatewayConnectionId
+  )
 
   return useMemo(
     () =>

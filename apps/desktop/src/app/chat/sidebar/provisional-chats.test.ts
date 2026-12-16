@@ -6,7 +6,7 @@ import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
-import type * as GatewayStore from '@/store/gateway'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   $connection,
@@ -33,18 +33,10 @@ import {
   useProvisionalChats
 } from './provisional-chats'
 
-// The registry's active source is not an atom; tests move it by hand.
-const registrySource = vi.hoisted(() => ({ current: null as null | string }))
-
-vi.mock('@/store/gateway', async importOriginal => ({
-  ...(await importOriginal<typeof GatewayStore>()),
-  activeGatewayConnectionId: () => registrySource.current
-}))
-
 const LABEL = 'Untitled chat'
 
 const reset = () => {
-  registrySource.current = null
+  setPrimaryGatewayConnectionId(null)
   $connection.set(null)
   setFreshDraftReady(false)
   $workspaceIsPage.set(false)
@@ -264,7 +256,7 @@ describe('provisional new-chat rows (HADESK-587)', () => {
   // refile the row, exactly as the canonical resolver reports it.
   it('follows the ambient machine switch under the same profile', () => {
     setFreshDraftReady(true)
-    registrySource.current = 'studio-box'
+    setPrimaryGatewayConnectionId('studio-box', 'remote')
     $connection.set({ connectionId: 'studio-box' } as never)
 
     const { result } = renderHook(() => useProvisionalChats())
@@ -273,11 +265,16 @@ describe('provisional new-chat rows (HADESK-587)', () => {
     expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'studio-box' }])
 
     act(() => {
-      registrySource.current = 'local'
+      setPrimaryGatewayConnectionId('local', 'local')
       $connection.set({ connectionId: 'local' } as never)
     })
     expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
     expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'local' }])
+
+    // A primary reconnect can publish the route before the descriptor changes.
+    act(() => setPrimaryGatewayConnectionId('studio-box', 'remote'))
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'studio-box' }])
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
   })
 })
 

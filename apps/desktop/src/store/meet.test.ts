@@ -207,11 +207,13 @@ describe('meet route inventory', () => {
     const pending = deferredRequests()
     const first = loadMeetInventory('work')
     $connection.set(gateway('https://other.example', 'remote'))
-    expect(pending).toHaveLength(2)
+    expect(pending).toHaveLength(1)
+    const second = loadMeetInventory('work')
     pending[0].resolve(routes('old-gateway'))
     await first
     expect($meetInventory.get()).toBeNull()
     pending[1].resolve(routes('new-gateway'))
-    await vi.waitFor(() => expect($meetInventory.get()?.localTranscription?.provider).toBe('new-gateway'))
+    await second
+    expect($meetInventory.get()?.localTranscription?.provider).toBe('new-gateway')
   })
 })

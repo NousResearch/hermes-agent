@@ -51,15 +51,17 @@ export async function loadMeetInventory(profile: string): Promise<void> {
 }
 
 // The routed profile can change on a shared socket without a new connection.
-$activeGatewayProfile.listen(() => {
+export function clearMeetInventory(): void {
   inventoryRequest = null
   $meetInventory.set(null)
-})
+}
 
-// Another gateway answers for different routes: clear and ask it again.
+$activeGatewayProfile.listen(clearMeetInventory)
+
+// Invalidate immediately. Only an open dialog for the new owner may request routes.
 $connection.listen(connection => {
   if (inventoryRequest && meetGatewayIdentity(connection) !== inventoryRequest.gateway) {
-    void loadMeetInventory(inventoryRequest.profile)
+    clearMeetInventory()
   }
 })
 

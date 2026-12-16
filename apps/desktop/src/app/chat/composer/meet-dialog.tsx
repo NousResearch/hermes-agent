@@ -39,6 +39,7 @@ import {
   $meetRecorderFactory,
   $meetRecording,
   cleanupMeetOnDismiss,
+  clearMeetInventory,
   currentMeetOwner,
   discardMeetNotes,
   discardMeetRecording,
@@ -428,10 +429,14 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const canRetryRecording = ownNotes && recorderWired && (!recording || recording.snapshot.state === 'failed')
 
   useEffect(() => {
-    if (open && !foreignAgent) {
-      void loadMeetInventory(profile)
+    if (!showMeeting) {
+      return
     }
-  }, [foreignAgent, open, profile])
+
+    void loadMeetInventory(profile)
+
+    return clearMeetInventory
+  }, [gateway, profile, showMeeting])
 
   // Any way the dialog goes away (close button, Escape, outside click, or the
   // host unmounting it) discards the in-memory recording.

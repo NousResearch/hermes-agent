@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
+import { hermesApi } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import {
   $meetInventory,
@@ -14,9 +16,15 @@ import {
   registerMeetRecorder
 } from '@/store/meet'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
 
 import { MeetDialog } from './meet-dialog'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  hermesApi: vi.fn()
+}))
 
 // Exercise the actual panel, mode change and mic-only confirmation. Only
 // the physical level check is synthetic.
@@ -135,6 +143,29 @@ afterEach(() => {
 })
 
 describe('MeetDialog', () => {
+  it('reloads routes on a gateway change only while the dialog is open', async () => {
+    const original = $connection.get()
+    const switchTo = (baseUrl: string) =>
+      act(() =>
+        $connection.set({ baseUrl, mode: 'local', token: 't', wsUrl: '', logs: [] } as unknown as HermesConnection)
+      )
+    const requests = () => vi.mocked(hermesApi).mock.calls.filter(([req]) => req.path === '/api/meetings/routes')
+    vi.mocked(hermesApi).mockClear()
+    const view = renderDialog()
+    try {
+      expect(requests()).toHaveLength(1)
+      switchTo('http://127.0.0.1:9118')
+      await settleInventory()
+      expect(requests()).toHaveLength(2)
+      view.unmount()
+      switchTo('http://127.0.0.1:9119')
+      switchTo('http://127.0.0.1:9120')
+      expect(requests()).toHaveLength(2)
+    } finally {
+      act(() => $connection.set(original))
+    }
+  })
+
   it('starts typed notes only after in-room + fresh consent, and never for another profile', async () => {
     const { baseElement } = renderDialog()
     await settleInventory()

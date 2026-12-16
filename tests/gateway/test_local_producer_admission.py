@@ -175,6 +175,25 @@ async def test_a_liveness_tick_is_admitted_into_the_session_that_started_the_pro
 
 
 @pytest.mark.asyncio
+async def test_a_watch_match_carries_the_receipt_that_opens_an_idle_viewer(gateway):
+    """#157309: without a card the claim's ``message.start`` never opens a turn, so a watch match
+    and the agent's reply settle unread for an attached viewer. The receipt opens the turn the same
+    one-line way a heartbeat's does."""
+    from gateway.session_automation import admission_display
+    from hermes_cli.gateway_tools_notify import _card
+    sid = gateway.launch.session_id
+
+    match = gateway.process_event(gateway.primary, sid, 'watch_match', event_id='match-1',
+                                  pattern='READY', output='READY')
+    assert await gateway.drain(match) == [], 'the watch match was refused and requeued'
+    await gateway.settled(gateway.primary, sid, 1)
+    [row] = gateway.rows(gateway.primary, sid)
+    card = _card({'payload': admission_display(row.payload)})
+    assert card is not None and (card['display_kind'], card['display_text']) == (
+        'internal_notification', 'Background Process Watch Match "READY": make test')
+
+
+@pytest.mark.asyncio
 async def test_waiting_ticks_fold_into_one_turn_and_none_outlives_its_process(gateway):
     primary, sid = gateway.primary, gateway.launch.session_id
     viewer = await gateway.watch(primary, sid)

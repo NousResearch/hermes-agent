@@ -93,17 +93,35 @@ def _open_graph(leg, rec: Frames) -> None:
     rec.grab(5)  # the force layout settles and the nodes fade in
 
 
+def _clear_menus(leg) -> None:
+    """Close any open menu and wait until the page takes pointer input again.
+
+    The hit scan below opens and closes the node menu through the picker; Radix keeps
+    ``pointer-events: none`` on <body> for a moment after a modal menu closes, and a right-click
+    landing then hits <html> instead of the canvas, so the shell's app menu answers it.
+    """
+    _key(leg, "Escape", "Escape", 27)
+    leg.wait_for("!document.querySelector('[role=\"menu\"]') && getComputedStyle(document.body).pointerEvents !== 'none'",
+                 10, "menus closed and pointer input restored")
+
+
 def _open_hobby_menu(leg, rec: Frames) -> None:
-    """Right-click the hobby's node: every hit the star map's own picker reports, until its menu names the hobby."""
-    for x, y in leg.eval(HITS):
-        _key(leg, "Escape", "Escape", 27)
+    """Real right-click on the hobby's node: every hit the star map's own picker reports, until its menu names it."""
+    hits = leg.eval(HITS)
+    leg.record("node_hits", len(hits))
+    for x, y in hits:
+        _clear_menus(leg)
+        under = leg.eval(f"document.elementFromPoint({x}, {y})?.tagName ?? ''")
+        if under != "CANVAS":
+            continue
+        leg.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
         for kind in ("mousePressed", "mouseReleased"):
             leg.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="right", clickCount=1)
         time.sleep(0.6)
         if HOBBY in leg.eval(MENU_LABEL):
             rec.grab(1.5)
             return
-    raise RuntimeError(f"[{leg.name}] no star-map node opened a menu naming {HOBBY!r}")
+    raise RuntimeError(f"[{leg.name}] no star-map node opened a menu naming {HOBBY!r} ({len(hits)} hits)")
 
 
 def _stored_prompt(leg, session_id: str) -> str:
@@ -140,8 +158,17 @@ def run(leg):
     rec = Frames(leg)
     run_token = f"r{int(time.time())}"
     _seed(leg)
-    leg.goto("/")
+    # The shell may have fetched (and cached) the graph before the seed landed: reload so the
+    # Memory Graph reads the seeded home, and check the backend serves the hobby before shooting.
+    leg.eval("location.reload()")
+    time.sleep(3)
+    leg.assert_redesign_shell()
     leg.dismiss_first_run()
+    graph = leg.wait_for(
+        "(async () => { const g = await window.hermesDesktop.api({ path: '/api/learning/graph' });"
+        f" return JSON.stringify(g).includes({json.dumps(HOBBY)}) ? 'seen' : null }})()",
+        60, "the backend's learning graph to list the seeded hobby")
+    leg.record("graph_has_hobby", graph == "seen")
     _open_graph(leg, rec)
     leg.shot("graph-before")
     _open_hobby_menu(leg, rec)

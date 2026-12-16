@@ -26,7 +26,7 @@ _keep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_keep)
 click_button, open_card, send, visible = _keep.click_button, _keep.open_card, _keep.send, _keep.visible
 
-TRACKER = """<!doctype html><html><head><meta charset="utf-8"><title>Reading tracker</title>
+TRACKER = """<!doctype html><html><head><meta charset="utf-8"><title>Bug tracker</title>
 <style>body{margin:0;font-family:system-ui,sans-serif;color:#1d2433}
 header{padding:18px 24px;background:#7a2f3b;color:#fff} h1{margin:0;font-size:22px}
 p{padding:0 24px}</style></head><body>

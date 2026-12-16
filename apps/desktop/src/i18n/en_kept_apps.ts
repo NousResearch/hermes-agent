@@ -59,7 +59,7 @@ export const enKeptApps: KeptAppsCopy = {
     snapshotDescription:
       'One offline file with the entries as they are now. It carries no live data and no buttons, so whoever opens it never acts as you.',
     snapshotPanel: (source, agent, when, entries) =>
-      `${source} · from agent ${agent} · ${when} · ${entries} saved entries`,
+      `${source} · from agent ${agent} · ${when} · ${entries} saved ${entries === 1 ? 'entry' : 'entries'}`,
     snapshotSave: 'Save file',
     proposals: 'Proposed items',
     proposalsTitle: 'Proposed items and buttons',

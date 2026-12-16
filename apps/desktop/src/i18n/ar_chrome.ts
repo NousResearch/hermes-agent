@@ -281,7 +281,7 @@ export const arChrome = {
       laneSetupRunning: branch => `جارٍ تجهيز ${branch}…`,
       laneSetupReady: (branch, count) => `${branch} جاهز: نجحت ${count} ${count === 1 ? 'مهمة' : 'مهام'} تجهيز.`,
       laneSetupNotReady: branch => `يمكن استخدام ${branch} لكنه غير جاهز. تم الإبقاء على شجرة العمل.`,
-      laneSetupRetry: 'إعادة المحاولة:',
+      laneSetupRetry: (host: null | string) => (host ? `إعادة المحاولة على ${host} (مضيف بعيد):` : 'إعادة المحاولة على هذا الكمبيوتر:'),
       laneSetupReason: status =>
         ({
           cancelled: 'أُلغيت',

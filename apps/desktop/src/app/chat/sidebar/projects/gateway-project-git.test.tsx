@@ -59,6 +59,13 @@ function installBridge() {
       return {}
     }
 
+    if (request.path === '/api/git/worktree/setup') {
+      const body = request.body as { run: boolean }
+      const tasks = [{ command: './prep.sh', status: 'ok' }]
+
+      return { setup: { plan_id: 'plan-1', project_root: '/code/app', status: body.run ? 'ready' : 'plan', tasks } }
+    }
+
     if (request.path.startsWith('/api/git/worktrees')) {
       return { worktrees: [{ branch: 'feat', path: '/code/app/.worktrees/feat' }] }
     }
@@ -108,6 +115,30 @@ describe("another gateway's project git", () => {
     expect(add).toMatchObject({ ...STUDIO, method: 'POST', body: { branch: 'my-work', path: '/code/app' } })
     expect(localGit.worktreeAdd).not.toHaveBeenCalled()
     expect($startWorkSessionRequest.get()).toMatchObject({ owner: STUDIO, path: '/code/app/.worktrees/my-work' })
+  })
+
+  it('runs opted-in setup on the owning gateway, bound to the plan id of the list shown', async () => {
+    const { api } = installBridge()
+
+    render(
+      <>
+        <StartWorkButton project={studioApp} />
+        <WorktreeDialog />
+      </>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'New worktree' }))
+    fireEvent.change(await screen.findByPlaceholderText('e.g. my-feature'), { target: { value: 'my-work' } })
+    fireEvent.click(await screen.findByRole('checkbox'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'New worktree' }).at(-1)!)
+
+    const setupCalls = () => api.mock.calls.map(([request]) => request).filter(r => r.path === '/api/git/worktree/setup')
+
+    await waitFor(() => expect(setupCalls()).toHaveLength(2))
+    expect(setupCalls()[1]).toMatchObject({
+      ...STUDIO,
+      body: { lane: '/code/app/.worktrees/my-work', path: '/code/app', plan_id: 'plan-1', run: true }
+    })
   })
 
   it("lists the entered project's worktrees on the owning gateway", async () => {

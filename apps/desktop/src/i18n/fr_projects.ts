@@ -57,7 +57,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `Préparation de ${branch}…`,
   laneSetupReady: (branch, count) => `${branch} est prêt : ${count} ${count === 1 ? 'tâche' : 'tâches'} de préparation réussie(s).`,
   laneSetupNotReady: branch => `${branch} est utilisable mais pas prêt. Le worktree a été conservé.`,
-  laneSetupRetry: 'Réessayer :',
+  laneSetupRetry: host => (host ? `Réessayer sur ${host} (hôte distant) :` : 'Réessayer sur cet ordinateur :'),
   laneSetupReason: status =>
     ({
       cancelled: 'annulée',

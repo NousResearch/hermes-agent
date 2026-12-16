@@ -54,7 +54,8 @@ export interface SidebarProjectsTranslations {
   laneSetupRunning: (branch: string) => string
   laneSetupReady: (branch: string, count: number) => string
   laneSetupNotReady: (branch: string) => string
-  laneSetupRetry: string
+  /** Lead-in for the retry command; `host` names the remote machine it must run on, null = this computer. */
+  laneSetupRetry: (host: null | string) => string
   laneSetupReason: (status: string) => string
   newWorktreeDesc: string
   branchPlaceholder: string

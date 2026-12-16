@@ -54,7 +54,7 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `正在准备 ${branch}…`,
   laneSetupReady: (branch, count) => `${branch} 已就绪：${count} 项准备任务已通过。`,
   laneSetupNotReady: branch => `${branch} 可以使用，但尚未就绪。工作树已保留。`,
-  laneSetupRetry: '重试：',
+  laneSetupRetry: host => (host ? `在 ${host}（远程主机）上重试：` : '在这台电脑上重试：'),
   laneSetupReason: status =>
     ({
       cancelled: '已取消',

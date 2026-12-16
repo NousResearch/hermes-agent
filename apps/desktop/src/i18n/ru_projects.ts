@@ -55,7 +55,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `Подготовка ${branch}…`,
   laneSetupReady: (branch, count) => `${branch} готов: успешно задач подготовки — ${count}.`,
   laneSetupNotReady: branch => `${branch} можно использовать, но он не готов. Worktree сохранён.`,
-  laneSetupRetry: 'Повторить:',
+  laneSetupRetry: host => (host ? `Повторить на ${host} (удалённый хост):` : 'Повторить на этом компьютере:'),
   laneSetupReason: status =>
     ({
       cancelled: 'отменено',

@@ -57,7 +57,7 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `Preparando ${branch}…`,
   laneSetupReady: (branch, count) => `${branch} está listo: ${count} ${count === 1 ? 'tarea' : 'tareas'} de preparación correctas.`,
   laneSetupNotReady: branch => `${branch} se puede usar, pero no está listo. El worktree se conservó.`,
-  laneSetupRetry: 'Reintentar:',
+  laneSetupRetry: host => (host ? `Reintentar en ${host} (host remoto):` : 'Reintentar en este equipo:'),
   laneSetupReason: status =>
     ({
       cancelled: 'cancelada',

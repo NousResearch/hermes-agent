@@ -57,7 +57,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `${branch} wird eingerichtet…`,
   laneSetupReady: (branch, count) => `${branch} ist bereit: ${count} Setup-${count === 1 ? 'Aufgabe' : 'Aufgaben'} erfolgreich.`,
   laneSetupNotReady: branch => `${branch} ist nutzbar, aber nicht bereit. Der Worktree bleibt erhalten.`,
-  laneSetupRetry: 'Erneut versuchen:',
+  laneSetupRetry: host => (host ? `Erneut versuchen auf ${host} (entfernter Host):` : 'Erneut versuchen auf diesem Computer:'),
   laneSetupReason: status =>
     ({
       cancelled: 'abgebrochen',

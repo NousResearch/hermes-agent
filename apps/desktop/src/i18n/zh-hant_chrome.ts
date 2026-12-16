@@ -170,7 +170,7 @@ export const zhHantChrome = {
       laneSetupRunning: branch => `正在準備 ${branch}…`,
       laneSetupReady: (branch, count) => `${branch} 已就緒：${count} 項準備工作已通過。`,
       laneSetupNotReady: branch => `${branch} 可以使用，但尚未就緒。工作樹已保留。`,
-      laneSetupRetry: '重試：',
+      laneSetupRetry: (host: null | string) => (host ? `在 ${host}（遠端主機）上重試：` : '在這台電腦上重試：'),
       laneSetupReason: status =>
         ({
           cancelled: '已取消',

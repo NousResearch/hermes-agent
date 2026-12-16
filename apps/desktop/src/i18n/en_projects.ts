@@ -56,7 +56,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   laneSetupRunning: branch => `Setting up ${branch}…`,
   laneSetupReady: (branch, count) => `${branch} is ready: ${count} setup ${count === 1 ? 'task' : 'tasks'} passed.`,
   laneSetupNotReady: branch => `${branch} is usable but not ready. The worktree was kept.`,
-  laneSetupRetry: 'Retry:',
+  laneSetupRetry: host => (host ? `Retry on ${host} (remote host):` : 'Retry on this computer:'),
   laneSetupReason: status =>
     ({
       cancelled: 'cancelled',

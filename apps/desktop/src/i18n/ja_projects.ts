@@ -52,7 +52,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   laneSetupRunning: branch => `${branch} をセットアップ中…`,
   laneSetupReady: (branch, count) => `${branch} の準備ができました：セットアップ ${count} 件が成功しました。`,
   laneSetupNotReady: branch => `${branch} は使用できますが、準備はできていません。ワークツリーは残しています。`,
-  laneSetupRetry: '再試行：',
+  laneSetupRetry: host => (host ? `${host}（リモートホスト）で再試行：` : 'このコンピューターで再試行：'),
   laneSetupReason: status =>
     ({
       cancelled: 'キャンセルされました',

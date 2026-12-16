@@ -6,11 +6,15 @@
 // run is fire-and-forget: the new session opens at once, a persistent card says the lane is being
 // set up, then whether it is ready. A failed, unapproved or edited script leaves the lane in place
 // (usable but not ready) with the retry command; nothing is ever cleaned up here.
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
 import { type GitOwnerRoute, laneSetupApi } from '@/lib/desktop-git'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { dismissNotification, notify } from '@/store/notifications'
+import { remoteHostLabel } from '@/store/profile-remote-override'
+import { $connection } from '@/store/session'
 
 export type LaneSetupTaskStatus =
   | 'cancelled'
@@ -34,7 +38,22 @@ export interface LaneSetupReport {
   status: 'cancelled' | 'failed' | 'needs_consent' | 'plan' | 'ready'
   project_root: string
   tasks: LaneSetupTaskRow[]
+  /** Set on a plan (`run: false`): the id of exactly this task list. A run must quote it. */
+  plan_id?: string
 }
+
+/** The setup the dialog displayed for one target (repo + owning gateway). A run binds to `planId`,
+ *  so the backend refuses it if the tasks changed since the user saw them. */
+export interface LaneSetupPlan {
+  planId: string
+  target: string
+  tasks: LaneSetupTaskRow[]
+}
+
+/** Identity of a dialog target: the repo and the gateway (connection, profile) that owns it.
+ *  A plan made for one target is stale for any other. */
+export const laneSetupTargetKey = (repoPath: string, owner?: GitOwnerRoute) =>
+  JSON.stringify([repoPath, owner?.connectionId ?? '', owner?.profile ?? ''])
 
 export type LaneSetupState =
   | { state: 'not_ready'; reason: string; retry: string }
@@ -48,9 +67,38 @@ const setLane = (lane: string, value: LaneSetupState) => $laneSetup.set({ ...$la
 
 const shellQuote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`)
 
-/** The CLI command that re-runs this lane's setup (and asks for consent on a TTY). */
-export const laneSetupRetryCommand = (lane: string) =>
-  `hermes hooks setup --phase worktree --project ${shellQuote(lane)}`
+/** Where the lane lives: the profile that ran setup and, when it is not this computer, the host. */
+export interface LaneSetupWhere {
+  host: null | string
+  profile: string
+}
+
+/** The profile and machine a lane's setup runs on. `host` is null only for this computer. */
+export function laneSetupWhere(owner?: GitOwnerRoute): LaneSetupWhere {
+  const connection = $connection.get()
+
+  if (owner) {
+    const local = !owner.connectionId || owner.connectionId === LOCAL_CONNECTION_ID
+    const row = $connectionsRegistry.get()?.connections.find(entry => entry.id === owner.connectionId)
+
+    return {
+      host: local ? null : row?.label || row?.host || remoteHostLabel(row?.url ?? '') || owner.connectionId,
+      profile: owner.profile || 'default'
+    }
+  }
+
+  const remote = connection?.mode === 'remote'
+
+  return {
+    host: remote ? connection?.remoteHost || remoteHostLabel(connection?.baseUrl ?? '') || 'remote' : null,
+    profile: connection?.profile || 'default'
+  }
+}
+
+/** The CLI command that re-runs this lane's setup (and asks for consent on a TTY), for the
+ *  profile that owns the lane. Run it on the host the retry line names. */
+export const laneSetupRetryCommand = (lane: string, profile = 'default') =>
+  `hermes --profile ${shellQuote(profile)} hooks setup --phase worktree --project ${shellQuote(lane)}`
 
 /** Why a finished report is not ready, in the user's words; '' when it is ready. */
 export function laneSetupReason(report: LaneSetupReport): string {
@@ -76,8 +124,9 @@ export function laneSetupReason(report: LaneSetupReport): string {
   return `${bad.command.split(/[\\/]/).pop() || bad.command}: ${why}`
 }
 
-/** The tasks that would run in a lane cut from `repoPath` (none = hide the opt-in). Never runs anything. */
-export async function planLaneSetup(repoPath: string, owner?: GitOwnerRoute): Promise<LaneSetupTaskRow[]> {
+/** The tasks that would run in a lane cut from `repoPath`, bound to the backend's plan id. Null =
+ *  hide the opt-in (no tasks, or a backend that cannot bind a run to a plan). Never runs anything. */
+export async function planLaneSetup(repoPath: string, owner?: GitOwnerRoute): Promise<LaneSetupPlan | null> {
   try {
     const result = await laneSetupApi(owner)<{ setup: LaneSetupReport | null }>('/api/git/worktree/setup', {
       lane: repoPath,
@@ -85,14 +134,20 @@ export async function planLaneSetup(repoPath: string, owner?: GitOwnerRoute): Pr
       run: false
     })
 
-    return result?.setup?.tasks ?? []
+    const setup = result?.setup
+    const planId = typeof setup?.plan_id === 'string' ? setup.plan_id : ''
+
+    // No plan id = the run could not be tied to the list shown: offer nothing.
+    return setup && planId && setup.tasks.length > 0
+      ? { planId, target: laneSetupTargetKey(repoPath, owner), tasks: setup.tasks }
+      : null
   } catch {
     // An older backend has no setup door: offer nothing rather than a control that cannot work.
-    return []
+    return null
   }
 }
 
-const notifyLane = (lane: string, branch: string, value: LaneSetupState) => {
+const notifyLane = (lane: string, branch: string, value: LaneSetupState, host: null | string) => {
   const id = `lane-setup:${lane}`
 
   if (value.state === 'running') {
@@ -120,7 +175,7 @@ const notifyLane = (lane: string, branch: string, value: LaneSetupState) => {
 
   notify({
     id,
-    detail: `${value.reason}\n${translateNow('sidebar.projects.laneSetupRetry')} ${value.retry}`,
+    detail: `${value.reason}\n${translateNow('sidebar.projects.laneSetupRetry', host)} ${value.retry}`,
     kind: 'warning',
     message: translateNow('sidebar.projects.laneSetupNotReady', branch),
     onDismiss: () => dismissNotification(id),
@@ -129,17 +184,31 @@ const notifyLane = (lane: string, branch: string, value: LaneSetupState) => {
   })
 }
 
-/** Run the opted-in setup in `lane`, without blocking the caller. The lane is never removed. */
-export function runLaneSetup(options: { branch: string; lane: string; owner?: GitOwnerRoute; repoPath: string }) {
-  const { branch, lane, owner, repoPath } = options
+/** Run the opted-in setup in `lane`, without blocking the caller. The lane is never removed.
+ *  `plan` is the list the user saw for exactly this repo + owner; without it nothing runs. */
+export function runLaneSetup(options: {
+  branch: string
+  lane: string
+  owner?: GitOwnerRoute
+  plan: LaneSetupPlan
+  repoPath: string
+}): Promise<LaneSetupState | null> {
+  const { branch, lane, owner, plan, repoPath } = options
+
+  if (!plan.planId || plan.target !== laneSetupTargetKey(repoPath, owner)) {
+    return Promise.resolve(null)
+  }
+
+  const where = laneSetupWhere(owner)
+  const retry = laneSetupRetryCommand(lane, where.profile)
   const running: LaneSetupState = { state: 'running' }
 
   setLane(lane, running)
-  notifyLane(lane, branch, running)
+  notifyLane(lane, branch, running, where.host)
 
   const settle = (value: LaneSetupState) => {
     setLane(lane, value)
-    notifyLane(lane, branch, value)
+    notifyLane(lane, branch, value, where.host)
 
     return value
   }
@@ -147,18 +216,19 @@ export function runLaneSetup(options: { branch: string; lane: string; owner?: Gi
   return laneSetupApi(owner)<{ setup: LaneSetupReport | null }>('/api/git/worktree/setup', {
     lane,
     path: repoPath,
+    plan_id: plan.planId,
     run: true
   }).then(
     ({ setup }) =>
       settle(
         !setup || setup.status === 'ready'
           ? { state: 'ready', tasks: setup?.tasks.length ?? 0 }
-          : { reason: laneSetupReason(setup), retry: laneSetupRetryCommand(lane), state: 'not_ready' }
+          : { reason: laneSetupReason(setup), retry, state: 'not_ready' }
       ),
     (err: unknown) =>
       settle({
         reason: err instanceof Error ? err.message : String(err),
-        retry: laneSetupRetryCommand(lane),
+        retry,
         state: 'not_ready'
       })
   )

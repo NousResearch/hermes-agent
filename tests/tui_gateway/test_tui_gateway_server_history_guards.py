@@ -81,6 +81,33 @@ def test_queued_undo_never_removes_a_newer_turn(monkeypatch):
     assert written.get_nowait()["error"]["code"] == 4009
 
 
+def test_undo_rejects_close_while_waiting_for_agent(monkeypatch):
+    waiting, ready = threading.Event(), threading.Event()
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    session = _session(session_key="", history=history.copy(), agent_ready=ready, agent_build_started=True)
+    monkeypatch.setitem(server._sessions, "sid", session)
+    wait = ready.wait
+
+    def wait_for_build(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(ready, "wait", wait_for_build)
+    written = Queue()
+    params = {"session_id": "sid"}
+    try:
+        req = {"id": "1", "method": "session.undo", "params": params}
+        assert server.dispatch(req, types.SimpleNamespace(write=written.put)) is None  # ty: ignore[missing-attribute]
+        assert waiting.wait(5)
+        close = {"id": "2", "method": "session.close", "params": params}
+        assert server.handle_request(close)["result"]["closed"]  # ty: ignore[missing-attribute]
+    finally:
+        ready.set()
+    reply = written.get(timeout=5)
+    assert session["history"] == history
+    assert reply["error"]["code"] == 4001
+
+
 def test_session_undo_allowed_when_idle():
     """Regression guard: when not running, /undo still works."""
     server._sessions["sid"] = _session(

@@ -19,11 +19,17 @@ def _capture_undo_origin(params):
                       bool(session and session.get("running"))))
 
 
-def _undo_target_changed(session):
-    if (origin := _undo_origin.get()) is None:  # synchronous handle_request
-        return False
-    original, version, was_running = origin
-    return original is not session or was_running or version != session.get("history_version", 0)
+def _undo_target_error(rid, session, busy):
+    # Under history_lock: close can detach the record while undo waits for agent readiness.
+    if session.get("_closing") or session.get("_finalized"):
+        return _err(rid, 4001, "session not found")  # ty: ignore[unresolved-reference]  # server binding
+    if session.get("running"):
+        return busy
+    if (origin := _undo_origin.get()) is not None:
+        original, version, was_running = origin
+        if original is not session or was_running or version != session.get("history_version", 0):
+            return busy
+    return None
 
 
 def handle_request(req: dict) -> dict | None:

@@ -124,7 +124,7 @@ mcp_servers:
 
 插件可在初始化期间通过 `ctx.register_tool()` 注册自己的工具集。这些工具集与内置工具集并列显示，可以用相同方式启用/禁用。
 
-默认安装的 Hermes Mobile 插件会添加 `mobile_device` 工具集：16 个工具，在用户于手机上授权后可访问已配对的手机。参见 [`mobile_device` 工具集](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)。
+默认安装的 Hermes Mobile 插件会添加 `mobile_device` 工具集：16 个工具，在用户于手机上授权后可访问已配对的手机（当前 1.0 移动应用尚无法授权，因此这些工具保持隐藏）。参见 [`mobile_device` 工具集](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)。
 
 `connections` 工具集（`manage_connections`）可连接托管连接器账户，并在用户批准每次更改后安装、启用、禁用、移除和授权 `mcp_servers` 中的普通 MCP 服务器；由插件提供的 MCP 服务器需通过插件管理。参见 [`connections` 工具集](./tools-reference.md#connections-工具集)。
 

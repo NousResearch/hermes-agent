@@ -131,7 +131,7 @@ In `platform_toolsets.<platform>`, a list that names no MCP server gets every en
 
 Plugins can register their own toolsets via `ctx.register_tool()` during plugin initialization. These appear alongside built-in toolsets and can be enabled/disabled the same way.
 
-The Hermes Mobile plugin, installed by default, adds the `mobile_device` toolset: 16 tools that reach a paired phone once the user grants access on it. See [`mobile_device` toolset](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin).
+The Hermes Mobile plugin, installed by default, adds the `mobile_device` toolset: 16 tools that reach a paired phone once the user grants access on it (the current 1.0 mobile apps cannot grant access yet, so the tools stay hidden). See [`mobile_device` toolset](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin).
 
 ### Internal toolsets
 

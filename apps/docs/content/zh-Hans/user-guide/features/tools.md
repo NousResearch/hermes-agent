@@ -32,7 +32,7 @@ Hermes 内置了丰富的工具注册表，涵盖网页搜索、浏览器自动�
 | **记忆与召回** | `memory`, `session_search` | 持久化记忆与会话搜索。 |
 | **自动化** | `cronjob_manage` | 支持创建/列出/更新/暂停/恢复/运行/删除操作的定时任务。出站投递由 cron 自身的投递、`hermes send` CLI 和 gateway 通知器负责，而不是由 agent 可调用的工具负责。 |
 | **连接** | `manage_connections` | 通过 Nous Portal 连接托管应用账户，并在聊天中添加、启用、禁用、移除或授权普通 MCP 服务器。每次更改都会先征求你的同意。 |
-| **手机** | `mobile_location`、`mobile_calendar_events`、… | 访问与 Hermes 移动应用配对的手机上的日历、提醒事项、健康、通讯录、位置、闹钟和计时器。参见[通过 Hermes Mobile 访问手机](#phone-access-through-hermes-mobile)。 |
+| **手机** | `mobile_location`、`mobile_calendar_events`、… | 访问已配对且共享了相应能力的手机上的日历、提醒事项、健康、通讯录、位置、闹钟和计时器（当前 1.0 移动应用尚不支持）。参见[通过 Hermes Mobile 访问手机](#phone-access-through-hermes-mobile)。 |
 | **集成** | MCP server 工具、插件工具 | MCP 及插件集成，例如 Home Assistant（`ha_*`，来自[插件目录中的 `homeassistant` 插件](../messaging/homeassistant.md)）。 |
 
 如需查看由代码派生的权威注册表，请参阅 [内置工具参考](../../reference/tools-reference.md) 和 [工具集参考](../../reference/toolsets-reference.md)。
@@ -45,7 +45,11 @@ Hermes 内置了丰富的工具注册表，涵盖网页搜索、浏览器自动�
 
 官方 **Hermes Mobile** 插件（`hermes-mobile-app-connector`）在 Hermes 0.23.6 及更新版本中默认安装。它向 Hermes Agent 移动应用发送推送通知，并添加 `mobile_device` 工具集，其中 16 个工具可访问已配对的手机：`mobile_devices`、`mobile_request_result`、`mobile_calendar_events`、`mobile_calendar_create`、`mobile_reminders_list`、`mobile_reminder_create`、`mobile_reminder_complete`、`mobile_reminder_update`、`mobile_health_summary`、`mobile_health_log`、`mobile_location`、`mobile_contacts_search`、`mobile_alarms_list`、`mobile_alarm_create`、`mobile_timer_start` 和 `mobile_alarm_cancel`。[工具参考](../../reference/tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)列出了每个工具的返回内容。
 
-- **配对。** 在移动应用的通知和设备访问（Device Access）设置中配对。应用通过已登录的 dashboard 连接完成配对，无需在电脑上输入任何内容。未配对手机时，插件静默加载，这些工具无设备可访问。
+:::note[当前移动应用中没有设备访问（Device Access）]
+公开发布的 Hermes Mobile 应用（iOS 和 Android 1.0）不包含**设备访问（Device Access）**界面，因此手机目前还无法向 agent 共享日历、提醒事项、健康、通讯录、位置或闹钟。推送通知配对照常可用。只有当已配对的手机至少共享一项能力时，agent 才会看到下列工具，因此在这些应用版本上它们保持隐藏，不会出错。
+:::
+
+- **配对。** 在移动应用的通知设置中配对。应用通过已登录的 dashboard 连接完成配对，无需在电脑上输入任何内容。未配对手机或未共享任何能力时，插件静默加载，agent 不会看到这些设备工具。
 - **权限。** 每个 agent 初始都没有任何设备访问权限。你在手机上按 agent 授予每项能力（日历读取或写入、提醒事项、健康读取或记录、通讯录、位置、闹钟），并选择共享哪些日历和健康类别。以手机上的设置为准：撤销授权或缩小范围会立即取消排队中的请求并清除缓存的结果。
 - **异步结果。** 请求由手机执行，而不是 agent。工具最多等待手机 20 秒，然后返回待处理状态，agent 之后可用 `mobile_request_result` 查询。请求在五分钟后过期。配置推送后，Hermes 会唤醒手机；默认情况下，仍在等待的请求会在结果到达或过期时，在同一 profile 中安排一次后续回复。
 - **隐私。** 日历条目、健康数据、通讯录和位置等设备结果会进入对话，并像其他工具结果一样发送给你的模型提供商。请求参数和结果会在 24 小时后从 Hermes 主机上删除。通知预览采用端到端加密，Live Activity 快照只包含计数、时间和加密键控的 id，绝不包含名称或文本。

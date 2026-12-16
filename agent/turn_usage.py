@@ -19,7 +19,7 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.request_ledger import request_record
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -75,18 +75,18 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
     store.usage.queue_usage(session_id, delta)
 
 
-def cost_columns(cost_result: Any, extra_estimate: Optional[float] = None) -> dict[str, Any]:
+def cost_columns(cost_result: CostResult, extra_estimate: Optional[float] = None) -> dict[str, Any]:
     """A call's stored cost fields. ``estimated_cost_usd`` is always the best known total (so session sums
     stay complete); ``actual_cost_usd`` carries the provider-reported figure only when it covers the whole
     call, with status ``actual``. *extra_estimate* (MoA advisors, priced at their own catalog rates) makes
     a reported aggregator charge part of an estimate. An unpriced call stores None, never 0."""
     amount = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
-    status = getattr(cost_result, "status", None)  # an amount-only result (no provenance) stays an estimate
+    status = cost_result.status
     if extra_estimate is not None:
         amount = (amount or 0.0) + extra_estimate
         status = "estimated" if status == "actual" else status
     return {"estimated_cost_usd": amount, "actual_cost_usd": amount if status == "actual" else None,
-            "cost_status": status, "cost_source": getattr(cost_result, "source", None)}
+            "cost_status": status, "cost_source": cost_result.source}
 
 
 @dataclass

@@ -222,10 +222,13 @@ def _usage_from_entry(raw: dict[str, Any]) -> dict[str, Any]:
             usage[key] = raw[key]
     tokens = raw.get("tokens")
     if isinstance(tokens, dict):
-        usage["tokens"] = {k: int(tokens[k]) for k in ("input", "output")
-                           if type(tokens.get(k)) in (int, float) and math.isfinite(tokens[k])}
+        usage["tokens"] = {
+            k: int(v)
+            for k in ("input", "output")
+            if isinstance(v := tokens.get(k), (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        }
     cost = raw.get("cost_usd")
-    if type(cost) in (int, float) and math.isfinite(cost):
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost):
         usage["cost_usd"] = float(cost)
     if isinstance(raw.get("route"), dict):
         usage["route"] = _public_json(raw["route"])

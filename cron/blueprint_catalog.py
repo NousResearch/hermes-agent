@@ -133,6 +133,38 @@ CATALOG: list[AutomationBlueprint] = [
         tags=("daily", "briefing"),
     ),
     AutomationBlueprint(
+        key="meeting-prep",
+        title="Meeting prep packs",
+        description="Before your day starts, one prep pack per meeting: who is "
+        "attending, when you last spoke, what is still open, and questions to ask.",
+        category="daily",
+        schedule_template="{minute} {hour} * * {dow}",
+        prompt_template=(
+            "Load the meeting-prep-pack skill and follow it. From the user's connected "
+            "calendar, take each meeting in the next {window_h} hours that has at least one "
+            "attendee besides the user, and build ONE prep pack per meeting from the sources "
+            "the user has connected (CRM, notes, past minutes, mail). Resolve every attendee "
+            "by email or CRM id before collecting context, never by name. Read only: do not "
+            "send, book, edit events or update records. If no calendar is connected, say how "
+            "to connect one and stop. If there are no such meetings, respond with [SILENT]."
+        ),
+        slots=[
+            _TIME("07:30"),
+            BlueprintSlot(
+                name="recurrence", type="weekdays", label="Repeat on",
+                default="weekdays", options=tuple(WEEKDAY_PRESETS.keys()),
+            ),
+            BlueprintSlot(
+                name="window_h", type="enum", label="Meetings in the next…",
+                default="12", options=("4", "12", "24"),
+                help="hours ahead to look for meetings",
+            ),
+            _DELIVER,
+        ],
+        skills=("meeting-prep-pack",),
+        tags=("meetings", "briefing", "daily"),
+    ),
+    AutomationBlueprint(
         key="important-mail",
         title="Important-mail monitor",
         description="Check your inbox periodically and ping you ONLY about mail "

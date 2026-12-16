@@ -526,6 +526,24 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+function terminalBubbleText(override: string | undefined, frozen: ReturnType<typeof freezeComposerTransportPayload>) {
+  return !override && frozen.displayText !== frozen.transportText ? frozen.displayText : override
+}
+
+function hasAllTerminalSelections(frozen: ReturnType<typeof freezeComposerTransportPayload>): boolean {
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return false
+  }
+
+  return true
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -565,21 +583,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       if (!options?.fromQueue) {
         const frozen = freezeComposerTransportPayload(rawText)
 
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
+        if (!hasAllTerminalSelections(frozen)) {
           return false
         }
 
         transportRaw = frozen.transportText
 
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+        bubbleOverride = terminalBubbleText(bubbleOverride, frozen)
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
@@ -1317,7 +1327,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const createdForDraft = !sessionId
-
       if (!sessionId) {
         const createdRuntimeId = await createSessionForSubmit()
 

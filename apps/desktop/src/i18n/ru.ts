@@ -3868,6 +3868,19 @@ export const ruOverrides = {
     documentEmbedsBlocked: count =>
       `${count} ${RU_PLURAL(count, 'встроенный объект не открыт', 'встроенных объекта не открыты', 'встроенных объектов не открыто')}`,
     documentTruncated: 'Достигнут предел предпросмотра. Часть содержимого или изображений не показана.',
+    documentSelectionAdd: 'Спросить о выделенном',
+    documentSelectionFull: limit => `Сообщение может ссылаться не более чем на ${limit} выделенных фрагментов. Сначала удалите один.`,
+    documentSelectionNarrower: 'Выделите текст в одном абзаце, диапазоне ячеек или фигуре слайда либо щёлкните диаграмму.',
+    documentSelectionNoChat: 'Откройте этот файл из чата, чтобы спросить о выделенном фрагменте.',
+    pdfAnnotationAdd: 'Добавить в чат',
+    pdfAnnotationHint: 'Просмотрщик PDF не может передать выделение. Введите номер страницы и вставьте фрагмент; он будет отправлен как введённый вами, только для аннотации.',
+    pdfAnnotationInvalidPage: max => `Введите номер страницы от 1 до ${max}.`,
+    pdfAnnotationOpen: 'Аннотировать фрагмент',
+    pdfAnnotationPageLabel: 'Страница',
+    pdfAnnotationQuoteEmpty: 'Вставьте или введите фрагмент для аннотации.',
+    pdfAnnotationQuoteLabel: 'Фрагмент в том виде, как он приведён в PDF',
+    pdfAnnotationQuoteLong: max => `Фрагмент должен быть не длиннее ${max} символов.`,
+    pdfAnnotationStale: 'Файл изменился после загрузки предпросмотра. Перезагрузите предпросмотр и повторите попытку.',
     documentEncryptedTitle: 'Документ защищён паролем',
     documentEncryptedBody: label =>
       `${label} зашифрован. Hermes не расшифровывает файлы для предпросмотра; откройте его в собственном редакторе.`,
@@ -4302,6 +4315,13 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
+    documentSelectionsTitle: 'Сообщение не отправлено',
+    documentSelectionsBusy: 'Сообщение с фрагментами документов отправится, когда ответ будет завершён. Черновик и выделенные фрагменты сохранены.',
+    documentSelectionsStale: files =>
+      `${files || 'Выбранный файл'} изменился или не читается с момента выделения. Удалите этот фрагмент и выделите его снова.`,
+    documentSelectionsMoved: 'Черновик изменился во время проверки файла. Нажмите Enter ещё раз, чтобы отправить.',
+    documentSelectionsLabel: 'Фрагменты документов',
+    documentSelectionRemove: 'Удалить фрагмент',
     steerAttachmentsIgnoredBody:
       'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
     desktopCommands: 'Команды desktop',

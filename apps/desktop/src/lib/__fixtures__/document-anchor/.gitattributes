@@ -1,0 +1,2 @@
+# Preserve generated PDF bytes, including xref offsets.
+*.pdf binary

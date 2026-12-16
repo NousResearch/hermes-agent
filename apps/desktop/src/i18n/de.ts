@@ -5202,6 +5202,19 @@ export const deOverrides = {
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'eingebettetes Objekt' : 'eingebettete Objekte'} nicht geöffnet`,
     documentTruncated: 'Die Vorschau ist begrenzt. Einige Inhalte oder Bilder fehlen.',
+    documentSelectionAdd: 'Zur Auswahl fragen',
+    documentSelectionFull: limit => `Eine Nachricht kann auf bis zu ${limit} Auswahlen verweisen. Entferne zuerst eine.`,
+    documentSelectionNarrower: 'Markiere Text innerhalb eines Absatzes, Zellbereichs oder einer Folienform, oder klicke auf ein Diagramm.',
+    documentSelectionNoChat: 'Öffne diese Datei aus einem Chat, um zu einer Auswahl zu fragen.',
+    pdfAnnotationAdd: 'Zum Chat hinzufügen',
+    pdfAnnotationHint: 'Der PDF-Viewer kann seine Auswahl nicht teilen. Gib die Seite ein und füge die Passage ein; sie wird als von dir eingegeben gesendet, nur für eine Anmerkung.',
+    pdfAnnotationInvalidPage: max => `Gib eine Seitenzahl von 1 bis ${max} ein.`,
+    pdfAnnotationOpen: 'Passage anmerken',
+    pdfAnnotationPageLabel: 'Seite',
+    pdfAnnotationQuoteEmpty: 'Füge die anzumerkende Passage ein oder tippe sie.',
+    pdfAnnotationQuoteLabel: 'Passage, wie sie im PDF steht',
+    pdfAnnotationQuoteLong: max => `Halte die Passage bei höchstens ${max} Zeichen.`,
+    pdfAnnotationStale: 'Diese Datei hat sich seit dem Laden der Vorschau geändert. Lade die Vorschau neu und versuche es erneut.',
     documentEncryptedTitle: 'Passwortgeschütztes Dokument',
     documentEncryptedBody: label =>
       `${label} ist verschlüsselt. Hermes entschlüsselt keine Dateien für die Vorschau; öffne sie in ihrem eigenen Editor.`,
@@ -5930,6 +5943,13 @@ export const deOverrides = {
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',
     emptySlashCommand: 'leerer Slash-Befehl',
+    documentSelectionsTitle: 'Nachricht nicht gesendet',
+    documentSelectionsBusy: 'Eine Nachricht mit Dokumentauswahlen wird gesendet, wenn die Antwort fertig ist. Entwurf und Auswahlen bleiben erhalten.',
+    documentSelectionsStale: files =>
+      `${files || 'Eine ausgewählte Datei'} wurde seit der Auswahl geändert oder kann nicht gelesen werden. Entferne diese Auswahl und wähle erneut aus.`,
+    documentSelectionsMoved: 'Der Entwurf hat sich geändert, während die Datei geprüft wurde. Drücke erneut die Eingabetaste, um zu senden.',
+    documentSelectionsLabel: 'Dokumentauswahlen',
+    documentSelectionRemove: 'Auswahl entfernen',
     steerAttachmentsIgnoredBody:
       'Steuern kann keine Anhänge mitnehmen; verwende /queue oder sende es nach dem Durchlauf.',
     desktopCommands: 'Desktop-Befehle',

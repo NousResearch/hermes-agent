@@ -21,6 +21,12 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
 import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
+import {
+  clearDocumentSelections,
+  type DocumentSelectionChip,
+  documentSelectionsFor,
+  restoreDocumentSelections
+} from '@/store/document-selections'
 import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
@@ -30,6 +36,7 @@ import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { gateDocumentSelectionSend, type ReadDocumentBytes, readDocumentBytesFor } from '../document-selection-send'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { composerPlainText } from '../rich-editor'
@@ -82,6 +89,8 @@ interface UseComposerSubmitArgs {
   onSteer: ChatBarProps['onSteer']
   onSteerHidden: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
+  /** Reads a file's current bytes for the document-selection send gate (tests inject one). */
+  readDocumentBytes?: (owner: string) => ReadDocumentBytes
   /** A prompt the user typed just left the composer (sent, steered, queued or answering a card). */
   onPromptSent?: (text: string) => void
   /** This composer's own pre-session send was just given its new session's scope. */
@@ -149,6 +158,7 @@ export function useComposerSubmit({
   sessionLoading = false,
   stashAt,
   rememberDraftRetry,
+  readDocumentBytes = readDocumentBytesFor,
   takeDraftRetry
 }: UseComposerSubmitArgs) {
   const paneVisible = usePaneVisible()
@@ -622,7 +632,12 @@ export function useComposerSubmit({
 
     // An attached `/queue` goes before the hold: it queues while the reply is paused, like the
     // plain words it carries (the guard above lets a disabled composer through only then).
-    if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent) || queuedTypedPrompt(text, editorHadFocus)) {
+    if (
+      refusedDuringSetup(text) ||
+      staysInComposer(text, payloadPresent) ||
+      sentWithDocumentSelections(text, editorHadFocus) ||
+      queuedTypedPrompt(text, editorHadFocus)
+    ) {
       return
     }
 
@@ -650,6 +665,19 @@ export function useComposerSubmit({
       return
     }
 
+    if (routeSubmittedDraft(text, payloadPresent, parked)) {
+      refocusAfterSend(editorHadFocus)
+    }
+  }
+
+  // Where a draft goes once nothing above took it: a queued-row edit saves, a running turn takes it
+  // (steer or queue), an empty send drains the queue, anything else goes now. Returns false when a
+  // busy submit was refused and must not refocus the input.
+  const routeSubmittedDraft = (
+    text: string,
+    payloadPresent: boolean,
+    parked: ReturnType<typeof answerParkedCardWithDraft>
+  ): boolean => {
     // Approval / sudo / secret prompts also park the turn inside a tool batch,
     // but typing CANNOT answer them (no message text approves a command or
     // supplies a password), so there is no skip-and-steer path: a steer would
@@ -663,16 +691,14 @@ export function useComposerSubmit({
     if (queueEdit) {
       exitQueuedEdit('save')
     } else if (busy) {
-      if (!submitWhileBusy(text, payloadPresent, blockingPrompt)) {
-        return
-      }
+      return submitWhileBusy(text, payloadPresent, blockingPrompt)
     } else if (!payloadPresent && queuedPrompts.length > 0) {
       void drainNextQueued()
     } else if (payloadPresent) {
       sendDraftNow(text)
     }
 
-    refocusAfterSend(editorHadFocus)
+    return true
   }
 
   const sendDraftNow = (text: string) => {
@@ -685,6 +711,123 @@ export function useComposerSubmit({
     // consumer is discarded/replaced (not here — clear would race the clone).
     scope.attachments.clear({ retainPreviewUrls: true })
     sendOrHold(text, submittedAttachments, retry)
+  }
+
+  // Document selection chips (store/document-selections.ts) of THIS chat ride only an ordinary send
+  // to an idle chat: the file is re-read and hashed first, and a changed or unreadable file blocks
+  // the send with the draft and chips left exactly as they were. Returns false when there are none.
+  const documentSendPendingRef = useRef(false)
+  // What the composer shows NOW: the gate's file read is asynchronous, so the chat, its busy state
+  // and its attachments can all change before it answers, and this render's closure would be stale.
+  const documentSendLiveRef = useRef({
+    attachments,
+    backendTransition,
+    busy,
+    disabled,
+    queueEdit,
+    replyPaused,
+    sessionId
+  })
+  documentSendLiveRef.current = { attachments, backendTransition, busy, disabled, queueEdit, replyPaused, sessionId }
+
+  // Why a gated send may no longer go out as submitted, or null when it still may: another chat took
+  // the composer, a turn started, or the words, chips or attachments changed during the read.
+  const documentSendOvertaken = (
+    submitted: { attachments: ComposerAttachment[]; chips: readonly DocumentSelectionChip[]; scope: unknown },
+    owner: string,
+    text: string
+  ): null | string => {
+    const live = documentSendLiveRef.current
+
+    if (live.sessionId !== owner || draftScopeRef.current !== submitted.scope) {
+      return copy.documentSelectionsMoved
+    }
+
+    if (live.busy || live.replyPaused || live.queueEdit || live.disabled || live.backendTransition) {
+      return copy.documentSelectionsBusy
+    }
+
+    const sameAttachments =
+      live.attachments.length === submitted.attachments.length &&
+      live.attachments.every((item, index) => item === submitted.attachments[index])
+
+    return readDraftText() === text && documentSelectionsFor(owner) === submitted.chips && sameAttachments
+      ? null
+      : copy.documentSelectionsMoved
+  }
+
+  const sentWithDocumentSelections = (text: string, editorHadFocus: boolean): boolean => {
+    const owner = sessionId ?? null
+    const chips = documentSelectionsFor(owner)
+
+    if (!owner || chips.length === 0) {
+      return false
+    }
+
+    if (busy || replyPaused || queueEdit || disabled || backendTransition || isSlashCommandText(text)) {
+      notify({ kind: 'warning', title: copy.documentSelectionsTitle, message: copy.documentSelectionsBusy })
+
+      return true
+    }
+
+    if (!documentSendPendingRef.current) {
+      const submitted = { attachments, chips, scope: draftScopeRef.current }
+
+      documentSendPendingRef.current = true
+      void gateDocumentSelectionSend(text, owner, chips, readDocumentBytes(owner))
+        .then(gate => {
+          const overtaken = gate.ok ? documentSendOvertaken(submitted, owner, text) : null
+
+          if (!gate.ok) {
+            notify({
+              kind: 'error',
+              title: copy.documentSelectionsTitle,
+              message: copy.documentSelectionsStale(gate.files.join(', '))
+            })
+          } else if (overtaken) {
+            // Nothing went out: the draft and chips stay where the user left them.
+            notify({ kind: 'info', title: copy.documentSelectionsTitle, message: overtaken })
+          } else {
+            sendWithDocumentSelections(text, gate.text, owner, chips, submitted.attachments)
+            refocusAfterSend(editorHadFocus)
+          }
+        })
+        .catch(() =>
+          notify({ kind: 'error', title: copy.documentSelectionsTitle, message: copy.documentSelectionsStale('') })
+        )
+        .finally(() => {
+          documentSendPendingRef.current = false
+        })
+    }
+
+    return true
+  }
+
+  // The composed message goes out; a rejection gives back the ORIGINAL draft and the chips, never the
+  // composed text with its reference blocks.
+  const sendWithDocumentSelections = (
+    draftText: string,
+    message: string,
+    owner: string,
+    chips: readonly DocumentSelectionChip[],
+    sent: ComposerAttachment[]
+  ) => {
+    const submittedAttachments = cloneAttachments(sent)
+
+    notePromptSent(draftText, null, onPromptSent)
+    triggerHaptic('submit')
+    resetBrowseState(owner)
+    clearDraft()
+    scope.attachments.clear({ retainPreviewUrls: true })
+    clearDocumentSelections(owner)
+    dispatchSubmit(message, submittedAttachments, undefined, undefined, restoreScope => {
+      stashAt(restoreScope, draftText, submittedAttachments)
+      restoreDocumentSelections(owner, chips)
+
+      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+        loadIntoComposer(draftText, submittedAttachments)
+      }
+    })
   }
 
   // A typed `/queue <prompt>` with attachments is the queue action on `<prompt>`: behind a running

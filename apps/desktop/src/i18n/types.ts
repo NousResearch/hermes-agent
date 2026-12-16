@@ -4094,6 +4094,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     documentExternalBlocked: (count: number) => string
     documentEmbedsBlocked: (count: number) => string
     documentTruncated: string
+    documentSelectionAdd: string
+    documentSelectionFull: (limit: number) => string
+    documentSelectionNarrower: string
+    documentSelectionNoChat: string
+    pdfAnnotationAdd: string
+    pdfAnnotationHint: string
+    pdfAnnotationInvalidPage: (max: number) => string
+    pdfAnnotationOpen: string
+    pdfAnnotationPageLabel: string
+    pdfAnnotationQuoteEmpty: string
+    pdfAnnotationQuoteLabel: string
+    pdfAnnotationQuoteLong: (max: number) => string
+    pdfAnnotationStale: string
     documentEncryptedTitle: string
     documentEncryptedBody: (label: string) => string
     documentTooLargeTitle: string
@@ -4640,6 +4653,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     providerCredentialRequired: string
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
+    documentSelectionsTitle: string
+    documentSelectionsBusy: string
+    documentSelectionsStale: (files: string) => string
+    documentSelectionsMoved: string
+    documentSelectionsLabel: string
+    documentSelectionRemove: string
     slashCommandIgnoredBody: string
     steerAttachmentsIgnoredBody: string
     desktopCommands: string

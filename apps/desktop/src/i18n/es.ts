@@ -5187,6 +5187,19 @@ export const esOverrides = {
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'objeto incrustado no abierto' : 'objetos incrustados no abiertos'}`,
     documentTruncated: 'Se alcanzó el límite de la vista previa. Se omitieron algunos contenidos o imágenes.',
+    documentSelectionAdd: 'Preguntar sobre la selección',
+    documentSelectionFull: limit => `Un mensaje puede señalar hasta ${limit} selecciones. Quita una primero.`,
+    documentSelectionNarrower: 'Selecciona texto dentro de un párrafo, rango de celdas o forma de diapositiva, o haz clic en un gráfico.',
+    documentSelectionNoChat: 'Abre este archivo desde un chat para preguntar sobre una selección.',
+    pdfAnnotationAdd: 'Añadir al chat',
+    pdfAnnotationHint: 'El visor de PDF no puede compartir su selección. Escribe la página y pega el pasaje; se envía como escrito por ti, solo para una anotación.',
+    pdfAnnotationInvalidPage: max => `Introduce un número de página del 1 al ${max}.`,
+    pdfAnnotationOpen: 'Anotar un pasaje',
+    pdfAnnotationPageLabel: 'Página',
+    pdfAnnotationQuoteEmpty: 'Pega o escribe el pasaje que quieres anotar.',
+    pdfAnnotationQuoteLabel: 'Pasaje, tal como aparece en el PDF',
+    pdfAnnotationQuoteLong: max => `Limita el pasaje a ${max} caracteres o menos.`,
+    pdfAnnotationStale: 'Este archivo cambió desde que se cargó la vista previa. Recarga la vista previa e inténtalo de nuevo.',
     documentEncryptedTitle: 'Documento protegido con contraseña',
     documentEncryptedBody: label =>
       `${label} está cifrado. Hermes no descifra archivos para la vista previa; ábrelo en su propio editor.`,
@@ -5912,6 +5925,13 @@ export const esOverrides = {
     promptFailed: 'Falló el prompt',
     providerCredentialRequired: 'Añade una credencial de proveedor antes de enviar tu primer mensaje.',
     emptySlashCommand: 'comando slash vacío',
+    documentSelectionsTitle: 'Mensaje no enviado',
+    documentSelectionsBusy: 'Un mensaje con selecciones de documentos se envía cuando termina la respuesta. Se conservan tu borrador y tus selecciones.',
+    documentSelectionsStale: files =>
+      `${files || 'Un archivo seleccionado'} cambió o no se puede leer desde que lo seleccionaste. Quita esa selección y vuelve a seleccionarlo.`,
+    documentSelectionsMoved: 'El borrador cambió mientras se comprobaba el archivo. Pulsa Intro de nuevo para enviar.',
+    documentSelectionsLabel: 'Selecciones de documentos',
+    documentSelectionRemove: 'Quitar selección',
     steerAttachmentsIgnoredBody:
       'Steer no puede llevar archivos adjuntos; usa /queue o envíalo cuando termine el turno.',
     desktopCommands: 'Comandos de escritorio',

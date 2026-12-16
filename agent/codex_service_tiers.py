@@ -245,9 +245,11 @@ def persistent_offered(
     offers it while a chat-completions or relay entry never does."""
     from urllib.parse import urlparse
 
-    from agent.reasoning_effort import route_supports_persistent_reasoning
+    from agent.reasoning_effort import is_gpt63_astra_model, route_supports_persistent_reasoning
     from hermes_cli.models import normalize_provider
 
+    if not is_gpt63_astra_model(str(model or "")):
+        return False  # no named-provider config lookup for unrelated catalog rows
     normalized_provider = normalize_provider(provider) if provider else None
     api_mode = None
     if (normalized_provider or "") not in _PERSISTENT_ROUTE_PROVIDERS:

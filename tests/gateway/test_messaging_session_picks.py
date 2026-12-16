@@ -82,6 +82,8 @@ async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next
         before = await viewer.dispatch({'id': 2, 'method': 'session.info', 'params': {'session_id': root}})
         assert isinstance(before.get('result', {}).get('reasoning_effort'), str), before  # the pill resolves
 
+        refused = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'persistent'}, 'bad-effort'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
         picked = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'high'}, 'pick-high'))
 
         assert picked.get('result', {}).get('effort') == 'high', picked
@@ -102,6 +104,10 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
     monkeypatch.setattr(model_selection_guards, 'selection_warnings', lambda *a, **k: [])
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:
+        refused = await viewer.dispatch(_mutate(root, fences, 'model',
+                                                {'model': 'picked', 'reasoning': 'persistent'}, 'bad-combined'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
+        assert not runner.session_store.get_model_override(route)
         picked = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'reasoning': 'low'}, 'pick'))
 
         assert picked.get('result', {}).get('model') == 'picked', picked

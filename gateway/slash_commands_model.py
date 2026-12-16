@@ -961,7 +961,7 @@ class GatewayModelCommandsMixin:
         )
 
     def _apply_reasoning_selection(
-        self, session_key: str, platform_key: str, value: str, persist_global: bool = False,
+        self, session_key: str, platform_key: str, value: str, persist_global: bool = False, *, resolved_route=None,
     ) -> str:
         """Apply a /reasoning argument (typed or picked) and return the reply."""
         from hermes_constants import parse_reasoning_effort
@@ -990,7 +990,10 @@ class GatewayModelCommandsMixin:
             return t("gateway.reasoning.unknown_arg", arg=value)
         from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
         if is_persistent(value):  # GPT-6.3 Astra only: refuse it on every other route
-            provider, model, api_mode, base_url = self._reasoning_route(session_key)
+            if resolved_route is None:
+                provider, model, api_mode, base_url = self._reasoning_route(session_key)
+            else:
+                provider, model, base_url, api_mode = resolved_route
             if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
                 return f"⚠️ {refusal}"
         self._reasoning_config = parsed

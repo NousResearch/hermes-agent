@@ -77,7 +77,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
 
   const modelChoice = routeModelChoice(selected, draft.model)
   const persistent = persistentReasoningOffered(selected?.capabilities, draft.model)
-  const visibleEffort = draft.reasoning_effort === 'persistent' && !persistent ? '' : draft.reasoning_effort
+  const visibleEffort = draft.reasoning_effort === 'persistent' && !persistent ? '' : draft.reasoning_effort || INHERIT
 
   const set = (field: RouteField, value: string) => setDraft(current => ({ ...current, [field]: value }))
   const touch = (field: RouteField) => setTouched(current => ({ ...current, [field]: true }))
@@ -124,7 +124,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     }
 
     setBusy(true)
-    const saved = await onSave(routeFromDraft({ ...draft, reasoning_effort: visibleEffort }, route ?? undefined))
+    const saved = await onSave(routeFromDraft(draft, route ?? undefined))
     setBusy(false)
 
     if (saved) {
@@ -222,10 +222,10 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
             <Field htmlFor="delegation-route-effort" label={r.effortLabel} optional optionalLabel={r.optional}>
               <Select
                 onValueChange={value => set('reasoning_effort', value === INHERIT ? '' : value)}
-                value={visibleEffort || INHERIT}
+                value={visibleEffort}
               >
                 <SelectTrigger id="delegation-route-effort">
-                  <SelectValue />
+                  <SelectValue placeholder={draft.reasoning_effort} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={INHERIT}>{r.effortInherit}</SelectItem>

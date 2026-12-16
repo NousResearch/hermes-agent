@@ -116,10 +116,11 @@ def test_tui_config_set_refuses_before_committing(monkeypatch):
 @pytest.mark.parametrize('model,ok', [('gpt-6.3-astra', True), ('gpt-6.2', False)])
 def test_launch_override_persistent_is_route_gated(model, ok):
     from gateway.session_policy import _apply_launch_overrides
-    config = {'model': {'provider': 'openai-codex', 'default': model}}
+    other = 'gpt-6.2-astra' if ok else 'gpt-6.3-astra'
+    config = {'model': {'provider': 'openai-codex', 'default': other}}
     if ok:
-        _apply_launch_overrides({'reasoning': 'persistent'}, config)
+        _apply_launch_overrides({'model': model, 'reasoning': 'persistent'}, config)
         assert config['agent']['reasoning_effort'] == 'persistent'
     else:
         with pytest.raises(AuthorityRefusal):
-            _apply_launch_overrides({'reasoning': 'persistent'}, config)
+            _apply_launch_overrides({'model': model, 'reasoning': 'persistent'}, config)

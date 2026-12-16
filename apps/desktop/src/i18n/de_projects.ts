@@ -51,6 +51,22 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
     'Das entfernt das gespeicherte Projekt aus Hermes. Dateien, Git-Repos und Worktrees bleiben unberührt.',
   startWork: 'Neuer Worktree',
   newWorktreeTitle: 'Neuer Worktree',
+  laneSetupOptIn: count => `Projekt-Setup ausführen (${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'})`,
+  laneSetupOptInHint: 'Führt Ihr freigegebenes Worktree-Setup in der neuen Lane aus. Der Chat öffnet sofort.',
+  laneSetupTitle: 'Worktree-Setup',
+  laneSetupRunning: branch => `${branch} wird eingerichtet…`,
+  laneSetupReady: (branch, count) => `${branch} ist bereit: ${count} Setup-${count === 1 ? 'Aufgabe' : 'Aufgaben'} erfolgreich.`,
+  laneSetupNotReady: branch => `${branch} ist nutzbar, aber nicht bereit. Der Worktree bleibt erhalten.`,
+  laneSetupRetry: 'Erneut versuchen:',
+  laneSetupReason: status =>
+    ({
+      cancelled: 'abgebrochen',
+      changed: 'Skript seit der Freigabe geändert',
+      error: 'konnte nicht starten',
+      failed: 'fehlgeschlagen',
+      needs_consent: 'noch nicht freigegeben',
+      timed_out: 'Zeitüberschreitung'
+    })[status] ?? status,
   newWorktreeDesc: 'Benennen Sie den Branch für diesen Worktree.',
   branchPlaceholder: 'z. B. my-feature',
   branchOff: () => ({ after: '', before: 'abzweigen von ' }),

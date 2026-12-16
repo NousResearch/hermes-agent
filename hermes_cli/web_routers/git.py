@@ -29,6 +29,7 @@ from hermes_cli.web_models import (
     GitBranchSwitchBody,
     GitCommitBody,
     GitFileBody,
+    GitLaneSetupBody,
     GitPathBody,
     GitPrListBody,
     GitWorktreeAddBody,
@@ -165,6 +166,24 @@ async def github_pr_preview_route(
 @router.get("/api/git/worktrees")
 async def git_worktrees_route(path: str):
     return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path))}
+
+
+def _lane_setup(repo: str, lane: str, run: bool) -> Optional[dict]:
+    """Plan (``run=False``) or run the user's ``phase: worktree`` setup tasks in a lane the user
+    just created. Only the Desktop's explicit opt-in sends ``run=True``; nothing here prompts, an
+    unapproved or edited script is reported, and the lane is never removed on failure."""
+    from agent import project_setup
+    from hermes_cli.config import load_config
+    cfg = load_config()
+    if not run:
+        tasks = project_setup.lane_tasks(cfg, lane=lane, repo_root=repo)
+        return project_setup.plan(tasks, root=lane, phase=project_setup.LANE_PHASE) if tasks else None
+    return project_setup.bootstrap_lane(cfg, lane=lane, repo_root=repo)
+
+
+@router.post("/api/git/worktree/setup")
+async def git_worktree_setup_route(body: GitLaneSetupBody):
+    return {"setup": await _git_op(_lane_setup, _git_path(body.path), _git_path(body.lane), body.run)}
 
 
 @router.get("/api/git/branches")

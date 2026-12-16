@@ -49,6 +49,22 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   deleteConfirm: 'Это удалит сохранённый проект из Hermes. Файлы, git-репозитории и worktrees не пострадают.',
   startWork: 'Новый worktree',
   newWorktreeTitle: 'Новый worktree',
+  laneSetupOptIn: count => `Запустить подготовку проекта (${count} ${count === 1 ? 'задача' : 'задач'})`,
+  laneSetupOptInHint: 'Запускает одобренную вами подготовку worktree в новой ветке. Чат откроется сразу.',
+  laneSetupTitle: 'Подготовка worktree',
+  laneSetupRunning: branch => `Подготовка ${branch}…`,
+  laneSetupReady: (branch, count) => `${branch} готов: успешно задач подготовки — ${count}.`,
+  laneSetupNotReady: branch => `${branch} можно использовать, но он не готов. Worktree сохранён.`,
+  laneSetupRetry: 'Повторить:',
+  laneSetupReason: status =>
+    ({
+      cancelled: 'отменено',
+      changed: 'скрипт изменился после одобрения',
+      error: 'не удалось запустить',
+      failed: 'ошибка',
+      needs_consent: 'ещё не одобрено',
+      timed_out: 'превышено время ожидания'
+    })[status] ?? status,
   newWorktreeDesc: 'Назовите ветку для этого worktree.',
   branchPlaceholder: 'например, my-feature',
   branchOff: () => ({ after: '', before: 'от ветки ' }),

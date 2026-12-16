@@ -164,6 +164,22 @@ export const zhHantChrome = {
       deleteConfirm: '這會從 Hermes 中移除已儲存的專案。檔案、git 儲存庫和工作樹維持不變。',
       startWork: '新增工作樹',
       newWorktreeTitle: '新增工作樹',
+      laneSetupOptIn: count => `執行專案準備（${count} 項）`,
+      laneSetupOptInHint: '在新工作樹中執行你已核准的準備工作。聊天會立即開啟。',
+      laneSetupTitle: '工作樹準備',
+      laneSetupRunning: branch => `正在準備 ${branch}…`,
+      laneSetupReady: (branch, count) => `${branch} 已就緒：${count} 項準備工作已通過。`,
+      laneSetupNotReady: branch => `${branch} 可以使用，但尚未就緒。工作樹已保留。`,
+      laneSetupRetry: '重試：',
+      laneSetupReason: status =>
+        ({
+          cancelled: '已取消',
+          changed: '腳本在核准後已變更',
+          error: '無法啟動',
+          failed: '失敗',
+          needs_consent: '尚未核准',
+          timed_out: '已逾時'
+        })[status] ?? status,
       newWorktreeDesc: '為這個工作樹命名分支。',
       branchPlaceholder: '例如 my-feature',
       branchOff: () => ({ after: ' 分支', before: '從 ' }),

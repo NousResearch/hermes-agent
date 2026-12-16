@@ -48,6 +48,14 @@ export interface SidebarProjectsTranslations {
   deleteConfirm: string
   startWork: string
   newWorktreeTitle: string
+  laneSetupOptIn: (count: number) => string
+  laneSetupOptInHint: string
+  laneSetupTitle: string
+  laneSetupRunning: (branch: string) => string
+  laneSetupReady: (branch: string, count: number) => string
+  laneSetupNotReady: (branch: string) => string
+  laneSetupRetry: string
+  laneSetupReason: (status: string) => string
   newWorktreeDesc: string
   branchPlaceholder: string
   branchOff: () => { after: string; before: string }

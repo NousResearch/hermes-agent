@@ -218,6 +218,13 @@ class FsRename(BaseModel):
 class GitPathBody(BaseModel):
     path: str
 
+class GitLaneSetupBody(BaseModel):
+    path: str  # the repository the lane was cut from
+    lane: str
+    # False = report which setup tasks apply (nothing runs). True = the user ticked
+    # "Run project setup" when creating this lane: run them now.
+    run: bool = False
+
 class GitFileBody(BaseModel):
     path: str
     file: Optional[str] = None

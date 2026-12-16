@@ -50,6 +50,22 @@ export const enProjects: Translations['sidebar']['projects'] = {
   deleteConfirm: 'This removes the saved project from Hermes. Files, git repos, and worktrees stay untouched.',
   startWork: 'New worktree',
   newWorktreeTitle: 'New worktree',
+  laneSetupOptIn: count => `Run project setup (${count} ${count === 1 ? 'task' : 'tasks'})`,
+  laneSetupOptInHint: 'Runs your approved worktree setup in the new lane. The chat opens right away.',
+  laneSetupTitle: 'Worktree setup',
+  laneSetupRunning: branch => `Setting up ${branch}…`,
+  laneSetupReady: (branch, count) => `${branch} is ready: ${count} setup ${count === 1 ? 'task' : 'tasks'} passed.`,
+  laneSetupNotReady: branch => `${branch} is usable but not ready. The worktree was kept.`,
+  laneSetupRetry: 'Retry:',
+  laneSetupReason: status =>
+    ({
+      cancelled: 'cancelled',
+      changed: 'script changed since you approved it',
+      error: 'could not start',
+      failed: 'failed',
+      needs_consent: 'not approved yet',
+      timed_out: 'timed out'
+    })[status] ?? status,
   newWorktreeDesc: 'Name the branch for this worktree.',
   branchPlaceholder: 'e.g. my-feature',
   branchOff: () => ({ after: '', before: 'branch off ' }),

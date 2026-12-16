@@ -46,6 +46,22 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
     'Hermes から保存済みプロジェクトを削除します。ファイル・git リポジトリ・ワークツリーはそのまま残ります。',
   startWork: '新しいワークツリー',
   newWorktreeTitle: '新しいワークツリー',
+  laneSetupOptIn: count => `プロジェクトのセットアップを実行（${count} 件）`,
+  laneSetupOptInHint: '承認済みのワークツリー用セットアップを新しいレーンで実行します。チャットはすぐに開きます。',
+  laneSetupTitle: 'ワークツリーのセットアップ',
+  laneSetupRunning: branch => `${branch} をセットアップ中…`,
+  laneSetupReady: (branch, count) => `${branch} の準備ができました：セットアップ ${count} 件が成功しました。`,
+  laneSetupNotReady: branch => `${branch} は使用できますが、準備はできていません。ワークツリーは残しています。`,
+  laneSetupRetry: '再試行：',
+  laneSetupReason: status =>
+    ({
+      cancelled: 'キャンセルされました',
+      changed: '承認後にスクリプトが変更されました',
+      error: '開始できませんでした',
+      failed: '失敗しました',
+      needs_consent: 'まだ承認されていません',
+      timed_out: 'タイムアウトしました'
+    })[status] ?? status,
   newWorktreeDesc: 'このワークツリーのブランチ名を入力してください。',
   branchPlaceholder: '例: my-feature',
   branchOff: () => ({ after: ' から分岐', before: '' }),

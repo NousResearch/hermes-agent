@@ -44,6 +44,12 @@ const ownerApi =
   <T>(path: string, body?: Record<string, unknown>) =>
     hermesApiAs<T>(owner, body ? { body, method: 'POST', path } : { path })
 
+/** The backend's lane-setup door (`/api/git/worktree/setup`) on the gateway that owns the repo.
+ *  Always REST: setup runs in the backend that reads the user's `hooks.project_setup` config. */
+export function laneSetupApi(owner?: GitOwnerRoute): GitApi {
+  return owner ? ownerApi(owner) : windowApi
+}
+
 const CHAT_WORKSPACES_SCAN_PATH = '/api/chat/workspaces?scan=1'
 
 interface ChatWorkspacesScanPayload {

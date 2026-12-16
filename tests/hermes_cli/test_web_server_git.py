@@ -167,6 +167,43 @@ def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(clien
     assert Path(added.json()["path"]).is_dir()
 
 
+@pytest.mark.platforms("posix")
+def test_desktop_lane_setup_plans_without_running_and_runs_only_on_opt_in(client, repo, tmp_path):
+    """The Desktop's New worktree opt-in: a plan never runs a task; an explicit run does, a failure
+    or an edited script keeps the lane and says why, and no setup configured means no opt-in."""
+    import json
+
+    from agent import shell_hooks
+    from hermes_constants import get_hermes_home
+
+    shell_hooks.reset_for_tests()
+    script = tmp_path / "prep.sh"
+    script.write_text('#!/bin/sh\ncase "$PWD" in *bad) exit 4;; esac\ntouch deps-installed\n')
+    script.chmod(0o755)
+    setup = lambda lane, run: client.post(
+        "/api/git/worktree/setup", json={"path": str(repo), "lane": lane, "run": run}).json()["setup"]
+    lane = lambda name: client.post("/api/git/worktree/add", json={"path": str(repo), "name": name}).json()["path"]
+    assert setup(str(repo), False) is None  # nothing configured -> the dialog offers nothing
+
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"hooks": {"project_setup": [
+        {"command": str(script), "phase": "worktree"}]}}), encoding="utf-8")
+    good, bad = lane("good"), lane("bad")
+    plan = setup(str(repo), False)
+    assert plan["status"] == "plan" and plan["tasks"][0]["consent"] == "needs_consent"
+    assert setup(good, True)["status"] == "needs_consent"  # never auto-trusted, never prompted
+    assert not (Path(good) / "deps-installed").exists()
+
+    shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
+    assert setup(good, True)["status"] == "ready" and (Path(good) / "deps-installed").is_file()
+    failed = setup(bad, True)
+    assert failed["status"] == "failed" and failed["tasks"][0]["returncode"] == 4
+    assert Path(bad).is_dir() and not (Path(bad) / "deps-installed").exists()  # kept, visibly not ready
+
+    script.write_text(script.read_text() + "echo edited\n")
+    assert setup(good, False)["tasks"][0]["consent"] == "changed"
+    assert setup(lane("edited"), True)["tasks"][0]["status"] == "changed"
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

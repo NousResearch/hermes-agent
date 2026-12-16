@@ -51,6 +51,22 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
     'Cela supprime le projet enregistré de Hermes. Les fichiers, dépôts git et worktrees restent inchangés.',
   startWork: 'Nouveau worktree',
   newWorktreeTitle: 'Nouveau worktree',
+  laneSetupOptIn: count => `Lancer la préparation du projet (${count} ${count === 1 ? 'tâche' : 'tâches'})`,
+  laneSetupOptInHint: 'Lance votre préparation de worktree approuvée dans la nouvelle branche. Le chat s’ouvre aussitôt.',
+  laneSetupTitle: 'Préparation du worktree',
+  laneSetupRunning: branch => `Préparation de ${branch}…`,
+  laneSetupReady: (branch, count) => `${branch} est prêt : ${count} ${count === 1 ? 'tâche' : 'tâches'} de préparation réussie(s).`,
+  laneSetupNotReady: branch => `${branch} est utilisable mais pas prêt. Le worktree a été conservé.`,
+  laneSetupRetry: 'Réessayer :',
+  laneSetupReason: status =>
+    ({
+      cancelled: 'annulée',
+      changed: 'script modifié depuis votre approbation',
+      error: 'n’a pas pu démarrer',
+      failed: 'échec',
+      needs_consent: 'pas encore approuvé',
+      timed_out: 'délai dépassé'
+    })[status] ?? status,
   newWorktreeDesc: 'Nommez la branche pour ce worktree.',
   branchPlaceholder: 'ex. ma-fonctionnalité',
   branchOff: () => ({ after: '', before: 'à partir de ' }),

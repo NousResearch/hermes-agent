@@ -192,6 +192,12 @@ def _lane_log(report: dict[str, Any]) -> None:
         shell_hooks.logger.debug("lane setup log write failed", exc_info=True)
 
 
+def lane_tasks(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) -> list[SetupTask]:
+    """The user's ``phase: worktree`` tasks that apply to this lane (unbound, or bound to it or its repo)."""
+    lane_root, repo = _resolve_dir(lane), _resolve_dir(repo_root)
+    return [t for t in configured_tasks(cfg) if t.phase == LANE_PHASE and t.project in (None, lane_root, repo)]
+
+
 def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) -> Optional[dict[str, Any]]:
     """Run the user's ``phase: worktree`` setup tasks in a freshly created lane; None when none apply.
 
@@ -200,8 +206,8 @@ def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) 
     off the main thread), so an unapproved or edited script is reported, not run. A failure,
     a missing consent or Ctrl+C leaves the lane in place and the report not ``ready``.
     """
-    lane_root, repo = _resolve_dir(lane), _resolve_dir(repo_root)
-    tasks = [t for t in configured_tasks(cfg) if t.phase == LANE_PHASE and t.project in (None, lane_root, repo)]
+    lane_root = _resolve_dir(lane)
+    tasks = lane_tasks(cfg, lane=lane, repo_root=repo_root)
     if not tasks:
         return None
     accept = shell_hooks._resolve_effective_accept(cfg or {}, False)

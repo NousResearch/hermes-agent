@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import {
   Command,
@@ -27,6 +28,7 @@ import { useI18n } from '@/i18n'
 import type { GitOwnerRoute } from '@/lib/desktop-git'
 import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
+import { type LaneSetupTaskRow, planLaneSetup, runLaneSetup } from '@/store/lane-setup'
 import { notifyError } from '@/store/notifications'
 import {
   $projectTree,
@@ -94,6 +96,10 @@ export function WorktreeDialog() {
   // Set while `repoPath` is another gateway's project: its git and its new session run there.
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
+  // The user's `phase: worktree` setup tasks for this repo, and their explicit opt-in to run them
+  // in the new lane. Off on every open: setup never runs unless the user ticks it this time.
+  const [setupTasks, setSetupTasks] = useState<LaneSetupTaskRow[]>([])
+  const [runSetup, setRunSetup] = useState(false)
 
   // Every project with a working root is a valid target. The list is deduped by
   // path, because an auto project and a user project can share one folder.
@@ -144,8 +150,23 @@ export function WorktreeDialog() {
       setRepoPath(state.repoPath)
       setOwner(state.owner)
       setBranches([])
+      setRunSetup(false)
     }
   }, [state])
+
+  // Offer the opt-in only when setup tasks apply to the target repo (re-read on a repo change).
+  useEffect(() => {
+    let live = true
+    setSetupTasks([])
+
+    if (open && repoPath) {
+      void planLaneSetup(repoPath, owner).then(tasks => live && setSetupTasks(tasks))
+    }
+
+    return () => {
+      live = false
+    }
+  }, [open, owner, repoPath])
 
   const onOpenChange = (next: boolean) => {
     if (!next && !pending) {
@@ -188,6 +209,11 @@ export function WorktreeDialog() {
       const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch }, owner)
 
       if (result) {
+        if (runSetup && setupTasks.length > 0) {
+          // Fire-and-forget: the session opens now; a card reports ready / not ready.
+          void runLaneSetup({ branch: result.branch, lane: result.path, owner, repoPath })
+        }
+
         started(result.path)
         setName('')
       }
@@ -357,6 +383,23 @@ export function WorktreeDialog() {
               repoPath={repoPath}
               value={selectedBase}
             />
+            {setupTasks.length > 0 && (
+              <label
+                className="flex items-start gap-2 text-xs text-(--ui-text-secondary)"
+                data-slot="lane-setup-opt-in"
+              >
+                <Checkbox
+                  checked={runSetup}
+                  className="mt-0.5"
+                  disabled={pending}
+                  onCheckedChange={value => setRunSetup(value === true)}
+                />
+                <span className="grid gap-0.5">
+                  <span className="text-foreground">{p.laneSetupOptIn(setupTasks.length)}</span>
+                  <span>{p.laneSetupOptInHint}</span>
+                </span>
+              </label>
+            )}
           </>
         )}
 

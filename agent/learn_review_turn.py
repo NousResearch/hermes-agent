@@ -163,9 +163,7 @@ def _target(scope: ProposalScope, kind: LessonKind, destination: str) -> Path:
     if kind is LessonKind.RULE and destination in RULE_FILES:
         return Path(scope.project) / destination
     if kind is LessonKind.SKILL and _SKILL_NAME.fullmatch(destination):
-        skills = Path(scope.profile) / "skills"
-        found = sorted(p for p in skills.rglob("SKILL.md") if p.parent.name == destination) if skills.is_dir() else []
-        return found[0] if found else skills / destination / "SKILL.md"
+        return learn_apply.skill_md_path(destination)
     raise ProposalError(f"{kind.value} destination {destination!r} cannot be saved from a proposal")
 
 
@@ -182,7 +180,7 @@ def _applier(scope: ProposalScope):
         learn_apply.apply_all([
             learn_apply.Target(_target(scope, c.kind, c.destination), c.before, c.after, c.creates,
                                skill=c.destination if c.kind is LessonKind.SKILL else None)
-            for c in changes])
+            for c in changes], session_id=scope.session_id)
     return apply
 
 

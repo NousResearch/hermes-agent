@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -100,3 +101,34 @@ def test_skill_lessons_pass_the_skill_write_gates_or_nothing_is_saved(env, case)
     assert result.startswith("Not saved"), result
     assert (repo / "AGENTS.md").read_text(encoding="utf-8-sig") == "# Rules\n"
     assert not (home / "skills" / "deploy-notes").exists()
+
+
+@pytest.mark.parametrize("where", ["external_dirs", "create_dir"])
+def test_skill_lessons_save_where_skill_manage_would(env, tmp_path, where):
+    """An edit reaches the skill skill_view shows (an external dir); a create lands in skills.create_dir."""
+    home, _, _, approve = env
+    shared = tmp_path / "shared-skills"
+    (home / "config.yaml").write_text(f"skills:\n  {where}: {shared}\n" if where == "create_dir"
+                                      else f"skills:\n  {where}:\n    - {shared}\n", encoding="utf-8")
+    skill_md = shared / "deploy-notes" / "SKILL.md"
+    before = ""
+    if where == "external_dirs":
+        skill_md.parent.mkdir(parents=True)
+        skill_md.write_text(SKILL, encoding="utf-8")
+        before = SKILL
+    result = approve(_lesson("skill", "deploy-notes", before, SKILL + "- new\n"))
+    assert result.startswith("Saved Proposal"), result
+    assert skill_md.read_text(encoding="utf-8-sig") == SKILL + "- new\n"
+    assert not (home / "skills" / "deploy-notes").exists()
+
+
+def test_an_approved_skill_save_lands_in_the_skill_history(env):
+    """The save is recorded in the skills ledger with its before/after, like any skill_manage write."""
+    home, _, _, approve = env
+    skill_md = home / "skills" / "deploy-notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text(SKILL, encoding="utf-8")
+    assert approve(_lesson("skill", "deploy-notes", SKILL, SKILL + "- new\n")).startswith("Saved Proposal")
+    ledger = home / "skills" / ".curator_ledger.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8-sig").splitlines()] if ledger.exists() else []
+    assert [(r.get("action"), r.get("skill")) for r in rows] == [("edit", "deploy-notes")], rows

@@ -12,6 +12,8 @@ Under normal operation either every file ends up holding exactly the reviewed te
 3. **Commit.** Just before each rename the target must still hold the bytes read in step 2; creates
    never clobber a file that appeared meanwhile. A failure rolls back every rename already done.
 4. **Scan.** Skills then get the agent-created security scan; a block rolls everything back.
+5. **History.** Saved skills go to the skill ledger and usage records as a ``skill_manage``
+   create/edit would (:func:`skill_md_path` resolves the same skill dirs it does).
 
 :func:`read_current` is the matching reader: strict UTF-8, BOM stripped, line endings kept.
 """
@@ -66,6 +68,32 @@ class Target:
     _tmp: Optional[Path] = field(default=None, repr=False)
     _made_dirs: list = field(default_factory=list, repr=False)
     _done: bool = field(default=False, repr=False)
+
+
+def skill_md_path(name: str) -> Path:
+    """The SKILL.md ``skill_manage`` would write for *name*: the existing skill wherever
+    ``skill_view`` finds it (local tree or ``skills.external_dirs``), else a new one under
+    ``skills.create_dir`` or the profile's skills dir."""
+    from tools import skill_manager_tool as smt
+    found = smt._find_skill(name)
+    return (found["path"] if found else smt._resolve_skill_dir(name)) / "SKILL.md"
+
+
+def _record_history(targets: list[Target], before: dict, session_id: Optional[str]) -> None:
+    """Skill ledger (before/after blobs), prompt-cache refresh and usage records, exactly as a
+    successful ``skill_manage`` create/edit leaves them; best-effort like there."""
+    from tools import skill_manager_tool as smt
+    for target in targets:
+        if target.skill:
+            smt._record_success("create" if target.creates else "edit", target.skill, {}, file_path=None,
+                                absorbed_into=None, task_id=None, session_id=session_id,
+                                ledger_before=before.get(target.skill))
+
+
+def _capture_history(targets: list[Target]) -> dict:
+    from tools import skill_ledger
+    return {t.skill: skill_ledger.capture_before(None if t.creates else t.path.parent, skill=t.skill)
+            for t in targets if t.skill}
 
 
 def _skill_gate(target: Target) -> None:
@@ -144,7 +172,7 @@ def _scan(targets: list[Target]) -> None:
             raise ProposalError(err)
 
 
-def apply_all(targets: list[Target]) -> None:
+def apply_all(targets: list[Target], session_id: Optional[str] = None) -> None:
     """Write every target or none (see module docstring); raises :class:`ProposalError`."""
     skills = sorted({t.skill for t in targets if t.skill})
     for target in targets:
@@ -157,9 +185,11 @@ def apply_all(targets: list[Target]) -> None:
                 locks.enter_context(_skill_mutation_locks(skills))
             for target in targets:
                 _prepare(target)
+            history = _capture_history(targets)
             for target in targets:
                 _commit(target)
             _scan(targets)
+            _record_history(targets, history, session_id)
         except BaseException as exc:
             for target in reversed(targets):
                 with suppress(Exception):

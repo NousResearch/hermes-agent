@@ -430,3 +430,55 @@ def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkey
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
     r = _stage_one_memory_write()
     assert "/memory pending" in r["message"], r["message"]
+
+
+# ---------------------------------------------------------------------------
+# Staged-write versions: identical proposals coalesce, stale skill writes refuse
+# ---------------------------------------------------------------------------
+
+def test_identical_background_consolidations_stage_one_record(hermes_home):
+    """Ten reviews proposing the same multi-note merge leave ONE pending record."""
+    from approval import write_approval as wa
+    from tools import skill_provenance as sp
+    from tools.memory_tool import MemoryStore, memory_tool
+
+    store = MemoryStore()
+    store.load_from_disk()
+    for fact in ("Fixture A: cache in /srv/a.", "Fixture B: cache pruned weekly."):
+        memory_tool(action="add", target="memory", content=fact, store=store)
+    ops = [{"action": "remove", "old_text": "Fixture A"}, {"action": "remove", "old_text": "Fixture B"},
+           {"action": "add", "content": "Fixture AB: cache in /srv/a, pruned weekly."}]
+    token = sp.set_current_write_origin(sp.BACKGROUND_REVIEW)
+    try:
+        ids = {json.loads(memory_tool(target="memory", operations=[dict(o) for o in ops], store=store))["pending_id"]
+               for _ in range(10)}
+    finally:
+        sp.reset_current_write_origin(token)
+    assert len(ids) == 1 and wa.pending_count(wa.MEMORY) == 1
+
+
+def test_approve_refuses_skill_write_whose_file_changed_since_staging(hermes_home):
+    """A staged rewrite must not overwrite a correction made after it was staged; other skills proceed."""
+    from pathlib import Path
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_manager_tool import skill_manage
+
+    _set_approval("skills", True)
+    skills = Path(hermes_home) / "skills"
+    for name in ("fixture-deploy", "fixture-other"):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Fixture.\n---\n\n- cache in /srv/a\n", encoding="utf-8")
+    stale = json.loads(skill_manage(action="patch", name="fixture-deploy", old_string="/srv/a", new_string="/srv/z"))
+    fresh = json.loads(skill_manage(action="patch", name="fixture-other", old_string="/srv/a", new_string="/srv/z"))
+    deploy = skills / "fixture-deploy" / "SKILL.md"
+    corrected = deploy.read_text(encoding="utf-8") + "- never prune on Fridays\n"
+    deploy.write_text(corrected, encoding="utf-8")
+
+    out = handle_pending_subcommand("skills", ["approve", "all"])
+    assert "fixture-deploy/SKILL.md changed since this write was staged" in out, out
+    assert deploy.read_text(encoding="utf-8") == corrected
+    assert wa.get_pending(wa.SKILLS, stale["pending_id"]) is not None
+    assert wa.get_pending(wa.SKILLS, fresh["pending_id"]) is None
+    assert "/srv/z" in (skills / "fixture-other" / "SKILL.md").read_text(encoding="utf-8")

@@ -15,6 +15,7 @@ the write under
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -79,6 +80,12 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
+    # Repeated background reviews reaching one conclusion coalesce into the queued record. The
+    # payload carries its pinned base, so a proposal against changed content stays distinct.
+    if origin == "background_review":
+        for existing in list_pending(subsystem):
+            if existing.get("payload") == payload and existing.get("origin") == origin:
+                return existing
     pid = uuid.uuid4().hex[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -287,6 +294,47 @@ def _find_skill_path(name: str) -> Optional[Path]:
     # Only the import is guarded (as on main); a lookup failure propagates.
     found = _find_skill(name)
     return found["path"] if found else None
+
+
+def skill_write_targets(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(skill name, file label)`` of every file a staged skill payload writes, first touch order."""
+    ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    targets: list[tuple[str, str]] = []
+    for op in ops if isinstance(ops, list) else []:
+        if not isinstance(op, dict):
+            continue
+        name = op.get("name") or payload.get("name") or ""
+        whole = op.get("action") in {"create", "edit", "delete"}
+        label = "SKILL.md" if whole else (op.get("file_path") or "SKILL.md")
+        if name and (name, label) not in targets:
+            targets.append((name, label))
+    return targets
+
+
+def _file_version(name: str, label: str) -> str:
+    """Content version of one skill file: its sha256, ``absent``, or ``unreadable``."""
+    try:
+        skill_dir = _find_skill_path(name)
+        if not skill_dir:
+            return "absent"
+        return "sha256:" + hashlib.sha256((Path(skill_dir) / label).read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "absent"
+    except Exception:
+        return "unreadable"
+
+
+def skill_base_versions(payload: dict[str, Any]) -> dict[str, str]:
+    """The version of every file a staged skill write touches, recorded when it is staged."""
+    return {f"{name}/{label}": _file_version(name, label) for name, label in skill_write_targets(payload)}
+
+
+def stale_skill_bases(payload: dict[str, Any]) -> list[str]:
+    """Files whose content changed since the payload was staged (none for a pre-pin record)."""
+    base = payload.get("base_versions")
+    if not isinstance(base, dict):
+        return []
+    return [key for key, version in base.items() if _file_version(*key.split("/", 1)) != version]
 
 
 def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[str, str]]]) -> str:

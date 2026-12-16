@@ -715,6 +715,7 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    payload = {**payload, "base_versions": wa.skill_base_versions(payload)}  # checked on approve
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -748,12 +749,20 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
+    guards, follows it, since the approving user has not skill_view'd the target. A file edited
+    since staging refuses the whole write, so approval never overwrites the newer text."""
+    from approval import write_approval as wa
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with _skill_mutation_locks(sorted({name for name, _ in wa.skill_write_targets(payload)})):
+            if stale := wa.stale_skill_bases(payload):
+                return tool_error(
+                    f"Not applied: {', '.join(stale)} changed since this write was staged, so approving "
+                    "it would overwrite the newer text. The pending record is kept; reject it, or ask "
+                    "for the change again against the current skill.", success=False)
+            return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)

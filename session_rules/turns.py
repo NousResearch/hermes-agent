@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -587,35 +587,75 @@ def _content_text_for_contains(content: Any) -> str:
     return "" if content is None else content if isinstance(content, str) else str(content)
 
 
+def _opens_handoff(flat: str, pos: int, paraphrased: bool) -> bool:
+    """Whether the carrier text at *pos* (leading whitespace skipped) opens a summary handoff."""
+    return _starts_with_summary_prefix(flat[pos:].lstrip(), paraphrased)
+
+
+def _real_delimiter_at(flat: str, pos: int) -> bool:
+    """A merge delimiter the compressor wrote: the summary prefix follows it. A quoted one has no prefix."""
+    return flat.startswith(_MERGED_SUMMARY_DELIMITER, pos) and _opens_handoff(
+        flat, pos + len(_MERGED_SUMMARY_DELIMITER), paraphrased=True)
+
+
+def _continues_handoff(flat: str, pos: int) -> bool:
+    """Whether an end marker closing at *pos* is followed by another handoff: a summary folded onto an
+    older carrier (user-leading), or an older merged carrier's real delimiter."""
+    rest = len(flat) - len(flat[pos:].lstrip())
+    return _opens_handoff(flat, pos, paraphrased=False) or _real_delimiter_at(flat, rest)
+
+
+def _marker_positions(flat: str, marker: str, start: int, bounds: list[tuple[int, int]]) -> Iterator[int]:
+    """Offsets of *marker* in *flat* from *start*, kept only where it lies inside one text part."""
+    pos = flat.find(marker, start)
+    while pos >= 0:
+        if any(lo <= pos and pos + len(marker) <= hi for lo, hi in bounds):
+            yield pos
+        pos = flat.find(marker, pos + 1)
+
+
 def summary_carrier_segments(content: Any) -> list[list[Any]]:
     """Lossless split of summary-bearing content into ordered ``[part_index, kind, text]`` segments.
 
     kind: ``prior`` (tail kept before a merge's delimiter), ``delimiter``, ``handoff``, ``end`` (end marker),
     ``after``. A non-text part is one segment with text None, tagged with its region. Joining a part's
     segment texts reproduces it exactly. Merged: ``[header] prior, delimiter, handoff, end[, restated ask]``;
-    user-leading: ``handoff, end, live ask``. The FIRST delimiter opens the handoff and the LAST end marker
-    closes it: a summary folded onto an older carrier keeps that carrier's marker inside the newer handoff."""
+    user-leading: ``handoff, end, live ask``.
+
+    Boundaries follow what the compressor writes, never a marker the user quoted. The first delimiter
+    followed by a summary prefix opens the handoff (else the first delimiter, unless the content opens with
+    a handoff: then any delimiter sits in the user's ask). An end marker followed by another handoff (a summary
+    folded onto an older carrier) stays inside it; the first one that is not closes it, so the live ask or
+    restated request after it is never scanned. Summaries hold no end marker: ``_strip_summary_prefix``
+    cuts every summary at its first one."""
     texts = [_part_text(part) for part in (content if isinstance(content, list) else [content])]
-    last = max((i for i, t in enumerate(texts) if isinstance(t, str) and _SUMMARY_END_MARKER in t), default=-1)
-    region = "prior" if any(isinstance(t, str) and _MERGED_SUMMARY_DELIMITER in t for t in texts) else "handoff"
+    flat, bounds = "", []
+    for text in texts:
+        # A non-text part is one char no prefix or marker matches, so lookahead never crosses it.
+        bounds.append((len(flat), len(flat) + len(text)) if isinstance(text, str) else (len(flat), len(flat)))
+        flat += text if isinstance(text, str) else "\x00"
+    delimiters = list(_marker_positions(flat, _MERGED_SUMMARY_DELIMITER, 0, bounds))
+    # Content opening with a handoff is user-leading: a delimiter without a summary after it is quoted.
+    delimiter = next((p for p in delimiters if _real_delimiter_at(flat, p)),
+                     -1 if not delimiters or _opens_handoff(flat, 0, paraphrased=False) else delimiters[0])
+    opened = delimiter + len(_MERGED_SUMMARY_DELIMITER) if delimiter >= 0 else 0
+    ends = list(_marker_positions(flat, _SUMMARY_END_MARKER, opened, bounds))
+    end = next((p for p in ends if not _continues_handoff(flat, p + len(_SUMMARY_END_MARKER))), ends[-1] if ends else -1)
+    cuts = [cut for cut in ((delimiter, _MERGED_SUMMARY_DELIMITER, "delimiter", "handoff"),
+                            (end, _SUMMARY_END_MARKER, "end", "after")) if cut[0] >= 0]
+    region = "prior" if delimiter >= 0 else "handoff"
     segments: list[list[Any]] = []
     for i, text in enumerate(texts):
         if not isinstance(text, str):
             segments.append([i, region, None])
             continue
-        start = len(segments)
-        if region == "prior":
-            before, delimiter, text = text.partition(_MERGED_SUMMARY_DELIMITER)
-            segments.append([i, "prior", before])
-            if delimiter:
-                segments.append([i, "delimiter", delimiter])
-                region = "handoff"
-        if region == "handoff" and i == last and _SUMMARY_END_MARKER in text:
-            handoff, end, text = text.rpartition(_SUMMARY_END_MARKER)
-            segments += [[i, "handoff", handoff], [i, "end", end]]
-            region = "after"
-        if text or len(segments) == start:
-            segments.append([i, region, text])
+        start, cursor = len(segments), 0
+        for pos, marker, kind, following in cuts:
+            if bounds[i][0] <= pos < bounds[i][1]:
+                segments += [[i, region, text[cursor:pos - bounds[i][0]]], [i, kind, marker]]
+                cursor, region = pos - bounds[i][0] + len(marker), following
+        if text[cursor:] or len(segments) == start:
+            segments.append([i, region, text[cursor:]])
     return segments
 
 
@@ -664,10 +704,12 @@ def classify_summary_content(content: Any, paraphrased: bool = False) -> Optiona
     delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback;
     pass it only for rows known to be model output (a user may paste the marker)."""
     text = _content_text_for_contains(content).lstrip()
-    # Merged summaries carry the handoff prefix after the delimiter; detect it there too.
-    if _MERGED_SUMMARY_DELIMITER in text:
-        after = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return "merged" if _starts_with_summary_prefix(after, paraphrased) else None
+    # Merged summaries carry the handoff prefix after the delimiter; a delimiter the user quoted has none.
+    pos = text.find(_MERGED_SUMMARY_DELIMITER)
+    while pos >= 0:
+        if _opens_handoff(text, pos + len(_MERGED_SUMMARY_DELIMITER), paraphrased):
+            return "merged"
+        pos = text.find(_MERGED_SUMMARY_DELIMITER, pos + 1)
     return "standalone" if _starts_with_summary_prefix(text, paraphrased) else None
 
 
@@ -939,13 +981,13 @@ _COMPACTION_INTERNAL_FIELDS = (
 def carrier_restates_inflight_request(message: Any) -> bool:
     """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
 
-    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
-    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    The carrier's handoff boundary decides (``summary_carrier_segments``): a merged-into-tail carrier can
+    embed an older carrier (marker + replay) in its prior context, and the request may quote the marker."""
     if not _is_context_summary_message(message):
         return False
-    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
-    rest = remainder.lstrip()
-    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+    segments = summary_carrier_segments(message.get("content"))
+    rest = "\n".join(text for _, kind, text in segments if kind == "after" and text).lstrip()
+    return bool(any(kind == "end" for _, kind, _ in segments) and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
                 and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
 
 

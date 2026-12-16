@@ -140,7 +140,7 @@ pub(crate) fn read_file_bounded(
 }
 
 #[cfg(unix)]
-const fn unix_nofollow_nonblock_flags() -> i32 {
+pub(crate) const fn unix_nofollow_nonblock_flags() -> i32 {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",

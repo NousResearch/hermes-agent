@@ -5,9 +5,9 @@
 //! downloads, validates SHA-256 digests, runs [`SkillSecurityScanner`] over `SKILL.md`
 //! and any bundled scripts before touching disk, and maintains an atomic `skills.lock.json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
@@ -15,6 +15,7 @@ use hermes_core::{HermesError, HermesResult, ensure_private_dir};
 use hermes_security::PathPolicy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::support::{
@@ -28,6 +29,12 @@ pub const DEFAULT_MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Default maximum response size for a single skill document or script (1 MiB).
 pub const DEFAULT_MAX_SKILL_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of companion files accepted in a single skill bundle.
+pub const MAX_EXTRA_FILES: usize = 64;
+
+/// Maximum cumulative bytes buffered for `SKILL.md` and all companion files (8 MiB).
+pub const MAX_TOTAL_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum on-disk file size read during [`SkillSecurityScanner::scan_directory`] (16 MiB).
 pub const MAX_SKILL_SCAN_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -141,6 +148,9 @@ pub struct SkillLockEntry {
     pub download_url: String,
     /// Verified lowercase hex SHA-256 digest of `SKILL.md`.
     pub sha256: String,
+    /// Verified companion digests keyed by normalized slash-separated relative path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_files_sha256: BTreeMap<String, String>,
     /// UTC timestamp when the skill was installed or updated.
     pub installed_at: DateTime<Utc>,
     /// Absolute or root-relative installation directory path.
@@ -871,23 +881,19 @@ impl SkillsHubClient {
             _ => DEFAULT_HUB_CATEGORY.to_owned(),
         };
         let expected_sha = normalize_sha256_hex(&entry.sha256)?;
+        let validated_extras = validate_bundle_extra_files(&entry.extra_files)?;
+        let expected_extra_files_sha256: BTreeMap<String, String> =
+            validated_extras.iter().cloned().collect();
 
-        let mut lock = SkillLockFile::load(lock_path)?;
-        if let Some(existing) = lock.get(&entry.name)
-            && existing.version == entry.version
-        {
-            let locked_sha = normalize_sha256_hex(&existing.sha256)?;
-            if !hermes_security::Redactor::constant_time_eq(
-                locked_sha.as_bytes(),
-                expected_sha.as_bytes(),
-            ) {
-                return Err(HermesError::Security(format!(
-                    "skill '{}@{}' index SHA-256 ({expected_sha}) conflicts with locked digest ({locked_sha})",
-                    entry.name, entry.version
-                )));
-            }
-        }
+        let existing_lock = SkillLockFile::load(lock_path)?;
+        validate_existing_lock_entry(
+            entry,
+            &expected_sha,
+            &expected_extra_files_sha256,
+            existing_lock.get(&entry.name),
+        )?;
 
+        let max_total_bytes = MAX_TOTAL_BUNDLE_BYTES.max(self.max_skill_bytes);
         let skill_bytes = http_get_bounded_with_policy(
             &entry.download_url,
             self.allow_private,
@@ -897,22 +903,33 @@ impl SkillsHubClient {
         )
         .await?;
         let verified_sha = verify_sha256_hex(&skill_bytes, &expected_sha)?;
+        let mut total_bytes = skill_bytes.len();
 
         let mut downloaded_extras: Vec<(String, Vec<u8>)> =
             Vec::with_capacity(entry.extra_files.len());
-
-        for extra in &entry.extra_files {
-            validate_safe_relative_path(&extra.relative_path, "bundled skill file")?;
+        let mut verified_extra_files_sha256 = BTreeMap::new();
+        for (extra, (relative_path, expected_extra_sha)) in
+            entry.extra_files.iter().zip(validated_extras)
+        {
+            let remaining = max_total_bytes.saturating_sub(total_bytes);
+            if remaining == 0 {
+                return Err(HermesError::Security(format!(
+                    "skill '{}' bundle exceeds cumulative {max_total_bytes}-byte download budget",
+                    entry.name
+                )));
+            }
             let extra_bytes = http_get_bounded_with_policy(
                 &extra.download_url,
                 self.allow_private,
                 self.timeout_secs,
-                self.max_skill_bytes,
+                self.max_skill_bytes.min(remaining),
                 self.require_https_downloads,
             )
             .await?;
-            let _ = verify_sha256_hex(&extra_bytes, &extra.sha256)?;
-            downloaded_extras.push((extra.relative_path.clone(), extra_bytes));
+            let verified_extra_sha = verify_sha256_hex(&extra_bytes, &expected_extra_sha)?;
+            total_bytes = total_bytes.saturating_add(extra_bytes.len());
+            verified_extra_files_sha256.insert(relative_path.clone(), verified_extra_sha);
+            downloaded_extras.push((relative_path, extra_bytes));
         }
 
         let audit_report = self
@@ -935,38 +952,21 @@ impl SkillsHubClient {
         let skill_markdown = String::from_utf8(skill_bytes).map_err(|err| {
             HermesError::Validation(format!("downloaded SKILL.md is not valid UTF-8: {err}"))
         })?;
-
-        ensure_private_dir(target_skills_dir)?;
-        let policy = PathPolicy::new(target_skills_dir)?;
-        let skill_rel_dir = PathBuf::from(&category).join(&entry.name);
-        let confined_skill_dir = policy.check_write(&skill_rel_dir)?;
-        ensure_private_dir(&confined_skill_dir)?;
-
-        let skill_file_path = policy.check_write(&skill_rel_dir.join(SKILL_FILENAME))?;
-        atomic_write_private(&skill_file_path, skill_markdown.as_bytes())?;
-
-        for (rel_path, file_bytes) in &downloaded_extras {
-            let dest = policy.check_write(&skill_rel_dir.join(rel_path))?;
-            atomic_write_private(&dest, file_bytes)?;
-        }
-
-        let lock_entry = SkillLockEntry {
-            name: entry.name.clone(),
-            version: entry.version.clone(),
-            source: entry.source,
-            download_url: entry.download_url.clone(),
-            sha256: verified_sha,
-            installed_at: Utc::now(),
-            installed_path: confined_skill_dir.clone(),
+        let bundle = VerifiedSkillBundle {
+            skill_markdown,
+            verified_sha,
+            downloaded_extras,
+            verified_extra_files_sha256,
         };
-        lock.upsert(lock_entry.clone());
-        lock.save_atomic(lock_path)?;
+        let (lock_entry, installed_dir) =
+            stage_and_commit_install(entry, &category, bundle, target_skills_dir, lock_path)
+                .await?;
 
         Ok(InstalledSkill {
             entry: entry.clone(),
             lock_entry,
             audit_report,
-            installed_dir: confined_skill_dir,
+            installed_dir,
         })
     }
 
@@ -978,6 +978,7 @@ impl SkillsHubClient {
         lock_path: &Path,
     ) -> HermesResult<bool> {
         validate_slug(name, "skill")?;
+        let _install_lock = acquire_install_lock(&install_lock_path(lock_path))?;
         let mut lock = SkillLockFile::load(lock_path)?;
         let Some(removed) = lock.remove(name) else {
             return Ok(false);
@@ -996,6 +997,297 @@ impl SkillsHubClient {
     }
 }
 
+struct VerifiedSkillBundle {
+    skill_markdown: String,
+    verified_sha: String,
+    downloaded_extras: Vec<(String, Vec<u8>)>,
+    verified_extra_files_sha256: BTreeMap<String, String>,
+}
+
+async fn stage_and_commit_install(
+    entry: &SkillHubEntry,
+    category: &str,
+    bundle: VerifiedSkillBundle,
+    target_skills_dir: &Path,
+    lock_path: &Path,
+) -> HermesResult<(SkillLockEntry, PathBuf)> {
+    ensure_private_dir(target_skills_dir)?;
+    let policy = PathPolicy::new(target_skills_dir)?;
+    let skill_rel_dir = PathBuf::from(category).join(&entry.name);
+    let _ = policy.check_write(&skill_rel_dir)?;
+    let install_id = Uuid::new_v4();
+    let staging_rel_dir =
+        PathBuf::from(category).join(format!(".install-staging-{}-{install_id}", entry.name));
+    let staging_dir = policy.check_write(&staging_rel_dir)?;
+    ensure_private_dir(&staging_dir)?;
+    let mut staging_guard = InstallStagingGuard::new(staging_dir);
+
+    policy.write_atomic(
+        &staging_rel_dir.join(SKILL_FILENAME),
+        bundle.skill_markdown.as_bytes(),
+        false,
+    )?;
+    for (rel_path, file_bytes) in &bundle.downloaded_extras {
+        policy.write_atomic(&staging_rel_dir.join(rel_path), file_bytes, true)?;
+    }
+
+    let lock_file_path = install_lock_path(lock_path);
+    let install_lock = tokio::task::spawn_blocking(move || acquire_install_lock(&lock_file_path))
+        .await
+        .map_err(|err| HermesError::Protocol(format!("skill install lock task failed: {err}")))??;
+    let mut lock = SkillLockFile::load(lock_path)?;
+    validate_existing_lock_entry(
+        entry,
+        &bundle.verified_sha,
+        &bundle.verified_extra_files_sha256,
+        lock.get(&entry.name),
+    )?;
+
+    let confined_skill_dir = policy.check_write(&skill_rel_dir)?;
+    let target_existed = match std::fs::symlink_metadata(&confined_skill_dir) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() || !file_type.is_dir() {
+                return Err(HermesError::Security(format!(
+                    "existing skill install path '{}' must be a real directory",
+                    confined_skill_dir.display()
+                )));
+            }
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(HermesError::Io(err)),
+    };
+    let backup = if target_existed {
+        let backup_rel_dir = PathBuf::from(category).join(format!(
+            ".install-staging-backup-{}-{install_id}",
+            entry.name
+        ));
+        let backup_dir = policy.check_write(&backup_rel_dir)?;
+        std::fs::rename(&confined_skill_dir, &backup_dir)?;
+        Some((backup_rel_dir, backup_dir))
+    } else {
+        None
+    };
+
+    if let Err(err) = std::fs::rename(staging_guard.path(), &confined_skill_dir) {
+        if let Some((_, backup_dir)) = &backup
+            && let Err(restore_err) = std::fs::rename(backup_dir, &confined_skill_dir)
+        {
+            return Err(HermesError::Security(format!(
+                "skill install rename failed ({err}) and restoring the previous install failed ({restore_err})"
+            )));
+        }
+        return Err(HermesError::Io(err));
+    }
+
+    let lock_entry = SkillLockEntry {
+        name: entry.name.clone(),
+        version: entry.version.clone(),
+        source: entry.source,
+        download_url: entry.download_url.clone(),
+        sha256: bundle.verified_sha,
+        extra_files_sha256: bundle.verified_extra_files_sha256,
+        installed_at: Utc::now(),
+        installed_path: confined_skill_dir.clone(),
+    };
+    lock.upsert(lock_entry.clone());
+    if let Err(save_err) = lock.save_atomic(lock_path) {
+        let rollback_result = (|| -> std::io::Result<()> {
+            std::fs::rename(&confined_skill_dir, staging_guard.path())?;
+            if let Some((_, backup_dir)) = backup.as_ref() {
+                std::fs::rename(backup_dir, &confined_skill_dir)?;
+            }
+            Ok(())
+        })();
+        if let Err(rollback_err) = rollback_result {
+            return Err(HermesError::Security(format!(
+                "saving the skill lockfile failed ({save_err}) and rolling back the install failed ({rollback_err})"
+            )));
+        }
+        return Err(save_err);
+    }
+    staging_guard.disarm();
+    if let Some((backup_rel_dir, backup_dir)) = backup
+        && let Err(err) = policy.remove_dir_recursive(&backup_rel_dir)
+    {
+        tracing::warn!(
+            path = %backup_dir.display(),
+            %err,
+            "failed to remove previous skill install backup after lockfile commit"
+        );
+    }
+    drop(install_lock);
+    Ok((lock_entry, confined_skill_dir))
+}
+
+fn validate_bundle_extra_files(files: &[SkillHubFile]) -> HermesResult<Vec<(String, String)>> {
+    if files.len() > MAX_EXTRA_FILES {
+        return Err(HermesError::Security(format!(
+            "skill bundle has {} companion files, exceeding the limit of {MAX_EXTRA_FILES}",
+            files.len()
+        )));
+    }
+
+    let mut normalized_files = Vec::with_capacity(files.len());
+    let mut seen = HashSet::with_capacity(files.len());
+    for file in files {
+        let normalized = normalize_bundle_relative_path(&file.relative_path)?;
+        if !seen.insert(normalized.to_ascii_lowercase()) {
+            return Err(HermesError::Security(format!(
+                "duplicate bundled skill file path '{}' after normalization",
+                file.relative_path
+            )));
+        }
+        normalized_files.push((normalized, normalize_sha256_hex(&file.sha256)?));
+    }
+    Ok(normalized_files)
+}
+
+fn normalize_bundle_relative_path(raw: &str) -> HermesResult<String> {
+    validate_safe_relative_path(raw, "bundled skill file")?;
+    let mut segments = Vec::new();
+    for component in Path::new(raw).components() {
+        match component {
+            Component::Normal(segment) => {
+                let segment = segment.to_str().ok_or_else(|| {
+                    HermesError::Validation(format!(
+                        "bundled skill file path '{raw}' is not valid UTF-8"
+                    ))
+                })?;
+                segments.push(segment);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HermesError::Security(format!(
+                    "bundled skill file path '{raw}' contains a forbidden path component"
+                )));
+            }
+        }
+    }
+
+    let normalized = segments.join("/");
+    if normalized.is_empty() || normalized.eq_ignore_ascii_case(SKILL_FILENAME) {
+        return Err(HermesError::Security(format!(
+            "bundled skill file path '{raw}' must be non-empty and must not overwrite {SKILL_FILENAME}"
+        )));
+    }
+    Ok(normalized)
+}
+
+fn validate_existing_lock_entry(
+    entry: &SkillHubEntry,
+    expected_sha: &str,
+    expected_extra_files_sha256: &BTreeMap<String, String>,
+    existing: Option<&SkillLockEntry>,
+) -> HermesResult<()> {
+    let Some(existing) = existing.filter(|existing| existing.version == entry.version) else {
+        return Ok(());
+    };
+    if existing.source != entry.source {
+        return Err(HermesError::Security(format!(
+            "skill '{}@{}' source '{}' conflicts with locked source '{}'",
+            entry.name, entry.version, entry.source, existing.source
+        )));
+    }
+
+    let locked_sha = normalize_sha256_hex(&existing.sha256)?;
+    if !hermes_security::Redactor::constant_time_eq(locked_sha.as_bytes(), expected_sha.as_bytes())
+    {
+        return Err(HermesError::Security(format!(
+            "skill '{}@{}' index SHA-256 ({expected_sha}) conflicts with locked digest ({locked_sha})",
+            entry.name, entry.version
+        )));
+    }
+
+    if !existing.extra_files_sha256.is_empty() || !expected_extra_files_sha256.is_empty() {
+        let mut normalized_locked = BTreeMap::new();
+        for (path, digest) in &existing.extra_files_sha256 {
+            let normalized_path = normalize_bundle_relative_path(path)?;
+            let normalized_digest = normalize_sha256_hex(digest)?;
+            if normalized_locked
+                .insert(normalized_path, normalized_digest)
+                .is_some()
+            {
+                return Err(HermesError::Security(format!(
+                    "locked skill '{}@{}' contains duplicate normalized companion path '{path}'",
+                    entry.name, entry.version
+                )));
+            }
+        }
+        let expected = serde_json::to_vec(expected_extra_files_sha256)?;
+        let locked = serde_json::to_vec(&normalized_locked)?;
+        if !hermes_security::Redactor::constant_time_eq(&expected, &locked) {
+            return Err(HermesError::Security(format!(
+                "skill '{}@{}' companion SHA-256 digests conflict with the locked bundle",
+                entry.name, entry.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+struct InstallStagingGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl InstallStagingGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InstallStagingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn install_lock_path(lock_path: &Path) -> PathBuf {
+    match lock_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(".skills-lock.lock"),
+        _ => PathBuf::from(".skills-lock.lock"),
+    }
+}
+
+fn acquire_install_lock(path: &Path) -> HermesResult<std::fs::File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_private_dir(parent)?;
+    }
+    reject_symlink(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(crate::support::unix_nofollow_nonblock_flags());
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(HermesError::Security(format!(
+            "skill install lock '{}' must be a regular file",
+            path.display()
+        )));
+    }
+    file.lock()?;
+    Ok(file)
+}
+
 fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {
     entry.name.to_ascii_lowercase().contains(needle)
         || entry.description.to_ascii_lowercase().contains(needle)
@@ -1007,4 +1299,321 @@ fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {
             .tags
             .iter()
             .any(|tag| tag.to_ascii_lowercase().contains(needle))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use axum::Router;
+    use axum::routing::get;
+    use hermes_core::HermesError;
+    use hermes_security::Redactor;
+    use tempfile::tempdir;
+
+    use super::{
+        MAX_EXTRA_FILES, MAX_TOTAL_BUNDLE_BYTES, SkillHubEntry, SkillHubFile, SkillHubSource,
+        SkillLockFile, SkillsHubClient,
+    };
+
+    const CLEAN_SKILL: &str = "# Clean skill\n";
+    const UNUSED_URL: &str = "http://127.0.0.1:9";
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    fn hub_entry(base: &str, skill_body: &[u8], extra_files: Vec<SkillHubFile>) -> SkillHubEntry {
+        SkillHubEntry {
+            name: "test-skill".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Test skill".to_owned(),
+            source: SkillHubSource::Official,
+            download_url: format!("{base}/SKILL.md"),
+            sha256: Redactor::sha256_hex(skill_body),
+            category: None,
+            tags: Vec::new(),
+            author: None,
+            extra_files,
+        }
+    }
+
+    fn hub_file(base: &str, path: &str, route: &str, body: &[u8]) -> SkillHubFile {
+        SkillHubFile {
+            relative_path: path.to_owned(),
+            download_url: format!("{base}{route}"),
+            sha256: Redactor::sha256_hex(body),
+        }
+    }
+
+    fn unused_entry(extra_files: Vec<SkillHubFile>) -> SkillHubEntry {
+        hub_entry(UNUSED_URL, CLEAN_SKILL.as_bytes(), extra_files)
+    }
+
+    fn assert_no_install_temp_dirs(category: &Path) {
+        for entry in std::fs::read_dir(category).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_string_lossy();
+            assert!(!name.starts_with(".install-staging-"));
+        }
+    }
+
+    #[tokio::test]
+    async fn install_rejects_excess_extra_files_before_downloading() {
+        let extra_files = (0..=MAX_EXTRA_FILES)
+            .map(|index| {
+                hub_file(
+                    UNUSED_URL,
+                    &format!("extra-{index}.txt"),
+                    "/unused",
+                    b"unused",
+                )
+            })
+            .collect();
+        let entry = unused_entry(extra_files);
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join("skills");
+
+        let err = SkillsHubClient::new()
+            .with_allow_private(true)
+            .install(&entry, &skills_dir, &dir.path().join("skills.lock.json"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        assert!(err.to_string().contains(&MAX_EXTRA_FILES.to_string()));
+        assert!(!skills_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_bundle_exceeding_cumulative_byte_budget() {
+        let oversized = vec![b'a'; MAX_TOTAL_BUNDLE_BYTES];
+        let route_body = oversized.clone();
+        let app = Router::new()
+            .route("/SKILL.md", get(|| async { CLEAN_SKILL }))
+            .route("/extra", get(move || async move { route_body.clone() }));
+        let base = serve(app).await;
+        let entry = hub_entry(
+            &base,
+            CLEAN_SKILL.as_bytes(),
+            vec![hub_file(&base, "extra.txt", "/extra", &oversized)],
+        );
+        let dir = tempdir().unwrap();
+
+        let err = SkillsHubClient::new()
+            .with_allow_private(true)
+            .with_max_download_bytes(MAX_TOTAL_BUNDLE_BYTES)
+            .install(
+                &entry,
+                &dir.path().join("skills"),
+                &dir.path().join("skills.lock.json"),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        let remaining = MAX_TOTAL_BUNDLE_BYTES - CLEAN_SKILL.len();
+        assert!(err.to_string().contains(&remaining.to_string()));
+    }
+
+    #[tokio::test]
+    async fn install_rejects_skill_overwrite_and_duplicate_normalized_paths() {
+        let client = SkillsHubClient::new().with_allow_private(true);
+        for path in ["SKILL.md", "./SKILL.md", "skill.md"] {
+            let entry = unused_entry(vec![hub_file(UNUSED_URL, path, "/unused", b"unused")]);
+            let dir = tempdir().unwrap();
+            let err = client
+                .install(
+                    &entry,
+                    &dir.path().join("skills"),
+                    &dir.path().join("skills.lock.json"),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        }
+
+        for paths in [["a.txt", "./a.txt"], ["Case.txt", "case.txt"]] {
+            let extra_files = paths
+                .into_iter()
+                .map(|path| hub_file(UNUSED_URL, path, "/unused", b"unused"))
+                .collect();
+            let entry = unused_entry(extra_files);
+            let dir = tempdir().unwrap();
+            let err = client
+                .install(
+                    &entry,
+                    &dir.path().join("skills"),
+                    &dir.path().join("skills.lock.json"),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+            assert!(err.to_string().contains("duplicate bundled skill file"));
+        }
+    }
+
+    #[tokio::test]
+    async fn install_locks_companion_digests_and_rejects_same_version_tampering() {
+        let companion = b"companion notes\n";
+        let companion_sha = Redactor::sha256_hex(companion);
+        let route_body = companion.to_vec();
+        let app = Router::new()
+            .route("/SKILL.md", get(|| async { CLEAN_SKILL }))
+            .route("/notes", get(move || async move { route_body.clone() }));
+        let base = serve(app).await;
+        let entry = hub_entry(
+            &base,
+            CLEAN_SKILL.as_bytes(),
+            vec![hub_file(&base, "notes.txt", "/notes", companion)],
+        );
+        let client = SkillsHubClient::new().with_allow_private(true);
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join("skills");
+        let lock_path = dir.path().join("skills.lock.json");
+
+        let installed = client
+            .install(&entry, &skills_dir, &lock_path)
+            .await
+            .unwrap();
+        let expected = BTreeMap::from([("notes.txt".to_owned(), companion_sha)]);
+        assert_eq!(installed.lock_entry.extra_files_sha256, expected);
+        let lock = SkillLockFile::load(&lock_path).unwrap();
+        assert_eq!(lock.get("test-skill").unwrap().extra_files_sha256, expected);
+
+        let mut modified = entry.clone();
+        modified.extra_files[0].sha256 = "0".repeat(64);
+        let err = client
+            .install(&modified, &skills_dir, &lock_path)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+
+        let switched_source = SkillHubEntry {
+            source: SkillHubSource::GitHub,
+            ..entry
+        };
+        let err = client
+            .install(&switched_source, &skills_dir, &lock_path)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        assert!(err.to_string().contains("source"));
+        assert_no_install_temp_dirs(&skills_dir.join("hub"));
+    }
+
+    #[tokio::test]
+    async fn failed_staging_write_leaves_existing_skill_untouched() {
+        let replacement = "# Replacement\n";
+        let app = Router::new()
+            .route("/SKILL.md", get(move || async move { replacement }))
+            .route("/blocked", get(|| async { "new file\n" }))
+            .route("/child", get(|| async { "child\n" }));
+        let base = serve(app).await;
+        let entry = hub_entry(
+            &base,
+            replacement.as_bytes(),
+            vec![
+                hub_file(&base, "blocked", "/blocked", b"new file\n"),
+                hub_file(&base, "blocked/child.txt", "/child", b"child\n"),
+            ],
+        );
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join("skills");
+        let category = skills_dir.join("hub");
+        let installed_dir = category.join("test-skill");
+        std::fs::create_dir_all(&installed_dir).unwrap();
+        std::fs::write(installed_dir.join("SKILL.md"), "original\n").unwrap();
+        std::fs::write(installed_dir.join("keep.txt"), "keep\n").unwrap();
+
+        SkillsHubClient::new()
+            .with_allow_private(true)
+            .install(&entry, &skills_dir, &dir.path().join("skills.lock.json"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            std::fs::read_to_string(installed_dir.join("SKILL.md")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed_dir.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(!installed_dir.join("blocked").exists());
+        assert_no_install_temp_dirs(&category);
+    }
+
+    #[test]
+    fn validate_existing_lock_normalizes_companions_and_rejects_add_remove() {
+        let digest = Redactor::sha256_hex(b"hello");
+        let entry = hub_entry(
+            UNUSED_URL,
+            CLEAN_SKILL.as_bytes(),
+            vec![hub_file(UNUSED_URL, "notes.txt", "/notes", b"hello")],
+        );
+        let expected_sha = entry.sha256.clone();
+        let expected_extras = BTreeMap::from([("notes.txt".to_owned(), digest.clone())]);
+        let locked = super::SkillLockEntry {
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            source: entry.source,
+            download_url: entry.download_url.clone(),
+            sha256: expected_sha.to_ascii_uppercase(),
+            extra_files_sha256: BTreeMap::from([(
+                "./notes.txt".to_owned(),
+                digest.to_ascii_uppercase(),
+            )]),
+            installed_at: chrono::Utc::now(),
+            installed_path: std::path::PathBuf::from("hub/test-skill"),
+        };
+        super::validate_existing_lock_entry(&entry, &expected_sha, &expected_extras, Some(&locked))
+            .unwrap();
+
+        // Removing a companion conflicts.
+        let err = super::validate_existing_lock_entry(
+            &entry,
+            &expected_sha,
+            &BTreeMap::new(),
+            Some(&locked),
+        )
+        .unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+
+        // Adding a companion conflicts.
+        let mut with_extra = expected_extras;
+        with_extra.insert("added.txt".to_owned(), digest);
+        let err =
+            super::validate_existing_lock_entry(&entry, &expected_sha, &with_extra, Some(&locked))
+                .unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_lock_rejects_symlink_and_uninstall_acquires_lock() {
+        let dir = tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "untouched").unwrap();
+        let lock_dir = dir.path().join("state");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let lock_file = lock_dir.join(".skills-lock.lock");
+        std::os::unix::fs::symlink(&outside, &lock_file).unwrap();
+        let lock_path = lock_dir.join("skills.lock.json");
+
+        assert!(super::acquire_install_lock(&lock_file).is_err());
+        assert!(
+            SkillsHubClient::new()
+                .uninstall("test-skill", &dir.path().join("skills"), &lock_path)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+    }
 }

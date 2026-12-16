@@ -6,7 +6,7 @@ Writes the caller computes from a record it read (a run's start or stop record, 
 
 Every write is for an existing profile store: a write whose profile was removed must not create its store again; the store reports it as a write that did nothing.
 
-"Owed" (:attr:`SubagentRecord.owed`) is a record whose stop promised an automatic resume (``auto_promised``) and whose one give-up failure has not been delivered (``auto_gave_up`` unset): its parent is owed exactly one report.
+"Owed" (:attr:`SubagentRecord.owed`) is a record whose stop promised an automatic resume (``auto_promised``) and whose give-up has not been recorded (``auto_gave_up`` unset): its parent is owed exactly one report.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class SubagentRecord:
 
     @property
     def owed(self) -> bool:
-        """Promised an automatic resume and no give-up delivered yet."""
+        """Promised an automatic resume and no give-up recorded yet."""
         return bool(self.document.get("auto_promised")) and self.document.get("auto_gave_up") is None
 
 
@@ -138,7 +138,7 @@ class AutoRefusal(StrEnum):
 
 
 class GiveUpOutcome(StrEnum):
-    """``not_owed`` (no promise for this unit: nothing written), ``no_route`` (marked, no unit named), ``route_moved`` (the unit row changed or disappeared: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
+    """``not_owed`` (no promise for this unit: nothing written), ``no_route`` (marked without a report), ``route_moved`` (the route changed since the read: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
 
     NOT_OWED = "not_owed"
     NO_ROUTE = "no_route"
@@ -283,10 +283,11 @@ class SubagentLedger(Protocol):
         """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
-        """Settle only the promise for ``completion.unit_id`` (or a child without a unit when ``completion`` is None).
-        Mark the owed resumable or expired child and insert its pending failure in one write. An occupied report
-        ID raises ``AuthorityRefusal("admission_conflict")`` without changing either row. See :class:`GiveUpOutcome`."""
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
+                            missing_unit_id: Optional[DelegationId] = None, now: Optional[float] = None) -> GiveUpOutcome:
+        """Settle only the promise for the observed unit. With a completion, mark the child and insert its
+        pending failure atomically; an occupied report ID raises ``AuthorityRefusal("admission_conflict")``.
+        Without one, mark only if ``missing_unit_id`` is still absent (None for a child without a unit)."""
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:

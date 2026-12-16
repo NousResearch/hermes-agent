@@ -466,7 +466,8 @@ def test_give_up_cannot_settle_a_later_units_promise(coord, old_route):
     _dispatch(coord, "u-2")
     stale = _route_completion(coord) if old_route else None
     current = seed(coord, auto_promised=True, unit_id="u-2")
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", completion=stale)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", completion=stale,
+                                       missing_unit_id=None if old_route else DelegationId("u-1"))
     assert outcome is GiveUpOutcome.NOT_OWED
     assert coord.get_subagent(subagent_id="sa-1") == current
     assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
@@ -488,7 +489,7 @@ def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
     assert coord.get_subagent(subagent_id="sa-1") == child
 
 
-def test_give_up_preserves_the_promise_if_its_named_route_is_missing(coord):
+def test_give_up_retries_a_disappeared_route_before_marking_it_missing(coord):
     _dispatch(coord)
     child = seed(coord, state=S.EXPIRED, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
@@ -496,6 +497,21 @@ def test_give_up_preserves_the_promise_if_its_named_route_is_missing(coord):
     outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
     assert outcome is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1") == child
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=None,
+                                       missing_unit_id=completion.unit_id)
+    assert outcome is GiveUpOutcome.NO_ROUTE
+    assert not coord.get_subagent(subagent_id="sa-1").owed
+    assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
+
+
+def test_give_up_rechecks_a_missing_route_before_marking_the_child(coord):
+    unit = DelegationId("u-1")
+    child = seed(coord, auto_promised=True, unit_id=unit)
+    _dispatch(coord)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=None, missing_unit_id=unit)
+    assert outcome is GiveUpOutcome.ROUTE_MOVED
+    assert coord.get_subagent(subagent_id="sa-1") == child
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=_route_completion(coord)) is GiveUpOutcome.RECORDED
 
 
 def test_give_up_without_a_route_marks_only(coord):

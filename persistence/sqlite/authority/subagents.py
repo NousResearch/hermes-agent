@@ -45,7 +45,7 @@ _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
 _CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
 
-# A promised record no give-up failure was delivered for: its parent is owed exactly one report.
+# A promised record whose give-up has not been recorded.
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
@@ -492,21 +492,21 @@ class SubagentLedgerVerbs:
         self._subagent_write(_do)
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            now: Optional[float] = None) -> GiveUpOutcome:
-        """ONE write marks the record and records its one failed completion as its own pending ledger row, so a crash
-        on either side of the commit leaves the report replayable and never doubled."""
+                            missing_unit_id: Optional[DelegationId] = None, now: Optional[float] = None) -> GiveUpOutcome:
         at = _at(now)
+        unit_id = completion.unit_id if completion else missing_unit_id
         def _do(conn):
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "
                     "'$.auto_note', ?), updated_at=? WHERE subagent_id=? AND state IN ('resumable','expired') "
                     f"AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS ?",
-                    (reason, reason, reason, at, subagent_id, completion.unit_id if completion else None)).rowcount != 1:
+                    (reason, reason, reason, at, subagent_id, unit_id)).rowcount != 1:
                 return GiveUpOutcome.NOT_OWED
+            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?", (unit_id,)).fetchone()
             if completion is None:
+                if got is not None:
+                    raise _RouteMoved
                 return GiveUpOutcome.NO_ROUTE
-            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?",
-                               (str(completion.unit_id),)).fetchone()
             if got is None or got[0] != completion.unit_updated_at:
                 raise _RouteMoved
             _insert_completion(conn, completion, at)

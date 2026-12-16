@@ -25,6 +25,10 @@ UPDATE_AVAILABLE_NO_COUNT = -1
 _UPDATE_CHECK_CACHE_SECONDS = 24 * 3600
 _UPDATE_CHECK_FAILURE_CACHE_SECONDS = 3600
 _RUNTIME_LOOKUP_SECONDS = 8.0
+_READ_LIMIT_BYTES = 2 * 1024 * 1024
+# The compare payload grows with the diff (up to 250 commits and 300 file
+# patches); the default read truncates it mid-JSON for large distances.
+_COMPARE_READ_LIMIT_BYTES = 32 * 1024 * 1024
 
 
 def _quiet(fn, default=None):
@@ -141,7 +145,8 @@ def _github_compare(current_rev: str, target_rev: str, repository: str = OFFICIA
     if not (_is_full_sha(current_rev) and _is_full_sha(target_rev)):
         return None
     payload = _quiet(lambda: json.loads(_request(
-        f"https://api.github.com/repos/{repository}/compare/{current_rev}...{target_rev}")))
+        f"https://api.github.com/repos/{repository}/compare/{current_rev}...{target_rev}",
+        limit=_COMPARE_READ_LIMIT_BYTES)))
     return payload if isinstance(payload, dict) else None
 
 
@@ -151,7 +156,7 @@ def _github_compare_behind(current_rev: str, target_rev: str, repository: str = 
     return ahead if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0 else None
 
 
-def _request(url: str, accept: str = "application/vnd.github+json") -> str:
+def _request(url: str, accept: str = "application/vnd.github+json", limit: int = _READ_LIMIT_BYTES) -> str:
     """GET an api.github.com resource with the credential ladder in hermes_cli.github_api.
 
     A token GitHub rejects drops this request to anonymous rather than failing the
@@ -162,7 +167,7 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
 
     token = github_token()
     try:
-        return _request_with(url, accept, token)
+        return _request_with(url, accept, token, limit)
     except urllib.error.HTTPError as exc:
         spent = exc.headers is not None and exc.headers.get("x-ratelimit-remaining") == "0"
         if token is None or exc.code not in (401, 403) or spent:
@@ -170,19 +175,19 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
             raise
         logger.debug("GitHub rejected the configured token; retrying anonymously")
     try:
-        return _request_with(url, accept, None)
+        return _request_with(url, accept, None, limit)
     except urllib.error.HTTPError as exc:
         exc.hermes_authenticated = False
         raise
 
 
-def _request_with(url: str, accept: str, token: str | None) -> str:
+def _request_with(url: str, accept: str, token: str | None, limit: int = _READ_LIMIT_BYTES) -> str:
     headers = {"Accept": accept, "User-Agent": "hermes-update-check"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as response:
-        return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
+        return response.read(limit).decode("utf-8-sig").strip()
 
 
 def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
@@ -507,6 +512,18 @@ def _hold_refused_release(result: dict, co: _Checkout, home: Path) -> None:
         result.update(updateAvailable=False, behind=0, held="downgrade", rollback=False)
 
 
+def local_main_tip(root: Path | None = None, git: str = "git") -> tuple[Optional[str], Optional[str]]:
+    """``(sha, commit date)`` of the local ``origin/main`` ref, for the banner when the tip probe fails."""
+    from hermes_cli.config import get_project_root
+
+    repo = Path(root or get_project_root())
+    sha = _git_stdout(["rev-parse", "refs/remotes/origin/main"], cwd=repo, git=git)
+    if not sha:
+        return None, None
+
+    return sha, _git_stdout(["show", "-s", "--format=%cI", sha], cwd=repo, git=git)
+
+
 def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only: bool = False):
     """Resolve a release channel's target into ``result``; the SourceTarget, or None on error.
 
@@ -536,6 +553,25 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git))
         if source_target.retired:
             result["retirement"] = {"destination": source_target.channel, "sourceOnly": True}
+        if co.current_branch not in (None, "HEAD", "main"):
+            # A carried branch reports its distance to main's tip, not to a release pin: 0 here
+            # silences the banner, --version and update --check on the one checkout that needs
+            # the notice. Covers both a forward-only pin (target == HEAD) and a newer release.
+            # The tip and its commit date ride along so the banner can say "up to date" at 0.
+            main_tip, _, _ = _branch_tip(co.repository, "main", co.root, co.git, "origin")
+            stamp = None
+            if not main_tip:
+                # The API tip probe failed (rate limit, offline): the fetched remote ref still names
+                # the last known tip, so the banner shows data instead of an empty "up to date".
+                main_tip, stamp = local_main_tip(co.root, co.git)
+            if main_tip:
+                result["upstreamSha"] = main_tip
+                if stamp is None:
+                    stamp = _git_stdout(["show", "-s", "--format=%cI", main_tip], cwd=co.root, git=co.git)
+                if stamp:
+                    result["upstreamDate"] = stamp
+                if main_tip != co.head:
+                    result["behind"], result["commits"] = _behind_count(co, main_tip, "main")
     return source_target
 
 
@@ -579,7 +615,20 @@ def _unhealable_reason(co: _Checkout, branch: str) -> Optional[str]:
     return "unmerged"  # Unknown merge state keeps the branch.
 
 
-def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
+def _merge_base_with(co: _Checkout, head: str, refs: list[str]) -> Optional[str]:
+    """The newest locally-known commit ``HEAD`` shares with the first resolvable ref.
+
+    Probes never lazy-fetch (``source_git_env``), so a ref this clone has not
+    fetched is skipped, not downloaded.
+    """
+    for ref in refs:
+        base = _git_stdout(["merge-base", head, ref], cwd=co.root, git=co.git)
+        if base:
+            return base
+    return None
+
+
+def _behind_count(co: _Checkout, target: str, branch: Optional[str] = None) -> tuple[int, list[dict]]:
     """``(behind, commits)`` for ``target``: local ancestry first, then the GitHub compare API."""
     if co.head == target or (_commit_is_local(co, target) and _git_ok(
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git)):
@@ -589,6 +638,21 @@ def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
         ahead = (payload or {}).get("ahead_by")
         if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
             return ahead, (_quiet(lambda: _commits(payload), []) if ahead else [])
+        # A fork-only HEAD is a SHA upstream has never seen, so the API cannot
+        # compare it. The merge base with the tracked branch does exist upstream:
+        # the commits ``target`` gained since it are how far behind HEAD is.
+        head = co.head
+        if head and not co.embedded:
+            refs = [target]
+            if branch:
+                refs.append(f"refs/remotes/origin/{branch}")
+            refs.append("refs/remotes/origin/main")
+            base = _merge_base_with(co, head, list(dict.fromkeys(refs)))
+            if base and base != co.head:
+                payload = _github_compare(base, target, co.repository)
+                ahead = (payload or {}).get("ahead_by")
+                if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
+                    return ahead, (_quiet(lambda: _commits(payload), []) if ahead else [])
     return UPDATE_AVAILABLE_NO_COUNT, []
 
 
@@ -604,6 +668,12 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
                   else "is gone from the remote but has commits that are not in main")
         result.update(error="branch-local-only", localOnly=True,
                       message=f"Branch '{selected_branch}' {detail}; keeping it instead of switching to main.")
+        # The pinned branch is the one the user keeps working on, so still say how far the upstream
+        # main it rebases onto has moved: leaving `behind` unset silences the banner, --version and
+        # --check on exactly the carried-commits checkout that needs the notice.
+        main_tip, _, _ = _branch_tip(co.repository, "main", co.root, co.git, remote if co.embedded else "origin")
+        if main_tip:
+            result["behind"], result["commits"] = _behind_count(co, main_tip, "main")
         return
     if missing and selected_branch != "main":
         result["branch"] = "main"
@@ -615,7 +685,7 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
                       message=f"Could not resolve the remote branch tip: {failure}" if failure
                       else "Could not resolve the remote branch tip.")
         return
-    behind, commits = _behind_count(co, target)
+    behind, commits = _behind_count(co, target, result["branch"])
     result["commits"] = commits
     result.update(targetSha=target, behind=behind, updateAvailable=behind != 0)
 

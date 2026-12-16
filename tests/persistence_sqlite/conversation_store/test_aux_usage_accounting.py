@@ -5,6 +5,7 @@ their token usage into session_model_usage with a ``task`` dimension via
 the ambient accounting context (agent/aux_accounting.py), making aux model
 spend visible in analytics.
 """
+from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 
@@ -235,8 +236,8 @@ class TestAmbientAccountingContext:
             set_accounting_context,
         )
 
-        monkeypatch.setattr(usage_pricing, "estimate_usage_cost",
-                            lambda *a, **k: SimpleNamespace(amount_usd=0.0125))
+        estimate = usage_pricing.CostResult(Decimal("0.0125"), "estimated", "user_override", "aux-m")
+        monkeypatch.setattr(usage_pricing, "estimate_usage_cost", lambda *a, **k: estimate)
         response = _mk_response(model="aux-m")
         response.usage.prompt_tokens_details = SimpleNamespace(cached_tokens=30)
         response.usage.completion_tokens_details = SimpleNamespace(reasoning_tokens=7)

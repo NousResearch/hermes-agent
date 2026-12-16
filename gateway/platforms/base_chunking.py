@@ -139,9 +139,12 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         # Walk only chunk_body (not the prepended prefix) for the fence state.
         in_code, lang = fence_state_after(chunk_body, carry_lang is not None, carry_lang or "")
         carry_lang = lang if in_code else None
-        carry_header = None if in_code else _next_table_header(
+        # A blank line ends the table, even when the split falls between its two newlines.
+        boundary = rest[:len(rest) - len(remaining)]
+        breaks = boundary.count("\n") + chunk_body.endswith("\n")
+        carry_header = None if in_code or breaks > 1 else _next_table_header(
             chunk_body, full_chunk, mid_line, carry_header, remaining, max_length // 4, _len)
-        mid_line = not chunk_body.endswith("\n") and "\n" not in rest[:len(rest) - len(remaining)]
+        mid_line = not breaks
         # Close the orphaned fence so the chunk stands alone.
         chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)
     if len(chunks) > 1:

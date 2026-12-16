@@ -80,6 +80,16 @@ def test_cut_data_row_does_not_promote_a_separator_to_header():
     assert all(c.startswith(HEADER) for c in chunks if "| r" in c)
 
 
+def test_blank_line_ends_header_carry_after_a_split_row():
+    new = "| new | x |\n|---|---|"
+    rows = "\n".join(f"| n{i} | z |" for i in range(20))
+    for following in (new, "prose | not a table"):
+        text = HEADER + "\n| long | " + "X" * 3895 + " |\n\n" + following + "\n" + rows
+        chunks = BasePlatformAdapter.truncate_message(text, 2000)
+        assert chunks[-1].startswith(following)
+        assert sum(c.count("X") for c in chunks) == 3895
+
+
 def test_cut_header_line_tail_is_never_repeated_as_a_header():
     """A header line too long for one chunk is cut mid-line; its tail fragment sits above the
     separator but is not a header, so it is sent once. A later complete table still repeats."""

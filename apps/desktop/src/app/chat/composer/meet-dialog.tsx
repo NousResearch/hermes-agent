@@ -1,6 +1,6 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { MeetingAudioReadiness } from '@/app/meet/audio-readiness'
 import { MeetingAudioReadinessPanel } from '@/app/meet/audio-readiness-panel'
@@ -52,8 +52,15 @@ import {
   startMeetRecording,
   updateMeetNotes
 } from '@/store/meet'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $connection } from '@/store/session'
+import {
+  $activeGatewayProfile,
+  $newChatConnectionId,
+  $newChatProfile,
+  $newChatRoute,
+  normalizeProfileKey,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
+import { $activeSessionId, $connection, $selectedStoredSessionId } from '@/store/session'
 
 import { MeetRecordingCard } from './meet-recording-card'
 import { useComposerScope } from './scope'
@@ -387,29 +394,70 @@ function MeetSetup({ m, owner, retry = false }: { m: MeetCopy; owner: MeetOwner;
 }
 
 /**
+ * The agent a sessionless main draft sends under: `resolveNewChatOwnerRoute`,
+ * subscribed to every input it reads (as the sidebar's draft row does). A
+ * draft pinned to another agent whose activation failed keeps that route while
+ * the window stays on the previous agent. Null for a composer with a session.
+ */
+function useMainDraftOwner(
+  scope: ReturnType<typeof useComposerScope>,
+  activeConnection: null | string
+): { connectionId: null | string; profile: string } | null {
+  const route = useStore($newChatRoute)
+  const pinnedProfile = useStore($newChatProfile)
+  const pinnedConnection = useStore($newChatConnectionId)
+  const activeProfile = useStore($activeGatewayProfile)
+  const selectedSession = useStore($selectedStoredSessionId)
+  const activeSession = useStore($activeSessionId)
+  const isDraft = scope.target === 'main' && !scope.profile?.trim() && !selectedSession && !activeSession
+
+  return useMemo(() => {
+    // Named so the memo keys on every input the resolver reads without params.
+    void route
+    void pinnedConnection
+    void activeConnection
+
+    if (!isDraft) {
+      return null
+    }
+
+    const owner = resolveNewChatOwnerRoute()
+
+    return owner
+      ? { connectionId: owner.connectionId.trim() || null, profile: normalizeProfileKey(owner.profile) }
+      : { connectionId: null, profile: normalizeProfileKey(pinnedProfile || activeProfile) }
+  }, [activeConnection, activeProfile, isDraft, pinnedConnection, pinnedProfile, route])
+}
+
+/**
  * The agent the composer's chat belongs to, when it is NOT the window's live
- * owner (a Bot chat or session tile on another profile or connection). The
- * Meet store only knows the window's owner, so such a composer fails closed.
+ * owner (a Bot chat or session tile on another profile or connection, or a
+ * draft pinned to another agent). The Meet store only knows the window's
+ * owner, so such a composer fails closed.
  */
 function useForeignComposerAgent(profile: string): null | string {
   const scope = useComposerScope()
   const activeConnectionId = useActiveRouteConnectionId()
   const connection = useStore($connection)
-  const scopeProfile = scope.profile?.trim()
+  const draft = useMainDraftOwner(scope, activeConnectionId)
+  const named = scope.profile?.trim()
+  const owner = named ? { connectionId: scope.connectionId?.trim() || null, profile: named } : draft
 
-  if (!scopeProfile) {
+  if (!owner) {
     return null
   }
 
-  const scopeConnection = scope.connectionId?.trim() || null
   const activeConnection = activeConnectionId?.trim() || null
 
   const sameConnection =
-    scopeConnection === null ||
-    scopeConnection === activeConnection ||
-    (scopeConnection === LOCAL_CONNECTION_ID && activeConnection === null && connection?.mode === 'local')
+    owner.connectionId === null ||
+    owner.connectionId === activeConnection ||
+    (owner.connectionId === LOCAL_CONNECTION_ID && activeConnection === null && connection?.mode === 'local')
 
-  return scopeProfile === profile && sameConnection ? null : scopeProfile
+  // A draft's route carries a normalized profile key; a scope keeps its name as given.
+  const sameProfile = owner.profile === (named ? profile : normalizeProfileKey(profile))
+
+  return sameProfile && sameConnection ? null : owner.profile
 }
 
 export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {

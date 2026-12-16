@@ -524,6 +524,41 @@ class PrivacySection(SectionSchema):
     )
     redact_pii: bool
 
+
+class HumanDelaySection(SectionSchema):
+    SECTION_PATH = ("human_delay",)
+    FIELDS = (
+        FieldSpec(
+            "mode",
+            "off",
+            FieldKind.STR,
+            choices=frozenset({"off", "natural", "custom"}),
+            # Unquoted YAML 1.1 `mode: off` loads as bool False; preserve empty/0 as off too.
+            aliases=((False, "off"), ("", "off"), (0, "off")),
+            invalid_value="natural",
+            hint="Set human_delay.mode to 'off', 'natural', or 'custom'.",
+        ),
+        FieldSpec(
+            "min_ms",
+            800,
+            FieldKind.INT,
+            aliases=(("", None),),
+            min_value=0,
+            hint="Set human_delay.min_ms to a non-negative integer.",
+        ),
+        FieldSpec(
+            "max_ms",
+            2500,
+            FieldKind.INT,
+            aliases=(("", None),),
+            min_value=0,
+            hint="Set human_delay.max_ms to a non-negative integer.",
+        ),
+    )
+    mode: str
+    min_ms: int
+    max_ms: int
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

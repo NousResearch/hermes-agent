@@ -1376,8 +1376,13 @@ class TestGetHumanDelay:
 
     @pytest.mark.parametrize("cfg, expected, warned_key", [
         ({"human_delay": {"mode": "off", "min_ms": -5}}, None, None),
+        ({"human_delay": {"mode": False}}, None, None),  # YAML 1.1 unquoted `mode: off`
+        ({"human_delay": {"mode": ""}}, None, None),
+        ({"human_delay": {"mode": 0}}, None, None),
         ({"human_delay": {"mode": "natural", "min_ms": "oops", "max_ms": "bad"}}, (800, 2500), None),
+        ({"human_delay": {"mode": "bogus"}}, (800, 2500), "human_delay.mode"),
         ({"human_delay": {"mode": "custom", "min_ms": 1000, "max_ms": 2000}}, (1000, 2000), None),
+        ({"human_delay": {"mode": "custom", "min_ms": "", "max_ms": 1000}}, (800, 1000), None),
         ({"human_delay": {"mode": "custom", "min_ms": "oops", "max_ms": 1000}}, (800, 1000), "human_delay.min_ms"),
         ({"human_delay": {"mode": "custom", "min_ms": -1, "max_ms": 1000}}, (800, 1000), "human_delay.min_ms"),
         ({"human_delay": {"mode": "custom", "min_ms": 3000, "max_ms": 1000}}, (800, 2500), "human_delay.max_ms=1000"),

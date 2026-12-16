@@ -11,6 +11,7 @@ from hermes_cli.config_schema import (
     AttachmentsSection,
     DatabaseSection,
     FallbackSection,
+    HumanDelaySection,
     PrivacySection,
     RuntimeSection,
     SessionSection,
@@ -1236,7 +1237,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
 
-    "human_delay": {"mode": "off", "min_ms": 800, "max_ms": 2500},
+    "human_delay": HumanDelaySection.defaults(),
 
     # Context engine — how the context window is managed near the token limit. "compressor" =
     # built-in lossy summarization; or a plugin name (e.g. "lcm") installed in

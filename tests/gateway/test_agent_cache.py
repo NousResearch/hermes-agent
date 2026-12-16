@@ -187,6 +187,16 @@ class TestExtractCacheBustingConfig:
     """Verify _extract_cache_busting_config pulls the documented subset of
     config values that must invalidate the cached agent on change."""
 
+    def test_prepare_ahead_toggle_changes_agent_cache_signature(self):
+        from gateway.run import GatewayRunner
+
+        def signature(config):
+            cache_keys = GatewayRunner._extract_cache_busting_config(config)
+            return GatewayRunner._agent_config_signature("m", {}, [], "", cache_keys=cache_keys)
+
+        assert signature({}) == signature({"compression": {"prepare_ahead": True}})
+        assert signature({}) != signature({"compression": {"prepare_ahead": False}})
+
     def test_missing_keys_yield_the_shipped_default(self):
         """An absent key carries the value in force — DEFAULT_CONFIG's — for every documented key."""
         from gateway.run import GatewayRunner

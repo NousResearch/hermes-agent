@@ -16,14 +16,15 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None, profile_home=None):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
+    expansion leaves the text as typed. ``own_home`` refuses other profiles' files; ``profile_home`` is
+    the owning profile, whose saved images ``@ref:`` reads."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
-                         own_home=own_home)
+                         own_home=own_home, profile_home=profile_home)
         result = await (expand(text) if plugins else expand(text, plugins=False))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
@@ -60,7 +61,8 @@ async def inbound_references(runner, source, session_key, text):
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
-    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
+    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home,
+                                   profile_home=get_hermes_home())
 
 
 async def turn_references(runner, event, source, session_key, text):
@@ -127,7 +129,8 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config, own_home=own_home)
+                                   plugins=not policy.ignore_user_config, own_home=own_home,
+                                   profile_home=Path(str(authority.profile_id)))
 
 
 def _managed_own_home(authority, policy):

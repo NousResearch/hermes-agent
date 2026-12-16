@@ -20,6 +20,7 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@staged` | Inject `git diff --staged` (staged changes) |
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
+| `@ref:product` | Attach a photo you saved by name with `hermes images save` (see below) |
 
 ## Usage Examples
 
@@ -47,9 +48,37 @@ Trailing punctuation (`,`, `.`, `;`, `!`, `?`) is automatically stripped from re
 
 In the interactive CLI, typing `@` triggers autocomplete:
 
-- `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`)
+- `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`, `@ref:`)
 - `@file:` and `@folder:` trigger filesystem path completion with file size metadata
+- `@ref:` completes the names of this profile's saved images (also in the TUI and Desktop, where a sent `@ref:` shows as a chip)
 - Bare `@` followed by partial text shows matching files and folders from the current directory
+
+## Saved Image References
+
+Save a photo you want to reuse in later chats (a product shot, a logo, a portrait) under a name:
+
+```bash
+hermes images save ./product.png --name product   # refuses a name that is taken; --replace to swap it
+hermes images list
+hermes images remove product                     # deletes the saved copy; @ref:product then attaches nothing
+```
+
+Then mention it in any chat of the same profile:
+
+```text
+Make a summer poster featuring @ref:product on a beach
+```
+
+The attached block gives the agent the saved copy's path, or says the configured image model
+cannot take reference images. Before image generation uploads a saved photo, it asks you, naming
+the provider and model that will actually receive it and the photo's sha256; the photo is then
+sent as exactly the bytes you approved. With nobody to ask (no terminal user and no gateway), the
+upload is refused. The photo is attached only where you typed `@ref:<name>`; the library lives in
+`<HERMES_HOME>/image_references/`, so another profile never sees it, and a session started with
+`--ignore-user-config` (which reads no user state) attaches nothing. A name that does not exist,
+or was removed, attaches nothing and adds a warning instead. On a non-local terminal backend the
+saved copy is read inside the sandbox (for example through a `docker_volumes` mount of the
+library), and the same approval applies; without such a mount it cannot be read.
 
 ## Line Ranges
 

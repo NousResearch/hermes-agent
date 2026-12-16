@@ -2146,6 +2146,8 @@ def _managed_summary_call(agent, api_request_id: str, request, callback, *, retr
     # Terminal summaries must not bypass policies that gate ordinary provider calls.
     return run_llm_execution_middleware(
         deepcopy(request), execute, original_request=deepcopy(request),
+        task_id=getattr(agent, "_current_task_id", "") or "", turn_id=getattr(agent, "_current_turn_id", "") or "",
+        api_call_count=getattr(agent, "_api_call_count", 0), middleware_trace=[],
         api_request_id=api_request_id, session_id=getattr(agent, "session_id", "") or "",
         platform=getattr(agent, "platform", "") or "", model=agent.model,
         provider=agent.provider, base_url=getattr(agent, "base_url", ""), api_mode=agent.api_mode,

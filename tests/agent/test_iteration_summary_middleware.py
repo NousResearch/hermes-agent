@@ -271,3 +271,28 @@ def test_iteration_summary_preflights_policy_rewrites(
             assert (token not in text) is codex_backend
             if codex_backend:
                 assert "<\uff5cstart\uff5c>" in text
+
+
+def test_iteration_summary_policy_requiring_turn_context_still_runs(summary_agent, monkeypatch):
+    """A policy that names documented context fields must not be skipped (fail-open) on summaries."""
+    agent = summary_agent
+    provider_calls = []
+    seen = []
+    monkeypatch.setattr(agent, "_current_task_id", "summary-task", raising=False)
+    monkeypatch.setattr(agent, "_current_turn_id", "summary-turn", raising=False)
+    monkeypatch.setattr(agent, "_api_call_count", 1, raising=False)
+
+    def stop(request, next_call, task_id, turn_id, api_call_count, middleware_trace, **context):
+        seen.append((task_id, turn_id, api_call_count, middleware_trace))
+        return _response(agent.api_mode, "Local stop")
+
+    def provider(request):
+        provider_calls.append(request)
+        return _response(agent.api_mode, "Upstream summary")
+
+    get_plugin_manager()._middleware["llm_execution"] = [stop]
+    monkeypatch.setattr(agent, "_interruptible_api_call", provider)
+
+    assert agent._handle_max_iterations([{"role": "user", "content": "Continue."}], 1) == "Local stop"
+    assert provider_calls == []
+    assert seen == [("summary-task", "summary-turn", 1, [])]

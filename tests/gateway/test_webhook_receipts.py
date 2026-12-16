@@ -17,6 +17,7 @@ from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
 from gateway.platforms.webhook_receipts import read_history, receipts_path
 from hermes_constants import get_hermes_home
+from tests.waiting import async_wait_until
 
 ROUTES = {
     "alerts": {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
@@ -178,8 +179,7 @@ async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_sh
         finish.clear()
         dying = _gateway([])
         assert (await _post_cron(dying, "nightly", n=2))[0] == 202
-        while len(fired) < 3:
-            await asyncio.sleep(0.05)
+        await async_wait_until(lambda: len(fired) == 3, timeout=10)
         cut_short = await _post_cron(_gateway([]), "nightly", n=2)
         again = await _post_cron(_gateway([]), "nightly", n=2)
         finish.set()

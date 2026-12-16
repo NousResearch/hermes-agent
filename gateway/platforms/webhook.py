@@ -492,7 +492,7 @@ class WebhookAdapter(BasePlatformAdapter):
             self._prune_seen_deliveries(now)
         return True
 
-    async def _replay_response(self, identity: _WebhookDeliveryIdentity, route_name: str) -> web.Response:
+    async def _replay_response(self, identity: _WebhookDeliveryIdentity, route_name: str) -> web.Response:  # ty: ignore[missing-union-attribute]
         """Answer a repeat of a claimed non-ledger delivery with the receipt it already has, never a second
         effect. A cron run the previous gateway started and never finished answers ``quarantined``."""
         prior = await asyncio.to_thread(self._receipts.replay, identity)
@@ -502,7 +502,7 @@ class WebhookAdapter(BasePlatformAdapter):
                            "run and stopped before it finished; not firing again", identity.delivery_id, route_name)
         else:
             logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id, route_name)
-        return web.json_response({"status": status, "delivery_id": identity.delivery_id, "receipt": prior},
+        return web.json_response({"status": status, "delivery_id": identity.delivery_id, "receipt": prior},  # ty: ignore[missing-union-attribute]
                                  status=200)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
@@ -734,9 +734,9 @@ class WebhookAdapter(BasePlatformAdapter):
             receipt.reason = f"target rejected the message: {result.error or 'no detail'}"
         return web.json_response(failed, status=502)
 
-    def _cron_trigger_unavailable(self) -> web.Response:
+    def _cron_trigger_unavailable(self) -> web.Response:  # ty: ignore[missing-union-attribute]
         """Retryable public refusal: the producer must not treat this delivery as consumed."""
-        return web.json_response(
+        return web.json_response(  # ty: ignore[missing-union-attribute]
             {"error": _CRON_JOB_UNAVAILABLE},
             status=503,
             headers={"Retry-After": _CRON_TRIGGER_RETRY_AFTER},
@@ -784,7 +784,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
         async def _run_admitted() -> None:
             if row_id is not None:  # start only once the claim durably reads "run started"
-                await receipt.filed.wait()  # ty: ignore[possibly-missing-attribute]
+                await receipt.filed.wait()  # ty: ignore[missing-union-attribute]
             error: Optional[str] = "run raised"
             try:
                 from tools.cronjob_tools import _run_claimed_job
@@ -850,7 +850,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return prompt
 
     async def _gave_up_response(self, identity: _WebhookDeliveryIdentity, route_config: dict,
-                                now: float) -> Optional[web.Response]:
+                                now: float) -> Optional[web.Response]:  # ty: ignore[missing-union-attribute]
         """A terminal 200 once this delivery has failed ``max_delivery_attempts`` times, so the provider stops
         retrying it; None while it may still be tried. Recovery is a resend under a fresh delivery id."""
         limit = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)
@@ -859,7 +859,7 @@ class WebhookAdapter(BasePlatformAdapter):
         attempts = await asyncio.to_thread(self._receipts.failed_attempts, identity, now)
         if attempts < limit:
             return None
-        return web.json_response({"status": "failed", "terminal": True, "attempts": attempts,
+        return web.json_response({"status": "failed", "terminal": True, "attempts": attempts,  # ty: ignore[missing-union-attribute]
                                   "delivery_id": identity.delivery_id}, status=200)
 
     async def _handle_webhook(self, request: web.Request) -> web.Response:
@@ -884,7 +884,7 @@ class WebhookAdapter(BasePlatformAdapter):
                     receipt.filed.set()
         return response
 
-    async def _process_webhook(self, request: web.Request) -> web.Response:
+    async def _process_webhook(self, request: web.Request) -> web.Response:  # ty: ignore[missing-union-attribute]
         route_name, route_config, profile, error_response = self._resolve_route(request)
         if error_response is None:
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
@@ -955,9 +955,9 @@ class WebhookAdapter(BasePlatformAdapter):
         # cron admission or a rejected direct delivery answers 5xx, and filing that answer releases the claim.
         non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
                            or isinstance(coalesce, dict))
-        if route_config.get("deliver_only"):
-            receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"
-        if non_durable and (gave_up := await self._gave_up_response(delivery_identity, route_config, now)):
+        if route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
+            receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"  # ty: ignore[missing-union-attribute]
+        if non_durable and (gave_up := await self._gave_up_response(delivery_identity, route_config, now)):  # ty: ignore[invalid-argument-type]
             logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_id, route_name)
             receipt.ref = receipts.GAVE_UP_REF
             return gave_up

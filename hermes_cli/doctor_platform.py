@@ -9,6 +9,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import is_nix_install_method, recommended_update_command_for_method
@@ -544,32 +545,34 @@ def _check_windows_gateway_autostart(should_fix: bool, f: Finding) -> None:
         f.manual_issues.extend(warnings)
 
 
-@doctor_check()
-def _check_web_dashboard_import(should_fix: bool, f: Finding) -> None:
-    """Import the dashboard web surface in a subprocess so an import-time crash lands in the report.
+def _probe_dashboard(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", "import hermes_cli.web_server"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=120, cwd=str(root), env=env, check=False,
+    )
 
-    When starlette is updated past the fastapi pinned beside it (the CVE starlette pin ships in
-    several extras on its own), ``hermes dashboard`` dies constructing ``FastAPI(...)`` with a
-    TypeError — not an ImportError — so the module's own lazy-install fallback never fires and the
-    process exits before a single log line. Importing in a subprocess keeps a dead web surface
-    from taking the doctor down with it; lazy installs stay off so the probe never mutates the
-    environment it is diagnosing.
+
+@doctor_check()
+def _check_package_imports(should_fix: bool, f: Finding) -> None:
+    """Check required package imports and probe the dashboard web surface in an overlapped subprocess.
+
+    The subprocess isolates import-time crashes in the web surface (for example, starlette updated
+    past the pinned fastapi raising TypeError when constructing ``FastAPI(...)`` before lazy-install
+    fallbacks run), with lazy installs disabled so the probe never mutates the environment. Running
+    only that isolated child concurrently overlaps its startup with the in-process package checks
+    while preserving the exact output order.
     """
     from hermes_cli.doctor import PROJECT_ROOT
 
     env = dict(os.environ, HERMES_DISABLE_LAZY_INSTALLS="1")
+    # Only the isolated process runs concurrently. Keep all imports in this
+    # interpreter and all report output on the calling thread, in check order.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        dashboard = executor.submit(_probe_dashboard, PROJECT_ROOT, env)
+        f.merge(_check_required_packages(should_fix))
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", "import hermes_cli.web_server"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            cwd=str(PROJECT_ROOT),
-            env=env,
-            check=False,
-        )
+        proc = dashboard.result()
     except subprocess.TimeoutExpired:
         _fail_and_issue(
             "Dashboard web surface",

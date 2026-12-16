@@ -42,9 +42,8 @@ from hermes_cli.doctor_platform import (
     _check_command_installation,
     _check_gateway_supervision,
     _check_python_environment,
-    _check_required_packages,
     _check_security_advisories,
-    _check_web_dashboard_import,
+    _check_package_imports,
 )
 from hermes_cli.doctor_web_surface import _check_web_surface
 from hermes_cli.doctor_tools import (
@@ -113,7 +112,7 @@ def _check_api_connectivity(should_fix: bool, f: Finding) -> None:
 DOCTOR_CHECKS = (
     ('Security Advisories', _check_security_advisories), ('MCP Server Security', _check_mcp_security),
     ('Python Environment', _check_python_environment), ('SSL / CA Certificates', _check_certificates),
-    ('Required Packages', _check_required_packages), (None, _check_web_dashboard_import),
+    ('Required Packages', _check_package_imports),
     ('Configuration Files', _check_env_file),
     (None, _check_config_file), (None, _check_config_drift),
     ('Retired Model', _check_retired_primary_model),

@@ -13,7 +13,6 @@ from __future__ import annotations
 import sys
 
 from hermes_cli import doctor_platform as dp
-from hermes_cli.doctor_report import Finding
 
 
 class _FakeCompleted:
@@ -28,8 +27,8 @@ def _run_check(monkeypatch, completed, recorded):
         return completed
 
     monkeypatch.setattr(dp.subprocess, "run", fake_run)
-    finding = Finding()
-    dp._check_web_dashboard_import.__wrapped__(should_fix=False, f=finding)
+    monkeypatch.setattr(dp, "_PACKAGES", ())
+    finding = dp._check_package_imports(False)
     return finding
 
 
@@ -57,3 +56,29 @@ def test_probe_runs_without_lazy_installs(capsys, monkeypatch):
     env = kwargs["env"]
     assert env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
     assert kwargs["timeout"] >= 60
+
+
+def test_dashboard_and_package_imports_overlap_but_report_in_order(monkeypatch, capsys):
+    from threading import Event
+    from hermes_cli import doctor
+
+    started = Event()
+    package_checked = Event()
+
+    def probe(*args, **kwargs):
+        started.set()
+        assert package_checked.wait(5)
+        return _FakeCompleted(1, "dashboard failed")
+
+    def packages():
+        assert started.wait(5)
+        yield "sys", "package checked", False
+        package_checked.set()
+
+    monkeypatch.setattr(dp.subprocess, "run", probe)
+    monkeypatch.setattr(dp, "_PACKAGES", packages())
+    check = dict(doctor.DOCTOR_CHECKS)["Required Packages"]
+    finding = check(False)
+    output = capsys.readouterr().out
+    assert output.index("package checked") < output.index("dashboard failed")
+    assert len(finding.issues) == 1

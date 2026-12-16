@@ -107,24 +107,28 @@ test('a git command whose output passes its byte limit is killed instead of buff
   const flood = 'setInterval(() => process.stdout.write("é".repeat(32768)), 1)'
   const started = Date.now()
 
-  const error = await execGit(process.execPath, ['-e', flood], { timeoutMs: 15_000, maxOutputBytes: 1024 * 1024 }).catch(
-    error => error
-  )
+  const error = await execGit(process.execPath, ['-e', flood], {
+    timeoutMs: 15_000,
+    maxOutputBytes: 1024 * 1024
+  }).catch(error => error)
 
   expect(error).toMatchObject({ code: 'EMAXBUFFER' })
   expect(Date.now() - started).toBeLessThan(10_000)
 
-  const small = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(400))'], { maxOutputBytes: 800 })
+  const small = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(400))'], {
+    maxOutputBytes: 800
+  })
   expect(small).toMatchObject({ code: 0, stdout: 'é'.repeat(400) })
 
-  const over = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(401))'], { maxOutputBytes: 800 }).catch(
-    error => error
-  )
+  const over = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(401))'], {
+    maxOutputBytes: 800
+  }).catch(error => error)
   expect(over).toMatchObject({ code: 'EMAXBUFFER' })
 }, 20_000)
 
 test('a character split across two output chunks decodes whole', async () => {
-  const split = 'process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 50)'
+  const split =
+    'process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 50)'
 
   const result = await execGit(process.execPath, ['-e', split], { maxOutputBytes: 2 })
   expect(result).toMatchObject({ code: 0, stdout: 'é' })

@@ -350,11 +350,17 @@ test('a proxy’s HTML error page toasts as one sentence with no markup detail; 
 // A transport failure toasts its plain sentence; the wire text (method, seconds, close code) stays in Details.
 test.each([
   ['request timed out after 30s: session.resume', en.notifications.errors.gatewayNoReply],
-  ["Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create", en.notifications.errors.gatewayNoReply],
+  [
+    "Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create",
+    en.notifications.errors.gatewayNoReply
+  ],
   ['Hermes gateway connection closed', en.notifications.errors.gatewayDisconnected],
   ['Hermes gateway connection changed; reopen the session', en.notifications.errors.gatewayConnectionChanged],
   ['Hermes gateway is not connected', en.notifications.errors.gatewayNotConnected],
-  ['Could not connect to Hermes gateway (no WebSocket open within 15000 ms)', en.notifications.errors.gatewayUnreachable]
+  [
+    'Could not connect to Hermes gateway (no WebSocket open within 15000 ms)',
+    en.notifications.errors.gatewayUnreachable
+  ]
 ])('a gateway transport failure (%s) toasts plain words and keeps the wire text in Details', (wire, sentence) => {
   notifyError(new Error(wire), 'Resume failed')
 

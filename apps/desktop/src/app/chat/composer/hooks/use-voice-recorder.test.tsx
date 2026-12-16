@@ -47,11 +47,13 @@ function wrapper({ children }: { children: ReactNode }) {
   )
 }
 
-function mount(handlers: {
-  onTranscribeAudio?: (audio: Blob) => Promise<string>
-  onTranscript?: (text: string) => void
-  onTranscriptAndSend?: (text: string) => void
-} = {}) {
+function mount(
+  handlers: {
+    onTranscribeAudio?: (audio: Blob) => Promise<string>
+    onTranscript?: (text: string) => void
+    onTranscriptAndSend?: (text: string) => void
+  } = {}
+) {
   return renderHook(
     () =>
       useVoiceRecorder({

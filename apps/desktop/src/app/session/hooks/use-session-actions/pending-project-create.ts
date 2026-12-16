@@ -157,10 +157,7 @@ export function createGatewaySessionForSend(
   })
 }
 
-export function settlePendingProjectAfterCreate(
-  prepared: PreparedPendingProjectCreate | null,
-  stored: string
-): void {
+export function settlePendingProjectAfterCreate(prepared: PreparedPendingProjectCreate | null, stored: string): void {
   if (!prepared?.pending) {
     return
   }

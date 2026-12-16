@@ -8,7 +8,15 @@ import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 afterEach(cleanup)
 
-function PageDialog({ banner, preventReturn = false, autoFocus = false }: { banner?: string; preventReturn?: boolean; autoFocus?: boolean }) {
+function PageDialog({
+  banner,
+  preventReturn = false,
+  autoFocus = false
+}: {
+  banner?: string
+  preventReturn?: boolean
+  autoFocus?: boolean
+}) {
   const [open, setOpen] = useState(false)
   return (
     <div data-page-surface>

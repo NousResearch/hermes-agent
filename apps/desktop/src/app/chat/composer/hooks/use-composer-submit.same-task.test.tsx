@@ -189,7 +189,11 @@ it('a plain send cut off before its journal write lands comes back after a resta
   vi.resetModules()
   const outbox = await import('@/store/composer-outbox')
   const offered: Array<{ id: string; text: string }> = []
-  const handlers = { landed: vi.fn(), offer: (retry: { id: string; text: string }) => offered.push(retry) > 0, withdraw: vi.fn() }
+  const handlers = {
+    landed: vi.fn(),
+    offer: (retry: { id: string; text: string }) => offered.push(retry) > 0,
+    withdraw: vi.fn()
+  }
 
   await outbox.restoreInterruptedSend('stored-crash', handlers)
 

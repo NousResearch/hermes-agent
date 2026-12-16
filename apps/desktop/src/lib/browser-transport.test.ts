@@ -64,10 +64,18 @@ afterEach(() => {
 
 describe('browser transport typed errors', () => {
   it('pins a transfer only on its relay and recognizes the relay refusal', async () => {
-    const request = { connectionId: 'one', expectedTransferUrl: 'https://one.example/', method: 'POST' as const, path: '/api/ops/import' }
-    const send = vi.fn().mockResolvedValue(new Response('{}', {
-      headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' }, status: 409
-    }))
+    const request = {
+      connectionId: 'one',
+      expectedTransferUrl: 'https://one.example/',
+      method: 'POST' as const,
+      path: '/api/ops/import'
+    }
+    const send = vi.fn().mockResolvedValue(
+      new Response('{}', {
+        headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' },
+        status: 409
+      })
+    )
     vi.stubGlobal('fetch', send)
     const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
     await expect(browserApi(relay, request)).rejects.toBeInstanceOf(TransferTargetChanged)
@@ -77,14 +85,20 @@ describe('browser transport typed errors', () => {
   })
 
   it('tells a pinned import whose successful reply body was lost from one that never started', async () => {
-    const lostBody = () => new Response(new ReadableStream({ start: controller => controller.error(new TypeError('network')) }), {
-      headers: { 'content-type': 'application/json' }, status: 200
-    })
-    vi.stubGlobal('fetch', vi.fn(async () => lostBody()))
+    const lostBody = () =>
+      new Response(new ReadableStream({ start: controller => controller.error(new TypeError('network')) }), {
+        headers: { 'content-type': 'application/json' },
+        status: 200
+      })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => lostBody())
+    )
     const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
     const restore = { connectionId: 'one', method: 'POST' as const, path: '/api/ops/transfer/restore' }
-    await expect(browserApi(relay, { ...restore, expectedTransferUrl: 'https://one.example/' }))
-      .rejects.toBeInstanceOf(ImportReplyLost)
+    await expect(browserApi(relay, { ...restore, expectedTransferUrl: 'https://one.example/' })).rejects.toBeInstanceOf(
+      ImportReplyLost
+    )
     const unpinned = await browserApi(relay, restore).catch(error => error)
     expect(unpinned).not.toBeInstanceOf(ImportReplyLost)
   })

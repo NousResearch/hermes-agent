@@ -1621,10 +1621,21 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     _discard_lockfile_churn(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
     _normalize_managed_eol(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
 
+    # updates.repo_url makes a chosen repository authoritative: origin follows it, and the
+    # fork-to-official upstream sync below is skipped so nothing else is pulled in.
+    configured_source = None
+    if git_dir.exists():
+        from hermes_cli.update_source import apply_configured_origin
+        configured_source = apply_configured_origin(
+            git_cmd, _m().PROJECT_ROOT, run=lambda gc, a: _git_run(gc, a))
     origin_url = _m()._get_origin_url(git_cmd, _m().PROJECT_ROOT)
-    is_fork = _is_fork(origin_url)
+    is_fork = _is_fork(origin_url) and configured_source is None
 
-    if is_fork:
+    if configured_source is not None and _is_fork(origin_url):
+        print("→ Updating from the configured source (updates.repo_url):")
+        print(f"  {origin_url}")
+        print()
+    elif is_fork:
         print("⚠ Updating from fork:")
         print(f"  {origin_url}")
         print()

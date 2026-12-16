@@ -28,6 +28,12 @@ export interface NotificationSettingsTranslations {
   testBody: string
   testSent: string
   testUnsupported: string
+  route: {
+    title: string
+    desktop: Record<'notShown' | 'shown' | 'shownButOff', string>
+    phone: Record<'held' | 'mayAlert' | 'notReported', string>
+    phoneUnconfirmed: string
+  }
   muteSoundsTitle: string
   muteSoundsDesc: string
   completionSoundTitle: string

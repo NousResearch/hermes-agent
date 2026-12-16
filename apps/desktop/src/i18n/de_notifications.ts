@@ -66,6 +66,20 @@ export const deNotifications = {
   testSent:
     'Test gesendet. Wenn nichts erscheint, überprüfen Sie die Benachrichtigungsberechtigungen Ihres Betriebssystems und Fokus/Nicht stören.',
   testUnsupported: 'Dieses System unterstützt keine nativen Benachrichtigungen.',
+  route: {
+    title: 'Wohin Benachrichtigungen gehen',
+    desktop: {
+      shown: 'Dieser Computer: angezeigt. Echte Benachrichtigungen erscheinen, wenn Hermes im Hintergrund ist oder der Chat nicht sichtbar ist.',
+      shownButOff: 'Dieser Computer: Der Test wurde angezeigt, aber Benachrichtigungen sind aus, daher erscheinen hier keine echten.',
+      notShown: 'Dieser Computer: nicht angezeigt. Dieses System unterstützt keine nativen Benachrichtigungen.'
+    },
+    phone: {
+      held: 'Telefon: Du bist an diesem Computer aktiv, daher würde ein Telefon-Benachrichtigungs-Plugin, das Aktivität berücksichtigt, seine Benachrichtigung zurückhalten.',
+      mayAlert: 'Telefon: Du bist nicht an diesem Computer, daher kann ein Telefon-Benachrichtigungs-Plugin benachrichtigen.',
+      notReported: 'Telefon: unbekannt. Dieses Fenster teilt Hermes gerade nicht mit, ob du hier bist.'
+    },
+    phoneUnconfirmed: 'Hermes kann nicht bestätigen, dass ein Telefon gekoppelt ist oder etwas erhalten hat.'
+  },
   muteSoundsTitle: 'Oberflächentöne stummschalten',
   muteSoundsDesc:
     'Schaltet automatische Abschluss-, Aktivierungs- und Denktöne, haptisches Feedback und die Töne von Systembenachrichtigungen aus. Klangvorschauen und gesprochene Antworten werden weiterhin abgespielt.',

@@ -65,6 +65,20 @@ export const enNotifications = {
   testBody: 'Notifications are working.',
   testSent: 'Test sent. If nothing appears, check your OS notification permissions and Focus/Do Not Disturb.',
   testUnsupported: 'This system does not support native notifications.',
+  route: {
+    title: 'Where alerts land',
+    desktop: {
+      shown: 'This computer: shown. Real alerts appear while Hermes is in the background or the chat is not on screen.',
+      shownButOff: 'This computer: the test was shown, but notifications are off, so real alerts will not appear here.',
+      notShown: 'This computer: not shown. This system does not support native notifications.'
+    },
+    phone: {
+      held: 'Phone: You are active on this computer, so a phone notification plugin that follows activity would hold its alert.',
+      mayAlert: 'Phone: You look away from this computer, so a phone notification plugin may alert.',
+      notReported: 'Phone: unknown. This window is not telling Hermes whether you are here right now.'
+    },
+    phoneUnconfirmed: 'Hermes cannot confirm a phone is paired or received anything.'
+  },
   muteSoundsTitle: 'Mute interface sounds',
   muteSoundsDesc:
     'Silences automatic completion, wake-word and thinking cues, haptic feedback, and OS notification sounds. Sound previews and spoken replies still play.',

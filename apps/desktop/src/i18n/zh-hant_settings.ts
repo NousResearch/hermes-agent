@@ -302,6 +302,20 @@ export const zhHantSettings = {
       testBody: '通知運作正常。',
       testSent: '測試已傳送。若沒有出現，請檢查系統通知權限與專注模式／勿擾模式。',
       testUnsupported: '此系統不支援原生通知。',
+      route: {
+        title: '提醒會送到哪裡',
+        desktop: {
+          shown: '這台電腦：已顯示。Hermes 在背景或聊天不在畫面上時，會顯示真正的提醒。',
+          shownButOff: '這台電腦：測試已顯示，但通知已關閉，因此這裡不會出現真正的提醒。',
+          notShown: '這台電腦：未顯示。此系統不支援原生通知。'
+        },
+        phone: {
+          held: '手機：你正在使用這台電腦，因此依活動狀態運作的手機通知外掛會暫緩提醒。',
+          mayAlert: '手機：你不在這台電腦前，因此手機通知外掛可能會提醒。',
+          notReported: '手機：未知。這個視窗目前沒有告訴 Hermes 你是否在這裡。'
+        },
+        phoneUnconfirmed: 'Hermes 無法確認手機已配對或收到任何內容。'
+      },
       muteSoundsTitle: '靜音介面提示音',
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',

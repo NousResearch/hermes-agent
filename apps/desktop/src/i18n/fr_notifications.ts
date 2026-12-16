@@ -67,6 +67,20 @@ export const frNotifications = {
   testSent:
     "Test envoyé. Si rien n'apparaît, vérifiez les autorisations de notification de votre système et le mode Ne pas déranger.",
   testUnsupported: 'Ce système ne prend pas en charge les notifications natives.',
+  route: {
+    title: 'Où arrivent les alertes',
+    desktop: {
+      shown: 'Cet ordinateur : affichée. Les vraies alertes apparaissent quand Hermes est en arrière-plan ou que la conversation n\'est pas à l\'écran.',
+      shownButOff: 'Cet ordinateur : le test s\'est affiché, mais les notifications sont désactivées, donc aucune vraie alerte n\'apparaîtra ici.',
+      notShown: 'Cet ordinateur : non affichée. Ce système ne prend pas en charge les notifications natives.'
+    },
+    phone: {
+      held: 'Téléphone : vous êtes actif sur cet ordinateur, donc un plugin de notifications téléphone qui suit l\'activité retiendrait son alerte.',
+      mayAlert: 'Téléphone : vous n\'utilisez pas cet ordinateur, donc un plugin de notifications téléphone peut alerter.',
+      notReported: 'Téléphone : inconnu. Cette fenêtre n\'indique pas à Hermes si vous êtes là en ce moment.'
+    },
+    phoneUnconfirmed: 'Hermes ne peut pas confirmer qu\'un téléphone est associé ni qu\'il a reçu quoi que ce soit.'
+  },
   muteSoundsTitle: 'Couper les sons de l’interface',
   muteSoundsDesc:
     'Coupe les signaux automatiques de fin, d’activation et de réflexion, le retour haptique et les sons des notifications système. Les aperçus sonores et les réponses vocales restent audibles.',

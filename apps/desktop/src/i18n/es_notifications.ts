@@ -67,6 +67,20 @@ export const esNotifications = {
   testSent:
     'Prueba enviada. Si no aparece nada, revisa los permisos de notificaciones del sistema operativo y el modo Concentración o No molestar.',
   testUnsupported: 'Este sistema no admite notificaciones nativas.',
+  route: {
+    title: 'Dónde llegan los avisos',
+    desktop: {
+      shown: 'Este equipo: mostrado. Los avisos reales aparecen cuando Hermes está en segundo plano o el chat no está en pantalla.',
+      shownButOff: 'Este equipo: la prueba se mostró, pero las notificaciones están desactivadas, así que aquí no aparecerán avisos reales.',
+      notShown: 'Este equipo: no se mostró. Este sistema no admite notificaciones nativas.'
+    },
+    phone: {
+      held: 'Teléfono: Estás activo en este equipo, así que un plugin de notificaciones del teléfono que siga la actividad retendría su aviso.',
+      mayAlert: 'Teléfono: No estás usando este equipo, así que un plugin de notificaciones del teléfono puede avisar.',
+      notReported: 'Teléfono: desconocido. Esta ventana no le está diciendo a Hermes si estás aquí ahora.'
+    },
+    phoneUnconfirmed: 'Hermes no puede confirmar que haya un teléfono vinculado ni que haya recibido algo.'
+  },
   muteSoundsTitle: 'Silenciar sonidos de la interfaz',
   muteSoundsDesc:
     'Silencia los avisos automáticos de finalización, activación y reflexión, la respuesta háptica y los sonidos de las notificaciones del sistema. Las vistas previas de sonido y las respuestas habladas siguen reproduciéndose.',

@@ -1592,7 +1592,10 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
 
             return caller_ctx.run(_do_publish)
 
-        return bool(_loop._run_on_mcp_loop(_publish_if_live, timeout=5.0))
+        published = bool(_loop._run_on_mcp_loop(_publish_if_live, timeout=5.0))
+        if published and not scope.startswith("editor-session:"):
+            _write_schema_cache(name, server, config, _make_tool_filter(name, config))
+        return published
 
 
 def register_connected_into_current_scope(servers: dict) -> int:

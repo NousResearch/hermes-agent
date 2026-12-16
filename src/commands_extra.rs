@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use chrono::SecondsFormat;
 use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES;
 use hermes_ecosystem::{
     BatchRunner, EvalRunner, KanbanColumn, KanbanPriority, KanbanStore, OAuthClient, OAuthConfig,
     PluginGuard, PluginManager, ReleaseManifest, SemVer, SkillAuditVerdict, SkillSecurityScanner,
@@ -38,6 +39,9 @@ const DEFAULT_UPDATE_MANIFEST_URL: &str = "https://releases.hermes.madronis.dev/
 
 /// Maximum permitted size for a local release manifest JSON file (1 MiB).
 const MAX_UPDATE_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// Maximum permitted size for a single local skill file, matching directory scans (16 MiB).
+const MAX_AUDIT_SKILL_FILE_BYTES: u64 = MAX_SKILL_SCAN_FILE_BYTES as u64;
 
 /// Well-known OAuth provider names checked when `hermes auth status` is invoked without a provider.
 const DEFAULT_OAUTH_PROVIDERS: [&str; 5] = ["openai", "anthropic", "github", "google", "microsoft"];
@@ -556,6 +560,34 @@ pub(crate) async fn run_eval(
     }
 }
 
+/// Read a regular file without following links, returning `None` only when it is absent.
+pub(crate) fn read_regular_bytes_bounded(
+    path: &Path,
+    label: &str,
+    max_bytes: u64,
+) -> HermesResult<Option<Vec<u8>>> {
+    let Some((file, meta)) = hermes_core::open_regular_nofollow(path, label, false)? else {
+        return Ok(None);
+    };
+    if meta.len() > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "{label} '{}' exceeds maximum size of {max_bytes} bytes",
+            path.display()
+        )));
+    }
+    let capacity = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "{label} '{}' exceeds maximum size of {max_bytes} bytes",
+            path.display()
+        )));
+    }
+    Ok(Some(bytes))
+}
+
 /// Dispatch `hermes update` subcommands.
 pub(crate) async fn run_update(
     cli: &Cli,
@@ -586,27 +618,14 @@ pub(crate) async fn run_update(
                 .with_require_https_downloads(require_https);
 
             let decision = if let Some(path) = manifest_file {
-                let (file, meta) =
-                    hermes_core::open_regular_nofollow(path, "update manifest", false)?
+                let bytes =
+                    read_regular_bytes_bounded(path, "update manifest", MAX_UPDATE_MANIFEST_BYTES)?
                         .ok_or_else(|| {
                             HermesError::Io(std::io::Error::new(
                                 std::io::ErrorKind::NotFound,
                                 format!("update manifest not found: {}", path.display()),
                             ))
                         })?;
-                if meta.len() > MAX_UPDATE_MANIFEST_BYTES {
-                    return Err(HermesError::Validation(format!(
-                        "update manifest exceeds maximum size of {MAX_UPDATE_MANIFEST_BYTES} bytes"
-                    )));
-                }
-                let mut bytes = Vec::new();
-                file.take(MAX_UPDATE_MANIFEST_BYTES.saturating_add(1))
-                    .read_to_end(&mut bytes)?;
-                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_UPDATE_MANIFEST_BYTES {
-                    return Err(HermesError::Validation(format!(
-                        "update manifest exceeds maximum size of {MAX_UPDATE_MANIFEST_BYTES} bytes"
-                    )));
-                }
                 let manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
                 if manifest.sha256.len() != 64
                     || !manifest.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -691,17 +710,30 @@ pub(crate) async fn run_skills_hub(
         }
         SkillsHubCommand::Audit { path } => {
             let scanner = SkillSecurityScanner::new();
-            let report = if path.is_dir() {
+            let meta = std::fs::symlink_metadata(path).map_err(HermesError::Io)?;
+            if meta.file_type().is_symlink() {
+                return Err(HermesError::Security(format!(
+                    "refusing to audit symlink '{}'",
+                    path.display()
+                )));
+            }
+            let report = if meta.file_type().is_dir() {
                 scanner.scan_directory(path)?
             } else {
-                let meta = std::fs::symlink_metadata(path)?;
-                if meta.file_type().is_symlink() {
-                    return Err(HermesError::Security(format!(
-                        "refusing to audit symlink '{}'",
+                let bytes =
+                    read_regular_bytes_bounded(path, "skill file", MAX_AUDIT_SKILL_FILE_BYTES)?
+                        .ok_or_else(|| {
+                            HermesError::Io(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                format!("skill file not found: {}", path.display()),
+                            ))
+                        })?;
+                let content = String::from_utf8(bytes).map_err(|error| {
+                    HermesError::Validation(format!(
+                        "skill file '{}' is not valid UTF-8: {error}",
                         path.display()
-                    )));
-                }
-                let content = std::fs::read_to_string(path)?;
+                    ))
+                })?;
                 scanner.scan_content(&content, &[])
             };
             if printer.json {
@@ -1097,39 +1129,10 @@ fn inspect_msgraph(secrets: &SecretScope) -> Value {
 pub(crate) const MAX_LEDGER_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn load_delivery_ledger(path: &Path) -> HermesResult<(DeliveryLedger, bool)> {
-    if !path.exists() {
+    let Some(bytes) = read_regular_bytes_bounded(path, "delivery ledger", MAX_LEDGER_FILE_BYTES)?
+    else {
         return Ok((DeliveryLedger::new(), false));
-    }
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Err(HermesError::Security(format!(
-            "refusing symlink delivery ledger '{}'",
-            path.display()
-        )));
-    }
-    if !meta.file_type().is_file() {
-        return Err(HermesError::Security(format!(
-            "refusing non-regular delivery ledger '{}'",
-            path.display()
-        )));
-    }
-    if meta.len() > MAX_LEDGER_FILE_BYTES {
-        return Err(HermesError::Validation(format!(
-            "delivery ledger '{}' exceeds maximum size of {MAX_LEDGER_FILE_BYTES} bytes",
-            path.display()
-        )));
-    }
-    let file = std::fs::File::open(path)?;
-    let capacity = usize::try_from(meta.len()).unwrap_or(0);
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take(MAX_LEDGER_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEDGER_FILE_BYTES {
-        return Err(HermesError::Validation(format!(
-            "delivery ledger '{}' exceeds maximum size of {MAX_LEDGER_FILE_BYTES} bytes",
-            path.display()
-        )));
-    }
+    };
     let raw = String::from_utf8(bytes).map_err(|error| {
         HermesError::Validation(format!(
             "delivery ledger '{}' is not valid UTF-8: {error}",

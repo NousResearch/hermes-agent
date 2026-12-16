@@ -1668,7 +1668,9 @@ mod r5_remediation_tests {
     use tokio::time::{sleep, timeout};
     use zeroize::Zeroizing;
 
-    use crate::commands_extra::{MAX_LEDGER_FILE_BYTES, load_delivery_ledger};
+    use crate::commands_extra::{
+        MAX_LEDGER_FILE_BYTES, load_delivery_ledger, read_regular_bytes_bounded,
+    };
 
     struct MinimalWsClient {
         stream: TcpStream,
@@ -1811,6 +1813,133 @@ mod r5_remediation_tests {
             let err = load_delivery_ledger(&link).unwrap_err();
             assert!(matches!(err, HermesError::Security(_)), "{err}");
         }
+    }
+
+    #[test]
+    fn bounded_regular_reads_handle_missing_oversize_and_invalid_utf8_files() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bounded.txt");
+        assert!(
+            read_regular_bytes_bounded(&path, "test file", 4)
+                .unwrap()
+                .is_none()
+        );
+
+        std::fs::write(&path, b"1234").unwrap();
+        let bytes = read_regular_bytes_bounded(&path, "test file", 4).unwrap();
+        assert_eq!(bytes.as_deref(), Some(b"1234".as_slice()));
+        std::fs::write(&path, b"12345").unwrap();
+        let error = read_regular_bytes_bounded(&path, "test file", 4).unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("test file"), "{error}");
+
+        std::fs::write(&path, [0xff]).unwrap();
+        let error = load_delivery_ledger(&path).unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("valid UTF-8"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delivery_ledger_rejects_dangling_symlink() {
+        let dir = tempdir().unwrap();
+        let missing_target = dir.path().join("missing-target.json");
+        let link = dir.path().join("dangling.json");
+        std::os::unix::fs::symlink(missing_target, &link).unwrap();
+
+        let error = load_delivery_ledger(&link).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("refusing symlink delivery ledger"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delivery_ledger_rejects_fifo_without_blocking() {
+        let dir = tempdir().unwrap();
+        let fifo = dir.path().join("ledger.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = load_delivery_ledger(&fifo)
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        let error = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap_err();
+        worker.join().unwrap();
+        assert!(error.contains("non-regular delivery ledger"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skills_hub_audit_rejects_symlinks_and_oversized_files() {
+        use clap::Parser;
+
+        use crate::Cli;
+
+        let dir = tempdir().unwrap();
+        let skill = dir.path().join("SKILL.md");
+        std::fs::write(&skill, "# Safe skill\n").unwrap();
+        let skill_link = dir.path().join("skill-link.md");
+        std::os::unix::fs::symlink(&skill, &skill_link).unwrap();
+        let skill_directory = dir.path().join("skill-directory");
+        std::fs::create_dir(&skill_directory).unwrap();
+        let directory_link = dir.path().join("directory-link");
+        std::os::unix::fs::symlink(&skill_directory, &directory_link).unwrap();
+
+        for link in [&skill_link, &directory_link] {
+            let cli = Cli::try_parse_from([
+                "hermes",
+                "--home",
+                dir.path().to_str().unwrap(),
+                "skills",
+                "hub",
+                "audit",
+                link.to_str().unwrap(),
+            ])
+            .unwrap();
+            let mut output = Vec::new();
+            let error = crate::commands::execute(&cli, &mut output)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HermesError::Security(_)), "{error}");
+            assert!(error.to_string().contains("refusing to audit symlink"));
+        }
+
+        let oversized = dir.path().join("oversized.md");
+        let file = std::fs::File::create(&oversized).unwrap();
+        file.set_len(hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES as u64 + 1)
+            .unwrap();
+        drop(file);
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "--home",
+            dir.path().to_str().unwrap(),
+            "skills",
+            "hub",
+            "audit",
+            oversized.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        let error = crate::commands::execute(&cli, &mut output)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("maximum size"), "{error}");
     }
 
     #[test]

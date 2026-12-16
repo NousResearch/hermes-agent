@@ -259,14 +259,58 @@ fn print_model_info(model: &ModelInfo, printer: &mut Printer<'_>) -> HermesResul
     ))
 }
 
+struct TempKernelDir {
+    path: PathBuf,
+}
+
+impl TempKernelDir {
+    fn new() -> HermesResult<Self> {
+        let base = std::env::temp_dir();
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+
+            builder.mode(0o700);
+        }
+        for _ in 0..16 {
+            let path = base.join(format!("hermes-kernel-inspect-{}", SessionId::generate()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(HermesError::Io(error)),
+            }
+        }
+        Err(HermesError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to create a unique kernel inspection directory",
+        )))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempKernelDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 fn run_tools(cli: &Cli, command: &ToolsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
     match command {
         ToolsCommand::List => {
             let home = resolve_home(cli)?;
+            let _temp_kernel_dir: Option<TempKernelDir>;
             let kernel_root = if home.root().exists() {
+                _temp_kernel_dir = None;
                 home.cache_dir().join("kernel")
             } else {
-                std::env::temp_dir().join("hermes-kernel-inspect")
+                let dir = TempKernelDir::new()?;
+                let kernel_root = dir.path().to_path_buf();
+                _temp_kernel_dir = Some(dir);
+                kernel_root
             };
             let kanban_path = home.root().join("kanban.json");
             let secrets = SecretScope::in_memory();
@@ -856,7 +900,7 @@ pub(crate) async fn serve_gateway(
         CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
             .with_secret_scope((*environment.secrets).clone()),
     );
-    let pairing = Arc::new(Mutex::new(build_pairing_gate(&environment)?));
+    let (pairing_secret, pairing) = resolve_gateway_pairing(&environment)?;
     let coordinator = Arc::new(SessionTurnCoordinator::new());
     let controls = Arc::new(TurnControls::default());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -883,7 +927,7 @@ pub(crate) async fn serve_gateway(
             .with_offset_path(environment.home.root().join("telegram_offset"));
             let adapter = Arc::new(TelegramAdapter::new(
                 token.as_str(),
-                build_pairing_gate(&environment)?,
+                build_pairing_gate_from_secret(pairing_secret.as_ref())?,
             )?);
             let poller = Arc::new(
                 TelegramPoller::new(
@@ -1119,12 +1163,30 @@ fn config_port_is_valid(port: u16) -> HermesResult<()> {
     }
 }
 
-fn build_pairing_gate(environment: &Environment) -> HermesResult<PairingGate> {
+fn resolve_pairing_secret(environment: &Environment) -> HermesResult<impl AsRef<[u8]>> {
     if let Some(secret) = environment.secrets.get("HERMES_PAIRING_SECRET") {
-        return PairingGate::new(secret.as_bytes().to_vec());
+        return Ok(secret);
     }
-    let ephemeral = format!("{}:{}", SessionId::generate(), SessionId::generate());
-    PairingGate::new(ephemeral.into_bytes())
+    let mut generated = SecretScope::in_memory();
+    generated.set(
+        "HERMES_PAIRING_SECRET",
+        format!("{}:{}", SessionId::generate(), SessionId::generate()),
+    )?;
+    generated
+        .get("HERMES_PAIRING_SECRET")
+        .ok_or_else(|| HermesError::Security("generated pairing secret is unavailable".to_owned()))
+}
+
+fn resolve_gateway_pairing(
+    environment: &Environment,
+) -> HermesResult<(impl AsRef<[u8]>, Arc<Mutex<PairingGate>>)> {
+    let secret = resolve_pairing_secret(environment)?;
+    let gate = build_pairing_gate_from_secret(secret.as_ref())?;
+    Ok((secret, Arc::new(Mutex::new(gate))))
+}
+
+fn build_pairing_gate_from_secret(secret: &[u8]) -> HermesResult<PairingGate> {
+    PairingGate::new(secret.to_vec())
 }
 
 async fn gateway_health(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
@@ -1442,6 +1504,93 @@ fn mutation_result(printer: &mut Printer<'_>, action: &str, id: &str) -> HermesR
 
 fn format_time(time: chrono::DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod command_security_tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn kernel_temp_entries() -> BTreeSet<std::ffi::OsString> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with("hermes-kernel-inspect"))
+            .collect()
+    }
+
+    fn pairing_environment(configured_secret: Option<&str>) -> Environment {
+        let directory = tempfile::tempdir().unwrap();
+        let mut secrets = SecretScope::in_memory();
+        if let Some(secret) = configured_secret {
+            secrets.set("HERMES_PAIRING_SECRET", secret).unwrap();
+        }
+        Environment {
+            home: hermes_core::HermesHome::resolve(Some(directory.path()), None).unwrap(),
+            config: hermes_core::HermesConfig::default(),
+            secrets: Arc::new(secrets),
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_list_without_a_home_leaves_no_kernel_temp_directories() {
+        let before = kernel_temp_entries();
+        let test_root = tempfile::tempdir().unwrap();
+        let missing_home = test_root.path().join("missing-home");
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "--home",
+            missing_home.to_str().unwrap(),
+            "--json",
+            "tools",
+            "list",
+        ])
+        .unwrap();
+
+        let mut output = Vec::new();
+        execute(&cli, &mut output).await.unwrap();
+        assert!(serde_json::from_slice::<Value>(&output).is_ok());
+        assert_eq!(kernel_temp_entries(), before);
+
+        let first = TempKernelDir::new().unwrap();
+        let second = TempKernelDir::new().unwrap();
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        assert_ne!(first_path, second_path);
+        drop(first);
+        drop(second);
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
+    }
+
+    #[test]
+    fn ephemeral_pairing_secret_builds_both_gateway_gates() {
+        let environment = pairing_environment(None);
+        let secret = resolve_pairing_secret(&environment).unwrap();
+        let secret_bytes: &[u8] = secret.as_ref();
+        let secret_text = std::str::from_utf8(secret_bytes).unwrap();
+        assert_eq!(secret_text.split(':').count(), 2);
+        assert!(secret_text.split(':').all(|part| part.len() == 36));
+
+        build_pairing_gate_from_secret(secret_bytes).unwrap();
+        build_pairing_gate_from_secret(secret_bytes).unwrap();
+        let another_invocation = resolve_pairing_secret(&environment).unwrap();
+        let another_bytes: &[u8] = another_invocation.as_ref();
+        assert_ne!(secret_bytes, another_bytes);
+    }
+
+    #[test]
+    fn configured_pairing_secret_is_honored_by_both_gateway_gates() {
+        let environment = pairing_environment(Some("explicit-pairing-secret"));
+        let secret = resolve_pairing_secret(&environment).unwrap();
+        let secret_bytes: &[u8] = secret.as_ref();
+        assert_eq!(secret_bytes, b"explicit-pairing-secret");
+
+        build_pairing_gate_from_secret(secret_bytes).unwrap();
+        build_pairing_gate_from_secret(secret_bytes).unwrap();
+    }
 }
 
 #[cfg(test)]

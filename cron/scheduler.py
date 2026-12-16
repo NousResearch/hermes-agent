@@ -2444,6 +2444,7 @@ def run_job(
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
+    prompt_text = "[prompt unavailable]"
     try:
         _fire_loaded_skills.set(())
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
@@ -2451,7 +2452,9 @@ def run_job(
             return early
         # Failed-run documents have no session recall boundary. The job name may
         # also have been generated from the prompt, so omit both from diagnostics.
-        prompt_text = prompt or ""
+        if prompt is None:
+            raise ValueError("Cron job did not produce a prompt")
+        prompt_text = prompt
         if _fire_has_meeting_skill():
             job_name, prompt_text = "Meeting job", "[meeting prompt withheld]"
         from run_agent import AIAgent

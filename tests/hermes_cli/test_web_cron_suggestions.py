@@ -3,7 +3,6 @@
 import asyncio
 import json
 import multiprocessing
-import os
 
 import pytest
 from fastapi import FastAPI
@@ -127,7 +126,7 @@ def _hold_store_lock(home, held, go, rewrite_to):
             _seed(home, rewrite_to)
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork to race a real process")
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 async def test_reviewed_digest_is_checked_under_the_store_lock_and_covers_resolved_recipients(two_profiles):
     from cron import suggestions as store
@@ -174,7 +173,7 @@ async def test_reviewed_digest_is_checked_under_the_store_lock_and_covers_resolv
         assert _statuses(home) == ["accepted"]
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork to hold the lock from a real process")
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 async def test_a_wedged_lock_holder_answers_busy_not_bad_request(two_profiles, monkeypatch):
     from cron import suggestions as store

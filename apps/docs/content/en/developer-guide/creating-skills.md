@@ -368,7 +368,7 @@ hermes skills install owner/morning-brief
 # then, in a session:
 /suggestions                        # lists pending suggestions, each with its id
 /suggestions accept <id>            # shows its exact instructions and destination
-/suggestions accept <id> confirm    # creates the cron job
+/suggestions accept <id> confirm <code>    # copy the full command from the preview in the same chat or thread
 /suggestions dismiss <id>           # never offer it again
 ```
 
@@ -390,7 +390,7 @@ Hermes can *propose* automations and let you accept them with one tap, instead o
 ```bash
 /suggestions                        # list pending, each with its id
 /suggestions accept <id>            # preview: exact instructions, schedule, destination
-/suggestions accept <id> confirm    # schedule it (creates the cron job)
+/suggestions accept <id> confirm <code>    # copy the full command from the preview in the same chat or thread
 /suggestions dismiss <id>           # dismiss it — latched, never re-offered
 /suggestions catalog                # add the curated starter automations
 ```

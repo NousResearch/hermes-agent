@@ -56,6 +56,7 @@ def _resolve_origin() -> Optional[dict[str, Any]]:
 def _destination(spec: dict, origin) -> str:
     """Where an accepted job's reports go, mirroring ``accept_suggestion`` (a spec's own origin
     wins) and ``create_job`` (no ``deliver`` = origin when there is one, else local)."""
+    current = origin
     origin = spec.get("origin", origin)
     deliver = spec.get("deliver") or ("origin" if origin else "local")
     if deliver == "local":
@@ -64,6 +65,8 @@ def _destination(spec: dict, origin) -> str:
         return str(deliver)
     if not origin:
         return "your home channel (this surface has no chat to reply to)"
+    if origin != current:
+        return f"saved origin ({origin.get('platform')}: {origin.get('chat_id')})"
     where = origin.get("chat_name") or origin.get("chat_id")
     return f"this chat ({origin.get('platform')}: {where})"
 
@@ -132,7 +135,15 @@ def _preview(store, record: dict, origin) -> str:
     prompt = str(spec.get("prompt") or "").strip()
     lines.append("  Instructions it runs with, every time:" if prompt else "  Instructions: none")
     lines += [f"    {line}" for line in prompt.splitlines()]
-    code = _review_code(store, record, origin)
+    review = store.job_review(record, origin=origin)
+    targets = review["targets"]
+    if targets is None or (not targets and review["deliver"] != "local"):
+        lines.append("  No recipient could be resolved right now.")
+    for target in targets or []:
+        thread = target.get("thread_id")
+        suffix = f" (thread {thread})" if thread is not None else ""
+        lines.append(f"  Recipient: {target['platform']}:{target['chat_id']}{suffix}")
+    code = review["spec_digest"][:_CODE_LEN]
     lines.append(f"\nTo schedule it: /suggestions accept {record['id']} confirm {code}\nNothing is scheduled yet.")
     return "\n".join(lines)
 
@@ -161,7 +172,7 @@ def _accept(store, rest: str, origin, surface: str, on_draft=None) -> str:
     code = parts[2].lower()
 
     def reviewed(locked: dict) -> None:  # runs under the store lock, right before create_job
-        if not hmac.compare_digest(code, _review_code(store, locked, origin)):
+        if not code.isascii() or not hmac.compare_digest(code, _review_code(store, locked, origin)):
             raise store.SuggestionChanged(locked.get("title") or ref)
 
     from cron.scheduler import CronSchedulerRegistrationError

@@ -131,7 +131,10 @@ async def test_confirm_schedules_only_what_its_preview_showed(home):
     async def say(text, chat_id="12345"):
         return await runner._handle_suggestions_command(_event(text, chat_id))
 
-    confirm = _confirm_line(await say(f"/suggestions accept {rec['id']}"))
+    assert rec is not None
+    preview = await say(f"/suggestions accept {rec['id']}")
+    assert "telegram:12345" in preview
+    confirm = _confirm_line(preview)
     other_chat = await say(confirm, chat_id="777")
     assert "Nothing was scheduled" in other_chat and "this chat (telegram: Trip planning)" in other_chat
     assert list_jobs() == []

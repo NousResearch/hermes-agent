@@ -311,11 +311,16 @@ async def test_retained_exit_reports_admission_of_each_batched_process_after_com
 
 
 @pytest.mark.asyncio
-async def test_retained_exit_matches_only_the_settled_local_process_incarnation(gateway):
+@pytest.mark.parametrize('reset', [False, True])
+async def test_retained_exit_matches_only_the_settled_local_process_incarnation(gateway, reset):
     from gateway.session_authorities import owner_scope
 
     primary, sid = gateway.primary, gateway.launch.session_id
+    if reset:
+        with owner_scope(primary):
+            gateway.runner.session_store.reset_session(primary.sessions[sid].route)
     event = gateway.process_event(primary, sid, 'completion', exit_code=7)
+    assert (event['parent_session_id'] != sid) is reset
     assert await gateway.runner._deliver_completion_notification('[job finished]', event) is True
     await gateway.settled(primary, sid, 1)
     with owner_scope(primary):
@@ -323,6 +328,19 @@ async def test_retained_exit_matches_only_the_settled_local_process_incarnation(
         assert _poll_retained(dict(event, started_at=2.0))['completion_handoff']['admission'] == 'unknown'
         assert 'completion_handoff' not in _poll_retained(event, notify=False)
     assert len(gateway.rows(primary, sid)) == 1
+
+
+def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, monkeypatch):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable():
+        raise ConfigBackendUnavailable('offline')
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr('hermes_cli.config.load_config_readonly', unavailable)
+    event = dict(session_id='proc_offline', command='job', parent_session_id='parent',
+                 session_key='route', started_at=1.0, exit_code=7)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
 
 
 async def _drain_one(runner, event):

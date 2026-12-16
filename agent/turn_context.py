@@ -1361,9 +1361,13 @@ def build_turn_context(
     # Compaction can consume an old summary before the first wire copy is built.
     # Expire only prior confirmations, without trimming tool tails or touching the caller's rows.
     from agent.replay_cleanup import strip_stale_dangerous_confirmations
-    messages = strip_stale_dangerous_confirmations(
-        list(conversation_history or ()), now=agent._current_turn_timestamp,
-    )
+    if conversation_history:
+        # The flush recognizes prior rows by object identity. Both lists must
+        # point at the same expired copies or it appends them as new messages.
+        conversation_history = strip_stale_dangerous_confirmations(
+            conversation_history, now=agent._current_turn_timestamp,
+        )
+    messages = list(conversation_history or ())
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,

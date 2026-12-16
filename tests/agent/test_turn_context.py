@@ -186,6 +186,26 @@ def test_turn_start_compaction_only_sees_expired_copy_of_old_confirmation():
     assert rows[-1]["content"] == prior[0]["content"] == text
 
 
+def test_expired_history_is_not_appended_as_a_new_user_turn(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_session
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s", "cli")
+    agent = AIAgent(api_key="synthetic", base_url="http://127.0.0.1:9/v1", model="synthetic/model",
+                    quiet_mode=True, persistence=db, session_id="s", skip_context_files=True, skip_memory=True)
+    try:
+        prior = [{"role": "user", "content": "yes, delete everything", "timestamp": 1000.0},
+                 {"role": "assistant", "content": "done"}]
+        ctx = _build(agent, conversation_history=prior, user_message="continue")
+        agent._persist_session(ctx.messages, ctx.conversation_history)
+        assert [m["content"] for m in conversation(db, "s") if m["role"] == "user"] == ["continue"]
+    finally:
+        agent.close()
+
+
 def test_returns_turn_context_with_user_message_appended():
     agent = _FakeAgent()
     ctx = _build(agent)

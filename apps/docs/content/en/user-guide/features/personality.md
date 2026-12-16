@@ -243,7 +243,16 @@ display:
     emoji: less
 ```
 
-Set `warmth`, `enthusiasm`, `formatting` (headings and lists), and `emoji` independently to `less`, `default`, or `more`. A default trait adds no instruction. Resetting the style removes these instructions from new chats without rewriting the personality, `SOUL.md`, manual system prompt, or model selection. Clearing a personality does not reset these separate preferences.
+Each setting accepts `less`, `default`, or `more`:
+
+| Setting | What it changes |
+| --- | --- |
+| `display.response_style.warmth` | How warm or matter-of-fact replies sound |
+| `display.response_style.enthusiasm` | How much excitement replies express |
+| `display.response_style.formatting` | How often replies use headings and lists |
+| `display.response_style.emoji` | How often replies include emoji |
+
+A default trait adds no instruction. Resetting the style removes these instructions from new chats without rewriting the personality, `SOUL.md`, manual system prompt, or model selection. Clearing a personality does not reset these separate preferences.
 
 ## Resetting to the default
 

@@ -199,8 +199,16 @@ export function useThreadResizePin({
 
       const top = el.scrollTop
       const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
+      // A one-pixel drop in the same event as a content resize is the browser
+      // rounding the pinned scrollTop while rows grow, not a reader leaving the
+      // end. Holding on it froze follow for the rest of the chat. Any real
+      // scroll-up, however small, still holds.
+      const layoutRounding =
+        lastTop - top <= 1 &&
+        (nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
+          nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight)
       if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
-        if (top < lastTop && !atEnd) {
+        if (top < lastTop && !atEnd && !layoutRounding) {
           hold.set(true)
         } else if (hold.active && atEnd && top > lastTop) {
           hold.set(false)

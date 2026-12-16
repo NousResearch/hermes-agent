@@ -102,6 +102,14 @@ class ConnectorToolSchema(_Wire):
     file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
 
 
+class SearchToolSchema(ConnectorToolSchema):
+    source: Literal["native", "composio"] = "composio"
+    search_hint: str | None = Field(default=None, alias="searchHint")
+    display_name: str | None = Field(default=None, alias="displayName")
+    skill: str | None = None
+    toolkit_complete: bool = Field(default=False, alias="toolkitComplete")
+
+
 class ConnectorSearchResult(_Wire):
     # Vendor passthrough; result correlation uses array position.
     index: int
@@ -117,13 +125,21 @@ class ConnectorSearchResult(_Wire):
 
 class ConnectorConnectionStatus(_Wire):
     connector: str
-    connected: bool = False
+    connected: bool | None = None
     description: str = ""
+    display_name: str | None = Field(default=None, alias="displayName")
+
+
+class SearchSourceStatus(_Wire):
+    status: str
+    code: str | None = None
 
 
 class ConnectorSearchResponse(_Wire):
     results: list[ConnectorSearchResult] = Field(default_factory=list)
-    schemas: dict[str, ConnectorToolSchema] = Field(default_factory=dict)
+    schemas: dict[str, SearchToolSchema] = Field(default_factory=dict)
+    sources: dict[str, SearchSourceStatus] = Field(default_factory=dict)
+    known_connectors: list[str | ConnectorConnectionStatus] = Field(default_factory=list, alias="knownConnectors")
     connections: list[ConnectorConnectionStatus] = Field(default_factory=list)
     next_steps: list[str] = Field(default_factory=list, alias="nextSteps")
 

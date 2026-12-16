@@ -116,3 +116,28 @@ def test_approved_task_promotes_and_logs_event(kanban_home: Path) -> None:
         assert _promoted_event_count(conn, todo_id) == 1
         assert kb.get_task(conn, unapproved_id).status == "todo"
         assert _promoted_event_count(conn, unapproved_id) == 0
+
+
+def test_trigger_ignore_on_scheduled_wake_does_not_count_or_log(kanban_home: Path) -> None:
+    """``recompute_ready`` also wakes due ``scheduled`` parks; a vetoed wake must
+    leave no event, and the park must still wake once approved."""
+    with kbc.connect() as conn:
+        _install_promotion_guard(conn)
+        tid = kb.create_task(conn, title="unapproved scheduled task")
+        conn.execute("UPDATE tasks SET status = 'scheduled', scheduled_until = 1 WHERE id = ?", (tid,))
+        conn.commit()
+        events_before = len(kb.list_events(conn, tid))
+
+        for _ in range(3):
+            assert kb.recompute_ready(conn) == 0
+        assert kb.get_task(conn, tid).status == "scheduled"
+        assert len(kb.list_events(conn, tid)) == events_before
+
+        conn.execute(
+            "INSERT INTO approved_tasks (task_id, approved_by, approved_at) VALUES (?, 'operator', 0)",
+            (tid,),
+        )
+        conn.commit()
+        assert kb.recompute_ready(conn) == 1
+        assert kb.get_task(conn, tid).status == "ready"
+        assert [e.kind for e in kb.list_events(conn, tid)][events_before:] == ["unblocked"]

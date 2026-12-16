@@ -98,7 +98,7 @@ def test_resolve_timeout_drives_the_window_end_to_end(tmp_path, monkeypatch):
 def test_upstream_rows_unchanged_base_anchor(tmp_path, monkeypatch):
     """Re-run two upstream table rows verbatim as the base anchor for this file's deltas."""
     assert _run_window_scenario(tmp_path, monkeypatch, None, 75.0, 75.0) == (2, 150.0)
-    ssl.SSLError  # keep the import honest; upstream's TLS rows live in its own file
+    assert ssl.SSLError is not None  # keep the import honest; upstream's TLS rows live in its own file
 
 
 # --- Wiring nails (issue 163789): the window must be RESOLVED through agent.deadline at the

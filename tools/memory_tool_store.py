@@ -368,9 +368,15 @@ class MemoryStore:
     def entry_inventory(self, target: str, message: str,
                         entries: Optional[list[str]] = None) -> tuple[str, dict[str, Any]]:
         """``(message, fields)`` for an error that hands the model the inventory: ``current_entries``
-        without muted ones, plus their count, since they still count toward the char limit."""
-        entries = self._entries_for(target) if entries is None else entries
-        visible = self.visible_entries(target, entries)
+        without muted ones, plus their count, since they still count toward the char limit. Without
+        *entries* (a caller outside the lock) entries and mutes are read together from disk under the
+        target's lock: this instance's list can predate another store's rewrite of a muted entry,
+        whose mute has since moved to the new text."""
+        if entries is None:
+            entries, muted = self._read_entries_and_mutes(target, self._path_for(target))
+            visible = [e for e in entries if memory_fingerprint(e) not in muted]
+        else:
+            visible = self.visible_entries(target, entries)
         if not (hidden := len(entries) - len(visible)):
             return message, {"current_entries": visible}
         return (f"{message} {hidden} muted entr{'y' if hidden == 1 else 'ies'} also count toward the limit; "
@@ -379,7 +385,8 @@ class MemoryStore:
 
     def _failure_with_entries(self, target: str, message: str) -> dict[str, Any]:
         """Over-budget consolidation failure carrying the live entries so the model can consolidate."""
-        message, inventory = self.entry_inventory(target, message)
+        # Runs under _mutate's lock, where the live list IS the disk state just re-read.
+        message, inventory = self.entry_inventory(target, message, self._entries_for(target))
         return self._consolidation_failure(_error(message, "over_budget", **inventory, usage=self._usage(target)))
 
     def _add_overflow(self, target: str, content: str, limit: int) -> dict[str, Any]:
@@ -447,13 +454,14 @@ class MemoryStore:
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
-            self._set_entries(target, result[0])
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
             if rewrites is None:  # a closure that does not report identity (Journey edit)
                 rewrites = _single_rewrite(before, result[0])
             self._write_with_mutes(target, path, result[0], before, rewrites)
+            # Only a committed write becomes the live list: a failed one leaves the disk state.
+            self._set_entries(target, result[0])
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -569,15 +577,17 @@ class MemoryStore:
             if isinstance(idx, dict):
                 return idx
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
+            # Visibility is judged here, under the write lock: a ledger change after the commit
+            # must not decide whether the reply echoes a muted entry's text.
+            echo = _MUTED_ECHO if memory_fingerprint(entries[idx]) in self.muted_fingerprints(target) else entries[idx]
             if new_content is None:
-                return replaced, "Entry removed.", {"removed_entry": entries[idx], _REWRITES: {}}
+                return replaced, "Entry removed.", {"removed_entry": echo, _REWRITES: {}}
             new_total = len(ENTRY_DELIMITER.join(replaced))
             if new_total > limit:
                 return self._failure_with_entries(target, (
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
-            echo = _MUTED_ECHO if memory_fingerprint(entries[idx]) in self.muted_fingerprints(target) else entries[idx]
             return replaced, "Entry replaced.", {"replaced_entry": echo, _REWRITES: {entries[idx]: new_content}}
         return self._mutate(target, _apply)
 

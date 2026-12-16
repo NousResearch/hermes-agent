@@ -20,7 +20,10 @@ pub use guard::*;
 pub use protocol::*;
 pub use server::*;
 pub use stream::*;
-pub use telegram_poller::*;
+pub use telegram_poller::{
+    DEFAULT_UNHEALTHY_FAILURE_THRESHOLD, TelegramHealthStatus, TelegramPoller,
+    TelegramPollerConfig, TelegramPollerHealth,
+};
 
 /// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -145,16 +148,27 @@ mod tests {
     }
 
     fn fixture(bearer: Option<&str>, webhook: Option<&str>) -> Fixture {
+        fixture_with_telegram_health(bearer, webhook, None)
+    }
+
+    fn fixture_with_telegram_health(
+        bearer: Option<&str>,
+        webhook: Option<&str>,
+        telegram_health: Option<Arc<TelegramPollerHealth>>,
+    ) -> Fixture {
         let agent = MockAgent::new("gateway test response");
         let pairing = Arc::new(Mutex::new(
             PairingGate::new(b"test-pairing-secret").unwrap(),
         ));
-        let (router, store, controls) = build_router_for_test(
+        let (router, store, controls) = build_router_for_test_with_options(
             Arc::new(agent.clone()),
             pairing.clone(),
-            bearer.map(|token| Zeroizing::new(token.to_owned())),
-            webhook.map(|secret| Zeroizing::new(secret.to_owned())),
-            GatewayConfig::default(),
+            TestRouterOptions {
+                bearer_token: bearer.map(|token| Zeroizing::new(token.to_owned())),
+                webhook_secret: webhook.map(|secret| Zeroizing::new(secret.to_owned())),
+                telegram_health,
+                ..TestRouterOptions::default()
+            },
         )
         .unwrap();
         Fixture {
@@ -319,7 +333,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.status, 200);
-        assert_eq!(response.json()["sqlite"], "ready");
+        assert_eq!(response.json(), json!({"status": "ok", "sqlite": "ready"}));
 
         let fixture = fixture(None, None);
         let store = Arc::clone(&fixture.store);
@@ -329,7 +343,59 @@ mod tests {
         assert!(fixture.store.check_ready().is_err());
         let response = request(fixture.router, "GET", "/readyz", "", &[]).await;
         assert_eq!(response.status, 503);
-        assert_eq!(response.json()["status"], "unavailable");
+        assert_eq!(
+            response.json(),
+            json!({"status": "unavailable", "sqlite": "unavailable"})
+        );
+    }
+
+    #[tokio::test]
+    async fn readyz_reports_telegram_health_and_ready_status() {
+        for (status, http_status) in [
+            (TelegramHealthStatus::Starting, 200),
+            (TelegramHealthStatus::Ready, 200),
+            (TelegramHealthStatus::Degraded, 503),
+            (TelegramHealthStatus::Stopped, 503),
+        ] {
+            let health = Arc::new(TelegramPollerHealth::new(1));
+            match status {
+                TelegramHealthStatus::Starting => {}
+                TelegramHealthStatus::Ready => health.mark_ready(),
+                TelegramHealthStatus::Degraded => health.record_failure(),
+                TelegramHealthStatus::Stopped => health.mark_stopped(),
+            }
+            let fixture = fixture_with_telegram_health(Some("secret"), None, Some(health));
+            let response = request(fixture.router, "GET", "/readyz", "", &[]).await;
+            assert_eq!(response.status, http_status, "{status:?}");
+            assert_eq!(
+                response.json(),
+                json!({
+                    "status": if http_status == 200 { "ok" } else { "unavailable" },
+                    "sqlite": "ready",
+                    "telegram": status.as_str(),
+                }),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn readyz_sqlite_failure_overrides_ready_telegram() {
+        let health = Arc::new(TelegramPollerHealth::default());
+        health.mark_ready();
+        let fixture = fixture_with_telegram_health(None, None, Some(health));
+        let store = Arc::clone(&fixture.store);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            store.poison_lock_for_test();
+        }));
+        assert!(fixture.store.check_ready().is_err());
+
+        let response = request(fixture.router, "GET", "/readyz", "", &[]).await;
+        assert_eq!(response.status, 503);
+        assert_eq!(
+            response.json(),
+            json!({"status": "unavailable", "sqlite": "unavailable", "telegram": "ready"})
+        );
     }
 
     #[tokio::test]
@@ -1467,6 +1533,7 @@ mod tests {
             whatsapp_verify_token: None,
             msgraph_client_state: None,
             approval_broker: None,
+            telegram_health: None,
             web_dist_dir: None,
             config,
         });
@@ -1520,6 +1587,7 @@ mod tests {
             whatsapp_verify_token: None,
             msgraph_client_state: None,
             approval_broker: None,
+            telegram_health: None,
             web_dist_dir: None,
             config: GatewayConfig::default(),
         });

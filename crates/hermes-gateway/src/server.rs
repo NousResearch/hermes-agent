@@ -45,6 +45,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::protocol::{OpenAiChatResponse, PROTOCOL_VERSION};
+use crate::telegram_poller::TelegramPollerHealth;
 
 type HmacSha256 = Hmac<Sha256>;
 type SharedSender = mpsc::UnboundedSender<WsMessage>;
@@ -412,6 +413,8 @@ pub struct GatewayState {
     pub msgraph_client_state: Option<Zeroizing<String>>,
     /// Optional interactive approval broker shared with the gateway's [`AIAgent`].
     pub approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    /// Health of the outbound Telegram poller when that connector is enabled.
+    pub telegram_health: Option<Arc<TelegramPollerHealth>>,
     /// Optional directory containing the built React 19 dashboard (`index.html` + static assets).
     pub web_dist_dir: Option<PathBuf>,
     /// Listener and platform configuration.
@@ -430,6 +433,7 @@ struct RuntimeState {
     whatsapp_verify_token: Option<Zeroizing<String>>,
     msgraph_client_state: Option<Zeroizing<String>>,
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    telegram_health: Option<Arc<TelegramPollerHealth>>,
     web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
@@ -973,6 +977,7 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         whatsapp_verify_token: state.whatsapp_verify_token.clone(),
         msgraph_client_state: state.msgraph_client_state.clone(),
         approval_broker: state.approval_broker.clone(),
+        telegram_health: state.telegram_health.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
@@ -1038,17 +1043,24 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<Arc<RuntimeState>>) -> Response {
-    match state.store.check_ready() {
-        Ok(()) => (
-            StatusCode::OK,
-            axum::Json(json!({
-                "status": "ok",
-                "sqlite": "ready"
-            })),
-        )
-            .into_response(),
+    let sqlite_ok = match state.store.check_ready() {
+        Ok(()) => true,
         Err(error) => {
             tracing::warn!(%error, "gateway readiness probe failed");
+            false
+        }
+    };
+    let Some(health) = state.telegram_health.as_ref() else {
+        return if sqlite_ok {
+            (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "status": "ok",
+                    "sqlite": "ready"
+                })),
+            )
+                .into_response()
+        } else {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(json!({
@@ -1057,8 +1069,23 @@ async fn readyz(State(state): State<Arc<RuntimeState>>) -> Response {
                 })),
             )
                 .into_response()
-        }
-    }
+        };
+    };
+    let tg = health.status();
+    let ready = sqlite_ok && tg.is_ready();
+    (
+        if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        axum::Json(json!({
+            "status": if ready { "ok" } else { "unavailable" },
+            "sqlite": if sqlite_ok { "ready" } else { "unavailable" },
+            "telegram": tg.as_str()
+        })),
+    )
+        .into_response()
 }
 
 /// Check bearer credentials with constant-time equality.
@@ -2682,6 +2709,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) whatsapp_verify_token: Option<Zeroizing<String>>,
     pub(crate) msgraph_client_state: Option<Zeroizing<String>>,
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
     pub(crate) web_dist_dir: Option<PathBuf>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
@@ -2698,6 +2726,7 @@ impl Default for TestRouterOptions {
             whatsapp_verify_token: None,
             msgraph_client_state: None,
             approval_broker: None,
+            telegram_health: None,
             web_dist_dir: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
@@ -2764,6 +2793,7 @@ pub(crate) fn build_router_for_test_with_options(
         whatsapp_verify_token: options.whatsapp_verify_token,
         msgraph_client_state: options.msgraph_client_state,
         approval_broker: options.approval_broker,
+        telegram_health: options.telegram_health,
         web_dist_dir: options.web_dist_dir,
         config: options.config,
         controls: controls.clone(),

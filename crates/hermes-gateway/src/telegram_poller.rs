@@ -35,6 +35,153 @@ const MAX_OFFSET_FILE_BYTES: u64 = 64;
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
 static NEXT_OFFSET_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Consecutive polling or offset-persistence failures before Telegram is degraded.
+pub const DEFAULT_UNHEALTHY_FAILURE_THRESHOLD: u32 = 5;
+
+const LIFECYCLE_STARTING: u8 = 0;
+const LIFECYCLE_READY: u8 = 1;
+const LIFECYCLE_STOPPED: u8 = 2;
+
+/// Readiness lifecycle for the Telegram long-polling connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramHealthStatus {
+    /// The poller has not completed a successful poll yet.
+    Starting,
+    /// The poller is operating below its consecutive-failure threshold.
+    Ready,
+    /// Consecutive failures reached the configured unhealthy threshold.
+    Degraded,
+    /// The poller exited, was cancelled, or panicked.
+    Stopped,
+}
+
+impl TelegramHealthStatus {
+    /// Stable lowercase connector state used by the readiness response.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::Degraded => "degraded",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    /// Whether Kubernetes should continue routing work during this lifecycle state.
+    ///
+    /// `Starting` remains ready because readiness probes can run during the initial
+    /// 30-second Telegram long-poll, while `/healthz` serves the startup probe.
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Starting | Self::Ready)
+    }
+}
+
+const fn pack_health(lifecycle: u8, failures: u32) -> u64 {
+    ((lifecycle as u64) << 32) | (failures as u64)
+}
+
+fn unpack_health(state: u64) -> (u8, u32) {
+    let lifecycle = u8::try_from((state >> 32) & 0xff).unwrap_or(LIFECYCLE_STOPPED);
+    let failures = u32::try_from(state & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    (lifecycle, failures)
+}
+
+/// Lock-free readiness state shared by the Telegram poller and HTTP gateway.
+///
+/// Lifecycle state (high 32 bits) and consecutive failure count (low 32 bits)
+/// are packed into a single `AtomicU64` so all reads and transitions are
+/// linearizable and free of torn observations.
+#[derive(Debug)]
+pub struct TelegramPollerHealth {
+    state: AtomicU64,
+    failure_threshold: u32,
+}
+
+impl TelegramPollerHealth {
+    /// Create starting health state with a failure threshold of at least one.
+    pub fn new(failure_threshold: u32) -> Self {
+        Self {
+            state: AtomicU64::new(pack_health(LIFECYCLE_STARTING, 0)),
+            failure_threshold: failure_threshold.max(1),
+        }
+    }
+
+    /// Mark a fully successful poll and clear its consecutive-failure history.
+    ///
+    /// Once stopped, this is a no-op so neither lifecycle nor failure count changes.
+    pub fn mark_ready(&self) {
+        let _ = self
+            .state
+            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |current| {
+                let (lifecycle, _) = unpack_health(current);
+                (lifecycle != LIFECYCLE_STOPPED).then_some(pack_health(LIFECYCLE_READY, 0))
+            });
+    }
+
+    /// Record one failed poll or required offset-persistence attempt.
+    ///
+    /// Saturates at `u32::MAX` and becomes a no-op once stopped.
+    pub fn record_failure(&self) {
+        let _ = self
+            .state
+            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |current| {
+                let (lifecycle, failures) = unpack_health(current);
+                if lifecycle == LIFECYCLE_STOPPED || failures == u32::MAX {
+                    None
+                } else {
+                    Some(pack_health(lifecycle, failures.saturating_add(1)))
+                }
+            });
+    }
+
+    /// Permanently mark the poller stopped while preserving its failure count.
+    pub fn mark_stopped(&self) {
+        let _ = self
+            .state
+            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |current| {
+                let (lifecycle, failures) = unpack_health(current);
+                (lifecycle != LIFECYCLE_STOPPED).then_some(pack_health(LIFECYCLE_STOPPED, failures))
+            });
+    }
+
+    /// Number of consecutive polling or offset-persistence failures.
+    pub fn consecutive_failures(&self) -> u32 {
+        unpack_health(self.state.load(AtomicOrdering::Acquire)).1
+    }
+
+    /// Evaluate the connector status without exposing internal error details.
+    pub fn status(&self) -> TelegramHealthStatus {
+        let (lifecycle, failures) = unpack_health(self.state.load(AtomicOrdering::Acquire));
+        if lifecycle == LIFECYCLE_STOPPED {
+            TelegramHealthStatus::Stopped
+        } else if failures >= self.failure_threshold {
+            TelegramHealthStatus::Degraded
+        } else if lifecycle == LIFECYCLE_READY {
+            TelegramHealthStatus::Ready
+        } else {
+            TelegramHealthStatus::Starting
+        }
+    }
+
+    /// Whether the current connector status is ready for Kubernetes routing.
+    pub fn is_ready(&self) -> bool {
+        self.status().is_ready()
+    }
+}
+
+impl Default for TelegramPollerHealth {
+    fn default() -> Self {
+        Self::new(DEFAULT_UNHEALTHY_FAILURE_THRESHOLD)
+    }
+}
+
+struct StopGuard(Arc<TelegramPollerHealth>);
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.0.mark_stopped();
+    }
+}
+
 /// Validated Telegram polling and authorization configuration.
 #[derive(Debug, Clone)]
 pub struct TelegramPollerConfig {
@@ -477,6 +624,7 @@ pub struct TelegramPoller {
     task_limit: Arc<Semaphore>,
     oob_task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
+    health: Arc<TelegramPollerHealth>,
 }
 
 impl TelegramPoller {
@@ -525,7 +673,19 @@ impl TelegramPoller {
             task_limit: Arc::new(Semaphore::new(MAX_UPDATE_TASKS)),
             oob_task_limit: Arc::new(Semaphore::new(MAX_OOB_TASKS)),
             config,
+            health: Arc::new(TelegramPollerHealth::default()),
         }
+    }
+
+    /// Shared lock-free health state for connector-aware readiness probes.
+    pub fn health(&self) -> Arc<TelegramPollerHealth> {
+        Arc::clone(&self.health)
+    }
+
+    /// Override the health tracker, primarily for a custom failure threshold.
+    pub fn with_health(mut self, health: Arc<TelegramPollerHealth>) -> Self {
+        self.health = health;
+        self
     }
 
     /// Validate the configured durable offset store before starting background polling.
@@ -542,154 +702,165 @@ impl TelegramPoller {
     /// malformed, and non-text updates. A configured durable offset is saved
     /// before any update is dispatched. Long polls and backoff sleeps are
     /// cancelled immediately by the shutdown watch.
-    pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> HermesResult<()> {
+    pub fn run(
+        self: Arc<Self>,
+        shutdown: watch::Receiver<bool>,
+    ) -> impl std::future::Future<Output = HermesResult<()>> + Send + 'static {
         self.run_with_initial_backoff(shutdown, INITIAL_BACKOFF)
-            .await
     }
 
-    async fn run_with_initial_backoff(
+    #[allow(clippy::too_many_lines)]
+    fn run_with_initial_backoff(
         self: Arc<Self>,
         mut shutdown: watch::Receiver<bool>,
         initial_backoff: Duration,
-    ) -> HermesResult<()> {
-        let mut offset = if let Some(path) = self.config.offset_path.clone() {
-            match load_persisted_offset_async(path).await {
-                Ok(offset) => offset,
-                Err(error) => {
-                    tracing::error!(%error, "failed to load persisted Telegram offset");
-                    return Err(error);
-                }
-            }
-        } else {
-            None
-        };
-        let base_backoff = initial_backoff.min(self.config.max_backoff);
-        let mut backoff = base_backoff;
-        let mut tasks = JoinSet::new();
-        let mut pending_chats = VecDeque::new();
-        loop {
-            if *shutdown.borrow_and_update() {
-                break;
-            }
-            tokio::select! {
-                () = wait_for_shutdown(&mut shutdown) => break,
-                completed = tasks.join_next(), if !tasks.is_empty() => {
-                    if let Some(Err(error)) = completed {
-                        tracing::warn!(%error, "Telegram update task failed");
+    ) -> impl std::future::Future<Output = HermesResult<()>> + Send + 'static {
+        let stop_guard = StopGuard(Arc::clone(&self.health));
+        async move {
+            let _stop_guard = stop_guard;
+            let mut offset = if let Some(path) = self.config.offset_path.clone() {
+                match load_persisted_offset_async(path).await {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        tracing::error!(%error, "failed to load persisted Telegram offset");
+                        return Err(error);
                     }
-                    self.drain_pending_chats(&mut pending_chats, &mut tasks);
                 }
-                result = self.adapter.get_updates(offset, self.config.poll_timeout_secs) => {
-                    match result {
-                        Ok(updates) => {
-                            let prev_offset = offset;
-                            let mut batch_offset = offset;
-                            let mut seen_ids = BTreeSet::new();
-                            let mut oob_updates = Vec::new();
-                            let mut chat_updates = Vec::new();
-                            for update in updates {
-                                let Some(next) = (update.update_id >= 0)
-                                    .then(|| update.update_id.checked_add(1))
-                                    .flatten()
-                                else {
-                                    tracing::warn!(
-                                        update_id = update.update_id,
-                                        "skipping Telegram update with out-of-range update_id"
-                                    );
-                                    continue;
-                                };
-                                if prev_offset.is_some_and(|expected| update.update_id < expected) {
-                                    if let Some(expected) = prev_offset {
+            } else {
+                None
+            };
+            let base_backoff = initial_backoff.min(self.config.max_backoff);
+            let mut backoff = base_backoff;
+            let mut tasks = JoinSet::new();
+            let mut pending_chats = VecDeque::new();
+            loop {
+                if *shutdown.borrow_and_update() {
+                    break;
+                }
+                tokio::select! {
+                    () = wait_for_shutdown(&mut shutdown) => break,
+                    completed = tasks.join_next(), if !tasks.is_empty() => {
+                        if let Some(Err(error)) = completed {
+                            tracing::warn!(%error, "Telegram update task failed");
+                        }
+                        self.drain_pending_chats(&mut pending_chats, &mut tasks);
+                    }
+                    result = self.adapter.get_updates(offset, self.config.poll_timeout_secs) => {
+                        match result {
+                            Ok(updates) => {
+                                let prev_offset = offset;
+                                let mut batch_offset = offset;
+                                let mut seen_ids = BTreeSet::new();
+                                let mut oob_updates = Vec::new();
+                                let mut chat_updates = Vec::new();
+                                for update in updates {
+                                    let Some(next) = (update.update_id >= 0)
+                                        .then(|| update.update_id.checked_add(1))
+                                        .flatten()
+                                    else {
+                                        tracing::warn!(
+                                            update_id = update.update_id,
+                                            "skipping Telegram update with out-of-range update_id"
+                                        );
+                                        continue;
+                                    };
+                                    if prev_offset.is_some_and(|expected| update.update_id < expected) {
+                                        if let Some(expected) = prev_offset {
+                                            tracing::debug!(
+                                                update_id = update.update_id,
+                                                next_offset = expected,
+                                                "skipping already-processed Telegram update"
+                                            );
+                                        }
+                                        continue;
+                                    }
+                                    if !seen_ids.insert(update.update_id) {
                                         tracing::debug!(
                                             update_id = update.update_id,
-                                            next_offset = expected,
-                                            "skipping already-processed Telegram update"
+                                            "skipping duplicate Telegram update in batch"
+                                        );
+                                        continue;
+                                    }
+                                    batch_offset = Some(
+                                        batch_offset.map_or(next, |current: i64| current.max(next)),
+                                    );
+                                    if !self.should_admit_update(&update) {
+                                        continue;
+                                    }
+                                    if is_out_of_band_update(&update) {
+                                        oob_updates.push(update);
+                                    } else {
+                                        chat_updates.push(update);
+                                    }
+                                }
+                                if batch_offset != prev_offset {
+                                    if let (Some(next), Some(path)) =
+                                        (batch_offset, self.config.offset_path.clone())
+                                        && let Err(error) =
+                                            save_persisted_offset_async(path, next).await
+                                    {
+                                        self.health.record_failure();
+                                        tracing::error!(
+                                            %error,
+                                            next_offset = next,
+                                            backoff_ms = backoff.as_millis(),
+                                            "failed to persist Telegram offset; deferring batch"
+                                        );
+                                        let sleep = tokio::time::sleep(backoff);
+                                        tokio::pin!(sleep);
+                                        tokio::select! {
+                                            () = &mut sleep => {}
+                                            () = wait_for_shutdown(&mut shutdown) => break,
+                                        }
+                                        backoff = backoff
+                                            .checked_mul(2)
+                                            .unwrap_or(self.config.max_backoff)
+                                            .min(self.config.max_backoff);
+                                        continue;
+                                    }
+                                    offset = batch_offset;
+                                }
+                                backoff = base_backoff;
+                                self.health.mark_ready();
+                                for update in oob_updates {
+                                    self.spawn_oob_update(update, &mut tasks);
+                                }
+                                for update in chat_updates {
+                                    if let Some((chat, receiver)) = self.enqueue_chat_update(update) {
+                                        self.dispatch_chat_queue(
+                                            chat,
+                                            receiver,
+                                            &mut pending_chats,
+                                            &mut tasks,
                                         );
                                     }
-                                    continue;
-                                }
-                                if !seen_ids.insert(update.update_id) {
-                                    tracing::debug!(
-                                        update_id = update.update_id,
-                                        "skipping duplicate Telegram update in batch"
-                                    );
-                                    continue;
-                                }
-                                batch_offset = Some(
-                                    batch_offset.map_or(next, |current: i64| current.max(next)),
-                                );
-                                if !self.should_admit_update(&update) {
-                                    continue;
-                                }
-                                if is_out_of_band_update(&update) {
-                                    oob_updates.push(update);
-                                } else {
-                                    chat_updates.push(update);
                                 }
                             }
-                            if batch_offset != prev_offset {
-                                if let (Some(next), Some(path)) =
-                                    (batch_offset, self.config.offset_path.clone())
-                                    && let Err(error) =
-                                        save_persisted_offset_async(path, next).await
-                                {
-                                    tracing::error!(
-                                        %error,
-                                        next_offset = next,
-                                        backoff_ms = backoff.as_millis(),
-                                        "failed to persist Telegram offset; deferring batch"
-                                    );
-                                    let sleep = tokio::time::sleep(backoff);
-                                    tokio::pin!(sleep);
-                                    tokio::select! {
-                                        () = &mut sleep => {}
-                                        () = wait_for_shutdown(&mut shutdown) => break,
-                                    }
-                                    backoff = backoff
-                                        .checked_mul(2)
-                                        .unwrap_or(self.config.max_backoff)
-                                        .min(self.config.max_backoff);
-                                    continue;
+                            Err(error) => {
+                                self.health.record_failure();
+                                tracing::warn!(%error, backoff_ms = backoff.as_millis(), "Telegram polling failed; retrying");
+                                let sleep = tokio::time::sleep(backoff);
+                                tokio::pin!(sleep);
+                                tokio::select! {
+                                    () = &mut sleep => {}
+                                    () = wait_for_shutdown(&mut shutdown) => break,
                                 }
-                                offset = batch_offset;
+                                backoff = backoff
+                                    .checked_mul(2)
+                                    .unwrap_or(self.config.max_backoff)
+                                    .min(self.config.max_backoff);
                             }
-                            backoff = base_backoff;
-                            for update in oob_updates {
-                                self.spawn_oob_update(update, &mut tasks);
-                            }
-                            for update in chat_updates {
-                                if let Some((chat, receiver)) = self.enqueue_chat_update(update) {
-                                    self.dispatch_chat_queue(
-                                        chat,
-                                        receiver,
-                                        &mut pending_chats,
-                                        &mut tasks,
-                                    );
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, backoff_ms = backoff.as_millis(), "Telegram polling failed; retrying");
-                            let sleep = tokio::time::sleep(backoff);
-                            tokio::pin!(sleep);
-                            tokio::select! {
-                                () = &mut sleep => {}
-                                () = wait_for_shutdown(&mut shutdown) => break,
-                            }
-                            backoff = backoff
-                                .checked_mul(2)
-                                .unwrap_or(self.config.max_backoff)
-                                .min(self.config.max_backoff);
                         }
                     }
                 }
             }
+            self.health.mark_stopped();
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            pending_chats.clear();
+            self.clear_chat_queues();
+            Ok(())
         }
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-        pending_chats.clear();
-        self.clear_chat_queues();
-        Ok(())
     }
 
     fn spawn_oob_update(self: &Arc<Self>, update: TelegramUpdate, tasks: &mut JoinSet<()>) {
@@ -1320,7 +1491,7 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use axum::body::Body;
     use axum::extract::{Path, State};
@@ -1338,11 +1509,118 @@ mod tests {
     const TEST_TOKEN: &str = "synthetic-telegram-token-738291";
     type BeforeGetUpdates = Box<dyn FnOnce() + Send>;
 
+    #[test]
+    fn telegram_health_starts_ready_recovers_and_exposes_stable_states() {
+        let health = TelegramPollerHealth::default();
+        assert_eq!(health.status(), TelegramHealthStatus::Starting);
+        assert!(health.is_ready());
+        health.mark_ready();
+        assert_eq!(health.status(), TelegramHealthStatus::Ready);
+        assert!(health.is_ready());
+
+        assert_eq!(TelegramHealthStatus::Starting.as_str(), "starting");
+        assert_eq!(TelegramHealthStatus::Ready.as_str(), "ready");
+        assert_eq!(TelegramHealthStatus::Degraded.as_str(), "degraded");
+        assert_eq!(TelegramHealthStatus::Stopped.as_str(), "stopped");
+        assert!(!TelegramHealthStatus::Degraded.is_ready());
+        assert!(!TelegramHealthStatus::Stopped.is_ready());
+    }
+
+    #[test]
+    fn telegram_health_degrades_at_threshold_and_success_resets_failures() {
+        let health = TelegramPollerHealth::default();
+        for expected in 1..DEFAULT_UNHEALTHY_FAILURE_THRESHOLD {
+            health.record_failure();
+            assert_eq!(health.consecutive_failures(), expected);
+            assert_eq!(health.status(), TelegramHealthStatus::Starting);
+        }
+        health.record_failure();
+        assert_eq!(
+            health.consecutive_failures(),
+            DEFAULT_UNHEALTHY_FAILURE_THRESHOLD
+        );
+        assert_eq!(health.status(), TelegramHealthStatus::Degraded);
+        assert!(!health.is_ready());
+
+        health.mark_ready();
+        assert_eq!(health.status(), TelegramHealthStatus::Ready);
+        assert_eq!(health.consecutive_failures(), 0);
+    }
+
+    #[test]
+    fn telegram_health_stopped_is_sticky() {
+        let health = TelegramPollerHealth::default();
+        for _ in 0..DEFAULT_UNHEALTHY_FAILURE_THRESHOLD {
+            health.record_failure();
+        }
+        health.mark_stopped();
+        health.mark_ready();
+        health.record_failure();
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
+        assert_eq!(
+            health.consecutive_failures(),
+            DEFAULT_UNHEALTHY_FAILURE_THRESHOLD
+        );
+    }
+
+    #[test]
+    fn telegram_health_clamps_zero_threshold_to_one() {
+        let health = TelegramPollerHealth::new(0);
+        assert_eq!(health.status(), TelegramHealthStatus::Starting);
+        health.record_failure();
+        assert_eq!(health.status(), TelegramHealthStatus::Degraded);
+    }
+
+    #[test]
+    fn telegram_health_failure_counter_saturates() {
+        let health = TelegramPollerHealth::new(1);
+        health.state.store(
+            pack_health(LIFECYCLE_STARTING, u32::MAX - 1),
+            Ordering::Release,
+        );
+        health.record_failure();
+        assert_eq!(health.consecutive_failures(), u32::MAX);
+        health.record_failure();
+        assert_eq!(health.consecutive_failures(), u32::MAX);
+        assert_eq!(health.status(), TelegramHealthStatus::Degraded);
+    }
+
+    #[tokio::test]
+    async fn telegram_health_marks_stopped_on_unpolled_drop_and_abort() {
+        let fixture = Fixture::new("100", "").await;
+        let poller = Arc::clone(&fixture.poller);
+        let health = poller.health();
+        let (_tx, rx) = watch::channel(false);
+        assert_eq!(health.status(), TelegramHealthStatus::Starting);
+        drop(poller.run(rx));
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
+
+        let fixture2 = Fixture::new("100", "").await;
+        let poller2 = Arc::clone(&fixture2.poller);
+        let health2 = poller2.health();
+        let (_tx2, rx2) = watch::channel(false);
+        let handle = tokio::spawn(poller2.run(rx2));
+        tokio::task::yield_now().await;
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(health2.status(), TelegramHealthStatus::Stopped);
+
+        let health3 = Arc::new(TelegramPollerHealth::default());
+        let guard_health = Arc::clone(&health3);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = StopGuard(guard_health);
+            panic!("simulated unwind");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(health3.status(), TelegramHealthStatus::Stopped);
+    }
+
     #[derive(Clone, Default)]
     struct MockApi {
         calls: Arc<Mutex<Vec<(String, Value)>>>,
         updates: Arc<Mutex<VecDeque<Value>>>,
         oversized: Arc<AtomicBool>,
+        get_updates_failures: Arc<AtomicUsize>,
         before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
     }
 
@@ -1393,6 +1671,16 @@ mod tests {
             && let Some(callback) = api.before_get_updates.lock().unwrap().take()
         {
             callback();
+        }
+        let should_fail = method == "getUpdates"
+            && api
+                .get_updates_failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                    remaining.checked_sub(1)
+                })
+                .is_ok();
+        if should_fail {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         let result = if method == "getUpdates" {
             api.updates
@@ -1678,6 +1966,16 @@ mod tests {
     async fn wait_for_prompts(prompts: &Arc<Mutex<Vec<String>>>, count: usize) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while prompts.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_health(health: &TelegramPollerHealth, status: TelegramHealthStatus) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while health.status() != status {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -2646,6 +2944,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn health_tracks_poll_success_failures_recovery_and_shutdown() {
+        let fixture = Fixture::new("42", "").await;
+        let health = fixture.poller.health();
+        assert_eq!(health.status(), TelegramHealthStatus::Starting);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let worker = Arc::clone(&fixture.poller);
+        let task = tokio::spawn(async move { worker.run(shutdown_rx).await });
+
+        wait_for_health(&health, TelegramHealthStatus::Ready).await;
+        assert_eq!(health.consecutive_failures(), 0);
+
+        fixture
+            .api
+            .get_updates_failures
+            .store(usize::MAX, Ordering::SeqCst);
+        wait_for_health(&health, TelegramHealthStatus::Degraded).await;
+        assert!(health.consecutive_failures() >= DEFAULT_UNHEALTHY_FAILURE_THRESHOLD);
+
+        fixture.api.get_updates_failures.store(0, Ordering::SeqCst);
+        wait_for_health(&health, TelegramHealthStatus::Ready).await;
+        assert_eq!(health.consecutive_failures(), 0);
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
+        health.mark_ready();
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn health_counts_offset_persistence_failure_without_marking_ready() {
+        let (fixture, prompts) = recording_fixture().await;
+        let offset_path = fixture.directory.path().join("health-offset");
+        save_persisted_offset(&offset_path, 12).unwrap();
+        let health = Arc::new(TelegramPollerHealth::new(1));
+        let config = fixture
+            .poller
+            .config
+            .clone()
+            .with_offset_path(offset_path.clone());
+        let poller = Arc::new(
+            TelegramPoller::new_for_test(
+                Arc::clone(&fixture.adapter),
+                Arc::clone(&fixture.poller.agent),
+                Arc::clone(&fixture.store),
+                Arc::clone(&fixture.pairing),
+                Arc::clone(&fixture.poller.approval_broker),
+                config,
+            )
+            .with_health(Arc::clone(&health)),
+        );
+        poller.validate_offset_store().await.unwrap();
+
+        let sabotaged_path = offset_path.clone();
+        *fixture.api.before_get_updates.lock().unwrap() = Some(Box::new(move || {
+            std::fs::remove_file(&sabotaged_path).unwrap();
+            std::fs::create_dir(&sabotaged_path).unwrap();
+        }));
+        for _ in 0..64 {
+            fixture
+                .api
+                .push_update(&update(12, 42, 7, "must-not-execute"));
+        }
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        wait_for_health(&health, TelegramHealthStatus::Degraded).await;
+        assert!(health.consecutive_failures() >= 1);
+        assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
+        assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
     async fn polling_offsets_are_monotonic_and_shutdown_is_graceful() {
         let fixture = Fixture::new("42", "").await;
         fixture.api.push_update(&update(7, 42, 7, "/help"));
@@ -2785,8 +3167,10 @@ mod tests {
         let poller = fixture.poller_with_offset_path(offset_path);
         assert!(poller.validate_offset_store().await.is_err());
 
+        let health = poller.health();
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         assert!(poller.run(shutdown_rx).await.is_err());
+        assert_eq!(health.status(), TelegramHealthStatus::Stopped);
         assert_eq!(fixture.api.poll_offsets(), Vec::<Option<i64>>::new());
         assert_eq!(*prompts.lock().unwrap(), Vec::<String>::new());
     }

@@ -1907,6 +1907,7 @@ mod r5_remediation_tests {
             whatsapp_verify_token: None,
             msgraph_client_state: None,
             approval_broker: Some(Arc::clone(&approval_broker)),
+            telegram_health: None,
             web_dist_dir: None,
             config: GatewayConfig {
                 bind: "127.0.0.1".to_owned(),

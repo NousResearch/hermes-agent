@@ -173,7 +173,7 @@ Default entrypoint is `/usr/local/bin/hermes` with command `gateway serve --bind
 
 ### Madronis LAN, Telegram Long-Polling & rs-worch
 
-Publish `https://hermes.example.invalid` through the LAN ingress to gateway port `8642`. Keep `HERMES_GATEWAY_BEARER_TOKEN_FILE` configured; unauthenticated non-loopback binds are refused. `/healthz` is the public liveness endpoint and `/readyz` is the public SQLite readiness endpoint (`200` when ready, `503` otherwise).
+Publish `https://hermes.example.invalid` through the LAN ingress to gateway port `8642`. Keep `HERMES_GATEWAY_BEARER_TOKEN_FILE` configured; unauthenticated non-loopback binds are refused. `/healthz` is the public liveness endpoint and `/readyz` is the public readiness endpoint (`200` when ready, `503` otherwise; checks SQLite and, when Telegram long-polling is enabled, also reports the coarse `telegram` lifecycle state `starting`, `ready`, `degraded`, or `stopped`).
 
 The runtime image is PSS-restricted compatible: UID/GID `65532`, no privilege escalation, no added capabilities, and a read-only root filesystem. Mount the persistent profile at `/var/lib/hermes`, an `emptyDir` at `/tmp`, OpenBao/Kubernetes secrets read-only at `/run/secrets/hermes/`, and optionally a ConfigMap read-only at `/etc/hermes/config.yaml`. Minimal environment bindings contain paths and URLs, never secret values:
 

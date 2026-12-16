@@ -834,23 +834,8 @@ pub(crate) async fn serve_gateway(
             .with_secret_scope((*environment.secrets).clone()),
     );
     let pairing = Arc::new(Mutex::new(build_pairing_gate(&environment)?));
-    let state = Arc::new(GatewayState {
-        agent: Arc::clone(&runtime.agent),
-        store: Arc::clone(&runtime.store),
-        cron: Arc::clone(&cron),
-        coordinator: Arc::new(SessionTurnCoordinator::new()),
-        pairing: Arc::clone(&pairing),
-        bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
-        webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
-        whatsapp_app_secret: environment.secrets.get("WHATSAPP_APP_SECRET"),
-        whatsapp_verify_token: environment.secrets.get("WHATSAPP_VERIFY_TOKEN"),
-        msgraph_client_state: environment.secrets.get("MSGRAPH_CLIENT_STATE"),
-        approval_broker: Some(Arc::clone(&approval_broker)),
-        web_dist_dir: web_dist_dir.clone(),
-        config: config.clone(),
-    });
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let telegram_task = match environment.secrets.get("TELEGRAM_BOT_TOKEN") {
+    let telegram_poller = match environment.secrets.get("TELEGRAM_BOT_TOKEN") {
         Some(token) if !token.trim().is_empty() => {
             let allowed_users = environment
                 .secrets
@@ -884,11 +869,30 @@ pub(crate) async fn serve_gateway(
                 poller_config,
             ));
             poller.validate_offset_store().await?;
-            tracing::info!("starting outbound-only Telegram long-polling");
-            Some(tokio::spawn(poller.run(shutdown_rx.clone())))
+            Some(poller)
         }
         _ => None,
     };
+    let state = Arc::new(GatewayState {
+        agent: Arc::clone(&runtime.agent),
+        store: Arc::clone(&runtime.store),
+        cron: Arc::clone(&cron),
+        coordinator: Arc::new(SessionTurnCoordinator::new()),
+        pairing: Arc::clone(&pairing),
+        bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
+        webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
+        whatsapp_app_secret: environment.secrets.get("WHATSAPP_APP_SECRET"),
+        whatsapp_verify_token: environment.secrets.get("WHATSAPP_VERIFY_TOKEN"),
+        msgraph_client_state: environment.secrets.get("MSGRAPH_CLIENT_STATE"),
+        approval_broker: Some(Arc::clone(&approval_broker)),
+        telegram_health: telegram_poller.as_ref().map(|poller| poller.health()),
+        web_dist_dir: web_dist_dir.clone(),
+        config: config.clone(),
+    });
+    let telegram_task = telegram_poller.map(|poller| {
+        tracing::info!("starting outbound-only Telegram long-polling");
+        tokio::spawn(poller.run(shutdown_rx.clone()))
+    });
     let cron_task = tokio::spawn({
         let cron = Arc::clone(&cron);
         let shutdown = shutdown_rx.clone();

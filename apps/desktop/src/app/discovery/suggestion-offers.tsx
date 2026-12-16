@@ -47,16 +47,17 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   const connectionId = owner?.connectionId
   const profile = owner?.profile
   const draftKey = useStore($freshDraftKey)
-  const view = useRef(0)
+  const view = useRef<AbortSignal | null>(null)
 
   useLayoutEffect(() => {
     setBusy(null)
     setNotice('')
     setAll(false)
 
-    return () => {
-      view.current++
-    }
+    const lifetime = new AbortController()
+    view.current = lifetime.signal
+
+    return () => lifetime.abort()
   }, [connectionId, profile, target, draftKey])
 
   useEffect(() => {
@@ -89,7 +90,8 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
     const current = () => {
       const focused = $focusedAgentOwner.get()
       return (
-        started === view.current &&
+        started &&
+        !started.aborted &&
         draftKey === $freshDraftKey.get() &&
         focused &&
         offerOwnerKey(focused) === state.owner
@@ -116,7 +118,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
         setNotice(copy.acceptFailed)
       }
     } finally {
-      if (started === view.current) {
+      if (started && !started.aborted) {
         setBusy(null)
       }
     }
@@ -125,7 +127,7 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   const dismiss = async (offer: CronSuggestion) => {
     const started = view.current
     const dismissed = await dismissSuggestionOffer(owner, offer.id)
-    if (started === view.current) {
+    if (started && !started.aborted) {
       setNotice(dismissed ? '' : copy.dismissFailed)
     }
   }

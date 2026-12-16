@@ -86,9 +86,15 @@ pub(crate) fn redact_display_text(text: &str, secrets: &SecretScope) -> String {
 
 /// Determine whether a configuration key conventionally contains a secret.
 fn is_sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
+    key.to_ascii_lowercase()
+        .split('.')
+        .any(is_sensitive_segment)
+}
+
+/// Determine whether one dot-separated key segment conventionally contains a secret.
+fn is_sensitive_segment(segment: &str) -> bool {
     matches!(
-        key.as_str(),
+        segment,
         "api_key"
             | "token"
             | "secret"
@@ -96,61 +102,192 @@ fn is_sensitive_key(key: &str) -> bool {
             | "authorization"
             | "credential"
             | "credentials"
-    ) || key.ends_with("_api_key")
-        || key.ends_with("_token")
-        || key.ends_with("_secret")
-        || key.ends_with("_password")
+            | "private_key"
+            | "passphrase"
+            | "cookie"
+            | "api-key"
+    ) || segment.ends_with("_api_key")
+        || segment.ends_with("_token")
+        || segment.ends_with("_secret")
+        || segment.ends_with("_password")
+        || segment.ends_with("_private_key")
+        || segment.ends_with("_passphrase")
+        || segment.ends_with("_cookie")
+        || segment.ends_with("-api-key")
+        || segment.ends_with("-token")
+        || segment.ends_with("-secret")
+        || segment.ends_with("-password")
 }
 
 /// Remove URL userinfo and sensitive query values without requiring a URL dependency.
 fn redact_url_userinfo(text: &str) -> String {
-    let Some(scheme_end) = text.find("://") else {
-        return text.to_owned();
-    };
-    let authority_start = scheme_end + 3;
-    let authority_end = text[authority_start..]
-        .find(['/', '?', '#'])
-        .map_or(text.len(), |offset| authority_start + offset);
-    let authority = &text[authority_start..authority_end];
-    let Some(at) = authority.rfind('@') else {
-        return redact_sensitive_query(text);
-    };
-
     let mut redacted = String::with_capacity(text.len());
-    redacted.push_str(&text[..authority_start]);
-    redacted.push_str("[REDACTED]@");
-    redacted.push_str(&authority[at + 1..]);
-    redacted.push_str(&text[authority_end..]);
+    let mut cursor = 0;
+    while let Some(offset) = text[cursor..].find("://") {
+        let scheme_end = cursor + offset;
+        let authority_start = scheme_end + 3;
+        redacted.push_str(&text[cursor..authority_start]);
+
+        let authority_end = text[authority_start..]
+            .char_indices()
+            .find_map(|(offset, ch)| {
+                (ch == '/'
+                    || ch == '?'
+                    || ch == '#'
+                    || ch.is_whitespace()
+                    || ch == '"'
+                    || ch == '\''
+                    || ch == ')'
+                    || ch == ']'
+                    || ch == '>'
+                    || ch == '}'
+                    || ch == ','
+                    || ch == ';'
+                    || (ch == ':' && text[authority_start + offset..].starts_with("://")))
+                .then_some(authority_start + offset)
+            })
+            .unwrap_or(text.len());
+
+        let authority = &text[authority_start..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            redacted.push_str("[REDACTED]");
+            redacted.push_str(&authority[at..]);
+        } else {
+            redacted.push_str(authority);
+        }
+        cursor = authority_end;
+    }
+    redacted.push_str(&text[cursor..]);
     redact_sensitive_query(&redacted)
 }
 
 /// Redact query values whose keys indicate credentials.
 fn redact_sensitive_query(text: &str) -> String {
-    let Some(query_start) = text.find('?') else {
-        return text.to_owned();
+    let mut redacted = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(offset) = text[cursor..].find('?') {
+        let query_start = cursor + offset;
+        redacted.push_str(&text[cursor..query_start]);
+        redacted.push('?');
+
+        let value_start = query_start + 1;
+        let query_end = text[value_start..]
+            .char_indices()
+            .find_map(|(offset, ch)| {
+                (ch == '#'
+                    || ch.is_whitespace()
+                    || ch == '"'
+                    || ch == '\''
+                    || ch == ')'
+                    || ch == ']'
+                    || ch == '>'
+                    || ch == '}'
+                    || ch == ','
+                    || ch == ';')
+                    .then_some(value_start + offset)
+            })
+            .unwrap_or(text.len());
+
+        let query = &text[value_start..query_end];
+        let redacted_query = query
+            .split('&')
+            .map(redact_query_pair)
+            .collect::<Vec<_>>()
+            .join("&");
+        redacted.push_str(&redacted_query);
+        cursor = query_end;
+    }
+    redacted.push_str(&text[cursor..]);
+    redacted
+}
+
+/// Redact one `&`-separated query pair, including pairs nested after a `?` in the value.
+fn redact_query_pair(pair: &str) -> String {
+    let Some((key, value)) = pair.split_once('=') else {
+        return pair.to_owned();
     };
-    let fragment_start = text[query_start..]
-        .find('#')
-        .map_or(text.len(), |offset| query_start + offset);
-    let query = &text[query_start + 1..fragment_start];
-    let redacted_query = query
-        .split('&')
-        .map(|pair| {
-            let Some((key, _)) = pair.split_once('=') else {
-                return pair.to_owned();
-            };
-            if is_sensitive_key(key) {
-                format!("{key}=[REDACTED]")
-            } else {
-                pair.to_owned()
+    if is_sensitive_key(key) || is_sensitive_key(key.rsplit('?').next().unwrap_or(key)) {
+        return format!("{key}=[REDACTED]");
+    }
+    let Some((head, rest)) = value.split_once('?') else {
+        return pair.to_owned();
+    };
+    let nested = rest
+        .split('?')
+        .map(|segment| match segment.split_once('=') {
+            Some((nested_key, _)) if is_sensitive_key(nested_key) => {
+                format!("{nested_key}=[REDACTED]")
             }
+            _ => segment.to_owned(),
         })
         .collect::<Vec<_>>()
-        .join("&");
-    format!(
-        "{}?{}{}",
-        &text[..query_start],
-        redacted_query,
-        &text[fragment_start..]
-    )
+        .join("?");
+    format!("{key}={head}?{nested}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_sensitive_key, redact_url_userinfo};
+
+    #[test]
+    fn redacts_all_urls_and_sensitive_queries() {
+        let input = "ok https://ok.example and https://user:pass@db.example/p?api_key=RAW&keep=1#frag and http://:p2@x.io?token=T2";
+        assert_eq!(
+            redact_url_userinfo(input),
+            "ok https://ok.example and https://[REDACTED]@db.example/p?api_key=[REDACTED]&keep=1#frag and http://[REDACTED]@x.io?token=[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn preserves_query_delimiters() {
+        assert_eq!(
+            redact_url_userinfo("(\"https://u:p@h.io?secret=S\")"),
+            "(\"https://[REDACTED]@h.io?secret=[REDACTED]\")"
+        );
+    }
+
+    #[test]
+    fn redacts_userinfo_behind_nested_scheme_separators() {
+        assert_eq!(
+            redact_url_userinfo("foo://bar://u:p@h"),
+            "foo://bar://[REDACTED]@h"
+        );
+        assert_eq!(
+            redact_url_userinfo("https://https://u:p@db.example"),
+            "https://https://[REDACTED]@db.example"
+        );
+        assert_eq!(
+            redact_url_userinfo("foo://://u:p@h"),
+            "foo://://[REDACTED]@h"
+        );
+    }
+
+    #[test]
+    fn redacts_sensitive_pairs_nested_after_query_values() {
+        assert_eq!(
+            redact_url_userinfo("https://a.io?next=https://y.io?token=RAW&keep=1"),
+            "https://a.io?next=https://y.io?token=[REDACTED]&keep=1"
+        );
+        assert_eq!(
+            redact_url_userinfo("https://a.io?token=a?b"),
+            "https://a.io?token=[REDACTED]"
+        );
+        assert_eq!(
+            redact_url_userinfo("https://a.io?foo?token=RAW"),
+            "https://a.io?foo?token=[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn detects_sensitive_dot_path_leaves() {
+        assert!(is_sensitive_key("foo.token"));
+        assert!(is_sensitive_key("tls.private_key"));
+        assert!(is_sensitive_key("x.api-key"));
+        assert!(!is_sensitive_key("foo.name"));
+    }
+
+    #[test]
+    fn detects_sensitive_non_leaf_dot_segments() {
+        assert!(is_sensitive_key("foo.credentials.raw"));
+    }
 }

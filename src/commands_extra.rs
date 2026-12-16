@@ -351,7 +351,9 @@ pub(crate) fn run_kanban(
             let col = KanbanColumn::from_str(column)?;
             let card = store.move_card(id, col)?;
             if printer.json {
-                printer.value(&json!({ "moved": true, "card": card }))
+                let mut value = json!({ "moved": true, "card": card });
+                redact_value(&mut value, &environment.secrets, None);
+                printer.value(&value)
             } else {
                 printer.line(&format!(
                     "Moved kanban card {} to {}.",
@@ -362,7 +364,9 @@ pub(crate) fn run_kanban(
         KanbanCommand::Delete { id } => {
             let card = store.delete_card(id)?;
             if printer.json {
-                printer.value(&json!({ "deleted": true, "card": card }))
+                let mut value = json!({ "deleted": true, "card": card });
+                redact_value(&mut value, &environment.secrets, None);
+                printer.value(&value)
             } else {
                 printer.line(&format!("Deleted kanban card {}.", card.id))
             }

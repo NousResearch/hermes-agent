@@ -1172,7 +1172,8 @@ async fn gateway_health(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()
         )));
     }
     let health: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({ "raw": body }));
-    let value = json!({ "status": "ok", "http_status": status, "health": health });
+    let mut value = json!({ "status": "ok", "http_status": status, "health": health });
+    redact_value(&mut value, &environment.secrets, None);
     if printer.json {
         printer.value(&value)
     } else {

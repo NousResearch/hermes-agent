@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::Cli;
 use crate::app::{provider_secret_name, resolve_home};
-use crate::output::Printer;
+use crate::output::{Printer, redact_display_text};
 
 /// One PASS/WARN diagnostic result.
 #[derive(Debug, Serialize)]
@@ -51,6 +51,12 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
         );
     }
 
+    let loaded_secrets = SecretScope::load(
+        &home.env_file(),
+        home.profile() == hermes_core::DEFAULT_PROFILE,
+    );
+    let fallback_secrets = SecretScope::in_memory();
+
     let config = match HermesConfig::load(&home.config_file()) {
         Ok(config) if home.config_file().is_file() => {
             pass(&mut checks, "config", "config.yaml is valid".to_owned());
@@ -65,29 +71,38 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
             config
         }
         Err(error) => {
+            let secrets = loaded_secrets.as_ref().unwrap_or(&fallback_secrets);
             warn(
                 &mut checks,
                 "config",
-                format!("config.yaml is invalid: {error}"),
+                format!(
+                    "config.yaml is invalid: {}",
+                    redact_display_text(&error.to_string(), secrets)
+                ),
             );
             HermesConfig::default()
         }
     };
 
-    match SecretScope::load(
-        &home.env_file(),
-        home.profile() == hermes_core::DEFAULT_PROFILE,
-    ) {
+    let loaded_secrets = match loaded_secrets {
         Ok(secrets) => {
             check_env_permissions(&home, &mut checks);
             check_provider_key(&config, &secrets, &mut checks);
+            Some(secrets)
         }
-        Err(error) => warn(
-            &mut checks,
-            "secrets",
-            format!(".env could not be loaded safely: {error}"),
-        ),
-    }
+        Err(error) => {
+            warn(
+                &mut checks,
+                "secrets",
+                format!(
+                    ".env could not be loaded safely: {}",
+                    redact_display_text(&error.to_string(), &SecretScope::in_memory())
+                ),
+            );
+            None
+        }
+    };
+    let secrets = loaded_secrets.as_ref().unwrap_or(&fallback_secrets);
 
     if home.db_file().is_file() {
         match StateStore::open(&home.db_file()).and_then(|store| store.list_sessions(1, 0)) {
@@ -99,7 +114,10 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
             Err(error) => warn(
                 &mut checks,
                 "state.db",
-                format!("state.db failed its integrity read: {error}"),
+                format!(
+                    "state.db failed its integrity read: {}",
+                    redact_display_text(&error.to_string(), secrets)
+                ),
             ),
         }
     } else {
@@ -119,7 +137,10 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
         Err(error) => warn(
             &mut checks,
             "skills",
-            format!("skill discovery failed: {error}"),
+            format!(
+                "skill discovery failed: {}",
+                redact_display_text(&error.to_string(), secrets)
+            ),
         ),
     }
 

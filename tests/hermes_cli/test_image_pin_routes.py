@@ -282,7 +282,7 @@ def test_removal_mask_changes_only_the_masked_area_and_keeps_the_original(homes)
     assert not Path(masked["mask"]).exists()
 
 
-def test_exif_rotated_source_and_mask_are_turned_upright_together(homes):
+def test_removal_dimensions_are_the_stored_pixel_grid(homes):
     home_b, image = homes
     _config(home_b, "w31mask")
     raw = Image.new("RGB", (40, 20), "white")
@@ -297,15 +297,77 @@ def test_exif_rotated_source_and_mask_are_turned_upright_together(homes):
                           json=_removal(shown, rotated, (20, 40), (0, 0, 10, 10)))
     assert (upright.status_code, upright.json()["detail"]["code"]) == (422, "mask_dimensions_mismatch")
     assert upright.json()["detail"]["expected"] == {"width": 40, "height": 20}
-    # Stored top-left corner removed: after the paired 90 degree turn it sits at the top-right.
-    done = client.post("/api/image-pins/remove?profile=b", json=_removal(shown, rotated, (40, 20), (0, 0, 10, 10)))
+
+
+# Measured in Chromium (Desktop's renderer): JPEG Exif and PNG eXIf ahead of IDAT are applied;
+# WebP EXIF and a PNG eXIf after IDAT are not, so those are brushed on the stored pixels.
+_TRANSPOSE = {2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE",
+              6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90"}
+_INVERSE = {**_TRANSPOSE, 6: "ROTATE_90", 8: "ROTATE_270"}
+_QUADS = {(0, 0): (255, 255, 255), (1, 0): (0, 255, 0), (0, 1): (0, 0, 255), (1, 1): (255, 255, 0)}
+
+
+def _late_exif_png(img, exif: bytes) -> bytes:
+    import struct
+    import zlib
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    data = buf.getvalue()
+    chunk = struct.pack(">I", len(exif)) + b"eXIf" + exif + struct.pack(">I", zlib.crc32(b"eXIf" + exif))
+    return data[:-12] + chunk + data[-12:]  # just before IEND, after IDAT
+
+
+@pytest.mark.parametrize("kind", ["jpeg", "png", "png-late", "webp"])
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_removal_hits_the_pixels_brushed_on_screen_for_every_exif_orientation(homes, kind, orientation):
+    home_b, image = homes
+    _config(home_b, "w31mask")
+    stored = Image.new("RGB", (48, 32))
+    for (qx, qy), colour in _QUADS.items():
+        stored.paste(colour, (qx * 24, qy * 16, qx * 24 + 24, qy * 16 + 16))
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = io.BytesIO()
+    if kind == "png-late":
+        buf.write(_late_exif_png(stored, exif.tobytes()))
+    else:
+        options = {"jpeg": {"quality": 100}, "webp": {"lossless": True}}.get(kind, {})
+        stored.save(buf, format=kind.upper(), exif=exif.tobytes(), **options)
+    source = image.parent / f"shot-{kind}-{orientation}.{kind[:4]}"
+    source.write_bytes(buf.getvalue())
+    applied = orientation if kind in ("jpeg", "png") else 1
+    op = _TRANSPOSE.get(applied)
+    displayed = stored.transpose(getattr(Image.Transpose, op)) if op else stored
+    dw, dh = displayed.size
+
+    # The user brushes the top-left eighth of what they SEE; Desktop maps it back to stored pixels.
+    screen_mask = Image.new("RGBA", (dw, dh), (0, 0, 0, 255))
+    screen_mask.paste((0, 0, 0, 0), (0, 0, dw // 4, dh // 4))
+    inverse = _INVERSE.get(applied)
+    mask = screen_mask.transpose(getattr(Image.Transpose, inverse)) if inverse else screen_mask
+    mask_buf = io.BytesIO()
+    mask.save(mask_buf, format="PNG")
+    import base64
+
+    client = _client()
+    shown = client.get("/api/image-pins/target?profile=b").json()
+    body = _removal(shown, source, (48, 32), (0, 0, 1, 1), mask_png_base64=base64.b64encode(mask_buf.getvalue()).decode())
+    original = source.read_bytes()
+    done = client.post("/api/image-pins/remove?profile=b", json=body)
     assert done.status_code == 200, done.text
-    assert done.json()["mask"]["exif_orientation"] == 6
+    assert done.json()["mask"]["exif_orientation"] == applied and done.json()["approximate"] is True
+    assert source.read_bytes() == original
+    # A tagged source goes as a tag-free PNG; an untagged one as the exact confirmed bytes.
+    expected_ext = ".png" if orientation != 1 else {"jpeg": ".jpg", "webp": ".webp"}.get(kind, ".png")
+    assert _calls(home_b)[0]["image_url"].endswith(expected_ext)
+
     edited = Image.open(done.json()["image"]).convert("RGB")
-    assert edited.size == (20, 40)
-    assert edited.getpixel((15, 4)) == (255, 0, 0) and edited.getpixel((4, 4))[1] > 200
-    [_call, masked] = _calls(home_b)
-    assert masked["mask_size"] == masked["src_size"] == [20, 40]
+    assert edited.size == (dw, dh)
+    near = lambda a, b: all(abs(x - y) <= 24 for x, y in zip(a, b))  # JPEG tolerance
+    assert edited.getpixel((dw // 8, dh // 8)) == (255, 0, 0)  # the brushed spot, as seen
+    for px, py in ((dw * 3 // 8, dh // 8), (dw * 3 // 4, dh // 4), (dw // 4, dh * 3 // 4), (dw * 3 // 4, dh * 3 // 4)):
+        assert near(edited.getpixel((px, py)), displayed.getpixel((px, py))), (px, py)
 
 
 def test_removal_is_refused_on_backends_without_a_declared_mask(homes, monkeypatch):

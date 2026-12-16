@@ -8,7 +8,7 @@ The source file is never modified; the backend writes the result as a new image.
 | File | Role |
 |---|---|
 | `orientation.ts` | EXIF orientation 1–8: display ↔ original coordinates, display size |
-| `exif.ts` | Read the JPEG EXIF Orientation tag (anything else → 1) |
+| `exif.ts` | The EXIF orientation Chromium applies: JPEG Exif, PNG `eXIf` before `IDAT`; WebP EXIF and a late `eXIf` → 1 (the backend mirrors this) |
 | `mask.ts` | Stroke document, pure reducer (begin/extend/commit/cancel/undo/redo), rasteriser |
 | `png.ts` | Dependency-free lossless PNG (stored deflate) encode + verifying decode |
 | `capability.ts` | Explicit `removal_mask` gate, alpha-transparent export, chunked base64 |

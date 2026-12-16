@@ -1,17 +1,33 @@
-// Read the EXIF Orientation tag (0x0112) from JPEG bytes. Anything else
-// (PNG, WebP without EXIF, truncated or malformed data) reports 1, the
-// orientation browsers assume when no tag is present.
+// Read the EXIF Orientation tag (0x0112) the browser APPLIES when it paints the
+// image, so brush strokes captured in display space map back to stored pixels.
+//
+// Measured in Chromium (Electron's renderer): it rotates JPEG (APP1 "Exif") and
+// PNG (`eXIf` chunk before `IDAT`) for orientations 1–8, but ignores an `eXIf`
+// chunk after `IDAT` and WebP's EXIF chunk entirely. Those, and anything else
+// (GIF, no EXIF, truncated or malformed data), report 1: the stored pixels are
+// what the user sees. The backend (`hermes_cli/web_routers/image_pins.py`)
+// applies the same rule before sending the pair to a provider.
 
 import { type ExifOrientation, normalizeOrientation } from './orientation'
 
 const ORIENTATION_TAG = 0x0112
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
 export function readExifOrientation(bytes: Uint8Array): ExifOrientation {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-    return 1
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return jpegOrientation(bytes, view)
   }
 
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (bytes.length >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b)) {
+    return pngOrientation(bytes, view)
+  }
+
+  return 1
+}
+
+function jpegOrientation(bytes: Uint8Array, view: DataView): ExifOrientation {
   let offset = 2
 
   while (offset + 4 <= bytes.length) {
@@ -32,6 +48,29 @@ export function readExifOrientation(bytes: Uint8Array): ExifOrientation {
     }
 
     offset += 2 + length
+  }
+
+  return 1
+}
+
+function pngOrientation(bytes: Uint8Array, view: DataView): ExifOrientation {
+  let offset = 8
+
+  while (offset + 8 <= bytes.length) {
+    const length = view.getUint32(offset)
+    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8))
+    const data = offset + 8
+
+    // Chromium reads eXIf only ahead of the image data.
+    if (type === 'IDAT' || type === 'IEND' || data + length > bytes.length) {
+      return 1
+    }
+
+    if (type === 'eXIf') {
+      return orientationFromTiff(view, data, data + length)
+    }
+
+    offset = data + length + 4 // + CRC
   }
 
   return 1

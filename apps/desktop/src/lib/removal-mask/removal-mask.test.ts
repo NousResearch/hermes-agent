@@ -76,6 +76,29 @@ describe('orientation geometry', () => {
     expect(readExifOrientation(Uint8Array.from([0x89, 0x50, 0x4e, 0x47]))).toBe(1)
     expect(readExifOrientation(jpegWithOrientation(6, true).subarray(0, 14))).toBe(1)
   })
+
+  // Chromium (measured) rotates PNG for an eXIf chunk ahead of IDAT, but not after it, and
+  // never rotates WebP for its EXIF chunk: report exactly what the browser displays.
+  it.each(ORIENTATIONS)('reads PNG eXIf the way Chromium applies it (orientation %i)', o => {
+    const tiff = jpegWithOrientation(o, o % 2 === 0).subarray(12, -4)
+    const chunk = (type: string, data: ArrayLike<number>) => {
+      const n = data.length
+
+      return [n >>> 24, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff, ...[...type].map(c => c.charCodeAt(0)), ...Array.from(data), 0, 0, 0, 0]
+    }
+    const png = (...chunks: number[][]) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...chunks.flat()])
+    const ihdr = chunk('IHDR', new Array(13).fill(0))
+    const idat = chunk('IDAT', [0])
+
+    expect(readExifOrientation(png(ihdr, chunk('eXIf', tiff), idat, chunk('IEND', [])))).toBe(o)
+    expect(readExifOrientation(png(ihdr, idat, chunk('eXIf', tiff), chunk('IEND', [])))).toBe(1)
+
+    const exif = chunk('EXIF', tiff).slice(0, -4) // RIFF chunk: no CRC, little-endian size below
+    const n = tiff.length
+    exif.splice(0, 8, ...[...'EXIF'].map(c => c.charCodeAt(0)), n & 0xff, (n >> 8) & 0xff, 0, 0)
+    const webp = [...'RIFF'].map(c => c.charCodeAt(0)).concat([0, 0, 0, 0], [...'WEBPVP8X'].map(c => c.charCodeAt(0)), exif)
+    expect(readExifOrientation(Uint8Array.from(webp))).toBe(1)
+  })
 })
 
 describe('removal brush on a rotated photo', () => {

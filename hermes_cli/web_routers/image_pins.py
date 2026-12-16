@@ -339,29 +339,77 @@ def _png(img: Any) -> bytes:
     return buf.getvalue()
 
 
+def _displayed_orientation(data: bytes, mime: str) -> int:
+    """The EXIF orientation Desktop's renderer (Chromium) applies when it shows ``data``: JPEG
+    APP1 Exif, and PNG ``eXIf`` only ahead of ``IDAT``. Chromium ignores WebP EXIF and a late
+    ``eXIf``, so those display (and were brushed) as stored. Mirrors Desktop
+    ``lib/removal-mask/exif.ts``; anything unreadable is 1."""
+    import io
+    import struct
+
+    from PIL import Image, UnidentifiedImageError
+
+    exif = b""
+    if mime == "image/jpeg":
+        with contextlib.suppress(OSError, ValueError, UnidentifiedImageError), Image.open(io.BytesIO(data)) as img:
+            exif = img.info.get("exif") or b""
+    elif mime == "image/png":
+        offset = 8
+        while offset + 8 <= len(data):
+            length, kind = struct.unpack(">I4s", data[offset:offset + 8])
+            if kind in (b"IDAT", b"IEND") or offset + 8 + length > len(data):
+                break
+            if kind == b"eXIf":
+                exif = data[offset + 8:offset + 8 + length]
+                break
+            offset += 12 + length
+    if not exif:
+        return 1
+    parsed = Image.Exif()
+    try:
+        parsed.load(exif)
+    except (OSError, ValueError, SyntaxError, struct.error):  # malformed: the browser shows stored pixels
+        return 1
+    value = parsed.get(0x0112, 1)
+    return value if value in _ORIENTATION_OPS else 1
+
+
 def _removal_inputs(body: PinRemoval, data: bytes, mime: str) -> tuple[dict[str, bytes], tuple[int, int], int]:
-    """``({filename: bytes}, upright (w, h), exif orientation)`` for the provider.
+    """``({filename: bytes}, sent (w, h), applied exif orientation)`` for the provider.
 
     ``width``/``height`` and the mask are in the source's stored pixel grid (``space: original``,
-    BEFORE any EXIF rotation). A source carrying an EXIF orientation is rotated upright and its
-    mask with the same transpose, so the pair stays aligned; otherwise the exact confirmed bytes go."""
+    BEFORE any EXIF rotation). A source carrying any EXIF orientation is sent as a metadata-free
+    PNG in exactly the orientation the user brushed on (:func:`_displayed_orientation`), with the
+    mask transposed the same way, so the provider cannot rotate one of the pair and not the other.
+    Without an orientation tag the exact confirmed bytes go. The source file is never written."""
     src, width, height = _header(data, "not_an_image")
     if (width, height) != (body.width, body.height):
         raise _fail(422, "mask_dimensions_mismatch", expected={"width": width, "height": height},
                     actual={"width": body.width, "height": body.height},
                     message="width/height must be the image's stored (pre-EXIF) pixel size.")
-    orientation = src.getexif().get(0x0112, 1)
     mask = _decode_mask(body)
-    op = _ORIENTATION_OPS.get(orientation)
-    if op is None:
+    try:  # any tag, even one the browser ignores: a provider may honour it on the source alone
+        tagged = src.getexif().get(0x0112, 1) not in (None, 1)
+    except (OSError, ValueError, SyntaxError):
+        tagged = False
+    if not tagged:
         return {f"source.{_EXTENSIONS[mime]}": data, "mask.png": _png(mask)}, (width, height), 1
     from PIL import Image
 
-    method = getattr(Image.Transpose, op)
-    upright = src.transpose(method)
-    upright = upright if upright.mode in ("RGB", "RGBA") else upright.convert("RGBA")
-    return ({"source.png": _png(upright), "mask.png": _png(mask.transpose(method))},
-            upright.size, orientation)
+    orientation = _displayed_orientation(data, mime)
+    try:
+        src.load()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise _fail(415, "not_an_image") from None
+    shown = src if src.mode in ("RGB", "RGBA") else src.convert("RGBA")
+    icc = src.info.get("icc_profile")
+    shown = shown.copy()
+    shown.info = {"icc_profile": icc} if icc else {}  # keep colour, drop the orientation tag
+    op = _ORIENTATION_OPS.get(orientation)
+    if op is not None:
+        method = getattr(Image.Transpose, op)
+        shown, mask = shown.transpose(method), mask.transpose(method)
+    return {"source.png": _png(shown), "mask.png": _png(mask)}, shown.size, orientation
 
 
 def _shape(width: int, height: int) -> str:

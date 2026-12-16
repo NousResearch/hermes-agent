@@ -183,13 +183,21 @@ def _is_dense_identifier(token: str) -> bool:
     return "/" in token or (hyphens >= 1 and seps >= 1)
 
 
+def _silence_identifier(match: re.Match) -> str:
+    """Silence a dense token but hand back the full stop it swallowed: ``_IDENTIFIER_TOKEN_RE``
+    includes ``.``, so "check errors.log. Next" would otherwise fuse two sentences."""
+    token = match.group(0)
+    if not _is_dense_identifier(token):
+        return token
+    return " " + token[len(token.rstrip(".")):]
+
+
 def prune_identifier_tokens_for_tts(text: str) -> str:
     """Silence identifier-dense tokens; keep ordinary prose verbatim."""
     if not text:
         return ""
     text = _HASH_PREFIX_HEX_RE.sub(" ", text)
-    return _IDENTIFIER_TOKEN_RE.sub(
-        lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
+    return _IDENTIFIER_TOKEN_RE.sub(_silence_identifier, text)
 
 
 def smooth_whitespace_for_tts(text: str) -> str:

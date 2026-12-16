@@ -126,6 +126,40 @@ describe('untagged route changes', () => {
     expect(reopen('local', 'work')).toBe('work on this machine')
   })
 
+  it("turning a global remote off under a remote primary override stops the explicit 'local' editors it force-localed", () => {
+    // A global remote and the primary profile's own override coexist: the global remote force-locals
+    // an explicit 'local' (resolveRegistryLocalRoute), so `work` (no stored entry) edits this machine.
+    setup('remote', ['default', 'ops'])
+    $profileRouteFacts.set({ globalRemote: true, localEntries: { notes: true }, sshOverrides: {} })
+    const rail = open('local', 'work', 'work on this machine')
+    const pinned = open('local', 'notes', 'notes on this machine')
+    const ops = open('local', 'ops', 'ops on its own override')
+    const registry = open('box', 'work', 'registry work')
+    const aborted: string[] = []
+    onInstructionOwnerLost(rail.owner, () => aborted.push('rail'))
+    expect(rail.owner.connectionId).toBe('local')
+
+    // Settings turns the global remote off (Electron: route-changed, primary, no profile); the
+    // primary override stays, so 'local' now delegates to it and `work` lands on the remote primary.
+    forgetRouteInstructionDrafts({ primary: true })
+    $profileRouteFacts.set({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
+
+    // The old editor and its requests stop: a save would write this machine's text over there.
+    expect(liveInstructionSlot(rail.slot)).toBe(false)
+    expect(aborted).toEqual(['rail'])
+    expect(reopen('local', 'work')).toBeUndefined()
+    // A stored local entry, another profile's override and a registry agent are untouched.
+    expect([pinned, ops, registry].every(({ slot }) => liveInstructionSlot(slot))).toBe(true)
+    expect([reopen('local', 'notes'), reopen('local', 'ops'), reopen('box', 'work')]).toEqual([
+      'notes on this machine',
+      'ops on its own override',
+      'registry work'
+    ])
+    // Its draft stays for when 'local' reaches this machine again: those files did not move.
+    $profileRouteFacts.set({ globalRemote: true, localEntries: { notes: true }, sshOverrides: {} })
+    expect(reopen('local', 'work')).toBe('work on this machine')
+  })
+
   it('an app-wide mode move stops untagged editors on this machine but keeps its drafts and explicit editors', () => {
     setup('remote', ['ops'])
     open(null, 'work', 'work on the old remote')

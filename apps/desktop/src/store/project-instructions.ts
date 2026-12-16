@@ -7,7 +7,7 @@ import { atom } from 'nanostores'
 import { activeGatewayConnectionId, requestGatewayForAgent } from './gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { onInstructionOwnerLost } from './project-instruction-drafts'
-import { concreteInstructionsConnection, localTokenFollowsPrimary } from './project-instruction-owner'
+import { concreteInstructionsConnection, localTokenFollows } from './project-instruction-owner'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
@@ -21,9 +21,10 @@ export const INSTRUCTIONS_STALE = 5067
  *  this owner. */
 export interface ProjectInstructionsOwner {
   connectionId: null | string
-  /** An explicit `'local'` that Electron hands to the legacy route, so a move of the primary can
-   *  carry its requests elsewhere (localTokenFollowsPrimary), unlike a force-localed one. */
-  followsPrimary?: true
+  /** For an explicit `'local'`, the route move that can carry its requests off the machine it was
+   *  pinned to (localTokenFollows): the primary's override while Electron delegates it, the app-wide
+   *  mode while a global remote force-locals it. */
+  follows?: 'mode' | 'primary'
   profile: string
   route?: null | string
   window?: true
@@ -34,10 +35,11 @@ export interface ProjectInstructionsOwner {
 export function projectInstructionsOwner(route: null | string | undefined, profile: string): ProjectInstructionsOwner {
   const key = normalizeProfileKey(profile)
   const token = route?.trim() || null
+  const follows = token === 'local' ? localTokenFollows(key) : undefined
 
   return {
     connectionId: concreteInstructionsConnection(token, key),
-    ...(token === 'local' && localTokenFollowsPrimary(key) ? { followsPrimary: true as const } : {}),
+    ...(follows ? { follows } : {}),
     profile: key,
     route: token
   }

@@ -21,9 +21,12 @@ export interface InstructionDraft {
  *  `untagged`: the editor's requests travel the legacy (untagged) profile route, which a Settings
  *  apply can move under the same storage identity; an explicit-token editor's route stays put.
  *  `followsPrimary`: an untagged editor, or an explicit `'local'` one Electron delegates to that
- *  route, which a move of the primary profile's own override carries along. */
+ *  route, which a move of the primary profile's own override carries along. `followsMode`: an
+ *  explicit `'local'` one a global remote force-locals, which an app-wide mode change can hand to
+ *  that route instead. */
 export interface InstructionDraftSlot {
   connection: string
+  followsMode: boolean
   followsPrimary: boolean
   key: string
   opened: number
@@ -45,8 +48,9 @@ const drafts = new Map<string, InstructionDraft>()
 // untagged ones (`[connection, profile, routes]`), to the tick it was last forgotten at;
 // `forgottenConnections` maps `[connection, routes]` to the tick every agent there was last
 // forgotten at. A slot opened before that is dead. `primary`: editors that follow the primary's
-// route (every untagged one, plus delegated explicit 'local' ones).
-type Routes = 'all' | 'primary' | 'untagged'
+// route (every untagged one, plus delegated explicit 'local' ones); `mode`: force-localed explicit
+// 'local' ones, which follow the app-wide mode.
+type Routes = 'all' | 'mode' | 'primary' | 'untagged'
 let tick = 0
 const forgottenAgents = new Map<string, number>()
 const forgottenConnections = new Map<string, number>()
@@ -76,7 +80,8 @@ export function instructionDraftSlot(
 
   return {
     connection,
-    followsPrimary: untagged || owner.followsPrimary === true,
+    followsMode: owner.follows === 'mode',
+    followsPrimary: untagged || owner.follows === 'primary',
     key: JSON.stringify([connection, profile, projectId, folder]),
     opened: tick,
     profile,
@@ -97,6 +102,10 @@ export function liveInstructionSlot(slot: InstructionDraftSlot | null): slot is 
 
   if (slot.followsPrimary) {
     routes.push('primary')
+  }
+
+  if (slot.followsMode) {
+    routes.push('mode')
   }
 
   const since = Math.max(
@@ -177,10 +186,7 @@ function forget(targets: ForgetTarget[]): void {
     if (
       targets.some(
         ({ agent, connection, editorsOnly, routes }) =>
-          !editorsOnly &&
-          !routes &&
-          draftConnection === connection &&
-          (agent === undefined || draftProfile === agent)
+          !editorsOnly && !routes && draftConnection === connection && (agent === undefined || draftProfile === agent)
       )
     ) {
       drafts.delete(key)
@@ -214,7 +220,10 @@ const PRIMARY_ROUTE_TARGETS: ForgetTarget[] = [
  *  move. With `primary` (the app-wide mode, or the primary profile's own override): the remote
  *  primary moved too. Registry connections (an agent of the same name on one too), other profiles'
  *  overrides and this machine's drafts stay. */
-export function forgetRouteInstructionDrafts({ primary, profile }: { primary?: boolean; profile?: null | string } = {}) {
+export function forgetRouteInstructionDrafts({
+  primary,
+  profile
+}: { primary?: boolean; profile?: null | string } = {}) {
   const targets: ForgetTarget[] = []
 
   if (profile?.trim()) {
@@ -230,6 +239,13 @@ export function forgetRouteInstructionDrafts({ primary, profile }: { primary?: b
 
   if (primary || !profile?.trim()) {
     targets.push(...PRIMARY_ROUTE_TARGETS)
+  }
+
+  // The app-wide mode moved: an explicit 'local' editor a global remote force-localed is delegated
+  // once that remote is off, and can then reach a remote primary override (resolveRegistryLocalRoute
+  // → resolveProfileBackendRoute), so it stops too; its drafts stay, as this machine's files did.
+  if (!profile?.trim()) {
+    targets.push({ connection: 'local', routes: 'mode' })
   }
 
   // The primary profile's own override moved: an explicit 'local' editor Electron delegates to the

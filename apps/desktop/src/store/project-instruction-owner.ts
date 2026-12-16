@@ -19,7 +19,10 @@ import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 import { $primaryGatewayRoute } from './gateway-primary-route'
 import { gatewayState } from './gateway-registry-state'
 import { $profileRemoteOverrides, $profileRouteFacts, profileHasOwnOverride } from './profile-remote-override'
-import { REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION, remoteOverrideInstructionsConnection } from './project-instruction-drafts'
+import {
+  REMOTE_PRIMARY_INSTRUCTIONS_CONNECTION,
+  remoteOverrideInstructionsConnection
+} from './project-instruction-drafts'
 
 /** True while *profile*'s last route read failed (refreshProfileRemoteOverrides). */
 const routeUnknown = (profile: string) => Boolean($profileRouteFacts.get().unknown?.[profile])
@@ -93,11 +96,21 @@ function localTokenDelegates(): boolean {
   return !$profileRouteFacts.get().globalRemote
 }
 
-/** True when an explicit `'local'` editor of *profile* rides a route a primary move can carry off
- *  this machine: delegated (no global remote), and not kept here by a stored local entry. Its own
- *  override moving is the per-profile forget's business, whatever this says. */
-export function localTokenFollowsPrimary(profile: string): boolean {
-  return localTokenDelegates() && !$profileRouteFacts.get().localEntries[profile]
+/** Which move can carry an explicit `'local'` editor of *profile* off the machine it was opened on:
+ *  `'primary'` while delegated (no global remote), a move of the primary profile's own override;
+ *  `'mode'` while a global remote force-locals it, the app-wide mode change that turns that remote
+ *  off and hands it to the legacy route (a remote primary override there, say). A stored local
+ *  entry keeps it here either way; its own override moving is the per-profile forget's business. */
+export function localTokenFollows(profile: string): 'mode' | 'primary' | undefined {
+  if ($profileRouteFacts.get().localEntries[profile]) {
+    return undefined
+  }
+
+  if (localTokenDelegates()) {
+    return 'primary'
+  }
+
+  return profileHasOwnOverride(profile) ? undefined : 'mode'
 }
 
 const primaryProfileKey = () => gatewayState().primaryProfile?.trim() || 'default'

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,22 +37,46 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
   const [sample, setSample] = useState<FilterSampleKey>('root')
   const [result, setResult] = useState<null | WebhookFilterPreviewResponse>(null)
   const [previewing, setPreviewing] = useState(false)
+  // Bumped on every edit: a verdict is only shown for the exact rows and sample it was computed on,
+  // so an edit clears it and a preview still in flight when the rows change is dropped.
+  const generation = useRef(0)
 
-  const update = useCallback(
-    (index: number, patch: Partial<FilterRow>) => {
+  const setRows = useCallback(
+    (next: FilterRow[]) => {
+      generation.current += 1
       setResult(null)
-      onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+      onChange(next)
     },
-    [onChange, rows]
+    [onChange]
   )
 
+  const update = useCallback(
+    (index: number, patch: Partial<FilterRow>) =>
+      setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row))),
+    [rows, setRows]
+  )
+
+  const pickSample = useCallback((value: FilterSampleKey) => {
+    generation.current += 1
+    setResult(null)
+    setSample(value)
+  }, [])
+
   const runPreview = useCallback(async () => {
+    const run = ++generation.current
+    setResult(null)
     setPreviewing(true)
 
     try {
-      setResult(await previewWebhookFilters({ filters: rowsToSpecs(rows), sample: preset.samples[sample] }))
+      const next = await previewWebhookFilters({ filters: rowsToSpecs(rows), sample: preset.samples[sample] })
+
+      if (run === generation.current) {
+        setResult(next)
+      }
     } catch (err) {
-      notifyError(err, f.previewFailed)
+      if (run === generation.current) {
+        notifyError(err, f.previewFailed)
+      }
     } finally {
       setPreviewing(false)
     }
@@ -70,12 +94,12 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
         <span className="text-xs font-medium text-foreground">{f.title}</span>
         <div className="flex gap-1">
           {rows.length === 0 && (
-            <Button onClick={() => onChange(preset.starter)} size="sm" type="button" variant="ghost">
+            <Button onClick={() => setRows(preset.starter)} size="sm" type="button" variant="ghost">
               {f.slackStarter}
             </Button>
           )}
           <Button
-            onClick={() => onChange([...rows, { field: preset.fields.author, op: 'equals', value: '' }])}
+            onClick={() => setRows([...rows, { field: preset.fields.author, op: 'equals', value: '' }])}
             size="sm"
             type="button"
             variant="ghost"
@@ -126,10 +150,7 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
               />
               <Button
                 aria-label={f.remove}
-                onClick={() => {
-                  setResult(null)
-                  onChange(rows.filter((_, i) => i !== index))
-                }}
+                onClick={() => setRows(rows.filter((_, i) => i !== index))}
                 size="icon-sm"
                 type="button"
                 variant="ghost"
@@ -152,7 +173,7 @@ export function WebhookFilterEditor({ onChange, rows }: WebhookFilterEditorProps
 
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Select onValueChange={value => (setResult(null), setSample(value as FilterSampleKey))} value={sample}>
+          <Select onValueChange={value => pickSample(value as FilterSampleKey)} value={sample}>
             <SelectTrigger aria-label={f.sample} className="h-8 w-44 rounded-md text-xs">
               <SelectValue />
             </SelectTrigger>

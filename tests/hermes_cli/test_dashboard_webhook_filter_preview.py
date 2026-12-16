@@ -1,7 +1,8 @@
 """POST /api/webhooks/preview-filters dry-runs route filters through the gateway's own matcher.
 
 A thread reply and a message with no author fail for distinct reasons, the matching root message
-passes, nothing is stored, no script runs, and sample values are never echoed back.
+passes, nothing is stored, no script runs, and sample values are never echoed back. Saved filters
+are validated, survive edits that omit them, and the list exposes only their count.
 """
 
 import pytest
@@ -25,8 +26,12 @@ def client(_isolate_hermes_home):
         from starlette.testclient import TestClient
     except ImportError:
         pytest.skip("fastapi/starlette not installed")
+    from hermes_cli.config import load_config, save_config
     from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
+    cfg = load_config()
+    cfg.setdefault("platforms", {})["webhook"] = {"enabled": True, "extra": {"host": "127.0.0.1", "port": 8644}}
+    save_config(cfg)
     c = TestClient(app)
     c.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
     return c
@@ -78,3 +83,53 @@ def test_preview_is_side_effect_free(client, tmp_path):
     assert [x["reason"] for x in r.json()["results"]] == ["not_previewable", "not_previewable"]
     assert not marker.exists()
     assert _load_subscriptions() == {}
+
+
+def test_saved_filters_are_validated_kept_through_edits_and_listed_as_a_count(client):
+    from hermes_cli.webhook import _load_subscriptions
+
+    header_filter = [{"field": "headers.Authorization", "equals": "private-token"}]
+    for bad in ([{"field": "payload.x", "regex": "("}], [{"field": "payload.x"}], [{"field": "", "equals": "a"}],
+                [{"field": "payload.x", "equals": "a", "contains": "b"}], [{"any": []}], [{"field": "payload.x", "missing": False}]):
+        r = client.post("/api/webhooks", json={"name": "bad", "filters": bad})
+        assert r.status_code == 400, bad
+    assert "bad" not in _load_subscriptions()
+
+    assert client.post("/api/webhooks", json={"name": "slack", "filters": header_filter}).status_code == 200
+    assert client.post("/api/webhooks", json={"name": "slack", "prompt": "edited"}).status_code == 200
+    assert _load_subscriptions()["slack"]["filters"] == header_filter
+
+    listed = client.get("/api/webhooks")
+    assert listed.json()["subscriptions"][0]["filter_count"] == 1
+    assert "private-token" not in listed.text and "Authorization" not in listed.text
+
+    assert client.post("/api/webhooks", json={"name": "slack", "filters": []}).status_code == 200
+    assert "filters" not in _load_subscriptions()["slack"]
+
+
+def test_preview_verdict_equals_gateway_verdict_over_a_corpus(client):
+    """Every valid spec x sample: preview ``matched`` is what the gateway decides, with the event type
+    the gateway infers; headers-only leaves are reported not_previewable instead of a fake miss."""
+    from gateway.platforms.webhook_filters import WebhookRouteProcessor, filter_spec_error, infer_event_type
+
+    leaves = [
+        {"field": "event", "equals": "event_callback"},
+        {"field": "payload.event.user", "not_equals": "U_SAMPLE_AUTHOR"},
+        {"field": "payload.event.channel", "contains": "SAMPLE"},
+        {"field": "payload.event.user", "in": ["U_SAMPLE_AUTHOR", "U2"]},
+        {"field": "payload.event.ts", "regex": "^1\\."},
+        {"field": "payload.event.thread_ts", "exists": True},
+        {"field": "payload.event.thread_ts", "missing": True},
+    ]
+    specs = [*([leaf] for leaf in leaves), [{"any": leaves[:2]}], [{"not": leaves[5]}], [{"all": [leaves[0], {"not": leaves[1]}]}]]
+    samples = [_slack(user="U_SAMPLE_AUTHOR", ts="1.0"), _slack(user="U2", ts="2.0", thread_ts="1.0"), _slack(ts="3.0")]
+    gateway = WebhookRouteProcessor()
+    for filters in specs:
+        assert filter_spec_error(filters[0]) is None
+        for sample in samples:
+            body = client.post("/api/webhooks/preview-filters", json={"filters": filters, "sample": sample}).json()
+            expected = gateway.route_filters_match({"filters": filters}, sample, infer_event_type({}, sample), {})
+            assert body["matched"] is expected, (filters, sample)
+
+    r = client.post("/api/webhooks/preview-filters", json={"filters": [{"field": "headers.X-Team", "equals": "a"}], "sample": samples[0]})
+    assert [x["reason"] for x in r.json()["results"]] == ["not_previewable"]

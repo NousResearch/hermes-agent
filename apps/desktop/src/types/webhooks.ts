@@ -10,7 +10,8 @@ export interface WebhookRoute {
   description: string
   enabled: boolean
   events: string[]
-  filters?: WebhookFilterSpec[]
+  // Count only: the list never carries filter operands.
+  filter_count?: number
   name: string
   prompt: string
   secret_set: boolean

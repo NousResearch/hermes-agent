@@ -139,6 +139,24 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 # hot-reloads it. Per-route HMAC secrets are redacted on read, surfaced once on create.
 
 
+def _webhook_filter_count(filters: object) -> int:
+    return len(filters) if isinstance(filters, list) else int(isinstance(filters, dict) and bool(filters))
+
+
+def _dashboard_route_filters(requested: Optional[list[dict[str, Any]]], expected: object) -> dict[str, Any]:
+    """The saved route's ``filters`` key. A re-POST replaces the record, so omitted keeps the stored
+    filters verbatim (hand-written ones included); [] clears them; a list is validated first."""
+    if requested is None:
+        stored = expected.get("filters") if isinstance(expected, dict) else None
+        return {"filters": stored} if stored else {}
+    from gateway.platforms.webhook_filters import filter_spec_error
+
+    for index, spec in enumerate(requested):
+        if error := filter_spec_error(spec, f"filters[{index}]"):
+            raise HTTPException(status_code=400, detail=f"Invalid filter: {error}")
+    return {"filters": requested} if requested else {}
+
+
 def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
     return {
         "name": name,
@@ -153,7 +171,8 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "url": f"{base_url}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
-        "filters": list(route.get("filters") or []) if isinstance(route.get("filters"), list) else [],
+        # Count only: filter operands (author IDs, header values, in_file paths) stay on disk.
+        "filter_count": _webhook_filter_count(route.get("filters")),
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
     }
@@ -233,6 +252,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         return subscriptions.get(name, wh._MISSING_SUBSCRIPTION)
 
     expected = await config_scoped_to_thread(profile, _snapshot)
+    filters = _dashboard_route_filters(body.filters, expected)
 
     secret = body.secret or secrets.token_urlsafe(32)
     route: dict[str, Any] = {
@@ -249,8 +269,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         route["script"] = body.script.strip()
     if body.deliver_only:
         route["deliver_only"] = True
-    if body.filters:
-        route["filters"] = body.filters
+    route.update(filters)
     if body.deliver_chat_id:
         route["deliver_extra"] = {"chat_id": body.deliver_chat_id}
 
@@ -271,12 +290,16 @@ async def preview_webhook_filters(body: WebhookFilterPreview):
     """Dry-run route filters against a sample with the gateway's own matcher.
 
     Pure: no subscription is read or written, no script or agent runs, ``in_file`` leaves are
-    reported ``not_previewable``, and the response carries field paths and reason codes only,
+    and ``headers.*`` leaves are reported ``not_previewable``, the event type is inferred from the
+    sample the way the gateway does, and the response carries field paths and reason codes only,
     never sample values, so a pasted payload is not echoed back into logs or the UI.
     """
     from gateway.platforms.webhook_filters import WebhookRouteProcessor
 
-    return WebhookRouteProcessor().explain_route_filters(body.filters, body.sample, body.event_type.strip(), {})
+    from gateway.platforms.webhook_filters import infer_event_type
+
+    event_type = body.event_type.strip() or infer_event_type({}, body.sample)
+    return WebhookRouteProcessor().explain_route_filters(body.filters, body.sample, event_type, {})
 
 
 def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:

@@ -702,9 +702,7 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
                   </span>
                 )
             },
-            ...(sub.filters?.length
-              ? [{ label: w.filters.title, value: w.filters.count(sub.filters.length) }]
-              : []),
+            ...(sub.filter_count ? [{ label: w.filters.title, value: w.filters.count(sub.filter_count) }] : []),
             ...(sub.skills.length > 0
               ? [
                   {

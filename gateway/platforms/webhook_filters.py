@@ -104,19 +104,82 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 )
 
 
+_GROUP_KEYS = ("all", "any", "not")
+_LEAF_OPERATOR_KEYS = frozenset(key for key, _ in _FIELD_OPERATORS) | {"missing"}
+
+
+def infer_event_type(headers: Any, payload: Any) -> str:
+    """The event type the gateway filters on: provider header, then payload ``event_type``/``type``."""
+    headers = headers or {}
+    body = payload if isinstance(payload, dict) else {}
+    return (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
+            or body.get("event_type", "") or body.get("type", "") or "unknown")
+
+
 def _leaf_operator(spec: dict) -> Optional[str]:
     if "exists" not in spec and spec.get("missing") is True:
         return "missing"
     return next((key for key, _ in _FIELD_OPERATORS if key in spec), None)
 
 
-def _reads_files(spec: Any) -> bool:
-    """True when any leaf in a (possibly nested) spec uses ``in_file``."""
+def _leaf_operand_error(op: str, arg: Any) -> Optional[str]:
+    if op == "exists" and not isinstance(arg, bool):
+        return "exists takes true or false"
+    if op == "missing" and arg is not True:
+        return "missing takes true"
+    if op == "in" and not isinstance(arg, list):
+        return "in takes a list"
+    if op == "in_file" and not (isinstance(arg, str) and arg.strip()):
+        return "in_file takes a file path"
+    if op == "regex":
+        if not isinstance(arg, str):
+            return "regex takes a pattern string"
+        try:
+            re.compile(arg)
+        except re.error:
+            return "regex does not compile"
+    return None
+
+
+def filter_spec_error(spec: Any, path: str = "filters") -> Optional[str]:
+    """Why a stored filter spec is malformed, or None. Messages name paths and operators, never values.
+
+    Stricter than ``filter_matches`` (which takes the first operator present): a group holds exactly
+    one of all/any/not, a leaf one ``field`` plus exactly one operator, so a saved route means what it says.
+    """
+    if not isinstance(spec, dict):
+        return f"{path}: each filter must be an object"
+    groups = [key for key in _GROUP_KEYS if key in spec]
+    if groups:
+        if len(spec) != 1:
+            return f"{path}: a group holds exactly one of all/any/not and nothing else"
+        key = groups[0]
+        if key == "not":
+            return filter_spec_error(spec["not"], f"{path}.not")
+        items = spec[key]
+        if not isinstance(items, list) or not items:
+            return f"{path}.{key}: must be a non-empty list"
+        return next((err for i, item in enumerate(items) if (err := filter_spec_error(item, f"{path}.{key}[{i}]"))), None)
+    field = spec.get("field")
+    if not isinstance(field, str) or not field.strip():
+        return f"{path}: field must be a non-empty string"
+    ops = [key for key in spec if key != "field"]
+    if len(ops) != 1 or ops[0] not in _LEAF_OPERATOR_KEYS:
+        return f"{path}: needs exactly one operator ({', '.join(sorted(_LEAF_OPERATOR_KEYS))})"
+    error = _leaf_operand_error(ops[0], spec[ops[0]])
+    return f"{path}: {error}" if error else None
+
+
+def _not_previewable(spec: Any) -> bool:
+    """True when a leaf reads files (``in_file``) or request headers, which a sample cannot supply."""
     if isinstance(spec, list):
-        return any(_reads_files(item) for item in spec)
+        return any(_not_previewable(item) for item in spec)
     if not isinstance(spec, dict):
         return False
-    return "in_file" in spec or any(_reads_files(spec.get(key)) for key in ("all", "any", "not") if key in spec)
+    field = spec.get("field")
+    if "in_file" in spec or (isinstance(field, str) and field.strip().split(".")[0] == "headers"):
+        return True
+    return any(_not_previewable(spec.get(key)) for key in _GROUP_KEYS if key in spec)
 
 
 class WebhookRouteProcessor:
@@ -186,19 +249,20 @@ class WebhookRouteProcessor:
 
         Returns ``{field, op, matched, reason}`` without echoing payload values. Reasons:
         ``matched``, ``missing_field`` (field absent), ``field_present`` (absence was required),
-        ``value_mismatch``, ``group_failed`` (``all``/``any``/``not``), ``invalid``, ``not_previewable``.
+        ``value_mismatch``, ``group_failed`` (``all``/``any``/``not``), ``invalid`` (``filter_spec_error``),
+        ``not_previewable`` (``in_file`` or ``headers.*``, which a sample cannot supply).
         """
-        if not isinstance(spec, dict):
-            return {"field": None, "op": None, "matched": False, "reason": "invalid"}
-        if _reads_files(spec):
+        if filter_spec_error(spec) is not None:
+            leaf = isinstance(spec, dict) and not any(key in spec for key in _GROUP_KEYS)
+            field = spec.get("field") if leaf and isinstance(spec.get("field"), str) else None
+            return {"field": field, "op": None, "matched": False, "reason": "invalid"}
+        if _not_previewable(spec):
             return {"field": spec.get("field"), "op": _leaf_operator(spec), "matched": False, "reason": "not_previewable"}
-        if any(key in spec for key in ("all", "any", "not")):
-            op = next(key for key in ("all", "any", "not") if key in spec)
+        if any(key in spec for key in _GROUP_KEYS):
+            op = next(key for key in _GROUP_KEYS if key in spec)
             ok = self.filter_matches(spec, payload, event_type, headers)
             return {"field": None, "op": op, "matched": ok, "reason": "matched" if ok else "group_failed"}
         field, op = spec.get("field"), _leaf_operator(spec)
-        if op is None:
-            return {"field": field, "op": None, "matched": False, "reason": "invalid"}
         ok = self.filter_matches(spec, payload, event_type, headers)
         if ok:
             reason = "matched"

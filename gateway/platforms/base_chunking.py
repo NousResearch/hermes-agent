@@ -3,7 +3,17 @@
 from typing import Callable, Optional
 
 from gateway.platforms.helpers import (
-    fence_state_after, table_header_to_repeat, table_rollback_point, table_row_start)
+    fence_state_after, is_table_row, table_header_to_repeat, table_rollback_point, table_row_start)
+
+
+def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure):
+    """Ignore a cut line's tail without joining the old separator to a new row."""
+    if mid_line:
+        chunk = body.partition("\n")[2]
+        if (carried and is_table_row(remaining.partition("\n")[0])
+                and all(is_table_row(line) for line in chunk.splitlines())):
+            return carried
+    return table_header_to_repeat(chunk, remaining, limit, measure)
 
 
 def _open_link_bracket(text: str) -> int:
@@ -129,9 +139,8 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         # Walk only chunk_body (not the prepended prefix) for the fence state.
         in_code, lang = fence_state_after(chunk_body, carry_lang is not None, carry_lang or "")
         carry_lang = lang if in_code else None
-        # A cut line's tail is not a header even when a separator follows it: search after it.
-        header_scope = prefix + chunk_body.partition("\n")[2] if mid_line else full_chunk
-        carry_header = None if in_code else table_header_to_repeat(header_scope, remaining, max_length // 4, _len)
+        carry_header = None if in_code else _next_table_header(
+            chunk_body, full_chunk, mid_line, carry_header, remaining, max_length // 4, _len)
         mid_line = not chunk_body.endswith("\n") and "\n" not in rest[:len(rest) - len(remaining)]
         # Close the orphaned fence so the chunk stands alone.
         chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)

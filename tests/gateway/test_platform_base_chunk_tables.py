@@ -71,6 +71,15 @@ def test_long_row_and_pipeless_table_split_between_rows_with_header():
 
 
 
+def test_cut_data_row_does_not_promote_a_separator_to_header():
+    rows = [f"| r{i} | v |" for i in range(400)]
+    dash = "| --- | --- |"
+    text = "\n".join([HEADER, *rows[:175], "| long | " + "X" * 2600 + " |", dash, *rows[175:]])
+    chunks = BasePlatformAdapter.truncate_message(text, 2000)
+    assert sum(c.count(dash) for c in chunks) == 1
+    assert all(c.startswith(HEADER) for c in chunks if "| r" in c)
+
+
 def test_cut_header_line_tail_is_never_repeated_as_a_header():
     """A header line too long for one chunk is cut mid-line; its tail fragment sits above the
     separator but is not a header, so it is sent once. A later complete table still repeats."""

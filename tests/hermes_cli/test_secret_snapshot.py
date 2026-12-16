@@ -264,7 +264,7 @@ def test_a_blank_value_reads_as_unset():
 
 
 def test_a_source_value_holds_authority_only_where_both_records_agree(home, monkeypatch):
-    # A read racing a refresh: the restore record is already the new one, the values record still the old.
+    # The restore record names a value the values record does not hold: the name is no authority.
     (home / ".env").write_text("K=dotenv\n")
     monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), {"K": "old-fill"})
     monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), {"K": "new-override"})

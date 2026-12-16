@@ -412,9 +412,14 @@ fn temp_file_name(prefix: &str, extension: &str) -> String {
     }
 }
 
-/// Read a file while enforcing a hard byte cap before allocation.
-pub(crate) fn read_file_bounded(path: &Path, limit: usize, label: &str) -> HermesResult<Vec<u8>> {
-    let metadata = std::fs::metadata(path)?;
+/// Read an already-open regular file while enforcing a hard byte cap.
+pub(crate) fn read_open_file_bounded(
+    file: std::fs::File,
+    path: &Path,
+    limit: usize,
+    label: &str,
+) -> HermesResult<Vec<u8>> {
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(HermesError::Validation(format!(
             "{label} path '{}' is not a regular file",
@@ -428,7 +433,6 @@ pub(crate) fn read_file_bounded(path: &Path, limit: usize, label: &str) -> Herme
             path.display()
         )));
     }
-    let file = std::fs::File::open(path)?;
     let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
     let mut reader = file.take(cap);
     let mut payload = Vec::new();
@@ -440,4 +444,63 @@ pub(crate) fn read_file_bounded(path: &Path, limit: usize, label: &str) -> Herme
         )));
     }
     Ok(payload)
+}
+
+/// Read a confined file while enforcing a hard byte cap before allocation.
+pub(crate) fn read_file_bounded(path: &Path, limit: usize, label: &str) -> HermesResult<Vec<u8>> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file_name = path.file_name().ok_or_else(|| {
+        HermesError::Validation(format!(
+            "{label} path '{}' has no file name",
+            path.display()
+        ))
+    })?;
+    let policy = hermes_security::PathPolicy::new(parent)?;
+    let (file, resolved) = policy.open_read_resolved(Path::new(file_name))?;
+    read_open_file_bounded(file, &resolved, limit, label)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_file_bounded_accepts_absolute_temp_media_paths() {
+        let file = TempMediaFile::create("read-test", "wav", b"audio").unwrap();
+        assert_eq!(
+            read_file_bounded(file.path(), 5, "test input").unwrap(),
+            b"audio"
+        );
+        let error = read_file_bounded(file.path(), 4, "test input").unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Provider(message) if message.contains("exceeding the 4-byte limit")),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_reads_reject_symlinks_and_non_regular_files() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("audio.wav"), b"audio").unwrap();
+        let link = directory.path().join("link.wav");
+        symlink("audio.wav", &link).unwrap();
+        let error = read_file_bounded(&link, 16, "test input").unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+
+        let error = read_file_bounded(directory.path(), 16, "test input").unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        let file = std::fs::File::open(directory.path()).unwrap();
+        let error = read_open_file_bounded(file, directory.path(), 16, "test input").unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Validation(message) if message.contains("is not a regular file")),
+            "{error:?}"
+        );
+    }
 }

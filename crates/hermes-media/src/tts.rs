@@ -661,7 +661,16 @@ impl TtsProvider for CommandTtsProvider {
         })
         .await?;
         let audio = if let Some(file) = output_file.as_ref() {
-            read_file_bounded(file.path(), MAX_AUDIO_BYTES, "TTS output")?
+            let path = file.path().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                read_file_bounded(&path, MAX_AUDIO_BYTES, "TTS output")
+            })
+            .await
+            .map_err(|error| {
+                HermesError::Io(std::io::Error::other(format!(
+                    "TTS output read task failed: {error}"
+                )))
+            })??
         } else {
             output.stdout
         };

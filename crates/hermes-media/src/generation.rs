@@ -287,14 +287,8 @@ pub fn write_generated_image(
     image: &GeneratedImage,
 ) -> HermesResult<PathBuf> {
     validate_image_bytes(&image.bytes, "generated image")?;
-    let target = path_policy.check_write(relative_path)?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Re-check after directory creation so symlinked parents and targets are refused.
-    let target = path_policy.check_write(relative_path)?;
-    std::fs::write(&target, &image.bytes)?;
-    Ok(target)
+    let outcome = path_policy.write_atomic_with_status(relative_path, &image.bytes, true)?;
+    Ok(outcome.path)
 }
 
 /// OpenAI image provider (`POST /v1/images/generations`).
@@ -1204,4 +1198,55 @@ fn extract_video_url(value: &Value) -> Option<String> {
         .iter()
         .find_map(|pointer| value.pointer(pointer).and_then(Value::as_str))
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn generated_image() -> GeneratedImage {
+        GeneratedImage {
+            bytes: b"generated image".to_vec(),
+            mime_type: "image/png".to_owned(),
+            revised_prompt: None,
+        }
+    }
+
+    #[test]
+    fn generated_image_write_creates_nested_parents() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let target = write_generated_image(
+            &policy,
+            Path::new("nested/images/output.png"),
+            &generated_image(),
+        )
+        .unwrap();
+        assert_eq!(target, policy.root().join("nested/images/output.png"));
+        assert_eq!(std::fs::read(target).unwrap(), b"generated image");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_image_write_rejects_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        std::fs::write(directory.path().join("original.png"), b"original").unwrap();
+        symlink("original.png", directory.path().join("linked.png")).unwrap();
+        symlink("missing.png", directory.path().join("dangling.png")).unwrap();
+
+        for path in ["linked.png", "dangling.png"] {
+            let error =
+                write_generated_image(&policy, Path::new(path), &generated_image()).unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        }
+        assert_eq!(
+            std::fs::read(directory.path().join("original.png")).unwrap(),
+            b"original"
+        );
+        assert!(!directory.path().join("missing.png").exists());
+    }
 }

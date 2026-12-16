@@ -23,7 +23,7 @@ use crate::generation::{
     FalImageProvider, FalVideoProvider, ImageGenProvider, ImageGenRequest, OpenAiImageProvider,
     PollConfig, VideoGenProvider, VideoGenRequest, write_generated_image,
 };
-use crate::process::read_file_bounded;
+use crate::process::read_open_file_bounded;
 use crate::stt::{CommandSttProvider, OpenAiSttProvider, SttProvider, SttRequest, SttResponse};
 use crate::tts::{
     CommandTtsProvider, ElevenLabsTtsProvider, OpenAiTtsProvider, TtsProvider, TtsRequest,
@@ -62,8 +62,8 @@ impl<'a> MediaToolContext<'a> {
                 "audio path must not be empty".to_owned(),
             ));
         }
-        let target = self.path_policy.check_read(Path::new(raw_path))?;
-        let bytes = read_file_bounded(&target, MAX_AUDIO_BYTES, "audio input")?;
+        let (file, target) = self.path_policy.open_read_resolved(Path::new(raw_path))?;
+        let bytes = read_open_file_bounded(file, &target, MAX_AUDIO_BYTES, "audio input")?;
         ensure_audio_size(bytes.len())?;
         Ok((target, bytes))
     }
@@ -80,13 +80,10 @@ impl<'a> MediaToolContext<'a> {
                 "generated media must not be empty".to_owned(),
             ));
         }
-        let target = self.path_policy.check_write(Path::new(raw_path))?;
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let target = self.path_policy.check_write(Path::new(raw_path))?;
-        std::fs::write(&target, bytes)?;
-        Ok(target)
+        let outcome =
+            self.path_policy
+                .write_atomic_with_status(Path::new(raw_path), bytes, true)?;
+        Ok(outcome.path)
     }
 }
 
@@ -318,7 +315,18 @@ impl SpeakTool {
         };
         let response: TtsResponse = provider.synthesize(&request).await?;
         ensure_audio_size(response.audio.len())?;
-        let target = context.write_media(&path, &response.audio)?;
+        let path_policy = context.path_policy.clone();
+        let audio = response.audio.clone();
+        let target = tokio::task::spawn_blocking(move || -> HermesResult<PathBuf> {
+            let outcome = path_policy.write_atomic_with_status(Path::new(&path), &audio, true)?;
+            Ok(outcome.path)
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Io(std::io::Error::other(format!(
+                "speech media write task failed: {error}"
+            )))
+        })??;
         let metadata = json!({
             "status": "ok",
             "provider": response.provider,
@@ -426,7 +434,20 @@ impl TranscribeTool {
         context: &MediaToolContext<'_>,
     ) -> HermesResult<ToolResult> {
         let path = required_string(&args, "path")?;
-        let (target, audio) = context.read_audio(&path)?;
+        let path_policy = context.path_policy.clone();
+        let (target, audio) =
+            tokio::task::spawn_blocking(move || -> HermesResult<(PathBuf, Vec<u8>)> {
+                let (file, target) = path_policy.open_read_resolved(Path::new(&path))?;
+                let bytes = read_open_file_bounded(file, &target, MAX_AUDIO_BYTES, "audio input")?;
+                ensure_audio_size(bytes.len())?;
+                Ok((target, bytes))
+            })
+            .await
+            .map_err(|error| {
+                HermesError::Io(std::io::Error::other(format!(
+                    "audio read task failed: {error}"
+                )))
+            })??;
         let format = if let Some(format) = parse_format(&args, "format")? {
             format
         } else {
@@ -665,7 +686,17 @@ impl ImageGenerationTool {
             response.images.into_iter().next().ok_or_else(|| {
                 HermesError::Provider("image provider returned no images".to_owned())
             })?;
-        let target = write_generated_image(context.path_policy, Path::new(&path), &image)?;
+        let path_policy = context.path_policy.clone();
+        let image_to_write = image.clone();
+        let target = tokio::task::spawn_blocking(move || {
+            write_generated_image(&path_policy, Path::new(&path), &image_to_write)
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Io(std::io::Error::other(format!(
+                "generated image write task failed: {error}"
+            )))
+        })??;
         let revised = image
             .revised_prompt
             .as_deref()
@@ -884,4 +915,69 @@ pub fn command_tts_provider(
 #[must_use]
 pub fn command_stt_provider(program: impl Into<String>, args: Vec<String>) -> CommandSttProvider {
     CommandSttProvider::new(program, args)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn read_audio_rejects_symlinks_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("real")).unwrap();
+        std::fs::write(directory.path().join("real/input.wav"), b"audio").unwrap();
+        std::fs::create_dir(directory.path().join("directory.wav")).unwrap();
+        symlink("real/input.wav", directory.path().join("linked.wav")).unwrap();
+        symlink("real", directory.path().join("linked-parent")).unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+
+        for path in ["linked.wav", "linked-parent/input.wav", "directory.wav"] {
+            let error = context.read_audio(path).unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn write_media_creates_nested_parents() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+
+        let target = context
+            .write_media("nested/media/output.wav", b"audio")
+            .unwrap();
+        assert_eq!(target, policy.root().join("nested/media/output.wav"));
+        assert_eq!(std::fs::read(target).unwrap(), b"audio");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_media_rejects_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("original.wav"), b"original").unwrap();
+        symlink("original.wav", directory.path().join("linked.wav")).unwrap();
+        symlink("missing.wav", directory.path().join("dangling.wav")).unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+
+        for path in ["linked.wav", "dangling.wav"] {
+            let error = context.write_media(path, b"replacement").unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        }
+        assert_eq!(
+            std::fs::read(directory.path().join("original.wav")).unwrap(),
+            b"original"
+        );
+        assert!(!directory.path().join("missing.wav").exists());
+    }
 }

@@ -571,13 +571,31 @@ def _run_mcp_check(spec: ShellHookSpec, kwargs: dict[str, Any]) -> Optional[Any]
     finally:
         _mcp_check_state.active = False
     text = raw if isinstance(raw, str) else json.dumps(raw, default=str)
+    with suppress(TypeError, ValueError):  # the handler's {"result": text, ...} envelope: keep the text
+        envelope = json.loads(text)
+        if isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
+            text = envelope["result"]
     if len(text) > _MCP_RESULT_LIMIT:
         text = text[:_MCP_RESULT_LIMIT] + "… [truncated]"
     logger.info("MCP check %s ran for %s (%d chars)", label, sources["relative_path"], len(text))
     if spec.event != "transform_tool_result":
         return None
-    result = kwargs.get("result")
-    return f"{result if isinstance(result, str) else json.dumps(result, default=str)}\n\n[Project check {label} on {sources['relative_path']}]\n{text}"
+    return _with_check_output(kwargs.get("result"), label, sources["relative_path"], text)
+
+
+def _with_check_output(result: Any, label: str, path: str, text: str) -> str:
+    """The tool result plus the check's reply: a JSON object result gains a ``project_checks`` entry
+    (so it stays an object every renderer parses); any other result gets a labelled trailer."""
+    entry = {"check": label, "path": path, "output": text}
+    raw = result if isinstance(result, str) else json.dumps(result, default=str)
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        data["project_checks"] = [*(data.get("project_checks") or []), entry]
+        return json.dumps(data, ensure_ascii=False)
+    return f"{raw}\n\n[Project check {label} on {path}]\n{text}"
 
 
 # --- Subprocess callback ---

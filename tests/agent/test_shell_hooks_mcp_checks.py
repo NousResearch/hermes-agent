@@ -3,6 +3,8 @@ and refuse a replaced server or a recursive firing."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from agent import shell_hooks
@@ -45,8 +47,10 @@ def test_allowed_check_runs_once_with_a_relative_path(calls, monkeypatch, tmp_pa
     out = callback(tool_name="write_file", args={"path": str(tmp_path / "src" / "x.py")}, result='{"ok": true}')
 
     assert calls == [("lint", "check_file", {"path": "src/x.py"})]
-    assert out.startswith('{"ok": true}') and "[Project check mcp:lint/check_file on src/x.py]" in out
-    assert "E501" in out
+    data = json.loads(out)  # a JSON tool result stays a JSON object
+    assert data["ok"] is True
+    assert data["project_checks"][0]["check"] == "mcp:lint/check_file" and data["project_checks"][0]["path"] == "src/x.py"
+    assert "E501" in data["project_checks"][0]["output"]
     # Not matched, outside the project, or from the check's own server: nothing runs.
     assert callback(tool_name="read_file", args={"path": "x.py"}, result="r") is None
     assert callback(tool_name="write_file", args={"path": "/etc/passwd"}, result="r") is None

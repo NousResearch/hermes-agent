@@ -273,9 +273,17 @@ def _freeze_gits(proc, observed: int, frozen: list) -> None:
 
 def _thaw(frozen: list) -> None:
     """Resume the still-running processes in ``frozen`` (a dead one needs nothing) and forget them all."""
+    failures = []
     while frozen:
-        with contextlib.suppress(psutil.NoSuchProcess):
-            frozen.pop().resume()
+        child = frozen.pop()
+        try:
+            child.resume()
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, OSError) as exc:
+            failures.append(f"pid {child.pid}: {exc}")
+    if failures:
+        raise RuntimeError("Could not resume paused Git workers: " + "; ".join(failures))
 
 
 HOLD_SETTLE_SECONDS = 30.0

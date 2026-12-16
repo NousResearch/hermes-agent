@@ -244,7 +244,7 @@ impl CronScheduler {
                 "cron job platform must not be empty".to_owned(),
             ));
         }
-        if platform.trim().len() > MAX_CRON_PLATFORM_BYTES {
+        if platform.len() > MAX_CRON_PLATFORM_BYTES {
             return Err(HermesError::Validation(format!(
                 "cron job platform exceeds maximum length of {MAX_CRON_PLATFORM_BYTES} bytes"
             )));
@@ -2120,6 +2120,12 @@ mod tests {
         let long_platform = "p".repeat(MAX_CRON_PLATFORM_BYTES + 1);
         assert!(matches!(
             scheduler.create_job("ok", "* * * * *", "work", &long_platform, None),
+            Err(HermesError::Validation(_))
+        ));
+
+        let padded_platform = " ".repeat(MAX_CRON_PLATFORM_BYTES + 1) + "cli";
+        assert!(matches!(
+            scheduler.create_job("ok", "* * * * *", "work", &padded_platform, None),
             Err(HermesError::Validation(_))
         ));
 

@@ -449,7 +449,8 @@ fn search_files_blocking(
                 return Ok(ControlFlow::Break(()));
             }
             let mut bytes = Vec::new();
-            let read_limit = SEARCH_MAX_FILE_BYTES.saturating_add(1);
+            let remaining = SEARCH_MAX_SCANNED_BYTES.saturating_sub(bytes_scanned);
+            let read_limit = SEARCH_MAX_FILE_BYTES.min(remaining).saturating_add(1);
             if let Err(error) = file.take(read_limit).read_to_end(&mut bytes) {
                 tracing::warn!(
                     path = %display_path.display(),

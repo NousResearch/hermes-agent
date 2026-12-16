@@ -665,7 +665,7 @@ function applyDeferredPickOutcome(
             sys(t('slashCmd.session.model.confirmStale'))
           }
         },
-        (error: unknown) => sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+        (error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)
       )
     )
   }

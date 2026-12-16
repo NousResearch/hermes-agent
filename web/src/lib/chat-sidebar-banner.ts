@@ -7,6 +7,8 @@
 
 import { gatewayFailureKind, WS_CLOSE_GATEWAY_LOST, WS_CLOSE_GATEWAY_UNAVAILABLE, isRelayGatewayCloseCode } from '@hermes/shared'
 
+import { SESSION_TOKEN_UNAVAILABLE } from '@/lib/gatewayClient'
+
 /** The side panel could not connect; the chat itself is unaffected. */
 export const SIDECAR_DISCONNECTED_MESSAGE =
   'The chat side panel (model and tool activity) could not connect. Chat still works. Click Reconnect side panel to try again.'
@@ -55,8 +57,7 @@ export function sidecarErrorMessage(raw: string): string {
   if (kind === 'no_reply') {
     return SIDECAR_NO_REPLY_MESSAGE
   }
-  // The sidecar's own token fetch (no socket yet) is also "could not connect".
-  return kind || raw.includes('Session token not available') ? SIDECAR_DISCONNECTED_MESSAGE : raw
+  return kind || raw.includes(SESSION_TOKEN_UNAVAILABLE) ? SIDECAR_DISCONNECTED_MESSAGE : raw
 }
 
 /** Parsed credential warning from the gateway's `_probe_credentials`. */

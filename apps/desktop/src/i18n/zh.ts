@@ -296,7 +296,13 @@ export const zhOverrides = {
         status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
       openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
-      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。'
+      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。',
+      gatewayNoReply: 'Hermes 响应时间过长，可能正忙。请稍后重试。',
+      gatewayDisconnected: '与 Hermes 的连接已断开。它会自动重新连接；请稍后重试。',
+      gatewayConnectionChanged: '处理过程中 Hermes 重新连接了。请重试。',
+      gatewayNotConnected: 'Hermes 尚未连接。请稍后重试。',
+      gatewayUnreachable: '无法连接到 Hermes。请确认它正在运行，然后重试。',
+      gatewayRestarting: 'Hermes 正在重启。请稍后重试。'
     },
     voice: {
       configureSpeechToText: '配置语音转文字后即可使用语音模式。',

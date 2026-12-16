@@ -680,12 +680,7 @@ mod tests {
         );
         assert_eq!(value["status"], "ok");
         assert_eq!(value["response"]["results"][0]["title"], "Hermes");
-        assert!(
-            value["endpoint"]
-                .as_str()
-                .unwrap()
-                .contains("q=hermes+agent")
-        );
+        assert_eq!(value["endpoint"], format!("{endpoint}/search"));
     }
 
     #[cfg(unix)]

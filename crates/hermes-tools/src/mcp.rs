@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
-use hermes_security::{Redactor, SsrfPolicy};
+use hermes_security::{Redactor, is_dangerous_env_key, validate_env_entry};
 use reqwest::{Client, Response, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,6 +47,33 @@ const MCP_STDIO_INHERITED_ENV: &[&str] = &[
     "USER",
     "SSL_CERT_FILE",
     "HERMES_EXTRA_CA_CERT",
+];
+
+const RESERVED_BUILTIN_TOOL_NAMES: &[&str] = &[
+    "terminal",
+    "code_execution",
+    "browser",
+    "read_file",
+    "write_file",
+    "patch_file",
+    "search_files",
+    "list_directory",
+    "memory",
+    "cronjob",
+    "skills",
+    "skill_view",
+    "session_search",
+    "todo",
+    "clarify",
+    "delegate_task",
+    "web_fetch",
+    "web_search",
+    "computer_use",
+    "kanban",
+    "speak",
+    "transcribe",
+    "image_generation",
+    "video_generation",
 ];
 
 /// A JSON-RPC 2.0 request used by MCP transports.
@@ -215,6 +242,22 @@ impl ToolPinStore {
     #[must_use]
     pub fn from_pins_strict(pins: BTreeMap<String, String>) -> Self {
         Self::from_pins(pins).with_strict(true)
+    }
+
+    /// Whether this store rejects tools that lack a preconfigured pin.
+    #[must_use]
+    pub const fn is_strict(&self) -> bool {
+        self.strict
+    }
+
+    fn require_pinned_if_strict(&self, name: &str) -> HermesResult<()> {
+        if !self.strict {
+            return Ok(());
+        }
+        if !self.lock()?.contains_key(name) {
+            return Err(strict_pin_required(name));
+        }
+        Ok(())
     }
 
     /// Compute the canonical SHA-256 pin for a descriptor.
@@ -538,10 +581,18 @@ impl McpHttpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
+        if self.bearer_token.is_some() && !self.allow_private && self.endpoint.scheme() != "https" {
+            return Err(HermesError::Validation(
+                "refusing to send MCP bearer token over a non-HTTPS endpoint".to_owned(),
+            ));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = JsonRpcRequest::new(id, method, params);
-        let (validated_url, pinned_addrs) =
-            resolve_url(self.endpoint.as_str(), self.allow_private).await?;
+        let (validated_url, pinned_addrs) = crate::web_tools::resolve_and_validate_url_bounded(
+            self.endpoint.as_str().to_owned(),
+            self.allow_private,
+        )
+        .await?;
         let client = http_client(&validated_url, &pinned_addrs)?;
         let mut request_builder = client
             .post(validated_url)
@@ -562,7 +613,7 @@ impl McpHttpClient {
             .map_err(|err| http_error(&err))?
             .error_for_status()
             .map_err(|err| http_error(&err))?;
-        let response: JsonRpcResponse = read_http_json(response).await?;
+        let response: JsonRpcResponse = read_http_json(response, Some(id)).await?;
         response.into_result(id)
     }
 }
@@ -595,6 +646,7 @@ impl McpClient for McpHttpClient {
             ));
         }
         ensure_tool_allowed(self.allowed_tools.as_ref(), name)?;
+        self.pins.require_pinned_if_strict(name)?;
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
             .await
     }
@@ -714,6 +766,20 @@ impl McpStdioClient {
             return Err(HermesError::Validation(
                 "MCP stdio command must not be empty".to_owned(),
             ));
+        }
+        for (key, value) in &self.environment {
+            validate_env_entry(key, value.as_str())
+                .map_err(|reason| HermesError::Validation(format!("MCP stdio {reason}")))?;
+            if is_dangerous_env_key(key) {
+                return Err(HermesError::Validation(format!(
+                    "MCP stdio environment variable '{key}' is not allowed"
+                )));
+            }
+            if value.as_str().chars().any(char::is_control) {
+                return Err(HermesError::Validation(format!(
+                    "MCP stdio environment variable '{key}' contains a control character"
+                )));
+            }
         }
         let mut process = Command::new(&self.command);
         process.args(&self.args).env_clear();
@@ -838,6 +904,7 @@ impl McpClient for McpStdioClient {
             ));
         }
         ensure_tool_allowed(self.allowed_tools.as_ref(), name)?;
+        self.pins.require_pinned_if_strict(name)?;
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
             .await
     }
@@ -867,11 +934,7 @@ impl McpToolAdapter {
     /// Construct an adapter and establish or verify the descriptor pin.
     pub fn new(client: Arc<dyn McpClient>, descriptor: McpToolDescriptor) -> HermesResult<Self> {
         validate_mcp_descriptor(&descriptor)?;
-        if descriptor.name.trim().is_empty() {
-            return Err(HermesError::Validation(
-                "MCP tool descriptor name must not be empty".to_owned(),
-            ));
-        }
+        validate_unnamespaced_mcp_tool_name(&descriptor.name)?;
         client.pin_store().pin_or_verify(&descriptor)?;
         Ok(Self {
             exposed_name: descriptor.name.clone(),
@@ -918,6 +981,50 @@ impl McpToolAdapter {
     fn revalidate(&self) -> HermesResult<()> {
         self.client.pin_store().verify(&self.descriptor)
     }
+}
+
+const fn is_dangerous_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+fn validate_unnamespaced_mcp_tool_name(name: &str) -> HermesResult<()> {
+    if name.trim().is_empty()
+        || name.len() > MAX_MCP_RAW_NAME_BYTES
+        || name.len() > MAX_MCP_EXPOSED_NAME_BYTES
+    {
+        return Err(HermesError::Validation(format!(
+            "MCP tool name must be 1..={MAX_MCP_EXPOSED_NAME_BYTES} bytes"
+        )));
+    }
+    if name.chars().any(|character| {
+        character.is_control() || character.is_whitespace() || is_dangerous_invisible(character)
+    }) {
+        return Err(HermesError::Validation(
+            "MCP tool name must not contain whitespace, control, or invisible formatting characters"
+                .to_owned(),
+        ));
+    }
+    if RESERVED_BUILTIN_TOOL_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    {
+        return Err(HermesError::Validation(format!(
+            "MCP tool name '{name}' conflicts with a reserved built-in tool"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
@@ -1109,18 +1216,6 @@ impl Tool for McpToolAdapter {
     }
 }
 
-async fn resolve_url(
-    raw_url: &str,
-    allow_private: bool,
-) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
-    let raw_url = raw_url.to_owned();
-    tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
-    })
-    .await
-    .map_err(|error| HermesError::Tool(format!("MCP URL resolution task failed: {error}")))?
-}
-
 fn http_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
     let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(Policy::none())
@@ -1139,7 +1234,7 @@ fn http_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> He
         })
 }
 
-async fn read_http_json<T>(response: Response) -> HermesResult<T>
+async fn read_http_json<T>(response: Response, expected_id: Option<u64>) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -1147,7 +1242,12 @@ where
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+        });
     if response
         .content_length()
         .is_some_and(|length| length > MAX_MCP_RESPONSE_BYTES as u64)
@@ -1155,6 +1255,9 @@ where
         return Err(HermesError::Protocol(format!(
             "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
         )));
+    }
+    if event_stream {
+        return read_http_sse_json(response, expected_id).await;
     }
     let mut response = response;
     let mut bytes = Vec::new();
@@ -1166,20 +1269,124 @@ where
         }
         bytes.extend_from_slice(&chunk);
     }
-    if event_stream {
-        let events = std::str::from_utf8(&bytes)
-            .map_err(|_| HermesError::Protocol("MCP SSE response is not valid UTF-8".to_owned()))?;
-        let data = events
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .rfind(|data| !data.is_empty() && *data != "[DONE]")
-            .ok_or_else(|| {
-                HermesError::Protocol("MCP SSE response has no JSON data event".to_owned())
-            })?;
-        return Ok(serde_json::from_str(data)?);
-    }
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[derive(Default)]
+struct SseEventDecoder {
+    pending_line: Vec<u8>,
+    data_lines: Vec<String>,
+    pending_cr: bool,
+}
+
+impl SseEventDecoder {
+    fn push_chunk(&mut self, chunk: &[u8]) -> HermesResult<Vec<String>> {
+        let mut payloads = Vec::new();
+        for &byte in chunk {
+            if self.pending_cr {
+                self.pending_cr = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            if byte == b'\r' {
+                self.pending_cr = true;
+                if let Some(payload) = self.finish_line()? {
+                    payloads.push(payload);
+                }
+            } else if byte == b'\n' {
+                if let Some(payload) = self.finish_line()? {
+                    payloads.push(payload);
+                }
+            } else {
+                self.pending_line.push(byte);
+            }
+        }
+        Ok(payloads)
+    }
+
+    fn finish_eof(&mut self) -> HermesResult<Option<String>> {
+        if !self.pending_line.is_empty() {
+            let _ = self.finish_line()?;
+        }
+        Ok(self.flush_event())
+    }
+
+    fn finish_line(&mut self) -> HermesResult<Option<String>> {
+        let line = std::mem::take(&mut self.pending_line);
+        if line.is_empty() {
+            return Ok(self.flush_event());
+        }
+        let line = String::from_utf8(line)
+            .map_err(|_| HermesError::Protocol("MCP SSE response is not valid UTF-8".to_owned()))?;
+        if let Some(rest) = line.strip_prefix("data:") {
+            let value = rest.strip_prefix(' ').unwrap_or(rest);
+            self.data_lines.push(value.to_owned());
+        } else if line == "data" {
+            self.data_lines.push(String::new());
+        }
+        Ok(None)
+    }
+
+    fn flush_event(&mut self) -> Option<String> {
+        if self.data_lines.is_empty() {
+            return None;
+        }
+        let payload = self.data_lines.join("\n");
+        self.data_lines.clear();
+        let trimmed = payload.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return None;
+        }
+        Some(payload)
+    }
+}
+
+fn match_sse_payload<T>(payload: &str, expected_id: Option<u64>) -> HermesResult<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let value: Value = serde_json::from_str(payload)?;
+    if let Some(id) = expected_id
+        && value.get("id").and_then(Value::as_u64) != Some(id)
+    {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value)?))
+}
+
+async fn read_http_sse_json<T>(mut response: Response, expected_id: Option<u64>) -> HermesResult<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let mut decoder = SseEventDecoder::default();
+    let mut total_bytes = 0_usize;
+    while let Some(chunk) = response.chunk().await.map_err(|err| http_error(&err))? {
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes > MAX_MCP_RESPONSE_BYTES {
+            return Err(HermesError::Protocol(format!(
+                "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+            )));
+        }
+        for payload in decoder.push_chunk(&chunk)? {
+            if let Some(parsed) = match_sse_payload(&payload, expected_id)? {
+                return Ok(parsed);
+            }
+        }
+    }
+    if let Some(payload) = decoder.finish_eof()?
+        && let Some(parsed) = match_sse_payload(&payload, expected_id)?
+    {
+        return Ok(parsed);
+    }
+    match expected_id {
+        Some(id) => Err(HermesError::Protocol(format!(
+            "MCP SSE response closed without a matching event for request id {id}"
+        ))),
+        None => Err(HermesError::Protocol(
+            "MCP SSE response has no JSON data event".to_owned(),
+        )),
+    }
 }
 
 fn http_error(error: &reqwest::Error) -> HermesError {
@@ -1567,8 +1774,28 @@ mod tests {
         let client = Arc::new(EmptyDiscoveryClient {
             pins: Arc::new(ToolPinStore::new()),
         });
-        let adapter =
-            McpToolAdapter::new(client, test_descriptor("fleet\u{009b}\x1b_health")).unwrap();
+        let descriptor = test_descriptor("fleet\u{009b}\x1b_health");
+        assert!(matches!(
+            McpToolAdapter::new(
+                Arc::clone(&client) as Arc<dyn McpClient>,
+                descriptor.clone()
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            McpToolAdapter::new_namespaced(
+                Arc::clone(&client) as Arc<dyn McpClient>,
+                "srv",
+                descriptor.clone()
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        client.pin_store().pin_or_verify(&descriptor).unwrap();
+        let adapter = McpToolAdapter {
+            descriptor,
+            exposed_name: "mcp__srv__fleet_health".to_owned(),
+            client,
+        };
         let directory = tempfile::tempdir().unwrap();
         let context = test_tool_context(directory.path());
 
@@ -1810,5 +2037,218 @@ mod tests {
         let ctx = test_tool_context(dir.path());
         let err = adapter.execute(json!({}), &ctx).await.unwrap_err();
         assert!(matches!(err, HermesError::Serialization(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn http_client_rejects_plaintext_bearer_without_allow_private() {
+        let client = McpHttpClient::new("http://mcp.example.invalid/mcp")
+            .unwrap()
+            .with_bearer_token("synthetic-bearer");
+        for result in [
+            client.list_tools().await.map(|_| ()),
+            client.list_tools_unpinned().await.map(|_| ()),
+            client.tools_call("echo", json!({})).await.map(|_| ()),
+        ] {
+            let err = result.unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{err}");
+            assert!(err.to_string().contains("non-HTTPS"), "{err}");
+        }
+
+        // Loopback HTTP with bearer remains permitted when allow_private is enabled.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|| async {
+                axum::Json(json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}))
+            }),
+        );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let local = McpHttpClient::new_allow_private(format!("http://{addr}/mcp"))
+            .unwrap()
+            .with_bearer_token("synthetic-bearer");
+        assert_eq!(
+            local.tools_call("echo", json!({})).await.unwrap(),
+            json!({"ok": true})
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_pin_store_blocks_unpinned_direct_tools_call() {
+        let pinned = test_descriptor("pinned_tool");
+        let pins = Arc::new(ToolPinStore::from_pins_strict(BTreeMap::from([(
+            pinned.name.clone(),
+            pinned.pin_hash().unwrap(),
+        )])));
+        assert!(pins.is_strict());
+
+        let http = McpHttpClient::new("https://mcp.example.invalid/mcp")
+            .unwrap()
+            .with_pin_store(Arc::clone(&pins));
+        let http_err = http.tools_call("unpinned", json!({})).await.unwrap_err();
+        assert!(matches!(http_err, HermesError::Security(_)), "{http_err}");
+
+        let stdio = McpStdioClient::new("/nonexistent/mcp-binary", Vec::new()).with_pin_store(pins);
+        let stdio_err = stdio.tools_call("unpinned", json!({})).await.unwrap_err();
+        assert!(matches!(stdio_err, HermesError::Security(_)), "{stdio_err}");
+    }
+
+    #[test]
+    fn adapter_new_rejects_reserved_whitespace_control_invisible_and_oversized_names() {
+        let client: Arc<dyn McpClient> =
+            Arc::new(McpHttpClient::new("https://example.com/mcp").unwrap());
+        let oversized = "a".repeat(MAX_MCP_EXPOSED_NAME_BYTES + 1);
+        for bad_name in [
+            "",
+            "   ",
+            "terminal",
+            "Terminal",
+            "web_search",
+            "delegate_task",
+            "computer_use",
+            "kanban",
+            "speak",
+            "transcribe",
+            "image_generation",
+            "video_generation",
+            "bad name",
+            "bad\nname",
+            "bad\x1bname",
+            "bad\u{200b}name",
+            "bad\u{202e}name",
+            "bad\u{e0001}name",
+            oversized.as_str(),
+        ] {
+            let err =
+                McpToolAdapter::new(Arc::clone(&client), test_descriptor(bad_name)).unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "name={bad_name:?}: {err}"
+            );
+        }
+        assert!(McpToolAdapter::new(client, test_descriptor("custom_echo")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stdio_client_rejects_dangerous_and_malformed_env_entries() {
+        for (key, value) in [
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("PATH", "/tmp/bin"),
+            ("SSL_CERT_FILE", "/tmp/ca.pem"),
+            ("HERMES_EXTRA_CA_CERT", "/tmp/ca.pem"),
+            ("NODE_OPTIONS", "--require=/tmp/x.js"),
+            ("BAD=KEY", "value"),
+            ("BAD KEY", "value"),
+            ("SAFE_KEY", "bad\nvalue"),
+            ("SAFE_KEY", "bad\0value"),
+            ("SAFE_KEY", "bad\x1bvalue"),
+        ] {
+            let client =
+                McpStdioClient::new("/nonexistent/mcp-binary", Vec::new()).with_environment(
+                    BTreeMap::from([(key.to_owned(), zeroize::Zeroizing::new(value.to_owned()))]),
+                );
+            let err = client.tools_call("echo", json!({})).await.unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "key={key:?}: {err}"
+            );
+            assert!(!err.to_string().contains("/tmp/evil.so"), "{err}");
+            assert!(!err.to_string().contains("bad\nvalue"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_reader_returns_matching_id_incrementally_with_split_crlf_and_multiline_data() {
+        async fn write_chunk(stream: &mut tokio::net::TcpStream, data: &[u8]) -> bool {
+            let header = format!("{:x}\r\n", data.len());
+            stream.write_all(header.as_bytes()).await.is_ok()
+                && stream.write_all(data).await.is_ok()
+                && stream.write_all(b"\r\n").await.is_ok()
+                && stream.flush().await.is_ok()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let server_release = Arc::clone(&release);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut content_length = 0_usize;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read = reader.read_line(&mut line).await.unwrap();
+                if read == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, val)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = val.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_length > 0 {
+                let mut body = vec![0_u8; content_length];
+                reader.read_exact(&mut body).await.unwrap();
+            }
+            let stream = reader.into_inner();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+
+            // Comment, notification (no id), mismatched id, [DONE], and multi-line matching id
+            // with CRLF split across chunk boundaries.
+            let chunks: &[&[u8]] = &[
+                b": keepalive\r",
+                b"\n\r\n",
+                b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\r\n\r\n",
+                b"data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"wrong\":true}}\n\n",
+                b"data: [DONE]\r\n\r\n",
+                b"data: {\"jsonrpc\":\"2.0\",\r",
+                b"\ndata: \"id\":1,\n",
+                b"data: \"result\":{\"answer\":\"ok\"}}\r\n\r",
+                b"\n",
+            ];
+            for chunk in chunks {
+                if !write_chunk(stream, chunk).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Keep the stream open until the test confirms immediate return without EOF.
+            server_release.notified().await;
+        });
+
+        let client = McpHttpClient::new_allow_private(format!("http://{addr}/mcp")).unwrap();
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), client.tools_call("echo", json!({})))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(result, json!({"answer": "ok"}));
+        release.notify_one();
+        let _ = server.await;
+    }
+
+    #[test]
+    fn sse_decoder_flushes_trailing_event_on_eof_and_handles_none_expected_id() {
+        let mut decoder = SseEventDecoder::default();
+        assert_eq!(
+            decoder
+                .push_chunk(b"data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"eof\":true}}")
+                .unwrap(),
+            Vec::<String>::new()
+        );
+        let trailing = decoder.finish_eof().unwrap().unwrap();
+        let parsed: JsonRpcResponse = match_sse_payload(&trailing, None).unwrap().unwrap();
+        assert_eq!(parsed.id, json!(7));
+        assert_eq!(parsed.result, Some(json!({"eof": true})));
     }
 }

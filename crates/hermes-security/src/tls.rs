@@ -1,9 +1,15 @@
 //! Additive custom certificate authorities for outbound rustls clients.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use reqwest::{Certificate, ClientBuilder};
+
+type CaCertificateCache = HashMap<Vec<String>, Vec<Certificate>>;
+
+const MAX_EXTRA_CA_CACHE_KEYS: usize = 16;
+static EXTRA_CA_CACHE: OnceLock<Mutex<CaCertificateCache>> = OnceLock::new();
 
 /// Build a reqwest client with Mozilla WebPKI roots and optional PEM CA bundles.
 ///
@@ -13,6 +19,7 @@ use reqwest::{Certificate, ClientBuilder};
 pub fn reqwest_client_builder_with_extra_ca() -> ClientBuilder {
     let mut builder = reqwest::Client::builder().tls_built_in_root_certs(true);
     let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
     for key in ["SSL_CERT_FILE", "HERMES_EXTRA_CA_CERT"] {
         let Some(path) = std::env::var(key)
             .ok()
@@ -22,40 +29,93 @@ pub fn reqwest_client_builder_with_extra_ca() -> ClientBuilder {
             continue;
         };
         if seen.insert(path.clone()) {
-            builder = add_extra_ca_file(builder, key, Path::new(&path)).0;
+            paths.push(path);
         }
+    }
+    if paths.is_empty() {
+        return builder;
+    }
+    let cache = EXTRA_CA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    for certificate in cached_extra_ca_certificates(cache, &paths) {
+        builder = builder.add_root_certificate(certificate);
     }
     builder
 }
 
-fn add_extra_ca_file(mut builder: ClientBuilder, key: &str, path: &Path) -> (ClientBuilder, usize) {
+fn lock_ca_cache(cache: &Mutex<CaCertificateCache>) -> MutexGuard<'_, CaCertificateCache> {
+    match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            guard.clear();
+            cache.clear_poison();
+            guard
+        }
+    }
+}
+
+fn cached_extra_ca_certificates(
+    cache: &Mutex<CaCertificateCache>,
+    paths: &[String],
+) -> Vec<Certificate> {
+    if let Some(certificates) = lock_ca_cache(cache).get(paths).cloned() {
+        return certificates;
+    }
+
+    let mut certificates = Vec::new();
+    for path in paths {
+        certificates.extend(read_extra_ca_certificates(
+            "SSL_CERT_FILE/HERMES_EXTRA_CA_CERT",
+            Path::new(path),
+        ));
+    }
+
+    let mut cache = lock_ca_cache(cache);
+    if let Some(cached) = cache.get(paths) {
+        return cached.clone();
+    }
+    if cache.len() >= MAX_EXTRA_CA_CACHE_KEYS {
+        cache.clear();
+    }
+    cache.insert(paths.to_vec(), certificates.clone());
+    certificates
+}
+
+fn read_extra_ca_certificates(key: &str, path: &Path) -> Vec<Certificate> {
     let pem = match std::fs::read(path) {
         Ok(pem) => pem,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             tracing::debug!(%key, path = %path.display(), "optional CA bundle is absent");
-            return (builder, 0);
+            return Vec::new();
         }
         Err(error) => {
             tracing::warn!(%key, path = %path.display(), %error, "cannot read optional CA bundle");
-            return (builder, 0);
+            return Vec::new();
         }
     };
-    let certificates = match Certificate::from_pem_bundle(&pem) {
-        Ok(certificates) if !certificates.is_empty() => certificates,
+    match Certificate::from_pem_bundle(&pem) {
+        Ok(certificates) if !certificates.is_empty() => {
+            tracing::debug!(%key, path = %path.display(), count = certificates.len(), "loaded additional CA certificates");
+            certificates
+        }
         Ok(_) => {
             tracing::warn!(%key, path = %path.display(), "optional CA bundle contains no PEM certificates");
-            return (builder, 0);
+            Vec::new()
         }
         Err(error) => {
             tracing::warn!(%key, path = %path.display(), %error, "cannot parse optional CA bundle");
-            return (builder, 0);
+            Vec::new()
         }
-    };
+    }
+}
+
+#[cfg(test)]
+fn add_extra_ca_file(mut builder: ClientBuilder, key: &str, path: &Path) -> (ClientBuilder, usize) {
+    let certificates = read_extra_ca_certificates(key, path);
     let count = certificates.len();
     for certificate in certificates {
         builder = builder.add_root_certificate(certificate);
     }
-    tracing::debug!(%key, path = %path.display(), count, "loaded additional CA certificates");
     (builder, count)
 }
 
@@ -134,5 +194,42 @@ CGjSsk8fWb9UmpA8o8Jq8o/qe78mBrp+diMqilX7VJe6xZEsfIQi/BSbOP6hsfO7
         );
         assert_eq!(loaded, 0);
         builder.build().unwrap();
+    }
+
+    #[test]
+    fn extra_ca_cache_reuses_keys_and_inserts_different_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.pem");
+        let second = directory.path().join("second.pem");
+        std::fs::write(&first, format!("{TEST_CA}\n{TEST_CA}")).unwrap();
+        std::fs::write(&second, TEST_CA).unwrap();
+        let cache = Mutex::new(HashMap::new());
+        let first_paths = vec![first.to_string_lossy().into_owned()];
+        let second_paths = vec![second.to_string_lossy().into_owned()];
+
+        assert_eq!(cached_extra_ca_certificates(&cache, &first_paths).len(), 2);
+        std::fs::write(&first, "not a PEM certificate").unwrap();
+        assert_eq!(cached_extra_ca_certificates(&cache, &first_paths).len(), 2);
+        assert_eq!(cached_extra_ca_certificates(&cache, &second_paths).len(), 1);
+        assert_eq!(cache.lock().unwrap().len(), 2);
+
+        for idx in 0..MAX_EXTRA_CA_CACHE_KEYS {
+            let key = vec![
+                directory
+                    .path()
+                    .join(format!("extra-{idx}.pem"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            let _ = cached_extra_ca_certificates(&cache, &key);
+        }
+        assert!(cache.lock().unwrap().len() <= MAX_EXTRA_CA_CACHE_KEYS);
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.lock().unwrap();
+            panic!("poison cache");
+        }));
+        assert_eq!(cached_extra_ca_certificates(&cache, &second_paths).len(), 1);
+        assert_eq!(cache.lock().unwrap().len(), 1);
     }
 }

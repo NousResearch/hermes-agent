@@ -1,8 +1,12 @@
 //! SSRF-guarded web fetching and optionally configured web search tools.
 
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
 use async_trait::async_trait;
-use hermes_core::{HermesError, HermesResult};
-use hermes_security::SsrfPolicy;
+use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_security::{Redactor, SsrfPolicy};
 use regex::Regex;
 use reqwest::{Client, Response, redirect::Policy};
 use serde_json::{Value, json};
@@ -16,6 +20,60 @@ pub const MAX_WEB_BODY_BYTES: usize = 256 * 1024;
 
 /// HTTP request deadline used by the web tools.
 pub const WEB_REQUEST_TIMEOUT_SECS: u64 = 30;
+
+const DNS_LOOKUP_CONCURRENCY: usize = 16;
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+const SEARCH_QUERY_PLACEHOLDER_SENTINEL: &str = "hermes-query-placeholder";
+
+static DNS_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(DNS_LOOKUP_CONCURRENCY)));
+
+pub(crate) async fn resolve_and_validate_url_bounded(
+    raw_url: String,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<SocketAddr>)> {
+    let permit = tokio::time::timeout(
+        DNS_LOOKUP_TIMEOUT,
+        Arc::clone(&DNS_SEMAPHORE).acquire_owned(),
+    )
+    .await
+    .map_err(|_| HermesError::Timeout("timed out waiting for a DNS lookup slot".to_owned()))?
+    .map_err(|error| HermesError::Tool(format!("DNS lookup semaphore failed: {error}")))?;
+    let lookup = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+            .map_err(|error| sanitize_url_error(error, &raw_url))
+    });
+    tokio::time::timeout(DNS_LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_| HermesError::Timeout("DNS lookup timed out".to_owned()))?
+        .map_err(|error| HermesError::Tool(format!("URL resolution task failed: {error}")))?
+}
+
+fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
+    if raw_url.is_empty() {
+        return error;
+    }
+    let replacement = Url::parse(raw_url).map_or_else(
+        |_| "[REDACTED_URL]".to_owned(),
+        |url| {
+            if url.cannot_be_a_base() || url.host_str().is_none() {
+                "[REDACTED_URL]".to_owned()
+            } else {
+                sanitized_endpoint_for_output(&url)
+            }
+        },
+    );
+    match error {
+        HermesError::Security(message) => {
+            HermesError::Security(message.replace(raw_url, &replacement))
+        }
+        HermesError::Validation(message) => {
+            HermesError::Validation(message.replace(raw_url, &replacement))
+        }
+        other => other,
+    }
+}
 
 /// Fetch one web page and return its readable text content.
 #[derive(Debug, Clone, Default)]
@@ -74,24 +132,25 @@ impl Tool for WebFetchTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let url = required_string(&args, "url")?;
-        let (validated_url, pinned_addrs) = resolve_url(url, self.allow_private).await?;
-        let client = web_client(&validated_url, &pinned_addrs)?;
+        let (validated_url, pinned_addrs) =
+            resolve_and_validate_url_bounded(url.to_owned(), self.allow_private).await?;
+        let client = web_client(&validated_url, &pinned_addrs, Some(ctx.secrets.as_ref()))?;
         let response = client
             .get(validated_url.clone())
             .send()
             .await
-            .map_err(|err| request_error(&err))?
+            .map_err(|error| request_error(error, Some(ctx.secrets.as_ref())))?
             .error_for_status()
-            .map_err(|err| request_error(&err))?;
+            .map_err(|error| request_error(error, Some(ctx.secrets.as_ref())))?;
         let status = response.status().as_u16();
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let body = read_bounded_response(response).await?;
+        let body = read_bounded_response(response, Some(ctx.secrets.as_ref())).await?;
         let decoded = String::from_utf8_lossy(&body.bytes);
         let text = html_to_text(&decoded)?;
         bounded_fetch_output(
@@ -139,10 +198,7 @@ impl WebSearchTool {
         self.search_endpoint.as_deref()
     }
 
-    async fn endpoint_for_query(
-        &self,
-        query: &str,
-    ) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
+    async fn endpoint_for_query(&self, query: &str) -> HermesResult<(Url, Vec<SocketAddr>)> {
         let Some(endpoint) = self
             .search_endpoint
             .as_deref()
@@ -153,19 +209,116 @@ impl WebSearchTool {
                 "web search endpoint is not configured".to_owned(),
             ));
         };
-        let has_placeholder = endpoint.contains("{query}");
-        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let raw = if has_placeholder {
-            endpoint.replace("{query}", &encoded)
-        } else {
-            endpoint.to_owned()
-        };
-        let (mut validated_url, pinned_addrs) = resolve_url(&raw, self.allow_private).await?;
+        let (raw, has_placeholder) = expand_search_endpoint(endpoint, query)?;
+        let (mut validated_url, pinned_addrs) =
+            resolve_and_validate_url_bounded(raw, self.allow_private).await?;
         if !has_placeholder {
             validated_url.query_pairs_mut().append_pair("q", query);
         }
         Ok((validated_url, pinned_addrs))
     }
+}
+
+fn expand_search_endpoint(endpoint: &str, query: &str) -> HermesResult<(String, bool)> {
+    if !endpoint.contains("{query}") {
+        return Ok((endpoint.to_owned(), false));
+    }
+    let path_end = endpoint.find(['?', '#']).unwrap_or(endpoint.len());
+    let (before_query, query_and_fragment) = endpoint.split_at(path_end);
+    let query_encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+
+    let expanded_before_query = if let Some(placeholder) = before_query.find("{query}") {
+        let scheme_end = before_query.find("://").ok_or_else(|| {
+            HermesError::Validation("web search endpoint has no URL authority".to_owned())
+        })?;
+        let authority_start = scheme_end + 3;
+        let path_start = before_query[authority_start..]
+            .find(['/', '\\'])
+            .map(|offset| authority_start + offset)
+            .ok_or_else(|| {
+                HermesError::Validation(
+                    "web search {query} placeholder must not be in the URL authority".to_owned(),
+                )
+            })?;
+        if placeholder < path_start || before_query.as_bytes().get(path_start) == Some(&b'\\') {
+            return Err(HermesError::Validation(
+                "web search {query} placeholder must not be in the URL authority".to_owned(),
+            ));
+        }
+        if query == "." || query == ".." || query.contains('/') || query.contains('\\') {
+            return Err(HermesError::Validation(
+                "web search query must not contain path traversal segments or separators"
+                    .to_owned(),
+            ));
+        }
+        let sentinel = unique_query_placeholder_sentinel(before_query);
+        let path_encoded = query_encoded.replace('.', "%2E");
+        let expanded_path = before_query.replace("{query}", &path_encoded);
+        let template_path = before_query.replace("{query}", &sentinel);
+        let template_url = Url::parse(&template_path).map_err(|error| {
+            HermesError::Validation(format!("invalid web search endpoint: {error}"))
+        })?;
+        let expanded_url = Url::parse(&expanded_path).map_err(|error| {
+            HermesError::Validation(format!("invalid expanded web search endpoint: {error}"))
+        })?;
+        validate_expanded_path(&template_url, &expanded_url, &sentinel, &path_encoded)?;
+        expanded_path
+    } else {
+        before_query.to_owned()
+    };
+
+    let expanded_tail = query_and_fragment.replace("{query}", &query_encoded);
+    Ok((format!("{expanded_before_query}{expanded_tail}"), true))
+}
+
+fn unique_query_placeholder_sentinel(before_query: &str) -> String {
+    if !before_query.contains(SEARCH_QUERY_PLACEHOLDER_SENTINEL) {
+        return SEARCH_QUERY_PLACEHOLDER_SENTINEL.to_owned();
+    }
+    let mut suffix = 1_usize;
+    loop {
+        let candidate = format!("{SEARCH_QUERY_PLACEHOLDER_SENTINEL}-{suffix}");
+        if !before_query.contains(&candidate) {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
+fn validate_expanded_path(
+    template: &Url,
+    expanded: &Url,
+    sentinel: &str,
+    encoded_query: &str,
+) -> HermesResult<()> {
+    let same_origin = template.scheme() == expanded.scheme()
+        && template.username() == expanded.username()
+        && template.password() == expanded.password()
+        && template.host_str() == expanded.host_str()
+        && template.port() == expanded.port();
+    let expected: Vec<&str> = template.path_segments().map_or_default(Iterator::collect);
+    let actual: Vec<&str> = expanded.path_segments().map_or_default(Iterator::collect);
+    let preserved = same_origin
+        && expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(&actual)
+            .all(|(expected, actual)| expected.replace(sentinel, encoded_query) == *actual);
+    if !preserved {
+        return Err(HermesError::Validation(
+            "expanded web search query changes the configured URL path".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn sanitized_endpoint_for_output(url: &Url) -> String {
+    let mut output = format!("{}://{}", url.scheme(), url.host_str().unwrap_or(""));
+    if let Some(port) = url.port() {
+        let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
+    }
+    output.push_str(url.path());
+    output
 }
 
 #[async_trait]
@@ -193,7 +346,7 @@ impl Tool for WebSearchTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let query = required_string(&args, "query")?;
         if self.search_endpoint.is_none()
             || self
@@ -210,16 +363,17 @@ impl Tool for WebSearchTool {
         }
 
         let (endpoint, pinned_addrs) = self.endpoint_for_query(query).await?;
-        let client = web_client(&endpoint, &pinned_addrs)?;
+        let secrets = Some(ctx.secrets.as_ref());
+        let client = web_client(&endpoint, &pinned_addrs, secrets)?;
         let response = client
             .get(endpoint.clone())
             .send()
             .await
-            .map_err(|err| request_error(&err))?
+            .map_err(|error| request_error(error, secrets))?
             .error_for_status()
-            .map_err(|err| request_error(&err))?;
+            .map_err(|error| request_error(error, secrets))?;
         let status = response.status().as_u16();
-        let body = read_bounded_response(response).await?;
+        let body = read_bounded_response(response, secrets).await?;
         let text = String::from_utf8_lossy(&body.bytes);
         let payload = serde_json::from_slice::<Value>(&body.bytes)
             .unwrap_or_else(|_| json!({"text": text.trim()}));
@@ -227,7 +381,7 @@ impl Tool for WebSearchTool {
             "query": query,
             "status": "ok",
             "http_status": status,
-            "endpoint": endpoint.as_str(),
+            "endpoint": sanitized_endpoint_for_output(&endpoint),
             "response": payload,
             "bytes_read": body.bytes.len(),
             "truncated": body.truncated,
@@ -240,12 +394,19 @@ struct BoundedBody {
     truncated: bool,
 }
 
-async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBody> {
+async fn read_bounded_response(
+    mut response: Response,
+    secrets: Option<&SecretScope>,
+) -> HermesResult<BoundedBody> {
     let mut bytes = Vec::new();
     let mut truncated = response
         .content_length()
         .is_some_and(|length| length > MAX_WEB_BODY_BYTES as u64);
-    while let Some(chunk) = response.chunk().await.map_err(|err| request_error(&err))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| request_error(error, secrets))?
+    {
         let remaining = MAX_WEB_BODY_BYTES.saturating_sub(bytes.len());
         if chunk.len() > remaining {
             bytes.extend_from_slice(&chunk[..remaining]);
@@ -266,19 +427,11 @@ async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBo
     Ok(BoundedBody { bytes, truncated })
 }
 
-async fn resolve_url(
-    raw_url: &str,
-    allow_private: bool,
-) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
-    let raw_url = raw_url.to_owned();
-    tokio::task::spawn_blocking(move || {
-        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
-    })
-    .await
-    .map_err(|error| HermesError::Tool(format!("web URL resolution task failed: {error}")))?
-}
-
-fn web_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
+fn web_client(
+    validated_url: &Url,
+    pinned_addrs: &[SocketAddr],
+    secrets: Option<&SecretScope>,
+) -> HermesResult<Client> {
     let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(Policy::none())
         .no_proxy();
@@ -286,14 +439,15 @@ fn web_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> Her
         builder = builder.resolve_to_addrs(domain, pinned_addrs);
     }
     builder
-        .timeout(std::time::Duration::from_secs(WEB_REQUEST_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(WEB_REQUEST_TIMEOUT_SECS))
         .user_agent(concat!("hermes-tools/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|err| request_error(&err))
+        .map_err(|error| request_error(error, secrets))
 }
 
-fn request_error(error: &reqwest::Error) -> HermesError {
-    HermesError::Tool(format!("web request failed: {error}"))
+fn request_error(error: reqwest::Error, secrets: Option<&SecretScope>) -> HermesError {
+    let message = format!("web request failed: {}", error.without_url());
+    HermesError::Tool(Redactor::redact_text(&message, secrets))
 }
 
 fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
@@ -449,4 +603,193 @@ fn normalize_text(input: &str) -> String {
         lines.pop();
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn test_context(root: &std::path::Path, secrets: SecretScope) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: hermes_core::SessionId::generate(),
+            secrets: Arc::new(secrets),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[test]
+    fn sanitized_endpoint_strips_userinfo_query_and_fragment() {
+        let url =
+            Url::parse("https://user:pass@api.example.com:8443/v1/search?apikey=secret&q=rust#top")
+                .unwrap();
+        assert_eq!(
+            sanitized_endpoint_for_output(&url),
+            "https://api.example.com:8443/v1/search"
+        );
+        let ipv6 = Url::parse("http://[::1]:8080/search?key=xyz").unwrap();
+        assert_eq!(
+            sanitized_endpoint_for_output(&ipv6),
+            "http://[::1]:8080/search"
+        );
+        let default_port = Url::parse("https://api.example.com:443/search?q=1").unwrap();
+        assert_eq!(
+            sanitized_endpoint_for_output(&default_port),
+            "https://api.example.com/search"
+        );
+    }
+
+    #[test]
+    fn expand_search_endpoint_rejects_authority_placeholders_and_path_traversal() {
+        for bad_endpoint in [
+            "{query}://api.example.com/search",
+            "https://{query}@api.example.com/search",
+            "https://{query}.example.com/search",
+            "https://api.example.com:{query}/search",
+            "https://api.example.com\\{query}",
+            "https://api.example.com\\{query}/items",
+        ] {
+            let err = expand_search_endpoint(bad_endpoint, "rust").unwrap_err();
+            assert!(
+                matches!(err, HermesError::Validation(_)),
+                "{bad_endpoint}: {err}"
+            );
+        }
+
+        for endpoint in [
+            "https://api.example.com/v1/search/{query}/items",
+            "https://api.example.com/v1/search/{query}",
+            "https://api.example.com/{query}",
+        ] {
+            for bad_query in ["..", ".", "../x", "a/b", "a\\b"] {
+                let err = expand_search_endpoint(endpoint, bad_query).unwrap_err();
+                assert!(
+                    matches!(err, HermesError::Validation(_)),
+                    "{endpoint} with {bad_query:?}: {err}"
+                );
+            }
+        }
+
+        // Valid path queries preserve segment structure and encode dots/spaces.
+        let (expanded, has_placeholder) =
+            expand_search_endpoint("https://api.example.com/v1/search/{query}/items", "v1.2")
+                .unwrap();
+        assert!(has_placeholder);
+        assert_eq!(expanded, "https://api.example.com/v1/search/v1%2E2/items");
+        let (embedded, _) =
+            expand_search_endpoint("https://api.example.com/v1/pre-{query}-post", "rust").unwrap();
+        assert_eq!(embedded, "https://api.example.com/v1/pre-rust-post");
+
+        // Literal sentinel text in the configured path does not collide with placeholder checks.
+        let (literal_sentinel, _) = expand_search_endpoint(
+            "https://api.example.com/v1/hermes-query-placeholder/{query}",
+            "rust",
+        )
+        .unwrap();
+        assert_eq!(
+            literal_sentinel,
+            "https://api.example.com/v1/hermes-query-placeholder/rust"
+        );
+
+        // Query-string placeholders still allow slashes and dots (form-encoded).
+        let (in_query, _) = expand_search_endpoint(
+            "https://api.example.com/search?apikey=secret&q={query}",
+            "a/b",
+        )
+        .unwrap();
+        assert_eq!(
+            in_query,
+            "https://api.example.com/search?apikey=secret&q=a%2Fb"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_output_strips_query_and_request_error_redacts_url_and_secrets() {
+        use axum::{Json, Router, http::StatusCode, routing::get};
+
+        let app = Router::new()
+            .route("/search", get(|| async { Json(json!({"results": []})) }))
+            .route("/fail", get(|| async { StatusCode::BAD_GATEWAY }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("SEARCH_API_KEY", "synthetic-search-secret-999")
+            .unwrap();
+        let ctx = test_context(dir.path(), secrets);
+
+        let tool = WebSearchTool::new_allow_private(Some(format!(
+            "http://{addr}/search?apikey=synthetic-search-secret-999&q={{query}}#frag"
+        )));
+        let result = tool.execute(json!({"query": "rust"}), &ctx).await.unwrap();
+        assert_eq!(result.metadata["endpoint"], format!("http://{addr}/search"));
+        assert!(!result.output.contains("synthetic-search-secret-999"));
+        assert!(!result.output.contains("apikey="));
+        assert!(!result.output.contains("#frag"));
+
+        let failing_tool = WebSearchTool::new_allow_private(Some(format!(
+            "http://{addr}/fail?apikey=synthetic-search-secret-999&q={{query}}"
+        )));
+        let err = failing_tool
+            .execute(json!({"query": "rust"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("synthetic-search-secret-999"), "{err}");
+        assert!(!err.contains("apikey="), "{err}");
+        assert!(!err.contains(&format!("http://{addr}/fail")), "{err}");
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_url_bounded_sanitizes_urls_in_errors() {
+        for raw in [
+            "http://127.0.0.1/?apikey=supersecret",
+            "http://user:superpass@127.0.0.1/?apikey=supersecret",
+            "http://[::1/?apikey=supersecret",
+        ] {
+            let err = resolve_and_validate_url_bounded(raw.to_owned(), false)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{raw}: {err}");
+            let rendered = err.to_string();
+            assert!(!rendered.contains("supersecret"), "{raw}: {rendered}");
+            assert!(!rendered.contains("superpass"), "{raw}: {rendered}");
+            assert!(!rendered.contains("apikey="), "{raw}: {rendered}");
+        }
+
+        let empty_dns = sanitize_url_error(
+            HermesError::Security(
+                "SSRF policy violation: URL 'https://api.example.com/search?apikey=supersecret' resolved to no addresses".to_owned(),
+            ),
+            "https://api.example.com/search?apikey=supersecret",
+        );
+        assert!(matches!(empty_dns, HermesError::Security(_)));
+        assert_eq!(
+            empty_dns.to_string(),
+            "security refusal: SSRF policy violation: URL 'https://api.example.com/search' resolved to no addresses"
+        );
+    }
 }

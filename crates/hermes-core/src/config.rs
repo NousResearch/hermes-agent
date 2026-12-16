@@ -431,7 +431,9 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
     if !server.enabled {
         return Ok(());
     }
-    match server.transport.trim().to_ascii_lowercase().as_str() {
+    let transport = server.transport.trim().to_ascii_lowercase();
+    let is_stdio = transport == "stdio";
+    match transport.as_str() {
         "stdio" => {
             if server
                 .command
@@ -485,6 +487,13 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
                 "MCP server '{name}' bearer_token_env must match [A-Za-z_][A-Za-z0-9_]*"
             )));
         }
+        if is_dangerous_bearer_token_env(key)
+            || (is_stdio && key.to_ascii_uppercase().starts_with("HERMES_"))
+        {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' bearer_token_env '{key}' is not allowed"
+            )));
+        }
     }
     for (tool, digest) in &server.pinned_tool_hashes {
         if !is_valid_mcp_tool_name(tool) {
@@ -516,6 +525,48 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
         }
     }
     Ok(())
+}
+
+fn is_dangerous_bearer_token_env(key: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "PATH",
+        "NODE_OPTIONS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "HERMES_EXTRA_CA_CERT",
+        "HERMES_HOME",
+        "JAVA_TOOL_OPTIONS",
+        "PROMPT_COMMAND",
+        "KUBECONFIG",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "RUSTFLAGS",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "HOME",
+        "SHELL",
+        "USER",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    ];
+    const PREFIXES: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "BASH_FUNC_",
+        "PYTHON",
+        "PERL",
+        "RUBY",
+        "CARGO_",
+        "GIT_",
+        "SSH_",
+    ];
+    let normalized = key.to_ascii_uppercase();
+    EXACT.contains(&normalized.as_str())
+        || PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
 impl HermesConfig {
@@ -648,4 +699,92 @@ fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
         return val;
     }
     serde_json::Value::String(trimmed.to_owned())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn config_with_bearer_env(env_key: &str) -> HermesConfig {
+        let mut config = HermesConfig::default();
+        config.mcp_servers.insert(
+            "demo".to_owned(),
+            McpServerConfig {
+                transport: "https".to_owned(),
+                url: Some("https://mcp.example.invalid/mcp".to_owned()),
+                bearer_token_env: Some(env_key.to_owned()),
+                ..McpServerConfig::default()
+            },
+        );
+        config
+    }
+
+    #[test]
+    fn mcp_bearer_token_env_rejects_dangerous_keys_and_allows_hermes_tokens() {
+        for rejected in [
+            "PATH",
+            "path",
+            "LD_PRELOAD",
+            "ld_library_path",
+            "DYLD_INSERT_LIBRARIES",
+            "NODE_OPTIONS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "HERMES_EXTRA_CA_CERT",
+            "HERMES_HOME",
+            "JAVA_TOOL_OPTIONS",
+            "PROMPT_COMMAND",
+            "KUBECONFIG",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "BASH_FUNC_foo",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "RUBYOPT",
+            "RUBYLIB",
+            "PERL5OPT",
+            "PERL_UNICODE",
+            "RUSTFLAGS",
+            "CARGO_HOME",
+            "GIT_SSH_COMMAND",
+            "SSH_AUTH_SOCK",
+            "IFS",
+            "ENV",
+            "BASH_ENV",
+            "HOME",
+            "SHELL",
+            "USER",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+        ] {
+            let err = config_with_bearer_env(rejected).validate().unwrap_err();
+            assert!(
+                matches!(err, HermesError::Config(_)),
+                "expected Config error for {rejected}, got {err}"
+            );
+        }
+
+        for allowed in ["HERMES_MCP_TOKEN", "HERMES_API_KEY", "RS_WORCH_TOKEN"] {
+            assert!(
+                config_with_bearer_env(allowed).validate().is_ok(),
+                "expected {allowed} to be accepted"
+            );
+        }
+
+        let mut stdio = HermesConfig::default();
+        stdio.mcp_servers.insert(
+            "local".to_owned(),
+            McpServerConfig {
+                transport: "stdio".to_owned(),
+                command: Some("/usr/bin/env".to_owned()),
+                bearer_token_env: Some("HERMES_MCP_TOKEN".to_owned()),
+                ..McpServerConfig::default()
+            },
+        );
+        assert!(matches!(stdio.validate(), Err(HermesError::Config(_))));
+    }
 }

@@ -19,6 +19,13 @@ import {
   saveProjectInstructions
 } from '@/store/project-instructions'
 
+import {
+  dropInstructionDraft,
+  instructionDraftKey,
+  keepInstructionDraft,
+  readInstructionDraft
+} from './project-instruction-drafts'
+
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 
 // Opened from a project's menu. Shows, per folder, the context files a new chat started there
@@ -188,12 +195,16 @@ type SaveOutcome = 'idle' | 'saved' | 'stale'
 function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderCardProps) {
   const { t } = useI18n()
   const file = folder.editable!
-  const [draft, setDraft] = useState(file.content)
+  // Unsaved work from an earlier editor for this exact owner, project and folder (closed with
+  // Escape, switched away from, or remounted). It keeps the revision it was edited from.
+  const draftKey = instructionDraftKey(owner, projectId, folder.path)
+  const [kept] = useState(() => readInstructionDraft(draftKey))
+  const [draft, setDraft] = useState(kept?.content ?? file.content)
   // The disk text and revision the draft was edited from. A refresh (another folder's save, a reload)
   // only replaces a draft that still equals it; unsaved work is kept and its save stays checked
   // against the revision it was based on, so an outside change surfaces as the stale notice.
-  const [base, setBase] = useState({ content: file.content, revision: file.revision })
-  const [outcome, setOutcome] = useState<SaveOutcome>('idle')
+  const [base, setBase] = useState(kept?.base ?? { content: file.content, revision: file.revision })
+  const [outcome, setOutcome] = useState<SaveOutcome>(kept && kept.base.revision !== file.revision ? 'stale' : 'idle')
   const [saving, setSaving] = useState(false)
   const [adoptRequest, setAdoptRequest] = useState(0)
   const [seen, setSeen] = useState({ adoptRequest, content: file.content, revision: file.revision })
@@ -212,11 +223,24 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
     }
   }
 
+  const edit = (value: string) => {
+    setDraft(value)
+    setOutcome(prev => (prev === 'saved' ? 'idle' : prev))
+
+    if (value === base.content) {
+      dropInstructionDraft(draftKey, base.revision)
+    } else {
+      keepInstructionDraft(draftKey, { base, content: value })
+    }
+  }
+
   const save = async () => {
     setSaving(true)
 
     try {
       const saved = await saveProjectInstructions(projectId, folder.path, draft, base.revision, owner)
+      // Only the draft this save wrote is done; even if this editor already closed.
+      dropInstructionDraft(draftKey, base.revision, draft)
       setDraft(saved.content)
       setBase({ content: saved.content, revision: saved.revision })
       setOutcome('saved')
@@ -236,6 +260,7 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
   const reloadFromDisk = async () => {
     setSaving(true)
     if (await onReload()) {
+      dropInstructionDraft(draftKey, base.revision, draft)
       setOutcome('idle')
       setAdoptRequest(n => n + 1)
     }
@@ -255,10 +280,7 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
           <Textarea
             className="min-h-24 font-mono text-[0.75rem]"
             disabled={saving}
-            onChange={event => {
-              setDraft(event.target.value)
-              setOutcome(prev => (prev === 'saved' ? 'idle' : prev))
-            }}
+            onChange={event => edit(event.target.value)}
             placeholder={copy.editPlaceholder}
             value={draft}
           />

@@ -144,3 +144,106 @@ describe('ProjectInstructionsDialog', () => {
     expect(editorFor('/b').querySelector('[data-slot="instructions-stale"]')).toBeNull()
   })
 })
+
+describe('ProjectInstructionsDialog unsaved drafts', () => {
+  // Disk state per (profile, project): what the owner's backend would answer.
+  let disk: Record<string, ProjectInstructionsResult>
+
+  beforeEach(() => {
+    disk = {}
+    loadProjectInstructions.mockImplementation(async (id: string, owner?: { profile: string }) => {
+      const answer = disk[`${owner?.profile ?? '(active)'}:${id}`]
+
+      if (!answer) {
+        throw new Error(`no fixture for ${owner?.profile}:${id}`)
+      }
+
+      return answer
+    })
+  })
+
+  const work = { connectionId: 'box', profile: 'work' }
+
+  const open = async (id: string, path: string, owner?: typeof work) => {
+    act(() => openProjectInstructions({ id, name: id }, owner))
+    await waitFor(() => expect(editorFor(path)).toBeTruthy())
+  }
+
+  const type = (path: string, value: string) => fireEvent.change(textareaFor(path), { target: { value } })
+
+  it("keeps an explicit owner's draft across Escape, switching and remount, and only for that owner", async () => {
+    disk['work:p_esc'] = result(folder('/esc', 'disk rules', 'r1'))
+    disk['home:p_esc'] = result(folder('/esc', 'home rules', 'h1'))
+    disk['work:p_other'] = result(folder('/other', 'other rules', 'o1'))
+    disk['(active):p_esc'] = result(folder('/esc', 'active rules', 'a1'))
+    renderDialog()
+
+    await open('p_esc', '/esc', work)
+    type('/esc', 'my unsaved rules')
+    fireEvent.keyDown(textareaFor('/esc'), { key: 'Escape' })
+    await waitFor(() => expect(folderCard('/esc')).toBeNull())
+
+    await open('p_esc', '/esc', work)
+    expect(textareaFor('/esc').value).toBe('my unsaved rules')
+
+    // Switching to another project and back, then a remount of the whole dialog.
+    await open('p_other', '/other', work)
+    expect(textareaFor('/other').value).toBe('other rules')
+    await open('p_esc', '/esc', work)
+    expect(textareaFor('/esc').value).toBe('my unsaved rules')
+    cleanup()
+    renderDialog()
+    await open('p_esc', '/esc', work)
+    expect(textareaFor('/esc').value).toBe('my unsaved rules')
+    expect(editorFor('/esc').querySelector('[data-slot="instructions-stale"]')).toBeNull()
+
+    // Same project id and folder under another agent, or with no explicit owner: never this draft.
+    await open('p_esc', '/esc', { connectionId: 'box', profile: 'home' })
+    expect(textareaFor('/esc').value).toBe('home rules')
+    await open('p_esc', '/esc', { connectionId: 'other-box', profile: 'work' })
+    expect(textareaFor('/esc').value).toBe('disk rules')
+    act(() => closeProjectInstructions())
+    await open('p_esc', '/esc')
+    expect(textareaFor('/esc').value).toBe('active rules')
+  })
+
+  it('a restored draft stays revision-checked; save and Reload clear only their own draft', async () => {
+    disk['work:p_rev'] = result(folder('/x', 'x v1', 'rx1'), folder('/y', 'y v1', 'ry1'))
+    renderDialog()
+    await open('p_rev', '/x', work)
+    type('/x', 'x draft')
+    type('/y', 'y draft')
+    act(() => closeProjectInstructions())
+
+    // Y changed on disk while the dialog was closed.
+    disk['work:p_rev'] = result(folder('/x', 'x v1', 'rx1'), folder('/y', 'y outside', 'ry2'))
+    await open('p_rev', '/x', work)
+    expect(textareaFor('/y').value).toBe('y draft')
+    expect(editorFor('/y').querySelector('[data-slot="instructions-stale"]')).toBeTruthy()
+
+    // Saving X is checked against the revision the draft came from and clears only X's draft.
+    saveProjectInstructions.mockImplementationOnce(async () => {
+      disk['work:p_rev'] = result(folder('/x', 'x draft', 'rx2'), folder('/y', 'y outside', 'ry2'))
+      return folder('/x', 'x draft', 'rx2').editable
+    })
+    fireEvent.click(within(editorFor('/x')).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(editorFor('/x').querySelector('[data-slot="instructions-saved"]')).toBeTruthy())
+    expect(saveProjectInstructions).toHaveBeenCalledWith('p_rev', '/x', 'x draft', 'rx1', work)
+
+    disk['work:p_rev'] = result(folder('/x', 'x outside', 'rx3'), folder('/y', 'y outside', 'ry2'))
+    act(() => closeProjectInstructions())
+    await open('p_rev', '/x', work)
+    expect(textareaFor('/x').value).toBe('x outside')
+    expect(textareaFor('/y').value).toBe('y draft')
+
+    // Reload is the explicit choice to take the disk text: Y's draft is gone after that.
+    await act(async () => {
+      fireEvent.click(within(editorFor('/y')).getByRole('button', { name: 'Reload' }))
+    })
+    await waitFor(() => expect(textareaFor('/y').value).toBe('y outside'))
+    act(() => closeProjectInstructions())
+    await open('p_rev', '/x', work)
+    expect(textareaFor('/y').value).toBe('y outside')
+    expect(editorFor('/y').querySelector('[data-slot="instructions-stale"]')).toBeNull()
+  })
+})

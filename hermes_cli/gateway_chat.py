@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _UNSUPPORTED = (
     "image", "worktree", "w",
     "no_restore_cwd",
-    "run_budget", "verbose", "compact",
+    "run_budget", "max_budget_usd", "require_pricing", "verbose", "compact",
 )
 _POLICY = ("model", "provider", "reasoning", "toolsets", "max_turns", "base_url", "ignore_rules", "api_key",
            "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks", "pass_session_id")
@@ -31,6 +31,8 @@ _RELOCATED = {
     "w": "`hermes --tui -w`",
     "no_restore_cwd": "`--in <dir>` (the gateway keeps the session's frozen cwd)",
     "run_budget": "`agent.run_budget_seconds` in config.yaml",
+    "max_budget_usd": "a one-shot `hermes chat -Q -q ... --max-budget-usd USD`",
+    "require_pricing": "a one-shot `hermes chat -Q -q ... --max-budget-usd USD --require-pricing`",
     "verbose": "`hermes logs --follow`, or `hermes chat --tui -v`",
     "compact": "`display.compact: true` in config.yaml",
     "create-if-missing without -c <name>": "`-c <name> --create-if-missing`",

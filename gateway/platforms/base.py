@@ -23,6 +23,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.media_policy import active_media_cache_roots
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -748,12 +749,13 @@ MEDIA_DELIVERY_STRICT_ENV = "HERMES_MEDIA_DELIVERY_STRICT"
 # Canonical cache subdirs of deliverable artifacts; also enumerates per-profile cache roots.
 _MEDIA_DELIVERY_CACHE_SUBDIRS = (
     "images", "audio", "videos", "documents", "screenshots", GENERATED_SUBDIR)
+# Legacy *_cache dirs alongside the canonical cache/<subdir> layout (installs may have both).
+_HOME_CACHE_NAMES = ("image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots",
+                     *(f"cache/{d}" for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
 MEDIA_DELIVERY_SAFE_ROOTS = (
     IMAGE_CACHE_DIR, AUDIO_CACHE_DIR, VIDEO_CACHE_DIR, DOCUMENT_CACHE_DIR, SCREENSHOT_CACHE_DIR,
-    *(_HERMES_HOME / d for d in (
-        "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")),
-    # Canonical cache layout, alongside the legacy *_cache dirs (installs may have both).
-    *(_HERMES_HOME / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
+    *(_HERMES_HOME / d for d in _HOME_CACHE_NAMES))
+_MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT = MEDIA_DELIVERY_SAFE_ROOTS
 
 # Recency window (s) for trusting fresh files: artifacts land seconds before delivery,
 # pre-existing host files (/etc/passwd, ~/.ssh/id_rsa) are days/months old.
@@ -789,13 +791,10 @@ _ROOT_CREDENTIAL_PATHS = (
 
 
 def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` and every home's connector
-    downloads dir (the static safe roots cover only the launch HERMES_HOME). Enumerated at check
-    time so profiles created after startup count, and allowlisted BEFORE the ``/root`` denylist,
-    which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733).
-    """
-    return [*(p / "cache" / subdir for p in _profile_dirs() for subdir in _MEDIA_DELIVERY_CACHE_SUBDIRS),
-            *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
+    """The ACTIVE profile's cache roots only, allowlisted BEFORE the ``/root`` denylist (#31733);
+    a served profile never gets the launch profile's or a sibling's (``active_media_cache_roots``)."""
+    return active_media_cache_roots(_HERMES_HOME, MEDIA_DELIVERY_SAFE_ROOTS, _MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT,
+                                    (*_HOME_CACHE_NAMES, CONNECTOR_DOWNLOADS_SUBDIR))
 
 
 def _profile_dirs() -> list[Path]:
@@ -822,7 +821,7 @@ def _media_delivery_allowed_roots() -> list[Path]:
         root for chunk in media_delivery_allow_dirs().split(os.pathsep)
         for raw_root in chunk.split(",")
         if (root := Path(os.path.expanduser(raw_root.strip()))).is_absolute())
-    return [*map(Path, MEDIA_DELIVERY_SAFE_ROOTS), *_profile_cache_roots(),
+    return [*_profile_cache_roots(),
             *_kanban_attachment_roots(), *operator_roots]
 
 

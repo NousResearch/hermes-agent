@@ -90,7 +90,7 @@ def _coerce_allow_set(raw) -> set[str]:
     if raw is None:
         return set()
     raw = _decode_json_list_literal(raw)
-    if isinstance(raw, list):
+    if isinstance(raw, (list, tuple, set)):
         return {str(part).strip() for part in raw if str(part).strip()}
     return {part.strip() for part in str(raw).split(",") if part.strip()}
 
@@ -601,17 +601,15 @@ class GatewayAuthorizationMixin:
             return ""
         return str(self._adapter_setting(platform, f"_{kind}_policy", f"{kind}_policy", profile) or "").strip().lower()
 
-    def _adapter_group_has_sender_allowlist(
+    def _adapter_group_sender_allowlist(
         self, platform: Optional[Platform], chat_id: Optional[str], *, profile: Optional[str] = None
-    ) -> bool:
-        """Whether a per-group sender allowlist (WeCom ``groups.<id>.allow_from``) gated this message:
-        a group may be open at the chat level while restricting senders, so reaching the gateway
-        means the adapter already checked that list."""
+    ) -> set[str]:
+        """Per-group sender allowlist (``groups.<id>.allow_from`` / ``allowFrom``), or empty set."""
         if not platform or not chat_id:
-            return False
+            return set()
         groups = self._adapter_setting(platform, "_groups", "groups", profile)
         if not isinstance(groups, dict):
-            return False
+            return set()
         chat_id_str = str(chat_id)
         group_cfg = groups.get(chat_id_str)
         if not isinstance(group_cfg, dict):
@@ -621,11 +619,8 @@ class GatewayAuthorizationMixin:
                 groups.get("*"),
             )
         if not isinstance(group_cfg, dict):
-            return False
-        sender_allow = group_cfg.get("allow_from") or group_cfg.get("allowFrom")
-        if isinstance(sender_allow, str):
-            return bool(sender_allow.strip())
-        return isinstance(sender_allow, (list, tuple, set)) and any(str(item).strip() for item in sender_allow)
+            return set()
+        return _coerce_allow_set(group_cfg.get("allow_from") or group_cfg.get("allowFrom"))
 
     def _pairing_store_for(self, source: SessionSource):
         """Per-profile PairingStore for a source, else the global ``self.pairing_store``."""
@@ -636,37 +631,41 @@ class GatewayAuthorizationMixin:
     def _adapter_extra_for_source(self, source) -> dict:
         return _adapter_config_extra(self._delivery_adapter_for(source))
 
-    def _own_policy_authorizes(self, source, user_id, is_group, adapter_profile) -> Optional[bool]:
+    def _own_policy_authorizes(
+        self, source, user_id, is_group, adapter_profile, *, allow_adapter_delegation: bool = True
+    ) -> Optional[bool]:
         """Own-policy adapter verdict when no env allowlist exists; None = no verdict.
 
-        Trusted only when the effective policy for THIS chat type is ``allowlist``: ``open`` forwards
-        EVERY sender (the fail-open SECURITY.md §2.6 forbids), ``disabled`` never forwards, ``pairing``
-        forwards unpaired DMs for the handshake (already denied by the pairing-store check).
-        Anything else → default-deny.
+        Per-group sender allowlists check *user_id* directly so they apply even when
+        ``allow_adapter_delegation=False`` (durable ``SessionAuthority`` admission/preflight).
+        Policy-only delegation (``dm_policy`` / ``group_policy == "allowlist"``) still requires
+        ``allow_adapter_delegation``; ``open`` / ``disabled`` / ``pairing`` → default-deny.
         """
-        # A blank chat_type could be either scope: only admit when BOTH scope readings
-        # admit (a gated axis's verdict applies; an ungated axis grants nothing extra), mirroring
-        # slash_access.policy_for_source's intersection rule for the same ambiguity.
         if not str(getattr(source, "chat_type", "") or "").strip():
             verdicts = (
-                self._own_policy_authorizes_scope(source, user_id, True, adapter_profile),
-                self._own_policy_authorizes_scope(source, user_id, False, adapter_profile),
+                self._own_policy_authorizes_scope(
+                    source, user_id, True, adapter_profile, allow_adapter_delegation=allow_adapter_delegation),
+                self._own_policy_authorizes_scope(
+                    source, user_id, False, adapter_profile, allow_adapter_delegation=allow_adapter_delegation),
             )
             if any(v is False for v in verdicts):
                 return False
-            if all(v is True for v in verdicts):
-                return True
-            return None
-        return self._own_policy_authorizes_scope(source, user_id, is_group, adapter_profile)
+            return True if all(v is True for v in verdicts) else None
+        return self._own_policy_authorizes_scope(
+            source, user_id, is_group, adapter_profile, allow_adapter_delegation=allow_adapter_delegation)
 
-    def _own_policy_authorizes_scope(self, source, user_id, is_group, adapter_profile) -> Optional[bool]:
-        if is_group and self._adapter_group_has_sender_allowlist(source.platform, source.chat_id, profile=adapter_profile):
-            return True
+    def _own_policy_authorizes_scope(
+        self, source, user_id, is_group, adapter_profile, *, allow_adapter_delegation: bool = True
+    ) -> Optional[bool]:
+        if is_group:
+            group_allowed = self._adapter_group_sender_allowlist(
+                source.platform, source.chat_id, profile=adapter_profile)
+            if group_allowed:
+                return _allows(group_allowed, user_id)
+        if not allow_adapter_delegation:
+            return None
         if self._adapter_policy(source.platform, "group" if is_group else "dm", adapter_profile) != "allowlist":
             return None
-        # Re-check DMs via the live adapter's ``_is_dm_allowed`` when present: pairing revoke can clear
-        # WHATSAPP_ALLOWED_USERS while a construction-time snapshot would keep authorizing until
-        # restart. Others keep the historical rubber-stamp.
         if not is_group:
             adapter = self._authorization_adapter(source.platform, profile=adapter_profile)
             dm_check = getattr(adapter, "_is_dm_allowed", None) if adapter is not None else None
@@ -935,8 +934,9 @@ class GatewayAuthorizationMixin:
 
         if not (platform_allowlist or group_user_allowlist or group_chat_allowlist or global_allowlist):
             # No env allowlist: own-policy adapters gate at intake (see _own_policy_authorizes).
-            if allow_adapter_delegation and self._adapter_flag(source.platform, "enforces_own_access_policy", adapter_profile):
-                verdict = self._own_policy_authorizes(source, user_id, is_group, adapter_profile)
+            if self._adapter_flag(source.platform, "enforces_own_access_policy", adapter_profile):
+                verdict = self._own_policy_authorizes(
+                    source, user_id, is_group, adapter_profile, allow_adapter_delegation=allow_adapter_delegation)
                 if verdict is not None:
                     return verdict
             if self._adapter_extra_allowlist_authorizes(source, user_id, is_group):

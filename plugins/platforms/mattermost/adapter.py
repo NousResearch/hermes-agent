@@ -132,7 +132,8 @@ class MattermostAdapter(BasePlatformAdapter):
         self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
         self._mention_users: dict[str, tuple[Optional[bool], float]] = {}
-        self._groups = config.extra.get("groups") if isinstance(config.extra.get("groups"), dict) else {}
+        groups_extra = config.extra.get("groups")
+        self._groups: dict[str, Any] = groups_extra if isinstance(groups_extra, dict) else {}
         dm_policy = str(config.extra.get("dm_policy") or "").strip().lower()
         self._dm_policy = "disabled" if dm_policy == "allowlist" else dm_policy
 
@@ -518,6 +519,11 @@ class MattermostAdapter(BasePlatformAdapter):
     async def _peer_bot_mention_length(self, name: str, budget: list[int]) -> int:
         """Resolve exact accounts before suffix fallback; unknown/error verdicts preserve text."""
         while name and name not in {"channel", "here", "all"}:
+            if ".." in name:
+                if name[-1] not in ".-_":
+                    return 0
+                name = name[:-1]
+                continue
             bot, expiry = self._mention_users.get(name, (None, 0))
             if expiry <= time.monotonic():
                 if not budget[0]:
@@ -530,7 +536,7 @@ class MattermostAdapter(BasePlatformAdapter):
                     user = None
                 username = user.get("username") if isinstance(user, dict) else None
                 bot = (isinstance(username, str) and username.lower() == name and user.get("is_bot") is True
-                       if user != {} else None)
+                       if isinstance(user, dict) and user != {} else None)
                 bounded_put(self._mention_users, name, (bot, time.monotonic() + 60), 512)
             if bot is not None:
                 return len(name) if bot else 0
@@ -542,7 +548,8 @@ class MattermostAdapter(BasePlatformAdapter):
     async def _strip_peer_bot_mentions(self, text: str) -> str:
         """Authorized-only cleanup: four lookups, two seconds total, 60s verdict TTL."""
         protected = [m.span() for m in re.finditer(
-            r"(?P<ticks>`+)[\s\S]*?(?P=ticks)|(?P<fence>~{3,})[\s\S]*?(?P=fence)"
+            r"(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
+            r"|(?<!~)(?P<fence>~{3,})(?!~)[\s\S]*?(?<!~)(?P=fence)(?!~)"
             r"|\]\([^\n)]*\)|\b[A-Za-z][A-Za-z0-9+.-]*://[^\s<>]+", text)]
         matches = [m for m in re.finditer(r"(?<![\w.@-])@([A-Za-z0-9._-]{1,64})(?![\w.-])", text)
                    if not any(start <= m.start() < end for start, end in protected)]
@@ -553,8 +560,11 @@ class MattermostAdapter(BasePlatformAdapter):
                 *(self._peer_bot_mention_length(n, budget) for n in names)), timeout=2)
         except TimeoutError:
             lengths = [0 for _ in names]
+            now = time.monotonic()
             for name in names:
-                bounded_put(self._mention_users, name, (False, time.monotonic() + 60), 512)
+                cached = self._mention_users.get(name)
+                if cached is None or cached[1] <= now:
+                    bounded_put(self._mention_users, name, (False, now + 60), 512)
         resolved = dict(zip(names, lengths))
         spans = [(m.start(), m.start(1) + resolved[m.group(1).lower()]) for m in matches
                  if resolved[m.group(1).lower()]]

@@ -280,3 +280,128 @@ async def test_channel_allowlist_bot_hint_verifies_bot_identity_and_respects_loo
     assert second.text == "ask @third-bot please"
     assert second.media_urls == []
     adapter._download_attachments.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_channel_allowlist_passes_session_authority_native_admission(tmp_path, monkeypatch):
+    """Sender authorized only via groups.<channel_id>.allow_from passes SessionAuthority admit_native."""
+    from gateway.platforms.base import SendResult
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_results import execution_result
+    from persistence_assembly import close_stores_under
+    from tests.waiting import async_wait_until
+
+    for key in ("MATTERMOST_ALLOWED_USERS", "GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS",
+                "MATTERMOST_ALLOW_ALL_USERS", "MATTERMOST_ALLOW_BOTS"):
+        monkeypatch.delenv(key, raising=False)
+
+    cfg = PlatformConfig(
+        enabled=True, token="test-token",
+        extra={"url": "https://mm.example.com", "groups": {"listed": {"allow_from": ["allowed"]}}},
+    )
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions", platforms={Platform.MATTERMOST: cfg}))
+    adapter = MattermostAdapter(cfg)
+    adapter._bot_user_id, adapter._bot_username = "own-bot", "hermes-bot"
+    adapter.gateway_runner, runner.adapters = runner, {Platform.MATTERMOST: adapter}
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="mm-group")
+    runner._wire_adapter_handlers(adapter)
+    sent, turns = [], []
+
+    async def send(chat_id, content, **_):
+        sent.append((chat_id, content))
+        return SendResult(success=True, message_id="s")
+
+    async def turn(event, *_args, **_kwargs):
+        turns.append((event.source.chat_id, event.source.user_id, event.text))
+        execution_result.get()["result"] = {"final_response": "ok", "messages": []}
+        return "ok"
+
+    monkeypatch.setattr(adapter, "send", send)
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    try:
+        await adapter._handle_ws_event(posted("@hermes-bot hello from channel", post="p-ok"))
+        await async_wait_until(lambda: len(sent) >= 1, timeout=20, what="reply to channel allow_from post")
+        assert sent == [("listed", "ok")]
+        assert turns == [("listed", "allowed", "hello from channel")]
+        # Excluded user and ambiguous blank chat_type stay denied under allow_adapter_delegation=False.
+        assert runner._is_user_authorized(
+            SessionSource(platform=Platform.MATTERMOST, user_id="denied", chat_id="listed", chat_type="channel"),
+            allow_adapter_delegation=False,
+        ) is False
+        assert runner._is_user_authorized(
+            SessionSource(platform=Platform.MATTERMOST, user_id="allowed", chat_id="listed", chat_type=""),
+            allow_adapter_delegation=False,
+        ) is False
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_group_sender_allowlist_direct_evaluation_without_delegation(monkeypatch):
+    """Per-group allow_from/allowFrom verifies concrete user_id with allow_adapter_delegation=False."""
+    for key in ("MATTERMOST_ALLOWED_USERS", "GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS",
+                "MATTERMOST_ALLOW_ALL_USERS"):
+        monkeypatch.delenv(key, raising=False)
+    adapter = make_adapter(groups={
+        "MixedCase": {"allowFrom": ["alice"]},
+        "*": {"allow_from": ["fallback"]},
+    })
+    runner = runner_for(adapter)
+
+    def auth(user_id, chat_id, chat_type="channel"):
+        return runner._is_user_authorized(
+            SessionSource(platform=Platform.MATTERMOST, user_id=user_id, chat_id=chat_id, chat_type=chat_type),
+            allow_adapter_delegation=False,
+        )
+
+    assert auth("alice", "mixedcase") is True
+    assert auth("bob", "mixedcase") is False
+    assert auth("fallback", "other-chan") is True
+    assert auth("alice", "other-chan") is False
+    assert auth("alice", "mixedcase", chat_type="") is False
+    monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
+    # Non-empty matched group sender list explicitly rejects unlisted user even under GATEWAY_ALLOW_ALL_USERS.
+    assert auth("bob", "mixedcase") is False
+
+
+@pytest.mark.asyncio
+async def test_strip_peer_mentions_ellipsis_timeout_cache_and_unclosed_backticks(monkeypatch):
+    import time as _time
+
+    adapter = make_adapter()
+    seen_paths = []
+
+    async def lookup(path):
+        seen_paths.append(path)
+        if path == "users/username/peer-bot":
+            return {"username": "peer-bot", "is_bot": True}
+        return {}
+
+    adapter._api_get = AsyncMock(side_effect=lookup)
+    # Ellipsis must skip ".." paths without sending path-traversal lookups or wasting budget.
+    cleaned = await adapter._strip_peer_bot_mentions("ask @peer-bot... now")
+    assert cleaned == "ask ... now"
+    assert all(".." not in path for path in seen_paths)
+
+    # Timeout on a sibling must not overwrite already-cached (True, expiry) peer-bot entries.
+    never = asyncio.Event()
+
+    async def slow_lookup(path):
+        await never.wait()
+        return {}
+
+    adapter._api_get = AsyncMock(side_effect=slow_lookup)
+    async def timeout_wait_for(fut, timeout=None):
+        fut.cancel()
+        raise TimeoutError
+
+    monkeypatch.setattr("plugins.platforms.mattermost.adapter.asyncio.wait_for", timeout_wait_for)
+    await adapter._strip_peer_bot_mentions("ask @peer-bot and @slow-bot")
+    assert adapter._mention_users["peer-bot"][0] is True
+    assert adapter._mention_users["slow-bot"][0] is False
+
+    # Long unclosed backtick run must not backtrack quadratically.
+    adapter._api_get = AsyncMock(return_value={})
+    started = _time.monotonic()
+    unclosed = "`" * 4000 + " hello"
+    assert await adapter._strip_peer_bot_mentions(unclosed) == unclosed
+    assert _time.monotonic() - started < 0.5

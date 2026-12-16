@@ -436,7 +436,14 @@ async def _run_close_lifecycle(authority, live, target, platform, reason):
     runner = authority.runner
     evict = getattr(runner, '_evict_cached_agent_at_boundary', None)
     if evict is not None:
-        evict(live.route)
+        if reason in ORPHAN_REASONS:
+            from agent.interrupt_compat import _accepts_keyword
+            if _accepts_keyword(evict, 'compact_before_release'):
+                evict(live.route, compact_before_release=True)
+            else:
+                evict(live.route)
+        else:
+            evict(live.route)
     finalize = getattr(runner, '_finalize_session_off_loop', None)
     if finalize is None:
         return

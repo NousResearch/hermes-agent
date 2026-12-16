@@ -242,13 +242,14 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         logger.info("Background idle compaction: session=%s idle_after=%ss result=%s",
                     key, idle_policy_seconds(live_agent), " | ".join(str(reply or "").splitlines()[:2]))
 
-    def _compact_then_release(self, key: str, agent) -> bool:
-        """An agent-cache eviction (idle TTL, LRU cap): a budget ends at its keep-alives or at the release,
-        whichever comes first, so a chat whose cache edge is due at release (``claim_edge(releasing=True)``
-        ends the budget: no keep-alive after it) is compacted or offloaded through the cache-expiry job and
-        its evicted agent released after that. True when the gateway loop now owns the release (the LRU cap
-        evicts from a turn thread under the cache lock); False leaves the caller to release as before.
-        Whatever happens to the job (it fails, it is cancelled before its first step, or the loop stops
+    def _compact_then_release(self, key: str, agent, *, boundary: bool = False) -> bool:
+        """An agent-cache eviction (idle TTL, LRU cap, orphan reap): a budget ends at its
+        keep-alives or at the release, whichever comes first, so a chat whose cache edge is due at
+        release (``claim_edge(releasing=True)`` ends the budget: no keep-alive after it) is
+        compacted or offloaded through the cache-expiry job and its evicted agent released after
+        that. True when the gateway loop now owns the release (the LRU cap evicts from a turn
+        thread under the cache lock); False leaves the caller to release as before. Whatever
+        happens to the job (it fails, it is cancelled before its first step, or the loop stops
         before the callback runs), the agent is released exactly once."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         loop = getattr(self, "_gateway_loop", None)
@@ -256,26 +257,27 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 or (getattr(agent, "_prompt_cache_warmer", None) is None and idle_policy_seconds(agent) <= 0)
                 or loop is None or loop.is_closed() or not getattr(self, "_running", False)):
             return False
-        release = self._release_once(key, agent)
+        release = self._release_once(key, agent, boundary=boundary)
         try:
             loop.call_soon_threadsafe(self._decide_compact_then_release, key, agent, release)
         except RuntimeError:  # the loop closed between the check and the call
             release()
         return True
 
-    def _release_once(self, key: str, agent) -> Callable[[], None]:
+    def _release_once(self, key: str, agent, *, boundary: bool = False) -> Callable[[], None]:
         """The evicted agent's release, idempotent: the job's done-callback, the loop-closed fallback
         and shutdown (:func:`drain_pending_cache_releases`, for a callback or done-callback the stopped
         loop never ran) may all reach it."""
         pending = self.__dict__.setdefault("_pending_cache_releases", {})
         lock = self.__dict__.setdefault("_pending_cache_releases_lock", threading.Lock())
+        release_args = (agent, key, True) if boundary else (agent, key)
 
         def _release(*_args) -> None:
             with lock:
                 if pending.get(key) is not _release:
                     return
                 del pending[key]
-            self._spawn_release_thread(self._commit_then_release_soft, (agent, key), f"agent-cache-release-{key[:24]}",
+            self._spawn_release_thread(self._commit_then_release_soft, release_args, f"agent-cache-release-{key[:24]}",
                                        inline_fallback=True, session_key=key)
         previous = pending.get(key)
         if previous is not None:

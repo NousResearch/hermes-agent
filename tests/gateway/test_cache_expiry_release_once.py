@@ -108,3 +108,54 @@ async def test_a_due_scans_claim_is_run_by_the_release_job_that_raced_it():
     await runner._compact_idle_sessions_before_cache_expiry()
     await asyncio.gather(*release_job)
     assert ran == [("k1", "compact")], "the claimed compaction was dropped"
+
+
+@pytest.mark.asyncio
+async def test_evict_with_compact_before_release_consults_cache_edge_and_preserves_boundary(caplog):
+    """Orphan-reap eviction routes through _compact_then_release with boundary=True and logs caller (#168600)."""
+    import logging
+
+    runner, agent = _runner(action="compact")
+    compacted: list[tuple[str, str]] = []
+    committed: list[tuple[str, bool]] = []
+    runner._peek_session_state = lambda key: None
+    runner._running_agent_ids = lambda: set()
+    runner._commit_then_release_soft = lambda a, key, boundary=False: committed.append((key, boundary))
+
+    async def _run(key, live_agent, slots, action="compact"):
+        compacted.append((key, action))
+
+    runner._compact_before_cache_expiry = _run
+
+    with caplog.at_level(logging.INFO, logger="gateway.run"):
+        runner._evict_cached_agent_at_boundary("k1", compact_before_release=True)
+
+    await asyncio.sleep(0)
+    tasks = list(runner._cache_expiry_jobs.values())
+    assert len(tasks) == 1
+    await asyncio.gather(*tasks)
+    await asyncio.sleep(0)
+
+    assert compacted == [("k1", "compact")]
+    assert committed == [("k1", True)]
+    assert agent._prompt_cache_warmer.threads and threading.get_ident() not in agent._prompt_cache_warmer.threads
+    assert any(
+        "Evicting cached agent: session=k1" in r.message and "compact_before_release=True" in r.message
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_evict_without_compact_before_release_skips_cache_edge():
+    """Explicit resets/model switches keep releasing directly without consulting the cache-edge gate (#168600)."""
+    runner, agent = _runner(action="compact")
+    committed: list[tuple[str, bool]] = []
+    runner._peek_session_state = lambda key: None
+    runner._running_agent_ids = lambda: set()
+    runner._commit_then_release_soft = lambda a, key, boundary=False: committed.append((key, boundary))
+
+    runner._evict_cached_agent_at_boundary("k1")
+    await asyncio.sleep(0)
+
+    assert agent._prompt_cache_warmer.threads == []
+    assert committed == [("k1", True)]

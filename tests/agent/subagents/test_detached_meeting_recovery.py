@@ -60,6 +60,34 @@ def test_owner_death_after_a_meeting_child_finished_keeps_its_text_out_of_unrela
         assert not meeting_recall.can_recall(db, "parent", current_session_id="other")
 
 
+def test_a_child_that_compressed_before_its_meeting_call_keeps_its_tail_out_of_recovery(tmp_path, monkeypatch):
+    """The dispatch-time id names the child's first segment; the log keeps growing across compression."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    tails = {}
+    for index, text in (("0", "MEETING_NOTE"), ("1", "ORDINARY_TAIL")):
+        path = tmp_path / f"task-{index}.log"
+        path.write_text(f"kickoff\n{text}\n", encoding="utf-8")
+        tails[index] = str(path)
+    with open_persistence(profile_scope(home=home)) as db:
+        for sid, parent in (("parent", None), ("meet-0", None), ("meet-1", "meet-0"), ("plain-0", None),
+                            ("plain-1", "plain-0")):  # *-1 is the compression continuation of *-0
+            db.sessions.create(NewSession(session_id=sid, source="cli", parent_session_id=parent))
+        meeting_recall.mark_meeting(db, "meet-1", meeting_id="board", workspace="acme")
+        ad._persist_dispatch({
+            "delegation_id": "unit-3", "parent_session_id": "parent", "dispatched_at": time.time(),
+            "goal": "2 tasks", "goals": ["a", "b"], "is_batch": True, "task_indexes": [0, 1],
+            "task_transcripts": tails, "task_sessions": {"0": "meet-0", "1": "plain-0"}})
+        monkeypatch.setattr(ad, "_owner_liveness", lambda: (lambda pid, started: False))
+        assert ad.recover_abandoned_delegations() == 1
+        q = queue.Queue()
+        assert ad.restore_undelivered_completions(q) == 1
+        event = q.get_nowait()
+        assert "MEETING_NOTE" not in str(event)
+        assert "ORDINARY_TAIL" in event["transcript_tails"]["1"]
+
+
 def test_a_carry_the_store_refuses_saves_the_structured_refusal_not_the_text(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()

@@ -54,12 +54,15 @@ def cleared_transcript_tails(store: Any, task: dict[str, Any]) -> dict[str, str]
 
 
 def _cleared(store: Any, parent_id: Any, session_id: Any) -> bool:
-    """True when every meeting tag on the child's lineage is already on the receiving parent's."""
+    """True when every meeting tag the child's log can hold is already on the receiving parent's lineage. The log
+    outlives compression, so it covers the dispatch-time segment's lineage AND every continuation segment after it."""
     if not isinstance(session_id, str) or not session_id or store is None:
         return False
     from agent import meeting_recall
     try:
         child = meeting_recall._lineage_tags(store, session_id)
+        for edge in store.sessions.descendants(session_id):
+            child |= meeting_recall._own_tags(store, edge.session_id)
         return not child or (isinstance(parent_id, str) and child <= meeting_recall._lineage_tags(store, parent_id))
     except Exception:  # health: allow BLE001 -- fail closed on any store error; never log private transcript data
         return False

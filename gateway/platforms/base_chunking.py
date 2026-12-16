@@ -52,6 +52,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
     remaining = content
     carry_lang: Optional[str] = None  # language tag ("" ok) when previous chunk ended mid-fence
     carry_header: Optional[str] = None  # table header + separator when it ended mid-table
+    mid_line = False  # ``remaining`` opens with the tail of a line cut by the previous split
     while remaining:
         prefix = f"```{carry_lang}\n" if carry_lang is not None else ""
         if carry_header:
@@ -122,12 +123,16 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
             split_at = table_rollback_point(
                 remaining, split_at, lambda t: _len(t) <= max_length - INDICATOR_RESERVE)
         chunk_body = remaining[:split_at]
-        remaining = remaining[split_at:].lstrip()
+        rest = remaining[split_at:]
+        remaining = rest.lstrip()
         full_chunk = prefix + chunk_body
         # Walk only chunk_body (not the prepended prefix) for the fence state.
         in_code, lang = fence_state_after(chunk_body, carry_lang is not None, carry_lang or "")
         carry_lang = lang if in_code else None
-        carry_header = None if in_code else table_header_to_repeat(full_chunk, remaining, max_length // 4, _len)
+        # A cut line's tail is not a header even when a separator follows it: search after it.
+        header_scope = prefix + chunk_body.partition("\n")[2] if mid_line else full_chunk
+        carry_header = None if in_code else table_header_to_repeat(header_scope, remaining, max_length // 4, _len)
+        mid_line = not chunk_body.endswith("\n") and "\n" not in rest[:len(rest) - len(remaining)]
         # Close the orphaned fence so the chunk stands alone.
         chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)
     if len(chunks) > 1:

@@ -1182,6 +1182,8 @@ export interface RequestWindowRow {
 }
 
 export interface RequestWindowResponse {
+  /** Whether the agent opted in to local per-request tool-result attribution; absent on older backends. */
+  attribution?: boolean
   by_kind: Record<RequestWindowKind, RequestWindowBucket>
   end: number
   providers: string[]

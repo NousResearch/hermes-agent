@@ -619,7 +619,10 @@ class InsightsEngine:
             lines += ["", f"  {label:<28} {'Requests':>8} {'Shared':>11} {'Sole':>11}"]
             lines += [f"  {r['name'][:28]:<28} {r['requests']:>8,} {_fmt_est_cost(r['shared_charge']):>11} "
                       f"{_fmt_est_cost(r['sole_charge']) if r['sole_charge'] else '—':>11}" for r in rows[:10]]
-        return lines + ["  Shared overlaps when one request carried several results; only the total above is a bill.", ""]
+        lines.append("  Shared overlaps when one request carried several results; only the total above is a bill.")
+        if not rc.get("attribution_enabled", True):
+            lines.append("  Attribution is off now: these are earlier requests; new ones are not attributed.")
+        return lines + [""]
 
     def format_gateway(self, report: dict) -> str:
         """Format the insights report for gateway/messaging (shorter)."""

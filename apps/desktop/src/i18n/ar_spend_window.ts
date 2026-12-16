@@ -25,6 +25,8 @@ export const arSpendWindow: SpendWindowCopy = {
   estimated: 'المُقدَّر',
   kinds: { main: 'المحادثات', child: 'الوكلاء الفرعيون', auxiliary: 'مهام الخلفية', total: 'الإجمالي' },
   observedHint: 'المُفوتَر هو ما أبلغ عنه المزوّد؛ المُقدَّر يستخدم قائمة أسعار Hermes. يُحتسب كل طلب مرة واحدة.',
+  attributionOff:
+    'لا يُسجَّل أي نتائج أدوات حملها كل طلب (معطّل افتراضيًا؛ وتبقى البيانات على هذا الحاسوب). للتسجيل، شغّل `hermes config set privacy.local_request_attribution true` في الطرفية، ثم راجع `hermes insights`.',
   unrecorded: (replies, chats) =>
     `${replies} من الردود في ${chats} من المحادثات في هذه الفترة بلا طلب مسجّل (نشاط سابق لتسجيل Hermes للطلبات) وغير محتسبة أعلاه.`,
   unpriced: requests => `${requests} من الطلبات بلا سعر لنموذجها.`,

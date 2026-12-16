@@ -27,6 +27,8 @@ export const esSpendWindow: SpendWindowCopy = {
   kinds: { main: 'Chats', child: 'Subagentes', auxiliary: 'Tareas en segundo plano', total: 'Total' },
   observedHint:
     'Facturado es lo que informó el proveedor; Estimado usa la lista de precios de Hermes. Cada solicitud cuenta una vez.',
+  attributionOff:
+    'No se registra qué resultados de herramientas llevó cada solicitud (desactivado por defecto; se quedaría en este equipo). Para registrarlo, ejecuta `hermes config set privacy.local_request_attribution true` en una terminal y consulta `hermes insights`.',
   unrecorded: (replies, chats) =>
     `${replies} ${replies === 1 ? 'respuesta' : 'respuestas'} en ${chats} ${chats === 1 ? 'chat' : 'chats'} de este periodo no tienen solicitud registrada (actividad anterior a que Hermes registrara solicitudes) y no se cuentan arriba.`,
   unpriced: requests =>

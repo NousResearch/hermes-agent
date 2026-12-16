@@ -26,6 +26,8 @@ export const enSpendWindow: SpendWindowCopy = {
   kinds: { main: 'Chats', child: 'Subagents', auxiliary: 'Background tasks', total: 'Total' },
   observedHint:
     'Billed is what the provider reported; Estimated uses Hermes’ price list. Each request is counted once.',
+  attributionOff:
+    'Which tool results each request carried is not recorded (off by default; it would stay on this computer). To record it, run `hermes config set privacy.local_request_attribution true` in a terminal, then see `hermes insights`.',
   unrecorded: (replies, chats) =>
     `${replies} ${replies === 1 ? 'reply' : 'replies'} in ${chats} ${chats === 1 ? 'chat' : 'chats'} in this window have no recorded request (activity from before Hermes recorded requests) and are not counted above.`,
   unpriced: requests => `${requests} ${requests === 1 ? 'request has' : 'requests have'} no price for its model.`,

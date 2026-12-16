@@ -261,6 +261,11 @@ export function SpendWindow({ scopes }: { scopes: readonly AgentUsageScope[] }) 
           {report.total.unpriced_requests > 0 && (
             <p className="text-[0.65rem] text-(--ui-text-secondary)">{copy.unpriced(report.total.unpriced_requests)}</p>
           )}
+          {report.attribution === false && (
+            <p className="text-[0.65rem] text-(--ui-text-tertiary)" data-testid="usage-window-attribution-off">
+              {copy.attributionOff}
+            </p>
+          )}
           {report.unrecorded.replies > 0 && (
             <p
               className="flex items-start gap-1 text-[0.65rem] text-(--ui-text-secondary)"

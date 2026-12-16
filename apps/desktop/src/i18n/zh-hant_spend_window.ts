@@ -25,6 +25,8 @@ export const zhHantSpendWindow: SpendWindowCopy = {
   estimated: '估算',
   kinds: { main: '對話', child: '子代理', auxiliary: '背景工作', total: '合計' },
   observedHint: '已計費為供應商回報的金額；估算依 Hermes 價格表計算。每個請求只計一次。',
+  attributionOff:
+    '未記錄每個請求攜帶了哪些工具結果（預設關閉；記錄內容只會保留在本機）。如需記錄，請在終端機執行 `hermes config set privacy.local_request_attribution true`，然後查看 `hermes insights`。',
   unrecorded: (replies, chats) =>
     `此時段內 ${chats} 個對話中的 ${replies} 則回覆沒有記錄的請求（Hermes 開始記錄請求之前的活動），未計入上方統計。`,
   unpriced: requests => `${requests} 個請求的模型沒有價格。`,

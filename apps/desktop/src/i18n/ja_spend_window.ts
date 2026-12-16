@@ -27,6 +27,8 @@ export const jaSpendWindow: SpendWindowCopy = {
   kinds: { main: 'チャット', child: 'サブエージェント', auxiliary: 'バックグラウンドタスク', total: '合計' },
   observedHint:
     '請求額はプロバイダーが報告した金額、推定は Hermes の価格表による金額です。各リクエストは一度だけ数えます。',
+  attributionOff:
+    '各リクエストに含まれたツール結果は記録されていません（既定でオフ。記録してもこのコンピューターの外には出ません）。記録するにはターミナルで `hermes config set privacy.local_request_attribution true` を実行し、`hermes insights` で確認してください。',
   unrecorded: (replies, chats) =>
     `この期間の ${chats} 件のチャットにある ${replies} 件の返信には記録されたリクエストがありません（Hermes がリクエストを記録する前の活動）。上の集計には含まれていません。`,
   unpriced: requests => `${requests} 件のリクエストはモデルの価格がありません。`,

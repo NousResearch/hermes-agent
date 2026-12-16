@@ -27,6 +27,8 @@ export const deSpendWindow: SpendWindowCopy = {
   kinds: { main: 'Chats', child: 'Subagenten', auxiliary: 'Hintergrundaufgaben', total: 'Gesamt' },
   observedHint:
     'Abgerechnet ist, was der Anbieter gemeldet hat; Geschätzt nutzt die Preisliste von Hermes. Jede Anfrage zählt einmal.',
+  attributionOff:
+    'Welche Tool-Ergebnisse eine Anfrage enthielt, wird nicht aufgezeichnet (standardmäßig aus; es bliebe auf diesem Computer). Zum Aufzeichnen im Terminal `hermes config set privacy.local_request_attribution true` ausführen, dann `hermes insights` ansehen.',
   unrecorded: (replies, chats) =>
     `${replies} ${replies === 1 ? 'Antwort' : 'Antworten'} in ${chats} ${chats === 1 ? 'Chat' : 'Chats'} in diesem Zeitraum haben keine erfasste Anfrage (Aktivität aus der Zeit, bevor Hermes Anfragen erfasste) und sind oben nicht enthalten.`,
   unpriced: requests => `${requests} ${requests === 1 ? 'Anfrage hat' : 'Anfragen haben'} keinen Preis für ihr Modell.`,

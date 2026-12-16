@@ -73,6 +73,7 @@ const sortedUnion = (lists: readonly (readonly string[])[]) => [...new Set(lists
 export function mergeRequestWindows(windows: readonly RequestWindowResponse[]): RequestWindowResponse {
   const [first] = windows
   const merged: RequestWindowResponse = {
+    attribution: !windows.some(w => w.attribution === false),
     by_kind: { auxiliary: emptyBucket(), child: emptyBucket(), main: emptyBucket() },
     end: first?.end ?? 0,
     providers: sortedUnion(windows.map(w => w.providers)),

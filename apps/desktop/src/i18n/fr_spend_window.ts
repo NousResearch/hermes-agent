@@ -27,6 +27,8 @@ export const frSpendWindow: SpendWindowCopy = {
   kinds: { main: 'Discussions', child: 'Sous-agents', auxiliary: 'Tâches en arrière-plan', total: 'Total' },
   observedHint:
     'Facturé est ce que le fournisseur a indiqué ; Estimé utilise la grille tarifaire d’Hermes. Chaque requête compte une fois.',
+  attributionOff:
+    'Les résultats d’outils transportés par chaque requête ne sont pas enregistrés (désactivé par défaut ; cela resterait sur cet ordinateur). Pour les enregistrer, lancez `hermes config set privacy.local_request_attribution true` dans un terminal, puis consultez `hermes insights`.',
   unrecorded: (replies, chats) =>
     `${replies} ${replies === 1 ? 'réponse' : 'réponses'} dans ${chats} ${chats === 1 ? 'discussion' : 'discussions'} sur cette période n’ont pas de requête enregistrée (activité antérieure à l’enregistrement des requêtes) et ne sont pas comptées ci-dessus.`,
   unpriced: requests =>

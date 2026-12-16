@@ -130,6 +130,10 @@ _MAX_WINDOW_SECONDS = 366 * 86400
 
 def _get_request_window(start: float, end: float, provider: Optional[str], source: Optional[str], profile: Optional[str]):
     from agent.insights import spend_window_report
+    from agent.request_ledger import attribution_enabled
+
+    with _profile_scope(profile):
+        attribution = attribution_enabled()  # that agent's own opt-in, read-only; nothing here can set it
 
     persistence = _open_session_db_for_profile(profile, read_only=True)
     try:
@@ -138,7 +142,8 @@ def _get_request_window(start: float, end: float, provider: Optional[str], sourc
         unrecorded = analytics.unrecorded_activity_between(start=start, end=end)
     finally:
         persistence.close()
-    return {"start": start, "end": end, **spend_window_report(rows, unrecorded, provider=provider or None, source=source or None)}
+    return {"start": start, "end": end, "attribution": attribution,
+            **spend_window_report(rows, unrecorded, provider=provider or None, source=source or None)}
 
 
 @router.get("/api/analytics/requests")
@@ -151,7 +156,8 @@ async def get_request_window(
 ):
     """Every recorded model request in [``start``, ``end``) (epoch seconds; the client converts its local
     time), itemized by token kind and by main / subagent / auxiliary work, observed spend apart from
-    estimates, plus the replies in the window that have no recorded request. Bounded to 366 days."""
+    estimates, plus the replies in the window that have no recorded request, and ``attribution``: whether
+    that agent opted in to naming the tool results each request carried. Bounded to 366 days."""
     if not end > start or end - start > _MAX_WINDOW_SECONDS:
         raise HTTPException(status_code=400, detail="end must be after start, at most 366 days later")
     with corrupt_store_as_status(_session_db_path_for_profile(profile)):

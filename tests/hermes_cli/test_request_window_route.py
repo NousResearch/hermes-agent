@@ -75,6 +75,7 @@ def test_a_midnight_burst_is_itemized_once_with_missing_data_and_a_redacted_expo
     # Each request is counted once: the kind buckets add up to the total.
     assert sum(v["input_tokens"] for v in body["by_kind"].values()) == total["input_tokens"]
     assert body["unrecorded"] == {"sessions": 1, "replies": 1}
+    assert body["attribution"] is False  # the default-off local opt-in, so Desktop can say it is off
     assert body["providers"] == ["p-1", "p-2"]
     # The export carries times, routes and numbers only.
     exported = json.dumps(body["rows"])

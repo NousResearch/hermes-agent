@@ -25,6 +25,7 @@ export interface SpendWindowCopy {
   kinds: { main: string; child: string; auxiliary: string; total: string }
   observedHint: string
   unrecorded: (replies: number, chats: number) => string
+  attributionOff: string
   unpriced: (requests: number) => string
   partial: (message: string) => string
 }

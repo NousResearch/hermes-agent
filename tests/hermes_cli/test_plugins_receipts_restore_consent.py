@@ -46,7 +46,7 @@ def test_unanswerable_restore_refuses_live_on_publish_receipts(home, git_http, t
     from hermes_cli.plugins_cmd_git import _read_install_metadata
 
     receipts = _receipts(tmp_path, git_http, home)
-    config_before = (home / "config.yaml").read_text(encoding="utf-8")
+    config_before = (home / "config.yaml").read_text(encoding="utf-8-sig")
 
     rc = _restore(tmp_path, receipts)
     out = " ".join(capsys.readouterr().out.split())  # one line: the console wraps long messages
@@ -55,7 +55,7 @@ def test_unanswerable_restore_refuses_live_on_publish_receipts(home, git_http, t
     assert out.count("nobody could approve that (non-interactive); nothing was installed") == 3
     # The plain receipt still installs as a regular install; the refused ones leave nothing behind.
     assert _installed(home) == ["plain"] and set(_read_install_metadata()) == {"plain"}
-    assert (home / "config.yaml").read_text(encoding="utf-8") == config_before
+    assert (home / "config.yaml").read_text(encoding="utf-8-sig") == config_before
 
 
 @pytest.mark.parametrize("approve", [False, True])

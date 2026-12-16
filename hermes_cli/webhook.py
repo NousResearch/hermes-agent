@@ -452,10 +452,10 @@ def _cmd_history(args):
     """Recent deliveries with their outcome: accepted, duplicate, ignored (and why) or failed."""
     from datetime import datetime
 
-    from gateway.platforms.webhook_receipts import read_history, receipts_path
+    from gateway.platforms.webhook_receipts import read_profile_history
     from hermes_constants import get_hermes_home
-    rows = read_history(receipts_path(get_hermes_home()), route=args.route, limit=args.limit,
-                        delivery_id=getattr(args, "delivery", None), outcome=getattr(args, "outcome", None))
+    rows = read_profile_history(get_hermes_home(), route=args.route, limit=args.limit,
+                                delivery_id=getattr(args, "delivery", None), outcome=getattr(args, "outcome", None))
     if getattr(args, "json", False):
         print(json.dumps(rows, indent=2))
         return

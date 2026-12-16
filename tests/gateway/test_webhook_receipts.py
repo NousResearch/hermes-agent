@@ -140,6 +140,35 @@ def test_each_failure_leaves_the_retry_window_on_its_own(tmp_path):
     assert store.failed_attempts(identity, 1_000_000 + 90 * 60) == 2
 
 
+def test_history_shows_each_profile_only_its_own_deliveries(monkeypatch):
+    """One host gateway files every profile's deliveries at the root; a named profile's own gateway
+    (bare routes, labelled ``default``) files them in its home. Each CLI sees exactly its own."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
+    from gateway.platforms.webhook_receipts import ACCEPTED, WebhookReceipts
+    from hermes_cli.webhook import webhook_command
+
+    root = get_hermes_home()
+    (root / "config.yaml").touch()
+    named = root / "profiles" / "b"
+    named.mkdir(parents=True)
+    host, own = WebhookReceipts(receipts_path(root)), WebhookReceipts(receipts_path(named))
+    for store, label, route, at in ((host, None, "ra", 1.0), (host, "b", "rb", 2.0), (own, None, "rb-own", 3.0)):
+        store.record(_WebhookDeliveryIdentity.from_parts(label, route, "d-1"), "push", ACCEPTED, "", "", at)
+
+    def history(home):
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        out = StringIO()
+        with redirect_stdout(out):
+            webhook_command(SimpleNamespace(webhook_action="history", route=None, limit=20, json=True))
+        return [(row["profile"], row["route"]) for row in json.loads(out.getvalue())]
+
+    assert history(root) == [("default", "ra")]
+    assert history(named) == [("b", "rb-own"), ("b", "rb")]
+    assert history(root) == [("default", "ra")]
+
+
 
 async def _post_cron(adapter, route, n=1):
     """A GitHub-signed delivery to a ``cron_job`` route (its identity is the signed body)."""

@@ -300,19 +300,41 @@ class WebhookReceipts:
 
 
 def read_history(path: Path, route: Optional[str] = None, limit: int = 20, *, delivery_id: Optional[str] = None,
-                 outcome: Optional[str] = None) -> list[dict[str, Any]]:
-    """Newest-first receipts for ``hermes webhook history``; read-only, empty when nothing was recorded."""
-    if not Path(path).exists():
+                 outcome: Optional[str] = None, profiles: Optional[tuple[str, ...]] = None) -> list[dict[str, Any]]:
+    """Newest-first receipts of one store; read-only, empty when nothing was recorded. ``profiles``
+    keeps only rows filed under those profile labels."""
+    if not Path(path).exists() or profiles == ():
         return []
-    filters = [(column, value) for column, value in
+    filters: list[tuple[str, tuple[str, ...]]] = [(f"{column} = ?", (value,)) for column, value in
                (("route", route), ("delivery_id", delivery_id), ("outcome", outcome)) if value]
-    where = " WHERE " + " AND ".join(f"{column} = ?" for column, _ in filters) if filters else ""
+    if profiles is not None:
+        filters.append((f"profile IN ({', '.join('?' * len(profiles))})", tuple(profiles)))
+    where = " WHERE " + " AND ".join(clause for clause, _ in filters) if filters else ""
     query = ("SELECT profile, route, delivery_id, event_type, outcome, reason, ref, received_at FROM receipts"
              + where + " ORDER BY id DESC LIMIT ?")
-    params = tuple(value for _, value in filters) + (max(int(limit), 1),)
+    params = tuple(value for _, values in filters for value in values) + (max(int(limit), 1),)
     with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(query, params)]
+
+
+def read_profile_history(home: Path, route: Optional[str] = None, limit: int = 20,
+                         **filters: Any) -> list[dict[str, Any]]:
+    """Newest-first receipts of the profile whose home is *home*, never another profile's.
+
+    A gateway files receipts in its own home, labelling a bare-route delivery ``default`` (its launch
+    profile) and a ``/p/<name>/`` delivery ``<name>``. So a profile's deliveries are its own home's
+    store (bare routes) plus, for a named profile, the rows labelled with its name in the host
+    gateway's store at the Hermes root. ``profile`` in each row is the owning profile's name."""
+    from hermes_constants import get_default_hermes_root, profile_name_for_home
+
+    name = profile_name_for_home(home) or "default"
+    root = get_default_hermes_root(home=home)
+    rows = read_history(receipts_path(home), route, limit, profiles=(name, "default"), **filters)
+    if Path(root).resolve() != Path(home).resolve():
+        rows += read_history(receipts_path(root), route, limit, profiles=(name,), **filters)
+    rows.sort(key=lambda row: row["received_at"], reverse=True)
+    return [{**row, "profile": name} for row in rows[:max(int(limit), 1)]]
 
 
 async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, response) -> bool:

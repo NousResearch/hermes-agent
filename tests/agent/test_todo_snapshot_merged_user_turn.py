@@ -36,6 +36,26 @@ def _boundary_then_merge(agent, rows, followup):
     return rows
 
 
+@pytest.mark.parametrize("standalone", [True, False])
+def test_memory_reads_followup_before_the_next_snapshot_refresh(standalone):
+    from agent.turn_context import _previous_user_message_text
+    from gateway.run import _build_gateway_agent_history
+
+    rows = [{"role": "user", "content": "first request"}]
+    if standalone:
+        rows.append({"role": "assistant", "content": "working"})
+    merged = _boundary_then_merge(_agent(), rows, "review the updated plan")
+    expected = ("" if standalone else "first request\n\n") + "review the updated plan"
+    assert _previous_user_message_text(merged) == expected
+    assert TODO_INJECTION_HEADER in merged[-1]["content"]
+    merged[-1]["timestamp"] = 1_750_000_000
+    replay, _ = _build_gateway_agent_history(merged, inject_timestamps=True)
+    assert _previous_user_message_text(replay) == expected
+    # A snapshot in a person's quotation, without a merge witness, is not a generated block.
+    quote = "Explain this:\n" + merged[-1]["content"]
+    assert _previous_user_message_text([{"role": "user", "content": quote}]) == quote
+
+
 def test_user_turn_merged_after_a_snapshot_survives_the_next_boundary():
     agent = _agent()
     # Snapshot folded into the trailing user row, then a merged follow-up.

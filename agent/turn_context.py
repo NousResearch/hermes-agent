@@ -1095,24 +1095,23 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
 
     Read before the turn appends its own message or turn-start compaction rebinds the history: in-place
     compaction hands back a list that already ends in this turn's message, and rotation hands back none.
-    Flagged scaffolding is skipped first (the canonical view cannot see flags), then the gateway timestamp
-    comes off (replay renders one on every user row, scaffolding included) and a /steer row is matched by
+    Remove gateway timestamps before checking the merge boundary. A snapshot that absorbed a later
+    request is no longer pure scaffolding. A /steer row is matched by
     its marker (replay drops its type). A compaction carrier yields the ask it wraps; an image-only turn ends
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.conversation_compression_scaffolding import has_scaffolding_flag, is_user_role_scaffolding
+    from agent.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
 
     for message in reversed(conversation_history or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        if has_scaffolding_flag(message):
-            continue
         content = message.get("content")
         if isinstance(content, str) and (clean := strip_leading_message_timestamps(content)[0]) != content:
             message = {**message, "content": clean}
+        message = without_merged_todo_snapshot(message)
         if flatten_message_text(message.get("content")).lstrip().startswith(STEER_MARKER_OPEN):
             continue
         if not is_user_role_scaffolding(message) and (live_view := user_originated_turn_view(message)) is not None:

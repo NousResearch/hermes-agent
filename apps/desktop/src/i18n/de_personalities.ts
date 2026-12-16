@@ -28,5 +28,18 @@ export const dePersonalities: PersonalitiesTranslations = {
   deleteTitle: name => `Persönlichkeit ${name} löschen?`,
   deleteDescription: 'Ist sie ausgewählt, starten neue Chats wieder ohne Persönlichkeit.',
   deleteUnsupported:
-    'Dieser Agent kann Persönlichkeiten hier nicht löschen: Sein Hermes ist älter, oder ein Paketmanager verwaltet seine Konfiguration. Entferne den Eintrag dort, wo seine Konfiguration liegt.'
+    'Dieser Agent kann Persönlichkeiten hier nicht löschen: Sein Hermes ist älter, oder ein Paketmanager verwaltet seine Konfiguration. Entferne den Eintrag dort, wo seine Konfiguration liegt.',
+  responseStyle: {
+    title: 'Antwortstil',
+    scope: p => `Gilt für ${p} · nur neue Chats`,
+    reset: 'Zurücksetzen',
+    resetLabel: 'Antwortstil auf Standard zurücksetzen',
+    levels: { less: 'Weniger', default: 'Standard', more: 'Mehr' },
+    traits: {
+      warmth: { label: 'Wärme', hint: 'Wie freundlich und persönlich Antworten klingen' },
+      enthusiasm: { label: 'Begeisterung', hint: 'Wie viel Energie und Begeisterung Antworten zeigen' },
+      formatting: { label: 'Formatierung', hint: 'Wie stark Antworten Überschriften und Listen nutzen' },
+      emoji: { label: 'Emoji', hint: 'Wie oft Antworten Emoji verwenden' }
+    }
+  }
 }

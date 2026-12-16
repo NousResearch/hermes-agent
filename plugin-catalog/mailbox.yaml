@@ -1,6 +1,6 @@
 name: mailbox
 repo: https://github.com/x0mh0x/Mailbox
-sha: b6e8e691992cff593709d2530863d1e17637156d
+sha: 836cf907868678b42505cdc0886d6361e4de9906
 title: Mailbox
 description: >-
   Zoho Mail mailbox for Hermes Desktop through the user's own Zoho Mail MCP server:
@@ -24,12 +24,12 @@ version: "0.8.0"
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-desktop-dark.png
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-desktop-light.png
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-compose-dark.png
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-compose-light.png
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-mobile-dark.png
-  - https://raw.githubusercontent.com/x0mh0x/Mailbox/b6e8e691992cff593709d2530863d1e17637156d/screenshots/mailbox-mobile-light.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-desktop-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-desktop-light.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-compose-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-compose-light.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-mobile-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/836cf907868678b42505cdc0886d6361e4de9906/screenshots/mailbox-mobile-light.png
 capabilities:
   provides_tools:
     - mailbox_probe

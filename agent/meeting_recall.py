@@ -47,6 +47,7 @@ __all__ = [
     "RECALL_SAME_MEETING",
     "MeetingTagConflict",
     "can_recall",
+    "inherit_meeting",
     "is_meeting",
     "mark_meeting",
 ]
@@ -214,6 +215,29 @@ def is_meeting(store: Any, session_id: str) -> bool:
     if callable(owner_lookup):  # a managed worker's store: its owner answers over the same lineage and tags
         return bool(owner_lookup(session_id))
     return bool(_lineage_tags(store, session_id))
+
+
+def inherit_meeting(store: Any, session_id: str, *, from_session_id: str) -> bool:
+    """Copy every tag of *from_session_id*'s lineage onto *session_id* itself, before *session_id* receives its
+    content (a delegation parent reading a child's summary). Lineage runs child-to-parent, so without this a parent
+    holding a meeting child's summary stays untagged; owning the rows keeps it tagged after the child is removed.
+
+    Returns whether any tag was carried. Rows are only added, so a receiver tagged differently ends up with two
+    tags, which every read treats as closed. A managed worker's store asks its owner (``inherit_meeting_tags``).
+    Raises on any store failure: callers withhold the content rather than hand it over untagged.
+    """
+    if not from_session_id or from_session_id == session_id:
+        return False
+    _checked_id("session_id", session_id)
+    owner_copy = getattr(store, "inherit_meeting_tags", None)
+    if callable(owner_copy):
+        return bool(owner_copy(session_id, from_session_id))
+    tags = _lineage_tags(store, from_session_id)
+    if tags and _session_link(store, session_id) is None:
+        raise LookupError(f"no session {session_id!r} in this store")
+    for tag in tags:
+        _meta_set(store, _tag_key(session_id, tag), json.dumps({"m": tag.meeting, "w": tag.workspace, "p": tag.profile}))
+    return bool(tags)
 
 
 def recall_policy(store: Any) -> str:

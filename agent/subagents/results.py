@@ -360,6 +360,31 @@ def _parent_finalization_lock(parent_agent) -> threading.RLock:
                 return _PARENT_FINALIZATION_FALLBACK_LOCK
     return lock
 
+_MEETING_CARRY_WITHHELD = (
+    "[subagent result withheld: its meeting restriction could not be recorded on this session, so its content "
+    "was not delivered]"
+)
+
+def _carry_child_meeting_tags(results, child_by_index, parent_agent) -> None:
+    """Tag the receiving parent with each child's meeting tag before the summary is spilled, persisted, noted to
+    memory or handed to hooks (WORK-043): the parent now holds that content. A failed carry withholds the summary."""
+    store = getattr(parent_agent, "_session_db", None) if parent_agent else None
+    parent_sid = getattr(parent_agent, "session_id", None) if parent_agent else None
+    if store is None or not parent_sid:
+        return
+    from agent import meeting_recall
+
+    for entry in results:
+        child_sid = getattr(child_by_index.get(entry.get("task_index")), "session_id", None)
+        if not child_sid:
+            continue
+        try:
+            meeting_recall.inherit_meeting(store, parent_sid, from_session_id=child_sid)
+        except Exception:  # health: allow BLE001 -- unknown restriction: deliver nothing rather than leak it
+            logger.warning("Meeting tag carry from subagent %s failed; summary withheld", child_sid, exc_info=True)
+            entry.pop("tool_trace", None)  # the child's tool arguments carry the same content
+            entry["summary"] = _MEETING_CARRY_WITHHELD
+
 def _notify_memory_manager(results, task_list, child_by_index, parent_agent) -> None:
     memory = getattr(parent_agent, "_memory_manager", None) if parent_agent else None
     if not memory:
@@ -434,6 +459,7 @@ def _finalize_child_results(
     """Apply host-owned summary, memory, hook, and cost contracts once."""
     with _parent_finalization_lock(parent_agent):
         child_by_index = {index: child for index, _task, child in children}
+        _carry_child_meeting_tags(results, child_by_index, parent_agent)
         for entry in results:
             schema = getattr(child_by_index.get(entry.get("task_index")), "_delegate_output_schema", None)
             # Fork the forced, structure-preserving projection from the COMPLETE output before the parent budget

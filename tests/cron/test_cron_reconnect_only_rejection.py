@@ -74,6 +74,17 @@ def test_reconnect_only_rejection_survives_a_failed_standalone_for_the_sweep(mon
     assert [(row["chat_id"], row["thread_id"], row["content"]) for row in claimed] == [("-100", "42", "the report")]
 
 
+def test_pending_report_still_counts_when_retry_stamp_fails(monkeypatch, gateway_loop):
+    def fail_stamp(*args):
+        raise OSError("ledger temporarily unavailable")
+
+    monkeypatch.setattr(dl, "mark_failed", fail_stamp)
+    _deliver_through_router(monkeypatch, gateway_loop, live_error="send_path_degraded")
+
+    monkeypatch.setattr(dl, "_owner_alive", lambda *_: False)
+    assert [row["content"] for row in dl.sweep_recoverable()] == ["the report"]
+
+
 def test_other_live_failures_still_fall_to_standalone_and_queue_nothing(monkeypatch, gateway_loop):
     standalone_calls, errors = _deliver_through_router(monkeypatch, gateway_loop, live_error="chat not found")
     assert standalone_calls == ["the report"]

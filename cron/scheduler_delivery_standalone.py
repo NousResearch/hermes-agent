@@ -140,8 +140,8 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
             chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
             routing_metadata={"profile": profiles.get_active_profile_name()},
             adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
+        queued = True  # Startup can recover the pending row even if the retry stamp fails.
         mark_failed(obligation_id, str(t.live_error))
-        queued = True
         # Arm the in-process drain: this row lands in ``pending_retries`` (backoff tier 0, due in
         # ~30s), but the only arming sites for the flood worker are boot adoption and the
         # agent-reply finalizer — cron enters neither, so without this a retryable-marked row on

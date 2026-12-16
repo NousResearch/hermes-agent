@@ -266,8 +266,8 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         total_bytes = 0
         free_bytes = 0
         used_bytes = 0
-        gpu_names = []
-        gpu_pci_ids = []
+        gpu_name = None
+        gpu_pci_id = None
         gpu_utils = []
         for row in rows:
             if len(row) < 6:
@@ -276,21 +276,21 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
             total_bytes += int(total_mib) << 20
             free_bytes += int(free_mib) << 20
             used_bytes += int(used_mib) << 20
-            gpu_names.append(name.strip())
-            with suppress(ValueError):
-                gpu_pci_ids.append(int(raw_id, 16))
+            if gpu_name is None:
+                gpu_name = name.strip()
+                with suppress(ValueError):
+                    gpu_pci_id = int(raw_id, 16)
             with suppress(ValueError):
                 gpu_utils.append(int(util))
         if total_bytes == 0:
             _gpu_query_cache = (now, None)
             return None
         data = {
-            "gpu_name": ", ".join(gpu_names),
-            "total_bytes": total_bytes,
+            "gpu_name": gpu_name,
             "free_bytes": free_bytes,
             "used_bytes": used_bytes,
             "gpu_util_percent": max(gpu_utils) if gpu_utils else 0,
-            "gpu_pci_id": gpu_pci_ids[0] if gpu_pci_ids else None,
+            "gpu_pci_id": gpu_pci_id,
         }
         _gpu_query_cache = (now, data)
         return data

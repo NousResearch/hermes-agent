@@ -662,6 +662,22 @@ function playSpeechStream(wsUrl: string, text: string, options: VoicePlaybackOpt
   return session.done.then(outcome => (outcome === 'done' ? 'played' : 'fallback'))
 }
 
+/** Run `retry` from the next tap or key press. Returns the disarm. */
+function onNextGesture(retry: () => void): () => void {
+  const events = ['pointerup', 'keydown'] as const
+
+  const disarm = () => events.forEach(name => window.removeEventListener(name, run, true))
+
+  const run = () => {
+    disarm()
+    retry()
+  }
+
+  events.forEach(name => window.addEventListener(name, run, true))
+
+  return disarm
+}
+
 async function playSpeechDataUrl(
   speakableText: string,
   options: VoicePlaybackOptions,
@@ -680,6 +696,7 @@ async function playSpeechDataUrl(
 
   await new Promise<void>((resolve, reject) => {
     let stall: number | null = null
+    let disarmGesture = (): void => undefined
 
     // Registered until cleanup so stopVoicePlayback() reaches this element
     // even while a streaming session is live alongside it (#91991).
@@ -694,6 +711,7 @@ async function playSpeechDataUrl(
         stall = null
       }
 
+      disarmGesture()
       audio.removeEventListener('ended', onEnded)
       audio.removeEventListener('error', onError)
       audio.removeEventListener('timeupdate', armStall)
@@ -751,8 +769,24 @@ async function playSpeechDataUrl(
         await unlockAutoplay()
         await audio.play()
         onPlaying()
-      } catch {
-        onError()
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'NotAllowedError') || !liveStops.has(stop)) {
+          onError()
+
+          return
+        }
+
+        // Blocked until the user touches the page: hold this reply instead of
+        // dropping it. Waiting is not a stall, so the watchdog is paused.
+        if (stall !== null) {
+          window.clearTimeout(stall)
+          stall = null
+        }
+
+        disarmGesture = onNextGesture(() => {
+          armStall()
+          void audio.play().then(onPlaying, onError)
+        })
       }
     })
   })

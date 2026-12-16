@@ -78,12 +78,12 @@ See [Context Length Detection](../integrations/providers.md#context-length-detec
 
 **Symptom:** You asked Hermes to remember something during this session, it confirmed the save, but later in the *same* session it doesn't seem to know it.
 
-**Check:** Nothing is broken — check the timing. Memory saved mid-session is written to disk immediately, but the system prompt won't reflect it until the next session.
+**Check:** Nothing is broken — check the timing. Memory saved mid-session is written to disk immediately, but the running prompt keeps its snapshot until the prompt is rebuilt: at a context-compression boundary (automatic compaction or `/compress`), after `hermes sessions refresh-prompts`, or in the next session.
 
-**What it means:** This is documented, intentional behavior. Memory is injected into the system prompt as a **frozen snapshot at session start**, and that injection never changes mid-session — it preserves the LLM's prefix cache for performance. When the agent adds or removes memory entries during a session, the changes persist to disk right away but appear in the system prompt only when the next session starts. Tool responses always show the live state, so the save itself is confirmed and real.
+**What it means:** This is documented, intentional behavior. Memory is injected into the system prompt as a **frozen snapshot at session start**, and ordinary turns do not change that injection — it preserves the LLM's prefix cache for performance. When the agent adds or removes memory entries during a session, the changes persist to disk right away and reach the system prompt at the next prompt rebuild: a compaction commit boundary (automatic compaction or `/compress`), a `hermes sessions refresh-prompts` request, or the next session. Tool responses always show the live state, so the save itself is confirmed and real.
 
 :::info
-Frozen snapshot in practice: "remember X" during a session means X is guaranteed available **next** session. Within the current session, the fact still exists in the conversation history itself — the agent forgets it only if that part of the conversation has since been compressed away (see step 7).
+Frozen snapshot in practice: "remember X" during a session means X is guaranteed to be in the system prompt at the next prompt rebuild — a compaction boundary, a refresh request, or the next session. Within the current session, the fact still exists in the conversation history itself; a compaction that rebuilds the prompt is when it starts arriving through the memory block too — until then the agent forgets it only if that part of the conversation has been compressed away (see step 7).
 :::
 
 See [Persistent Memory](../user-guide/features/memory.md#how-memory-appears-in-the-system-prompt) for the full mechanics.

@@ -168,7 +168,7 @@ def _memory_cards() -> list[dict[str, Any]]:
     store = MemoryStore()
     for fname, source, target in (("MEMORY.md", "memory", "memory"), ("USER.md", "profile", "user")):
         path = base / fname
-        muted = store.muted_fingerprints(target)
+        muted = store._muted_or_none(target) or set()  # unreadable ledger: shown, mute refused
         try:
             file_ts = _to_int_ts(path.stat().st_mtime)
         except OSError:

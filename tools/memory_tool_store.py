@@ -101,6 +101,20 @@ def _read_failed_error(path: Path) -> dict[str, Any]:
         f"memory, so the write is refused. Nothing was changed — retry in a moment.", "read_failed")
 
 
+class MuteLedgerUnreadable(Exception):
+    """``muted.json`` exists but cannot be read or parsed: which entries the user muted is unknown."""
+
+
+def _ledger_unreadable_error() -> dict[str, Any]:
+    """Refusal while the mute list is unreadable: an edit could echo or move a muted entry, and
+    rewriting the list would drop the user's mutes. The file is left as it is so it can be fixed."""
+    return _error(
+        f"Refusing to change memory: the list of memories the user muted ({MUTES_FILE}) exists but "
+        f"could not be read (a permission change or corrupt contents), so no muted entry can be told "
+        f"apart. Nothing was changed. Do not retry this turn; the user must repair or remove "
+        f"{MUTES_FILE} in the memories folder.", "read_failed")
+
+
 # Typography a model re-types differently from the stored entry: every quote/backtick -> "'",
 # every dash/minus -> "-". Plus whitespace runs (re-wrapped lines, NBSP) -> one space.
 _MATCH_FOLD = str.maketrans({**dict.fromkeys("\"`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f", "'"),
@@ -296,16 +310,23 @@ class MemoryStore:
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
             # A muted entry stays on record (live list, file, Journey) but a new chat never sees it.
+            # An unreadable ledger hides the whole block: any entry in it may be one the user muted.
+            if muted is None:
+                logger.warning("%s is unreadable; leaving %s out of the system prompt until it is "
+                               "repaired or removed.", self._mutes_path(), path.name)
+                self._system_prompt_snapshot[target] = ""
+                continue
             self._system_prompt_snapshot[target] = self._render_block(
                 target, [_sanitize(e, path.name) for e in entries if memory_fingerprint(e) not in muted])
 
-    def _read_entries_and_mutes(self, target: str, path: Path) -> tuple[list[str], set[str]]:
+    def _read_entries_and_mutes(self, target: str, path: Path) -> tuple[list[str], Optional[set[str]]]:
         """Deduplicated entries (first occurrence wins) and the target's mutes, read under the
         target's lock, which every write and every mute change holds: a reworded muted entry is
         never seen before its mute has moved with it. A lock that cannot be taken (read-only
-        dir, a Windows lock timeout) falls back to an unlocked read rather than failing startup."""
+        dir, a Windows lock timeout) falls back to an unlocked read rather than failing startup.
+        Mutes are None when the ledger exists but is unreadable."""
         def _read():
-            return list(dict.fromkeys(self._read_file(path))), self.muted_fingerprints(target)
+            return list(dict.fromkeys(self._read_file(path))), self._muted_or_none(target)
         try:
             with self._file_lock(path):
                 return _read()
@@ -386,7 +407,8 @@ class MemoryStore:
         """*entries* (default: the live list) minus muted ones. A muted entry stays on record and
         in the human surfaces (Journey, /memory) but never reaches a model-facing payload."""
         entries = self._entries_for(target) if entries is None else entries
-        muted = self.muted_fingerprints(target)
+        if (muted := self._muted_or_none(target)) is None:
+            return []  # unreadable ledger: any entry may be muted
         return [e for e in entries if memory_fingerprint(e) not in muted]
 
     def entry_inventory(self, target: str, message: str,
@@ -403,6 +425,10 @@ class MemoryStore:
             visible = self.visible_entries(target, entries)
         if not (hidden := len(entries) - len(visible)):
             return message, {"current_entries": visible}
+        if self._muted_or_none(target) is None:
+            return (f"{message} All {hidden} entries are hidden: the user's mute list ({MUTES_FILE}) "
+                    f"could not be read, so only the user can manage memory until it is repaired."), {
+                "current_entries": [], "muted_entries_hidden": hidden}
         return (f"{message} {hidden} muted entr{'y' if hidden == 1 else 'ies'} also count toward the limit; "
                 f"they are hidden here and only the user can manage them."), {
             "current_entries": visible, "muted_entries_hidden": hidden}
@@ -453,6 +479,8 @@ class MemoryStore:
             raw, read_ok = self._read_raw_checked(path)
             if not read_ok:
                 return _read_failed_error(path)
+            if self._muted_or_none(target) is None:
+                return _ledger_unreadable_error()
             oversized = not skip_drift and self._has_oversized_entry(target, raw)
             before = list(dict.fromkeys(self._parse_entries(raw)))
             self._set_entries(target, before)
@@ -791,16 +819,30 @@ class MemoryStore:
         return self._path_for("memory").parent / MUTES_FILE
 
     def _read_mutes(self) -> dict[str, list[str]]:
+        """The ledger; ``{}`` only when it does not exist. A ledger that exists but cannot be read
+        or parsed raises ``MuteLedgerUnreadable``: reading it as "nothing muted" would show muted
+        entries to the model and a rewrite of it would erase every mute."""
+        path = self._mutes_path()
         try:
-            data = json.loads(self._mutes_path().read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
             return {}
-        if not isinstance(data, dict):
-            return {}
-        return {t: [str(f) for f in data[t]] for t in ("memory", "user") if isinstance(data.get(t), list)}
+        except (OSError, ValueError) as exc:
+            raise MuteLedgerUnreadable(f"{path}: {exc}") from exc
+        if not isinstance(data, dict) or any(not isinstance(data.get(t, []), list) for t in ("memory", "user")):
+            raise MuteLedgerUnreadable(f"{path}: not a {{target: [fingerprint, ...]}} object")
+        return {t: [str(f) for f in data[t]] for t in ("memory", "user") if t in data}
 
     def muted_fingerprints(self, target: str) -> set[str]:
         return set(self._read_mutes().get(target, ()))
+
+    def _muted_or_none(self, target: str) -> Optional[set[str]]:
+        """``muted_fingerprints``, or None while the ledger exists but is unreadable."""
+        try:
+            return self.muted_fingerprints(target)
+        except MuteLedgerUnreadable as exc:
+            logger.warning("Mute ledger unreadable: %s", exc)
+            return None
 
     def _update_mutes(self, target: str, change) -> None:
         """Locked read-modify-write of the ledger; *change* maps the target's fingerprint list."""

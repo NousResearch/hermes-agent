@@ -229,9 +229,15 @@ def mute_node(node_id: str, muted: bool = True) -> dict[str, Any]:
     except (ValueError, IndexError) as exc:
         return {"ok": False, "message": str(exc)}
     from tools.memory_tool import load_on_disk_store
+    from tools.memory_tool_store import MUTES_FILE, MuteLedgerUnreadable
 
     source, _, _ = _parse_memory_id(node_id)
-    load_on_disk_store().set_muted(_STORE_TARGETS[source], memory_fingerprint(chunks[local]), muted)
+    try:
+        load_on_disk_store().set_muted(_STORE_TARGETS[source], memory_fingerprint(chunks[local]), muted)
+    except MuteLedgerUnreadable:
+        return {"ok": False, "message": (
+            f"{MUTES_FILE} in the memories folder could not be read, so it was left untouched; "
+            "repair or remove it, then try again")}
     if not muted:
         return {"ok": True, "muted": False, "message": f"unmuted memory in {path.name}: new chats can use it again"}
     provider = external_memory_provider()

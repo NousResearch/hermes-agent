@@ -1,6 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { CITATION_MARKER_RE } from '@/lib/citation-sources'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -227,7 +228,6 @@ function isToolTitleKey(name: string): name is ToolTitleKey {
 }
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 const BACKTICK_NOISE_RE = /`{3,}/g
 
 export const selectMessageRunning = (state: MessageRunningStateSlice) =>

@@ -44,3 +44,6 @@ and send the whole batch as one image-edit request.
   placed on; the backend re-hashes the file. `source_changed` clears the pins, `stale_target`
   re-reads the backend and asks to confirm again. Success shows the edited image (owner-pinned
   media read) with Save.
+- `capability()` also carries the target's top-level `removal_mask` as `removalMask` (null when
+  absent); `submitRemoval()` posts the masked removal to `POST /api/image-pins/remove` on the same
+  route. The removal brush is documented in `src/lib/removal-mask/README.md`.

@@ -137,7 +137,7 @@ class TestEndpointConfig:
         assert result["success"] is True and result["model"] == "custom-image-model"
         request = fake_client.images.generate.call_args.kwargs
         assert request["model"] == "custom-image-model" and "quality" not in request
-        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"image_gen": {"model": "fal-ai/flux-2/klein/9b"}}))
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"image_gen": {"model": "fal-ai/flux-2/klein/9b"}}), encoding="utf-8")
         assert openai_plugin._resolve_model()[0] == "gpt-image-2-medium"
 
     def test_named_custom_endpoint_supplies_base_url_and_key(self, monkeypatch, tmp_path):
@@ -157,7 +157,7 @@ class TestEndpointConfig:
             "providers": {"my-gateway": {"name": "My Gateway", "api": "https://gw.example/v1", "key_env": "MY_GW_KEY"}},
             "image_gen": {"openai": {"provider": "my-gateway", "key_env": "IMAGE_ONLY_KEY"}}}))
         assert openai_plugin._resolve_endpoint() == ("https://gw.example/v1", "image-token")
-        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"image_gen": {"openai": {"provider": "no-such"}}}))
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"image_gen": {"openai": {"provider": "no-such"}}}), encoding="utf-8")
         assert openai_plugin._resolve_endpoint() == ("", "")
 
     def test_custom_base_url_ignores_system_proxy(self, monkeypatch, tmp_path):
@@ -378,3 +378,70 @@ class TestGenerate:
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
 
+
+
+
+# ── Removal mask (real SDK against an isolated local HTTP endpoint) ──────────
+
+
+@pytest.fixture
+def fake_openai_endpoint(monkeypatch):
+    """A local ``/v1/images/edits`` endpoint recording each raw multipart request (no network, no spend)."""
+    import base64
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append({"path": self.path, "type": self.headers["Content-Type"], "body": body})
+            payload = json.dumps({"created": 0, "data": [{"b64_json": base64.b64encode(bytes.fromhex(_PNG_HEX)).decode()}]})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-local")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}/v1")
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    yield seen
+    server.shutdown()
+
+
+def test_mask_is_sent_only_for_documented_mask_models(fake_openai_endpoint, tmp_path):
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    pytest.importorskip("openai")
+    provider = openai_plugin.OpenAIImageGenProvider()
+    declared = provider.capabilities()["removal_mask"]
+    assert declared["format"] == "alpha-transparent"
+    assert "gpt-image-2.5-sunburst-high" in declared["models"] and "gpt-image-2-medium" not in declared["models"]
+    src, mask = tmp_path / "src.png", tmp_path / "mask.png"
+    src.write_bytes(bytes.fromhex(_PNG_HEX))
+    mask.write_bytes(bytes.fromhex(_PNG_HEX) + b"")
+
+    refused = provider.generate("remove it", "square", image_url=str(src), mask_url=str(mask),
+                                _brief_model="gpt-image-2-medium")
+    assert (refused["success"], refused["error_type"]) == (False, "mask_unsupported")
+    assert fake_openai_endpoint == []  # refused before any request
+
+    result = provider.generate("remove it", "square", image_url=str(src), mask_url=str(mask),
+                               _brief_model="gpt-image-2.5-sunburst-high")
+    assert result["success"] is True and result["mask_applied"] is True and result["modality"] == "image"
+    [request] = fake_openai_endpoint
+    assert request["path"] == "/v1/images/edits"
+    message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + request["type"].encode() + b"\r\n\r\n" + request["body"])
+    parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+             for part in message.iter_parts()}
+    assert parts["model"] == b"gpt-image-2.5-sunburst" and parts["quality"] == b"high"
+    assert parts["mask"] == mask.read_bytes() and parts["image"] == src.read_bytes()

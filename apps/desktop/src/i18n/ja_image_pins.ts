@@ -15,7 +15,8 @@ export const jaImagePins: ImagePinsCopy = {
   approximate: '編集はおおよそのものです。モデルが画像を描き直すため、ピンの周辺や離れた部分も変わることがあります。',
   checkingSupport: '画像編集の対応状況を確認しています…',
   noBackend: 'ピン付きの修正の送信は、このバージョンの Hermes ではまだ利用できません。',
-  providerCannotEdit: provider => `${provider} は画像を編集できません。ピンを送信するには、画像編集に対応したプロバイダーに切り替えてください。`,
+  providerCannotEdit: provider =>
+    `${provider} は画像を編集できません。ピンを送信するには、画像編集に対応したプロバイダーに切り替えてください。`,
   supportError: '画像編集が利用できるか確認できませんでした。',
   needNote: '少なくとも 1 つのピンに修正内容を書いてください。',
   send: count => `${count} 件の修正を送信`,
@@ -33,5 +34,21 @@ export const jaImagePins: ImagePinsCopy = {
   resultReady: '編集された画像',
   saveResult: '編集された画像を保存',
   pinLimit: (max: number) => `1 回の編集につきピンは ${max} 個までです。`,
-  noteLimit: (max: number) => `メモは ${max} 文字までです。`
+  noteLimit: (max: number) => `メモは ${max} 文字までです。`,
+  toolLabel: '編集ツール',
+  toolPins: 'ピン',
+  toolBrush: '範囲を削除',
+  brushHint: '削除したい部分をなぞって塗ります。消しゴムで塗った範囲を減らせます。',
+  brushPaint: '塗る',
+  brushErase: '消しゴム',
+  brushUndo: '元に戻す',
+  brushRedo: 'やり直す',
+  brushRemove: '削除',
+  brushConfirm: (provider, model) => `塗った範囲を ${provider}（${model}）で削除しますか？`,
+  brushReadFailed: 'この画像を読み込めないため、削除ブラシは使えません。',
+  brushTooLarge: megapixels => `この画像は削除するには大きすぎます（上限 ${megapixels} MP）。`,
+  brushEmpty: '先に削除する範囲を塗ってください。',
+  brushOriginalKept: '元の画像はそのまま残り、結果は新しい画像として保存されます。',
+  brushSent: '範囲を削除しました。',
+  brushSourceChanged: '塗った後に画像ファイルが変わったため、ブラシの跡を消去しました。もう一度塗ってください。'
 }

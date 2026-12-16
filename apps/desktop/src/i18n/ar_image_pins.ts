@@ -33,5 +33,21 @@ export const arImagePins: ImagePinsCopy = {
   resultReady: 'الصورة المعدّلة',
   saveResult: 'حفظ الصورة المعدّلة',
   pinLimit: (max: number) => `حتى ${max} دبوسًا لكل تعديل.`,
-  noteLimit: (max: number) => `الملاحظات محدودة بـ ${max} حرفًا.`
+  noteLimit: (max: number) => `الملاحظات محدودة بـ ${max} حرفًا.`,
+  toolLabel: 'أداة التحرير',
+  toolPins: 'الدبابيس',
+  toolBrush: 'إزالة منطقة',
+  brushHint: 'لوّن فوق ما تريد إزالته. الممحاة تقلّص المنطقة الملوّنة.',
+  brushPaint: 'تلوين',
+  brushErase: 'ممحاة',
+  brushUndo: 'تراجع',
+  brushRedo: 'إعادة',
+  brushRemove: 'إزالة',
+  brushConfirm: (provider, model) => `إزالة المنطقة الملوّنة باستخدام ${provider} (${model})؟`,
+  brushReadFailed: 'تعذّرت قراءة هذه الصورة، لذا فرشاة الإزالة غير متاحة.',
+  brushTooLarge: megapixels => `هذه الصورة كبيرة جدًا للإزالة (الحد ${megapixels} ميغابكسل).`,
+  brushEmpty: 'لوّن أولًا فوق المنطقة المراد إزالتها.',
+  brushOriginalKept: 'تبقى الصورة الأصلية كما هي؛ وتُحفظ النتيجة كصورة جديدة.',
+  brushSent: 'تمت إزالة المنطقة.',
+  brushSourceChanged: 'تغيّر ملف الصورة منذ التلوين، لذا مُسحت ضربات الفرشاة. لوّن مجددًا.'
 }

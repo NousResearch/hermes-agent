@@ -33,5 +33,21 @@ export const zhImagePins: ImagePinsCopy = {
   resultReady: '编辑后的图片',
   saveResult: '保存编辑后的图片',
   pinLimit: (max: number) => `每次编辑最多 ${max} 个标记。`,
-  noteLimit: (max: number) => `备注最多 ${max} 个字符。`
+  noteLimit: (max: number) => `备注最多 ${max} 个字符。`,
+  toolLabel: '编辑工具',
+  toolPins: '图钉',
+  toolBrush: '移除区域',
+  brushHint: '涂抹要移除的部分。橡皮擦可缩小涂抹区域。',
+  brushPaint: '涂抹',
+  brushErase: '橡皮擦',
+  brushUndo: '撤销',
+  brushRedo: '重做',
+  brushRemove: '移除',
+  brushConfirm: (provider, model) => `使用 ${provider}（${model}）移除涂抹区域？`,
+  brushReadFailed: '无法读取此图片，因此移除画笔不可用。',
+  brushTooLarge: megapixels => `此图片过大，无法移除（上限 ${megapixels} MP）。`,
+  brushEmpty: '请先涂抹要移除的区域。',
+  brushOriginalKept: '原始图片会保留；结果另存为新图片。',
+  brushSent: '已移除区域。',
+  brushSourceChanged: '涂抹后图片文件已更改，因此笔画已清除。请重新涂抹。'
 }

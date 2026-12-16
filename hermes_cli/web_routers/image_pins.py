@@ -146,15 +146,25 @@ def _read_source(source: PinSource) -> tuple[bytes, str]:
 
 
 @contextlib.contextmanager
+def _private_files(files: dict[str, bytes]) -> Iterator[dict[str, str]]:
+    """0600 copies of ``{filename: bytes}`` in a fresh 0700 temp dir, removed afterwards."""
+    with tempfile.TemporaryDirectory(prefix="hermes-image-pin-") as tmp:
+        paths = {}
+        for name, data in files.items():
+            path = paths[name] = os.path.join(tmp, name)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        yield paths
+
+
+@contextlib.contextmanager
 def _private_snapshot(data: bytes, mime: str) -> Iterator[str]:
     """A 0600 copy of the confirmed bytes in a fresh 0700 temp dir, removed afterwards: the
     provider reads exactly what was hashed, even if the source file is replaced mid-edit."""
-    with tempfile.TemporaryDirectory(prefix="hermes-image-pin-") as tmp:
-        path = os.path.join(tmp, f"source.{_EXTENSIONS[mime]}")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        yield path
+    name = f"source.{_EXTENSIONS[mime]}"
+    with _private_files({name: data}) as paths:
+        yield paths[name]
 
 
 def _aspect_ratio(data: bytes) -> str:
@@ -164,10 +174,7 @@ def _aspect_ratio(data: bytes) -> str:
     from PIL import Image
 
     with Image.open(io.BytesIO(data)) as img:
-        width, height = img.size
-    if width > height * 1.15:
-        return "landscape"
-    return "portrait" if height > width * 1.15 else "square"
+        return _shape(*img.size)
 
 
 def build_prompt(pins: list[Pin]) -> str:
@@ -194,26 +201,192 @@ async def post_image_pin_edit(body: PinEdit, profile: Optional[str] = None) -> d
         from tools.image_generation_tool import run_confirmed_edit
 
         data, mime = _read_source(body.source)
-        state = _target_state()
-        if state["target"] != body.target.model_dump():
-            raise _fail(409, "stale_target", target=state["target"], supports_edit=state["supports_edit"],
-                        message="The image backend changed since it was shown; review it and confirm again.")
-        if not state["supports_edit"]:
-            raise _fail(409, state["reason"], target=state["target"])
+        state = _checked_target(body.target)
         prompt = build_prompt(body.pins)
         with _private_snapshot(data, mime) as snapshot:
             result = run_confirmed_edit(state["target"], prompt, snapshot, body.aspect_ratio or _aspect_ratio(data))
-        if result.get("error_type") == "stale_target":
-            current = _target_state()
-            raise _fail(409, "stale_target", target=current["target"], supports_edit=current["supports_edit"],
-                        message="The image backend changed since it was shown; review it and confirm again.")
-        if not result.get("success"):
-            raise _fail(502, "provider_error", error=result.get("error"), error_type=result.get("error_type"))
-        if result.get("modality") != "image":
-            raise _fail(502, "not_an_edit", message="The backend did not return an edit of the supplied image.")
+        _raise_for_result(result)
         return {"image": result.get("image"), "target": state["target"], "source": body.source.model_dump(),
                 "pins": len(body.pins), "prompt": prompt, "approximate": True, "notice": NOTICE, "result": result}
 
     # Generation reads configuration but does not mutate it. Keep the home and secret
     # scopes without holding the global settings lock across the provider request.
     return await config_scoped_to_thread(profile, _edit)
+
+
+def _stale_target() -> HTTPException:
+    current = _target_state()
+    return _fail(409, "stale_target", target=current["target"], supports_edit=current["supports_edit"],
+                 removal_mask=current["removal_mask"],
+                 message="The image backend changed since it was shown; review it and confirm again.")
+
+
+def _checked_target(shown: PinTarget, *, mask: bool = False) -> dict[str, Any]:
+    """Current target state, refusing (409) when it is not the target the user confirmed or cannot run."""
+    state = _target_state()
+    if state["target"] != shown.model_dump():
+        raise _stale_target()
+    if not state["supports_edit"]:
+        raise _fail(409, state["reason"], target=state["target"])
+    if mask and state["removal_mask"] is None:
+        raise _fail(409, "mask_unsupported", target=state["target"],
+                    message="This image backend cannot remove a masked area.")
+    return state
+
+
+def _raise_for_result(result: dict[str, Any]) -> None:
+    error_type = result.get("error_type")
+    if error_type == "stale_target":
+        raise _stale_target()
+    if error_type == "mask_unsupported":
+        raise _fail(409, "mask_unsupported", message="This image backend cannot remove a masked area.")
+    if error_type == "not_a_masked_edit":
+        raise _fail(502, "not_a_masked_edit", message="The backend did not apply the mask.")
+    if not result.get("success"):
+        raise _fail(502, "provider_error", error=result.get("error"), error_type=error_type)
+    if result.get("modality") != "image":
+        raise _fail(502, "not_an_edit", message="The backend did not return an edit of the supplied image.")
+
+
+# --- Removal mask: erase a painted area on a backend that explicitly takes a mask -----------------
+MAX_MASK_BYTES = 8 * 1024 * 1024
+_MAX_MASK_B64 = 4 * -(-MAX_MASK_BYTES // 3)
+REMOVE_PROMPT = ("Remove whatever is inside the masked area and fill it in so it blends naturally with the "
+                 "surrounding image. Keep everything outside the masked area unchanged.")
+REMOVE_NOTICE = "The full image and mask are sent for editing. The original file is kept unchanged."
+# EXIF orientation -> the transpose that makes the stored pixels upright (PIL.ImageOps.exif_transpose).
+_ORIENTATION_OPS = {2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE",
+                    6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90"}
+
+
+class PinRemoval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed: bool
+    target: PinTarget
+    source: PinSource
+    mask_png_base64: str = Field(min_length=1, max_length=_MAX_MASK_B64)
+    mask_format: Literal["alpha-transparent"]
+    space: Literal["original"]
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+
+
+def _max_pixels() -> int:
+    from tools.image_generation_tool import MAX_MASK_PIXELS
+
+    return MAX_MASK_PIXELS
+
+
+def _header(data: bytes, code: str) -> tuple[Any, int, int]:
+    """PIL image opened header-only (no pixel decode) after the pixel-count limit."""
+    import io
+
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        img = Image.open(io.BytesIO(data))
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise _fail(415, code) from None
+    width, height = img.size
+    if width * height > _max_pixels():
+        raise _fail(413, "too_many_pixels", max_pixels=_max_pixels(), width=width, height=height)
+    return img, width, height
+
+
+def _decode_mask(body: PinRemoval) -> Any:
+    """The mask as a loaded RGBA image the size of the source's stored pixels, or a 4xx refusal."""
+    import base64
+    import binascii
+
+    try:
+        data = base64.b64decode(body.mask_png_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise _fail(422, "mask_invalid", message="mask_png_base64 is not base64.") from None
+    if len(data) > MAX_MASK_BYTES:
+        raise _fail(413, "mask_too_large", max_mask_bytes=MAX_MASK_BYTES)
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise _fail(415, "mask_not_png")
+    img, width, height = _header(data, "mask_not_png")
+    if (width, height) != (body.width, body.height):
+        raise _fail(422, "mask_dimensions_mismatch", expected={"width": body.width, "height": body.height},
+                    actual={"width": width, "height": height})
+    has_alpha = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
+    if not has_alpha:
+        raise _fail(422, "mask_no_alpha", message="The mask must be a PNG with an alpha channel.")
+    try:
+        mask = img.convert("RGBA")
+    except (OSError, ValueError):
+        raise _fail(415, "mask_not_png") from None
+    low, _high = mask.getchannel("A").getextrema()
+    if low != 0:
+        raise _fail(422, "mask_empty", message="The mask has no fully transparent area to remove.")
+    return mask
+
+
+def _png(img: Any) -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _removal_inputs(body: PinRemoval, data: bytes, mime: str) -> tuple[dict[str, bytes], tuple[int, int], int]:
+    """``({filename: bytes}, upright (w, h), exif orientation)`` for the provider.
+
+    ``width``/``height`` and the mask are in the source's stored pixel grid (``space: original``,
+    BEFORE any EXIF rotation). A source carrying an EXIF orientation is rotated upright and its
+    mask with the same transpose, so the pair stays aligned; otherwise the exact confirmed bytes go."""
+    src, width, height = _header(data, "not_an_image")
+    if (width, height) != (body.width, body.height):
+        raise _fail(422, "mask_dimensions_mismatch", expected={"width": width, "height": height},
+                    actual={"width": body.width, "height": body.height},
+                    message="width/height must be the image's stored (pre-EXIF) pixel size.")
+    orientation = src.getexif().get(0x0112, 1)
+    mask = _decode_mask(body)
+    op = _ORIENTATION_OPS.get(orientation)
+    if op is None:
+        return {f"source.{_EXTENSIONS[mime]}": data, "mask.png": _png(mask)}, (width, height), 1
+    from PIL import Image
+
+    method = getattr(Image.Transpose, op)
+    upright = src.transpose(method)
+    upright = upright if upright.mode in ("RGB", "RGBA") else upright.convert("RGBA")
+    return ({"source.png": _png(upright), "mask.png": _png(mask.transpose(method))},
+            upright.size, orientation)
+
+
+def _shape(width: int, height: int) -> str:
+    if width > height * 1.15:
+        return "landscape"
+    return "portrait" if height > width * 1.15 else "square"
+
+
+@router.post("/api/image-pins/remove")
+async def post_image_pin_remove(body: PinRemoval, profile: Optional[str] = None) -> dict:
+    """Remove the painted (fully transparent) area of one confirmed source, only on a backend that
+    declared a removal mask for its current model. Every refusal happens before any provider call,
+    the source file is never written, and there is no unmasked or other-backend fallback."""
+    profile = destructive_profile(profile, "POST /api/image-pins/remove")
+    if body.confirmed is not True:
+        raise _fail(400, "not_confirmed")
+    if body.width * body.height > _max_pixels():
+        raise _fail(413, "too_many_pixels", max_pixels=_max_pixels(), width=body.width, height=body.height)
+
+    def _remove() -> dict:
+        from tools.image_generation_tool import run_confirmed_edit
+
+        data, mime = _read_source(body.source)
+        state = _checked_target(body.target, mask=True)
+        files, (width, height), orientation = _removal_inputs(body, data, mime)
+        source_name = next(name for name in files if name.startswith("source."))
+        with _private_files(files) as paths:
+            result = run_confirmed_edit(state["target"], REMOVE_PROMPT, paths[source_name], _shape(width, height),
+                                        mask_path=paths["mask.png"])
+        _raise_for_result(result)
+        return {"image": result.get("image"), "target": state["target"], "source": body.source.model_dump(),
+                "prompt": REMOVE_PROMPT, "approximate": False, "notice": REMOVE_NOTICE, "result": result,
+                "mask": {"format": body.mask_format, "space": body.space, "width": body.width,
+                         "height": body.height, "exif_orientation": orientation}}
+
+    return await config_scoped_to_thread(profile, _remove)

@@ -49,9 +49,34 @@ class Editor(_Logged):
 class TextOnly(_Logged):
     name, display_name, model = "w30text", "W30 text-only fixture", "text-1"
 
+class Masker(_Logged):
+    \"\"\"Synthetic masked editor: paints the mask's fully transparent pixels red on the source.\"\"\"
+    name, display_name, model = "w31mask", "W31 mask fixture", "mask-1"
+    honest = True
+    def capabilities(self):
+        return {"modalities": ["text", "image"], "removal_mask": {"format": "alpha-transparent", "models": ["mask-1"]}}
+    def generate(self, prompt, aspect_ratio="square", **kwargs):
+        from PIL import Image
+        logged = super().generate(prompt, aspect_ratio, **kwargs)
+        src, mask = Image.open(kwargs["image_url"]).convert("RGB"), Image.open(kwargs["mask_url"])
+        with (get_hermes_home() / "generate_calls.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"mask": kwargs["mask_url"], "mask_size": mask.size, "src_size": src.size,
+                                 "mask_mode": oct(Path(kwargs["mask_url"]).stat().st_mode & 0o777)}) + "\\n")
+        alpha = mask.getchannel("A")
+        src.paste((255, 0, 0), mask=alpha.point(lambda a: 255 if a == 0 else 0))
+        out = get_hermes_home() / "cache" / "generated" / "images" / "removed.png"
+        src.save(out)
+        return dict(logged, image=str(out), **({"mask_applied": True} if self.honest else {}))
+
+class MaskIgnorer(Masker):
+    name, display_name = "w31ignore", "W31 mask-ignoring fixture"
+    honest = False
+
 def register(ctx):
     ctx.register_image_gen_provider(Editor())
     ctx.register_image_gen_provider(TextOnly())
+    ctx.register_image_gen_provider(Masker())
+    ctx.register_image_gen_provider(MaskIgnorer())
 """
 
 
@@ -97,7 +122,7 @@ def _client() -> TestClient:
 
 def _calls(home: Path) -> list[dict]:
     log = home / "generate_calls.jsonl"
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()] if log.exists() else []
 
 
 def test_confirmed_pin_edit_runs_once_on_shown_backend_and_unchanged_source(homes):
@@ -193,3 +218,110 @@ def test_sources_outside_the_profiles_image_roots_are_refused(homes, tmp_path):
     assert post(image.parent / "missing.png") == (404, "source_missing")
     assert post(cached)[0] == 200 and post(image)[0] == 200
     assert len(_calls(home_b)) == 2
+
+
+
+def _mask_b64(size, box, *, mode="RGBA") -> str:
+    """Opaque mask of ``size`` with a fully transparent ``box`` (the area to remove)."""
+    import base64
+
+    mask = Image.new(mode, size, (0, 0, 0, 255) if mode == "RGBA" else 0)
+    if mode == "RGBA":
+        mask.paste((0, 0, 0, 0), box)
+    buf = io.BytesIO()
+    mask.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _removal(shown, image: Path, size, box, **over) -> dict:
+    body = {"confirmed": True, "target": shown["target"], "mask_format": "alpha-transparent", "space": "original",
+            "source": {"path": str(image), "sha256": hashlib.sha256(image.read_bytes()).hexdigest()},
+            "width": size[0], "height": size[1], "mask_png_base64": _mask_b64(size, box)}
+    return {**body, **over}
+
+
+def test_removal_mask_changes_only_the_masked_area_and_keeps_the_original(homes):
+    home_b, image = homes
+    _config(home_b, "w31mask")
+    client = _client()
+    shown = client.get("/api/image-pins/target?profile=b").json()
+    assert shown["removal_mask"] == {"format": "alpha-transparent", "max_pixels": 16_000_000}
+    original = image.read_bytes()
+    body = _removal(shown, image, (64, 32), (8, 8, 24, 24))
+
+    refusals = [
+        (dict(body, confirmed=False), 400, "not_confirmed"),
+        (dict(body, target=dict(shown["target"], model="mask-2")), 409, "stale_target"),
+        (dict(body, source=dict(body["source"], sha256="0" * 64)), 409, "source_changed"),
+        (dict(body, width=32, height=64, mask_png_base64=_mask_b64((32, 64), (0, 0, 4, 4))),
+         422, "mask_dimensions_mismatch"),
+        (dict(body, mask_png_base64=_mask_b64((64, 32), (0, 0, 0, 0))), 422, "mask_empty"),
+        (dict(body, mask_png_base64=_mask_b64((64, 32), None, mode="L")), 422, "mask_no_alpha"),
+        (dict(body, width=5000, height=4000), 413, "too_many_pixels"),
+    ]
+    for payload, status, code in refusals:
+        response = client.post("/api/image-pins/remove?profile=b", json=payload)
+        assert (response.status_code, response.json()["detail"]["code"]) == (status, code), code
+    # Size is limited before any decode: an oversized base64 string never reaches b64decode.
+    assert client.post("/api/image-pins/remove?profile=b",
+                       json=dict(body, mask_png_base64="A" * (12 * 1024 * 1024))).status_code == 422
+    assert _calls(home_b) == []
+
+    done = client.post("/api/image-pins/remove?profile=b", json=body)
+    assert done.status_code == 200, done.text
+    out = done.json()
+    assert out["target"] == shown["target"] and out["result"]["mask_applied"] is True
+    assert out["mask"]["exif_orientation"] == 1 and out["approximate"] is False
+    edited = Image.open(out["image"]).convert("RGB")
+    assert edited.getpixel((16, 16)) == (255, 0, 0)  # inside the transparent box: removed
+    assert edited.getpixel((40, 16)) == (255, 255, 255)  # outside: untouched
+    assert image.read_bytes() == original  # the confirmed source is never written
+    call, masked = _calls(home_b)
+    assert (call["provider"], call["model"], call["sha256"]) == ("w31mask", "mask-1", hashlib.sha256(original).hexdigest())
+    assert (masked["mask_size"], masked["mask_mode"]) == ([64, 32], "0o600")
+    assert not Path(masked["mask"]).exists()
+
+
+def test_exif_rotated_source_and_mask_are_turned_upright_together(homes):
+    home_b, image = homes
+    _config(home_b, "w31mask")
+    raw = Image.new("RGB", (40, 20), "white")
+    exif = raw.getexif()
+    exif[0x0112] = 6  # stored landscape, displayed portrait (rotate 90 CW)
+    rotated = image.parent / "phone.jpg"
+    raw.save(rotated, format="JPEG", exif=exif.tobytes(), quality=100)
+    client = _client()
+    shown = client.get("/api/image-pins/target?profile=b").json()
+    # Displayed (post-EXIF) dimensions are refused: the contract space is the stored pixel grid.
+    upright = client.post("/api/image-pins/remove?profile=b",
+                          json=_removal(shown, rotated, (20, 40), (0, 0, 10, 10)))
+    assert (upright.status_code, upright.json()["detail"]["code"]) == (422, "mask_dimensions_mismatch")
+    assert upright.json()["detail"]["expected"] == {"width": 40, "height": 20}
+    # Stored top-left corner removed: after the paired 90 degree turn it sits at the top-right.
+    done = client.post("/api/image-pins/remove?profile=b", json=_removal(shown, rotated, (40, 20), (0, 0, 10, 10)))
+    assert done.status_code == 200, done.text
+    assert done.json()["mask"]["exif_orientation"] == 6
+    edited = Image.open(done.json()["image"]).convert("RGB")
+    assert edited.size == (20, 40)
+    assert edited.getpixel((15, 4)) == (255, 0, 0) and edited.getpixel((4, 4))[1] > 200
+    [_call, masked] = _calls(home_b)
+    assert masked["mask_size"] == masked["src_size"] == [20, 40]
+
+
+def test_removal_is_refused_on_backends_without_a_declared_mask(homes, monkeypatch):
+    home_b, image = homes
+    client = _client()
+    edit_only = client.get("/api/image-pins/target?profile=b").json()
+    assert edit_only["supports_edit"] is True and edit_only["removal_mask"] is None
+    refused = client.post("/api/image-pins/remove?profile=b", json=_removal(edit_only, image, (64, 32), (0, 0, 8, 8)))
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "mask_unsupported")
+    # The tool layer refuses too, before any call, even when the router check is bypassed.
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    assert run_confirmed_edit(edit_only["target"], "p", str(image), "square",
+                              mask_path=str(image))["error_type"] == "mask_unsupported"
+    assert _calls(home_b) == []
+    # A backend that declares a mask but does not report applying it is a failed removal, not a result.
+    _config(home_b, "w31ignore")
+    ignorer = client.get("/api/image-pins/target?profile=b").json()
+    lied = client.post("/api/image-pins/remove?profile=b", json=_removal(ignorer, image, (64, 32), (0, 0, 8, 8)))
+    assert (lied.status_code, lied.json()["detail"]["code"]) == (502, "not_a_masked_edit")

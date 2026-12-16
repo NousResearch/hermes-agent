@@ -33,4 +33,20 @@ export interface ImagePinsCopy {
   saveResult: string
   pinLimit: (max: number) => string
   noteLimit: (max: number) => string
+  toolLabel: string
+  toolPins: string
+  toolBrush: string
+  brushHint: string
+  brushPaint: string
+  brushErase: string
+  brushUndo: string
+  brushRedo: string
+  brushRemove: string
+  brushConfirm: (provider: string, model: string) => string
+  brushReadFailed: string
+  brushTooLarge: (megapixels: string) => string
+  brushEmpty: string
+  brushOriginalKept: string
+  brushSent: string
+  brushSourceChanged: string
 }

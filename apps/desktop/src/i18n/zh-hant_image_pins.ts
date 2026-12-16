@@ -33,5 +33,21 @@ export const zhHantImagePins: ImagePinsCopy = {
   resultReady: '編輯後的圖片',
   saveResult: '儲存編輯後的圖片',
   pinLimit: (max: number) => `每次編輯最多 ${max} 個標記。`,
-  noteLimit: (max: number) => `備註最多 ${max} 個字元。`
+  noteLimit: (max: number) => `備註最多 ${max} 個字元。`,
+  toolLabel: '編輯工具',
+  toolPins: '圖釘',
+  toolBrush: '移除區域',
+  brushHint: '塗抹要移除的部分。橡皮擦可縮小塗抹區域。',
+  brushPaint: '塗抹',
+  brushErase: '橡皮擦',
+  brushUndo: '復原',
+  brushRedo: '重做',
+  brushRemove: '移除',
+  brushConfirm: (provider, model) => `使用 ${provider}（${model}）移除塗抹區域？`,
+  brushReadFailed: '無法讀取此圖片，因此移除筆刷無法使用。',
+  brushTooLarge: megapixels => `此圖片過大，無法移除（上限 ${megapixels} MP）。`,
+  brushEmpty: '請先塗抹要移除的區域。',
+  brushOriginalKept: '原始圖片會保留；結果另存為新圖片。',
+  brushSent: '已移除區域。',
+  brushSourceChanged: '塗抹後圖片檔案已變更，因此筆畫已清除。請重新塗抹。'
 }

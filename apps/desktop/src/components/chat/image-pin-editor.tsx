@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, useCallback, useEffect, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
@@ -274,7 +274,7 @@ function canAddPin(editor: ImagePinEditor) {
 }
 
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
-function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
+export function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
   const [display, setDisplay] = useState('')
   const [preview, setPreview] = useState(false)
   const { download, saving } = useImageDownload(display || undefined)
@@ -332,8 +332,22 @@ function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: st
   )
 }
 
-/** Notes for every pin plus the single, confirmed Send for the whole batch. */
-export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: string }) {
+/**
+ * Notes for every pin plus the single, confirmed Send for the whole batch. `tools` (the
+ * Pins | Remove area switch) renders first; `override` (the removal brush panel) replaces
+ * the pin controls while that tool is active.
+ */
+export function ImagePinPanel({
+  editor,
+  override,
+  src,
+  tools
+}: {
+  editor: ImagePinEditor
+  override?: ReactNode
+  src: string
+  tools?: ReactNode
+}) {
   const { t } = useI18n()
   const copy = t.imagePins
   const { capability, session } = editor
@@ -390,115 +404,122 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
       onPointerDown={event => event.stopPropagation()}
       role="region"
     >
-      <p aria-live="polite" className="text-xs text-muted-foreground" role="status">
-        {status ?? copy.placeHint}
-      </p>
-      <button
-        className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-        disabled={!canAddPin(editor)}
-        onClick={editor.placeAtCenter}
-        type="button"
-      >
-        {copy.addPinAtCenter}
-      </button>
-      {session.pins.length > 0 && (
-        <ol className="flex shrink-0 flex-col gap-2">
-          {session.pins.map(pin => (
-            <li className="flex items-start gap-2" key={pin.id}>
-              <span
-                aria-hidden
-                className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground"
-              >
-                {pin.number}
+      {tools}
+      {override ?? (
+        <>
+          <p aria-live="polite" className="text-xs text-muted-foreground" role="status">
+            {status ?? copy.placeHint}
+          </p>
+          <button
+            className="self-start rounded-md border border-border/70 px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+            disabled={!canAddPin(editor)}
+            onClick={editor.placeAtCenter}
+            type="button"
+          >
+            {copy.addPinAtCenter}
+          </button>
+          {session.pins.length > 0 && (
+            <ol className="flex shrink-0 flex-col gap-2">
+              {session.pins.map(pin => (
+                <li className="flex items-start gap-2" key={pin.id}>
+                  <span
+                    aria-hidden
+                    className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground"
+                  >
+                    {pin.number}
+                  </span>
+                  <Textarea
+                    aria-label={copy.pinNoteLabel(pin.number)}
+                    className="min-h-9 flex-1 resize-none text-sm"
+                    onChange={event =>
+                      editor.update(current => updateImagePinNote(current, pin.id, event.target.value))
+                    }
+                    placeholder={copy.pinNotePlaceholder}
+                    rows={1}
+                    value={pin.note}
+                  />
+                  {noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS && (
+                    <span className="sr-only" role="status">
+                      {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+                    </span>
+                  )}
+                  <button
+                    aria-label={copy.removePin(pin.number)}
+                    className="mt-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={() => editor.update(current => removeImagePin(current, pin.id))}
+                    type="button"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {atPinLimit && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-limit" role="status">
+              {copy.pinLimit(MAX_IMAGE_PINS)}
+            </p>
+          )}
+          {session.pins.some(pin => noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS) && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-note-limit">
+              {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">{copy.approximate}</p>
+          {unsupported && (
+            <p className="text-xs text-muted-foreground" data-slot="image-pin-unavailable">
+              {unsupported}
+            </p>
+          )}
+          {send.kind === 'sent' && (
+            <>
+              <p role="status">{copy.sent}</p>
+              <ImagePinResult copy={copy} image={send.image} route={send.route} />
+            </>
+          )}
+          {send.kind === 'failed' && (
+            <p className="text-destructive" role="alert">
+              {copy.sendFailed(send.message)}
+            </p>
+          )}
+          {send.kind === 'confirm' && supported && batch ? (
+            <div aria-live="polite" className="flex items-center gap-2" role="group">
+              <span className="flex-1 font-medium">
+                {copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}
               </span>
-              <Textarea
-                aria-label={copy.pinNoteLabel(pin.number)}
-                className="min-h-9 flex-1 resize-none text-sm"
-                onChange={event => editor.update(current => updateImagePinNote(current, pin.id, event.target.value))}
-                placeholder={copy.pinNotePlaceholder}
-                rows={1}
-                value={pin.note}
-              />
-              {noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS && (
-                <span className="sr-only" role="status">
-                  {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
-                </span>
-              )}
               <button
-                aria-label={copy.removePin(pin.number)}
-                className="mt-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-                onClick={() => editor.update(current => removeImagePin(current, pin.id))}
+                className="rounded-md px-2 py-1 text-xs hover:bg-accent"
+                onClick={() => setSend({ kind: 'idle' })}
                 type="button"
               >
-                <Trash2 className="size-3.5" />
+                {copy.cancel}
               </button>
-            </li>
-          ))}
-        </ol>
-      )}
-      {atPinLimit && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-limit" role="status">
-          {copy.pinLimit(MAX_IMAGE_PINS)}
-        </p>
-      )}
-      {session.pins.some(pin => noteLength(pin.note) >= MAX_IMAGE_PIN_NOTE_CHARS) && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-note-limit">
-          {copy.noteLimit(MAX_IMAGE_PIN_NOTE_CHARS)}
-        </p>
-      )}
-      <p className="text-xs text-muted-foreground">{copy.approximate}</p>
-      {unsupported && (
-        <p className="text-xs text-muted-foreground" data-slot="image-pin-unavailable">
-          {unsupported}
-        </p>
-      )}
-      {send.kind === 'sent' && (
-        <>
-          <p role="status">{copy.sent}</p>
-          <ImagePinResult copy={copy} image={send.image} route={send.route} />
-        </>
-      )}
-      {send.kind === 'failed' && (
-        <p className="text-destructive" role="alert">
-          {copy.sendFailed(send.message)}
-        </p>
-      )}
-      {send.kind === 'confirm' && supported && batch ? (
-        <div aria-live="polite" className="flex items-center gap-2" role="group">
-          <span className="flex-1 font-medium">
-            {copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}
-          </span>
-          <button
-            className="rounded-md px-2 py-1 text-xs hover:bg-accent"
-            onClick={() => setSend({ kind: 'idle' })}
-            type="button"
-          >
-            {copy.cancel}
-          </button>
-          <button
-            autoFocus
-            className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
-            onClick={() => void confirm()}
-            type="button"
-          >
-            {copy.confirmSend}
-          </button>
-        </div>
-      ) : (
-        <button
-          className={cn(
-            'inline-flex items-center gap-1.5 self-end rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50'
+              <button
+                autoFocus
+                className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
+                onClick={() => void confirm()}
+                type="button"
+              >
+                {copy.confirmSend}
+              </button>
+            </div>
+          ) : (
+            <button
+              className={cn(
+                'inline-flex items-center gap-1.5 self-end rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50'
+              )}
+              disabled={!supported || !batch || send.kind === 'sending'}
+              onClick={() => setSend({ kind: 'confirm' })}
+              type="button"
+            >
+              <Send className="size-3.5" />
+              {send.kind === 'sending' ? copy.sending : copy.send(batch?.pins.length ?? 0)}
+            </button>
           )}
-          disabled={!supported || !batch || send.kind === 'sending'}
-          onClick={() => setSend({ kind: 'confirm' })}
-          type="button"
-        >
-          <Send className="size-3.5" />
-          {send.kind === 'sending' ? copy.sending : copy.send(batch?.pins.length ?? 0)}
-        </button>
-      )}
-      {supported && !batch && session.pins.length > 0 && (
-        <p className="text-xs text-muted-foreground">{copy.needNote}</p>
+          {supported && !batch && session.pins.length > 0 && (
+            <p className="text-xs text-muted-foreground">{copy.needNote}</p>
+          )}
+        </>
       )}
     </div>
   )

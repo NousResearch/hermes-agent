@@ -646,12 +646,13 @@ def _dispatch_to_plugin_provider(
     prompt: str, aspect_ratio: str, image_url: Optional[str] = None,
     reference_image_urls: Optional[list] = None, upscale: Optional[bool] = None,
     controls: Optional[dict[str, Any]] = None, route: Optional["_ImageRoute"] = None,
-    model: Optional[str] = None):
+    model: Optional[str] = None, mask_url: Optional[str] = None):
     """JSON result from the selected plugin provider, or ``None`` to fall through to in-tree FAL
     (provider unset / ``"fal"`` / ``"nous"``). Providers without ``upscale`` ignore it via ``**kwargs``.
 
     ``route`` is the caller's routing snapshot (resolved here when omitted); ``model`` pins the exact
-    model, which also disables a plugin's own default fallback chain."""
+    model, which also disables a plugin's own default fallback chain. ``mask_url`` is passed only
+    by :func:`run_confirmed_edit`, after the route declared ``removal_mask`` for that model."""
     route = route or _resolve_image_route()
     if route.kind != "plugin":
         return None
@@ -668,6 +669,8 @@ def _dispatch_to_plugin_provider(
         # Carry the checked snapshot; a later brief edit must not unpin an in-flight request.
         if model and pname in ("openai", "openai-codex", "deepinfra", "xai"):
             kwargs["_brief_model"] = model
+        if mask_url:
+            kwargs["mask_url"] = mask_url
         result = provider.generate(**kwargs)
     except Exception as exc:
         # A TypeError from generate() predating image_url support (third-party plugin not yet
@@ -1034,7 +1037,29 @@ def _pinned_edit_state(route: "_ImageRoute") -> dict[str, Any]:
         reason = "edit_unsupported"
     return {"target": {"provider_id": route.provider_id, "provider": caps.get("provider", ""),
                        "model": caps.get("model", "")},
-            "supports_edit": reason is None, "reason": reason}
+            "supports_edit": reason is None, "reason": reason,
+            "removal_mask": _removal_mask(route) if reason is None else None}
+
+
+REMOVAL_MASK_FORMAT = "alpha-transparent"  # PNG whose fully transparent pixels mark the area to remove
+MAX_MASK_PIXELS = 16_000_000
+
+
+def _removal_mask(route: "_ImageRoute") -> Optional[dict[str, Any]]:
+    """``{format, max_pixels}`` when ``route`` explicitly declares a mask edit for ITS model, else ``None``.
+
+    Only an explicit plugin provider qualifies (FAL and the managed gateways never take a mask): its
+    ``capabilities()["removal_mask"]`` must name this format and list ``route.model`` in ``models``.
+    Fail-closed: anything undeclared or malformed is ``None``."""
+    if route.kind != "plugin" or route.provider is None or route.error:
+        return None
+    declared = _plugin_capabilities(route.provider).get("removal_mask")
+    if not isinstance(declared, dict) or declared.get("format") != REMOVAL_MASK_FORMAT:
+        return None
+    models = declared.get("models")
+    if not isinstance(models, (list, tuple)) or route.model not in models:
+        return None
+    return {"format": REMOVAL_MASK_FORMAT, "max_pixels": MAX_MASK_PIXELS}
 
 
 def pinned_edit_target() -> dict[str, Any]:
@@ -1048,14 +1073,15 @@ def pinned_edit_target() -> dict[str, Any]:
     except Exception:  # third-party plugin code behind route/capability resolution
         logger.warning("Pinned edit target resolution failed", exc_info=True)
         return {"target": {"provider_id": "", "provider": "", "model": ""},
-                "supports_edit": False, "reason": "provider_not_registered"}
+                "supports_edit": False, "reason": "provider_not_registered", "removal_mask": None}
 
 
 def _edit_refusal(error: str, error_type: str) -> dict[str, Any]:
     return {"success": False, "image": None, "error": error, "error_type": error_type}
 
 
-def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, aspect_ratio: str) -> dict[str, Any]:
+def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, aspect_ratio: str,
+                       mask_path: Optional[str] = None) -> dict[str, Any]:
     """Edit ``image_path`` on exactly ``target``, in the caller's profile scope.
 
     Resolves the route ONCE, re-checks it against ``target`` and dispatches on that same route with
@@ -1064,14 +1090,28 @@ def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, asp
     model or backend: no managed Krea->FAL fallback, no xAI edit-model swap, no provider default.
     A confirmed image brief that blocks generation, or pins another backend/model, refuses as
     ``brief_blocked`` (a confirmed brief that still matches passes: it pins this same route).
-    Every refusal happens before any provider call."""
+    Every refusal happens before any provider call.
+
+    ``mask_path`` (an alpha-transparent PNG the size of ``image_path``) runs a masked edit, only on
+    a route whose ``removal_mask`` is declared for its model; otherwise ``mask_unsupported`` before
+    any call. The provider gets it as ``mask_url`` and must report ``mask_applied`` back: a result
+    without it was not a masked edit and is returned as ``not_a_masked_edit`` (no retry, no fallback)."""
     route = _resolve_image_route()
     current = _pinned_edit_state(route)
     if current["target"] != target or not current["supports_edit"]:
         return _edit_refusal("The image backend changed before the edit ran.", "stale_target")
+    if mask_path is not None and current["removal_mask"] is None:
+        return _edit_refusal("This image backend cannot edit with a mask.", "mask_unsupported")
     _pinned, brief_block = image_brief.generation_decision(lambda: _route_shapes(route))
     if brief_block is not None:
         return _edit_refusal(brief_block, "brief_blocked")
+    if mask_path is not None:  # _removal_mask admits explicit plugin routes only
+        raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, image_url=image_path, route=route,
+                                           model=route.model, mask_url=mask_path)
+        result = json.loads(_postprocess_image_generate_result(raw)) if raw else {}
+        if result.get("success") and result.get("mask_applied") is not True:
+            return _edit_refusal("The backend did not apply the mask.", "not_a_masked_edit")
+        return result or _edit_refusal("The image backend changed before the edit ran.", "stale_target")
     if route.kind == "fal":
         raw = image_generate_tool(prompt, aspect_ratio, image_url=image_path, fal_model=route.model)
     elif route.kind == "plugin":

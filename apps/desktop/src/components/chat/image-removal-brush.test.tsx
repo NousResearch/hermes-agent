@@ -1,0 +1,188 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n/context'
+import {
+  type ImagePinEditAdapter,
+  type ImagePinEditCapability,
+  type ImagePinRemovalBatch,
+  registerImagePinEditAdapter
+} from '@/lib/image-pins/adapter'
+import { sha256Hex } from '@/lib/image-pins/source-hash'
+import { displayToOriginal } from '@/lib/removal-mask/orientation'
+import { decodeStoredPng } from '@/lib/removal-mask/png'
+import { resetImagePinSessions } from '@/store/image-pins'
+import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
+
+import { ZoomableImage } from './zoomable-image'
+
+const SRC = 'https://example.com/photo.jpg'
+const ALT = 'rotated photo'
+const SOURCE_PATH = '/home/u/.hermes/cache/images/photo.jpg'
+const TARGET = { model: 'edit-1', provider: 'Mask fixture', provider_id: 'maskfixture' }
+
+/** JPEG header carrying EXIF Orientation 6 (stored 40x24, shown 24 wide x 40 tall). */
+function rotatedJpeg(): Uint8Array {
+  const tiff = [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]
+  const app1 = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff]
+  const len = app1.length + 2
+
+  return Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, len >> 8, len & 0xff, ...app1, 0xff, 0xda, 0, 2])
+}
+
+const BYTES = rotatedJpeg()
+
+function supported(removalMask: { format: 'alpha-transparent'; maxPixels: null | number } | null) {
+  return {
+    kind: 'supported',
+    model: TARGET.model,
+    provider: TARGET.provider,
+    removalMask,
+    route: { connectionId: 'box-2', profile: 'art' },
+    sourcePath: SOURCE_PATH,
+    target: TARGET
+  } satisfies ImagePinEditCapability
+}
+
+async function openLightbox(adapter: ImagePinEditAdapter) {
+  registerImagePinEditAdapter(adapter)
+  await act(async () => {
+    render(
+      <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+        <ZoomableImage alt={ALT} pinSource={{ path: SOURCE_PATH, sessionId: 'stored-1' }} src={SRC} />
+      </I18nProvider>
+    )
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByAltText(ALT).closest('button')!)
+  })
+  const dialog = screen.getByRole('dialog')
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mark corrections' }))
+  })
+
+  return dialog
+}
+
+function paint(svg: Element, points: Array<[number, number]>) {
+  const [first, ...rest] = points
+  fireEvent.pointerDown(svg, { buttons: 1, clientX: first[0], clientY: first[1], pointerId: 1 })
+
+  for (const [x, y] of rest) {
+    fireEvent.pointerMove(svg, { buttons: 1, clientX: x, clientY: y, pointerId: 1 })
+  }
+
+  fireEvent.pointerUp(svg, { pointerId: 1 })
+}
+
+async function brushSurface(dialog: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove area' }))
+  })
+  const svg = await waitFor(() => within(dialog).getByTestId('removal-brush-surface'))
+  // Shown at 2x: 48 x 80 client px for the 24 x 40 displayed photo.
+  svg.getBoundingClientRect = () => ({ bottom: 80, height: 80, left: 0, right: 48, top: 0, width: 48, x: 0, y: 0, toJSON: () => ({}) })
+
+  return svg
+}
+
+describe('lightbox removal brush', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(BYTES.slice())))
+    // The browser lays the EXIF-6 photo out rotated: natural box is the DISPLAY size.
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(24)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(40)
+  })
+
+  afterEach(() => {
+    cleanup()
+    registerImagePinEditAdapter(null)
+    resetImagePinSessions()
+    resetTranscriptLightbox()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('is not offered unless the backend declares removal_mask and the adapter can submit it', async () => {
+    const submit = vi.fn()
+    const dialog = await openLightbox({ capability: async () => supported(null), submit, submitRemoval: vi.fn() })
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Add pin at center' })).toBeTruthy())
+    expect(within(dialog).queryByRole('button', { name: 'Remove area' })).toBeNull()
+  })
+
+  it('is not offered by an adapter that cannot submit a mask, even when declared', async () => {
+    const submit = vi.fn()
+    const noSubmit = await openLightbox({
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      submit
+    })
+    await waitFor(() => expect(within(noSubmit).getByRole('button', { name: 'Add pin at center' })).toBeTruthy())
+    expect(within(noSubmit).queryByRole('button', { name: 'Remove area' })).toBeNull()
+  })
+
+  it('paints a rotated photo, undoes/redoes, and submits one confirmed original-space mask bound to the bytes', async () => {
+    let resolveRemoval: (value: { image: string; ok: true }) => void = () => {}
+    const submitRemoval = vi.fn(
+      (_batch: ImagePinRemovalBatch) => new Promise<{ image: string; ok: true }>(resolve => (resolveRemoval = resolve))
+    )
+    const submit = vi.fn()
+    const dialog = await openLightbox({
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: 16_000_000 }),
+      submit,
+      submitRemoval
+    })
+    const svg = await brushSurface(dialog)
+
+    paint(svg, [[4, 4], [20, 4]])
+    paint(svg, [[4, 60], [20, 60]])
+    expect(svg.querySelectorAll('mask path')).toHaveLength(2)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Redo' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo' }))
+    expect(svg.querySelectorAll('mask path')).toHaveLength(1)
+    // A stroke never places a pin or closes the viewer.
+    expect(dialog.querySelectorAll('[data-slot="image-pin-marker"]')).toHaveLength(0)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    // Remove only asks; nothing is sent until the confirm names the backend.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    expect(submitRemoval).not.toHaveBeenCalled()
+    expect(within(dialog).getByText('Remove the painted area with Mask fixture (edit-1)?')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    })
+    expect(submitRemoval).toHaveBeenCalledTimes(1)
+    expect(submit).not.toHaveBeenCalled()
+
+    const batch = submitRemoval.mock.calls[0][0]
+    expect(batch.sourceSha256).toBe(await sha256Hex(BYTES.slice().buffer))
+    expect(batch.confirmed).toMatchObject({ removalMask: { format: 'alpha-transparent' }, target: TARGET })
+    expect([batch.mask.width, batch.mask.height, batch.mask.space, batch.mask.format]).toEqual([40, 24, 'original', 'alpha-transparent'])
+    const decoded = decodeStoredPng(batch.mask.png)
+    expect([decoded.width, decoded.height, decoded.channels]).toEqual([40, 24, 4])
+    const alpha = (p: { x: number; y: number }) => decoded.data[(Math.floor(p.y) * 40 + Math.floor(p.x)) * 4 + 3]
+    // The kept stroke (display y≈2) is transparent in original space; the undone one (display y≈30) is not.
+    expect(alpha(displayToOriginal({ x: 6, y: 2 }, { height: 24, width: 40 }, 6))).toBe(0)
+    expect(alpha(displayToOriginal({ x: 6, y: 30 }, { height: 24, width: 40 }, 6))).toBe(255)
+
+    await act(async () => resolveRemoval({ image: '/home/u/.hermes/cache/images/photo-removed.png', ok: true }))
+    expect(within(dialog).getByText('Area removed.')).toBeTruthy()
+    expect(dialog.querySelector('[data-image-pin-result]')?.getAttribute('data-image-pin-result')).toBe(
+      '/home/u/.hermes/cache/images/photo-removed.png'
+    )
+    expect(svg.querySelectorAll('mask path')).toHaveLength(0)
+  })
+
+  it('refuses a photo over the declared max_pixels instead of offering a degraded edit', async () => {
+    const dialog = await openLightbox({
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: 900 }),
+      submit: vi.fn(),
+      submitRemoval: vi.fn()
+    })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove area' }))
+    })
+    await waitFor(() => expect(within(dialog).getByText(/This image is too large for removal/)).toBeTruthy())
+    expect(within(dialog).queryByTestId('removal-brush-surface')).toBeNull()
+  })
+})

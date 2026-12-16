@@ -12,16 +12,18 @@ export const enImagePins: ImagePinsCopy = {
   hashing: 'Reading the image…',
   hashFailed: 'Could not read this image, so pins cannot be placed on it.',
   invalidated: 'The image changed, so the earlier pins were cleared.',
-  approximate:
-    'Edits are approximate: the model redraws the image, so areas near or beyond your pins may change too.',
+  approximate: 'Edits are approximate: the model redraws the image, so areas near or beyond your pins may change too.',
   checkingSupport: 'Checking image editing support…',
   noBackend: 'Sending pinned corrections is not available in this version of Hermes yet.',
-  providerCannotEdit: provider => `${provider} cannot edit images. Switch to a provider with image editing to send pins.`,
+  providerCannotEdit: provider =>
+    `${provider} cannot edit images. Switch to a provider with image editing to send pins.`,
   supportError: 'Could not check whether image editing is available.',
   needNote: 'Write a correction for at least one pin.',
   send: count => (count === 1 ? 'Send 1 correction' : `Send ${count} corrections`),
   confirmTitle: (count, provider, model) =>
-    count === 1 ? `Send 1 correction to ${provider} (${model})?` : `Send ${count} corrections to ${provider} (${model})?`,
+    count === 1
+      ? `Send 1 correction to ${provider} (${model})?`
+      : `Send ${count} corrections to ${provider} (${model})?`,
   confirmSend: 'Send',
   cancel: 'Cancel',
   sending: 'Sending…',
@@ -35,5 +37,21 @@ export const enImagePins: ImagePinsCopy = {
   resultReady: 'Edited image',
   saveResult: 'Save edited image',
   pinLimit: (max: number) => `Up to ${max} pins per edit.`,
-  noteLimit: (max: number) => `Notes are limited to ${max} characters.`
+  noteLimit: (max: number) => `Notes are limited to ${max} characters.`,
+  toolLabel: 'Editing tool',
+  toolPins: 'Pins',
+  toolBrush: 'Remove area',
+  brushHint: 'Paint over what to remove. Erase trims the painted area.',
+  brushPaint: 'Paint',
+  brushErase: 'Erase',
+  brushUndo: 'Undo',
+  brushRedo: 'Redo',
+  brushRemove: 'Remove',
+  brushConfirm: (provider, model) => `Remove the painted area with ${provider} (${model})?`,
+  brushReadFailed: 'Could not read this image, so the removal brush is unavailable.',
+  brushTooLarge: megapixels => `This image is too large for removal (limit ${megapixels} MP).`,
+  brushEmpty: 'Paint over the area to remove first.',
+  brushOriginalKept: 'The original image is kept; the result is saved as a new image.',
+  brushSent: 'Area removed.',
+  brushSourceChanged: 'The image file changed since you painted, so the brush strokes were cleared. Paint again.'
 }

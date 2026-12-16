@@ -42,6 +42,13 @@ MODELS = {
 }
 
 
+# Tiers whose API model the Image API documents with an ``images.edit(mask=...)`` example
+# (fully transparent mask pixels mark the area to edit). Others are not offered a removal mask.
+MASK_API_MODELS = frozenset({"gpt-image-2.5-sunburst"})
+MASK_MODELS = tuple(tier for tier, meta in MODELS.items() if meta["api_model"] in MASK_API_MODELS)
+MAX_MASK_BYTES = 4 * 1024 * 1024  # the API rejects a mask PNG of 4 MB or more
+
+
 def _resolve_model(pinned: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     """``(tier_id, meta)``; a confirmed image brief's ``pinned`` model runs verbatim (custom ids too)."""
     if pinned:
@@ -152,8 +159,9 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
 
     def capabilities(self) -> dict[str, Any]:
-        # images.edit() accepts up to 16 source images.
-        return {"modalities": ["text", "image"], "max_reference_images": 16}
+        # images.edit() accepts up to 16 source images; ``mask`` applies to the first one.
+        return {"modalities": ["text", "image"], "max_reference_images": 16,
+                "removal_mask": {"format": "alpha-transparent", "models": list(MASK_MODELS)}}
 
     def generate(
         self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *,
@@ -180,6 +188,9 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         sources = collect_source_images(image_url, reference_image_urls, limit=16)
         is_edit = bool(sources)
         fail = error_factory("openai", aspect, model=tier_id, prompt=prompt)
+        mask_url = kwargs.get("mask_url")
+        if mask_url and (len(sources) != 1 or meta["api_model"] not in MASK_API_MODELS):
+            return fail(f"{tier_id} cannot run a masked edit of one image; nothing was sent.", "mask_unsupported")
         client = _build_client(openai, base_url, api_key)
 
         # gpt-image-2 returns b64_json unconditionally and REJECTS
@@ -194,6 +205,14 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             except Exception as exc:
                 return fail(f"Could not load source image for editing: {exc}", "io_error")
             request["image"] = files if len(files) > 1 else files[0]
+        if mask_url:
+            try:
+                mask = _named_bytes_io(mask_url)
+            except (OSError, ValueError) as exc:  # local file read / credential-read guard
+                return fail(f"Could not load the mask: {exc}", "io_error")
+            if len(mask.getbuffer()) >= MAX_MASK_BYTES:
+                return fail("The mask PNG must be under 4 MB.", "mask_too_large")
+            request["mask"] = mask
         verb, call = ("edit", client.images.edit) if is_edit else ("generation", client.images.generate)
         try:
             response = call(**request)
@@ -215,6 +234,8 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         if err:
             return err
         extra: dict[str, Any] = {"size": size, "quality": meta["quality"]}
+        if mask_url:
+            extra["mask_applied"] = True
         if getattr(first, "revised_prompt", None):
             extra["revised_prompt"] = first.revised_prompt
         return success_response(

@@ -20,6 +20,12 @@ import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { ImagePinMarkers, ImagePinPanel, useImagePinEditor } from './image-pin-editor'
+import {
+  ImageEditToolSwitch,
+  ImageRemovalBrushOverlay,
+  ImageRemovalPanel,
+  useImageRemovalBrush
+} from './image-removal-brush'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
   /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
@@ -196,6 +202,8 @@ export function ImageLightbox({
   const [marking, setMarking] = useState(false)
   const editing = pinEditing && open && marking
   const pins = useImagePinEditor({ editing, pinSource, src })
+  // Offered only when the image's backend declared `removal_mask`; never a fallback edit.
+  const brush = useImageRemovalBrush({ adapter: pins.adapter, capability: pins.capability, editing, imgRef, src })
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {
@@ -233,7 +241,9 @@ export function ImageLightbox({
     }
 
     if (editing) {
-      pins.place(event.clientX, event.clientY, imgRef.current)
+      if (!brush.active) {
+        pins.place(event.clientX, event.clientY, imgRef.current)
+      }
 
       return
     }
@@ -321,7 +331,12 @@ export function ImageLightbox({
                 saving={saving}
                 style={{ transform: `scale(${1 / scale})` }}
               />
-              {editing && <ImagePinMarkers editor={pins} scale={scale} />}
+              {editing &&
+                (brush.active ? (
+                  <ImageRemovalBrushOverlay brush={brush} />
+                ) : (
+                  <ImagePinMarkers editor={pins} scale={scale} />
+                ))}
             </div>
           </div>
         </div>
@@ -380,7 +395,18 @@ export function ImageLightbox({
             </ToolbarButton>
           )}
         </div>
-        {editing && <ImagePinPanel editor={pins} src={src} />}
+        {editing && (
+          <ImagePinPanel
+            editor={pins}
+            override={
+              brush.active ? (
+                <ImageRemovalPanel adapter={pins.adapter} brush={brush} onRecheck={pins.recheck} src={src} />
+              ) : undefined
+            }
+            src={src}
+            tools={<ImageEditToolSwitch brush={brush} />}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

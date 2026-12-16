@@ -202,7 +202,9 @@ class MCPServerTask:
         self._advance_generation()
 
     def _stdio_recycle_deadlines(self):
-        if self._rpc_lock.locked():
+        # Never recycle under a call: parallel HTTP calls release the RPC lock before they run,
+        # so also stay alive while any inflight task is pending.
+        if self._rpc_lock.locked() or any(not t.done() for t in self._inflight_tasks):
             return []
         limits = (
             (self._lifecycle_started_at, self._max_lifetime_seconds, "max_lifetime_seconds"),

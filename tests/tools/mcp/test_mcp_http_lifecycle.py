@@ -497,3 +497,26 @@ def test_http_idle_recycle_closes_session_and_wakes_on_next_call() -> None:
         woken = _server("idle")
         assert woken.session is not None
         assert woken._recycled_reason is None
+
+
+def test_http_idle_recycle_skips_while_call_inflight() -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({
+            "idle_guard": {"url": srv.url, "trust": "full", "idle_timeout_seconds": 1},
+        })
+        _call("mcp__idle_guard__read_item", {"item_id": "g1"})
+        server = get_runtime_store().servers.get(_resolve_server_key("idle_guard"))
+        assert server is not None
+
+        # Parallel HTTP calls release the RPC lock before they run; a pending inflight task
+        # must still shield the session from recycling past idle_timeout_seconds.
+        class _Pending:
+            def done(self) -> bool:
+                return False
+
+        server._inflight_tasks.add(_Pending())
+        server._last_tool_call_at = time.monotonic() - 100.0
+        assert server._stdio_recycle_deadlines() == []
+        assert server._stdio_recycle_reason() is None
+        assert server._recycle_if_due() is False
+        assert server._recycled_reason is None

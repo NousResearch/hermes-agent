@@ -27,6 +27,23 @@ MEMORY_BLOCK_HEADERS = {
 ENTRY_DELIMITER = "\n§\n"
 
 
+def _canonical_newlines(text: str) -> str:
+    """*text* with CRLF / lone CR folded to LF, the form a reread yields (text-mode reads translate
+    them). Every write, fingerprint and echo uses it, so a stored entry digests the same after a reread."""
+    return str(text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _split_error(entry: str, what: str = "The new entry") -> Optional[str]:
+    """Refusal when *entry* (canonical, stripped) would not read back as exactly one entry: a line
+    holding only '§' inside it, or a trailing one that fuses with the following separator. Stored
+    as-is, the next read splits it, so part of it escapes a mute and a remove leaves part behind."""
+    if MemoryStore._parse_entries(entry) == [entry] and not entry.endswith("\n§"):
+        return None
+    return (f"{what} contains a line holding only '§', the separator between memory entries, so it "
+            f"would be read back as several entries. Store one fact per entry: write each part as its "
+            f"own entry, or reword so no line is only '§'. Nothing was changed.")
+
+
 def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
@@ -49,6 +66,11 @@ MUTES_FILE = "muted.json"
 # entry it rewrote in place. Popped by ``_mutate``; it drives where a mute follows the rewrite.
 _REWRITES = "_rewrites"
 _MUTED_ECHO = "[muted entry: hidden from the agent]"
+
+
+def _content_key(op: dict[str, Any]) -> str:
+    """The batch op field holding its new text: ``content``, else the ``new_text`` alias."""
+    return "content" if op.get("content") else "new_text"
 
 
 def _store_target(filename: str) -> str:
@@ -158,9 +180,11 @@ def _patch_entry(entry: str, old_text: str, new_text: str) -> tuple[Optional[str
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
-    patched = entry.replace(old_text, new_text, 1)
+    patched = entry.replace(old_text, new_text, 1).strip()  # stored stripped: keep the key it reads back as
     if patched == entry:
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
+    if split := _split_error(patched, "The patched entry"):
+        return None, split, "invalid_args"
     if scan_error := _scan_memory_content(patched):
         return None, scan_error, "scan_blocked"
     return patched, "", "none"
@@ -442,6 +466,13 @@ class MemoryStore:
                 return result
             extra_fields = dict(result[2]) if len(result) > 2 else {}
             rewrites = extra_fields.pop(_REWRITES, None)
+            # Every writer (Journey edits too) persists what a reread yields, or nothing at all.
+            after = [_canonical_newlines(e).strip() for e in result[0]]
+            if any(_split_error(e) for e in after if e not in before):
+                return _error(next(m for e in after if e not in before and (m := _split_error(e))), "invalid_args")
+            if rewrites is not None:
+                rewrites = {o: _canonical_newlines(n).strip() for o, n in rewrites.items()}
+            result = (after, *result[1:])
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
@@ -466,9 +497,11 @@ class MemoryStore:
 
     def add(self, target: str, content: str) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
-        content = content.strip()
+        content = _canonical_newlines(content).strip()
         if not content:
             return _error("Content cannot be empty.", "missing_content")
+        if split := _split_error(content):
+            return _error(split, "invalid_args")
         if scan_error := _scan_memory_content(content):
             return _error(scan_error, "scan_blocked")
 
@@ -487,11 +520,13 @@ class MemoryStore:
         """Find the entry containing old_text (whole-entry exact match first) and
         replace the WHOLE entry with new_content — old_text only locates the entry;
         the matched span is not spliced into it."""
-        new_content = new_content.strip()
+        new_content, old_text = _canonical_newlines(new_content).strip(), _canonical_newlines(old_text)
         if not old_text.strip():
             return _error("old_text cannot be empty.", "missing_old_text")
         if not new_content:
             return _error("new_content cannot be empty. Use 'remove' to delete entries.", "missing_content")
+        if split := _split_error(new_content):
+            return _error(split, "invalid_args")
         if scan_error := _scan_memory_content(new_content):
             return _error(scan_error, "scan_blocked")
         return self._edit(target, old_text.strip(), new_content, matched_entry)
@@ -507,7 +542,7 @@ class MemoryStore:
         if new_text is None or not str(new_text).strip():
             return _error(f"new_text cannot be empty. {PATCH_DROP_HINT}", "missing_content")
         # The span keeps its whitespace: it is part of the text being replaced ("tea " -> "coffee ").
-        return self._patch(target, old_text, str(new_text), matched_entry)
+        return self._patch(target, _canonical_newlines(old_text), _canonical_newlines(new_text), matched_entry)
 
     def _patch(self, target: str, old_text: str, new_text: str,
                matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -536,6 +571,7 @@ class MemoryStore:
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Remove the entry containing old_text substring."""
+        old_text = _canonical_newlines(old_text)
         if not old_text.strip():
             return _error("old_text cannot be empty.", "missing_old_text")
         return self._edit(target, old_text.strip(), None, matched_entry)
@@ -679,6 +715,9 @@ class MemoryStore:
             scan_error = op.get("action") in {"add", "replace"} and op.get("content") and _scan_memory_content(op["content"])
             if scan_error:
                 return _error(f"Operation {i + 1}: {scan_error}", "scan_blocked")
+            if op.get("action") in {"add", "replace"} and (content := _canonical_newlines(
+                    op.get(_content_key(op)) or "").strip()) and (split := _split_error(content)):
+                return _error(f"Operation {i + 1}: {split}", "invalid_args")
 
         def _apply(entries, limit):
             working = list(entries)  # only committed if the whole batch validates
@@ -688,7 +727,7 @@ class MemoryStore:
             muted = frozenset(self.muted_fingerprints(target))
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
-                content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
+                content, old_text = (_canonical_newlines(op.get(k) or "") for k in (_content_key(op), "old_text"))
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
                 msg, previous_content, failure_class, after = self._apply_batch_op(

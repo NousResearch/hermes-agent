@@ -517,6 +517,37 @@ def test_missing_engine_guides_activation_and_start_without_installing(client, m
     assert not installs
 
 
+def test_server_controls_only_toggle_recovered_profile(client, recovery_profile, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    starts = []
+    monkeypatch.setattr(lm.bootstrap, "get_supervisor", lambda: None)
+    monkeypatch.setattr(lm, "_terminate_state_pid", lambda: None)
+    monkeypatch.setattr(lm, "_start_local_server", lambda config, detail: starts.append(config["local_runtime"]["backend"]))
+    url = "/api/local-models/server?profile=work"
+    assert client.post(url, json={"action": "stop"}).status_code == 200
+    assert lm._runtime_section()["enabled"] is True
+    with lm._config_profile_scope("work"):
+        assert lm._runtime_section()["enabled"] is False
+    assert client.post(url, json={"action": "start"}).status_code == 200
+    assert starts == ["cuda"]
+    with lm._config_profile_scope("work"):
+        assert lm._runtime_section()["enabled"] is True
+
+
+@pytest.mark.parametrize("action", ["stop", "start"])
+def test_managed_recovery_profile_refuses_server_actions(client, recovery_profile, monkeypatch, action):
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    (recovery_profile / ".managed").write_text("nixos", encoding="utf-8")
+    calls = []
+    monkeypatch.setitem(lm._SERVER_ACTIONS, action, lambda: calls.append(action))
+    response = client.post("/api/local-models/server?profile=work", json={"action": action})
+    assert response.status_code == 409
+    assert not calls
+
+
 def test_job_poll_unknown_404s(client):
     assert client.get("/api/local-models/jobs/deadbeef").status_code == 404
 

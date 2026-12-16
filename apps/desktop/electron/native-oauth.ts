@@ -28,6 +28,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 
+import type { CloudMachineLink } from './cloud-machines-types'
 import { type AdvertisedAuthProvider, oauthGuardMayHardFail } from './native-auth-decisions'
 import { CLOUD_AGENT_TOKEN_PROVIDER, PORTAL_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -47,6 +48,8 @@ export interface NativeTokenSet {
   expiresAt: number
   provider: string
   userId: string
+  /** Absent on older machine passes; a Desktop Portal login is independent of the gateway. */
+  machinePassSource?: CloudMachineLink | 'portal'
 }
 
 /** base64url without `=` padding (RFC 7636 §4). */
@@ -270,7 +273,8 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
     refreshToken: String(body?.refreshToken || ''),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
-    userId: String(body?.userId || '')
+    userId: String(body?.userId || ''),
+    ...(body.machinePassSource !== undefined && { machinePassSource: body.machinePassSource })
   }
 }
 

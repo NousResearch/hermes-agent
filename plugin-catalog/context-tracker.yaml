@@ -1,18 +1,19 @@
 name: context-tracker
-version: "1.2.0"
+version: "2.0.0"
 repo: https://github.com/mu1ze/hermes-context-tracker
-sha: dacc41548760089d65fa08caf802dffbb2a46247
+sha: 75d5fea4e61def99789869ace5f02c4cc6b0c108
 title: Context Tracker
-description: "A small titlebar ring for context headroom, with cumulative session input/output and explicit compaction in the pinned panel."
+description: "A bottom status bar ring for context headroom, with cumulative session input/output and explicit compaction in the pinned panel."
 maintainer: mu1ze
 tier: community
 category: desktop
-requires_hermes: ">=0.23.2"
+requires_hermes: ">=1.0.0"
 docs_url: https://github.com/mu1ze/hermes-context-tracker#readme
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/mu1ze/hermes-context-tracker/dacc41548760089d65fa08caf802dffbb2a46247/screenshots/context-tracker-pinned-dark.png
-  - https://raw.githubusercontent.com/mu1ze/hermes-context-tracker/dacc41548760089d65fa08caf802dffbb2a46247/screenshots/context-tracker-pinned-light.png
+  - https://raw.githubusercontent.com/mu1ze/hermes-context-tracker/75d5fea4e61def99789869ace5f02c4cc6b0c108/screenshots/portal-dark.png
+  - https://raw.githubusercontent.com/mu1ze/hermes-context-tracker/75d5fea4e61def99789869ace5f02c4cc6b0c108/screenshots/portal-light.png
+  - https://raw.githubusercontent.com/mu1ze/hermes-context-tracker/75d5fea4e61def99789869ace5f02c4cc6b0c108/screenshots/portal-status-bar.png
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -171,9 +171,9 @@ def test_completion(backend, scope_a, monkeypatch, delegation_id):
     result = {"status": "error", "summary": "Bearer abcdefghijklmnopqrstuvwxyz0123", "error": "boom"}
 
     def verb(c):
-        c.record_delegation_completion(delegation_id=delegation_id, state=event.get("status", "completed"),
-                                       completed_at=event.get("completed_at", NOW), event=redact_completion_event(event),
-                                       result=redact_child_result(result))
+        return c.record_delegation_completion(
+            delegation_id=delegation_id, state=event.get("status", "completed"), completed_at=event.get("completed_at", NOW),
+            event=redact_completion_event(event), result=redact_child_result(result))
     before, after = run_ledger_both(backend, scope_a, monkeypatch, [row("d-1", state="running", event_json=None)],
                                     lambda: ad._persist_completion(event, result), verb)
     assert_same(before, after)

@@ -55,14 +55,23 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
         ) from exc
 
 
-def initialize_home(home: Path, subdirs: tuple[str, ...], ensured: set[str]) -> None:
+MANAGED_REQUIRED_SUBDIRS: tuple[str, ...] = ("cron", "sessions", "logs", "memories")
+
+
+def initialize_home(
+    home: Path,
+    subdirs: tuple[str, ...],
+    ensured: set[str],
+    *,
+    managed_subdirs: tuple[str, ...] = MANAGED_REQUIRED_SUBDIRS,
+) -> None:
     from hermes_cli.config import _ensure_default_soul_md, is_managed
 
     managed = is_managed()
     old_umask = os.umask(0o007) if managed else None
     try:
         _ensure_directory(home, create=not managed, secure=not managed, home=home)
-        required = ("cron", "sessions", "logs", "memories") if managed else subdirs
+        required = managed_subdirs if managed else subdirs
         for subdir in required:
             _ensure_directory(home / subdir, create=not managed, secure=not managed, home=home)
         if managed:

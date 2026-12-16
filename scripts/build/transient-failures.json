@@ -17,6 +17,11 @@
     "npm err! network|err_pnpm_meta_fetch_fail",
     "\\bund_err_(?:socket|connect_timeout|headers_timeout|body_timeout)\\b|other side closed",
     "winerror 100(?:54|60)\\b|forcibly closed by the remote host|no such host is known|the underlying connection was closed",
-    "rpc failed; curl (?:18|56)\\b|\\bearly eof\\b"
+    "rpc failed; curl (?:18|56)\\b|\\bearly eof\\b",
+    "curl: \\((?:6|35|56)\\)",
+    "failed to connect to (?!127\\.|localhost\\b|\\[?::1\\b)\\S+ port \\d+ after \\d+ ms",
+    "\\[errno (?:60|110)\\] (?:operation|connection) timed out|urlopen error (?:timed out|\\[errno (?:60|110)\\])",
+    "content-length mismatch|response ended prematurely|unexpected eof or 0 bytes from the transport stream|error while copying content to a stream",
+    "error sending request for url \\(https?://(?!127\\.|localhost\\b|\\[::1\\])"
   ]
 }

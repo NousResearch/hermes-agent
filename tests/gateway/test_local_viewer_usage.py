@@ -281,6 +281,38 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
     assert (reopened['context_used'], reopened['context_estimated'], reopened['compressions']) == (5000, True, 3)
 
 
+def test_a_reopened_window_plan_session_reads_the_accounts_cached_gauge(monkeypatch):
+    """A resumed/idle chat has no reply headers in this gateway process yet, so its snapshot would
+    otherwise omit the status bar's allowance (taking the right-click Plan usage row with it). The
+    account snapshot the pickers already cached answers instead, and a passed reset does not."""
+    import time
+
+    from hermes_cli import nous_account
+    from gateway.session_usage import snapshot_usage
+    row = {'input_tokens': 150, 'output_tokens': 40, 'api_call_count': 3, 'model': 'm'}
+    record = SimpleNamespace(as_session_row=lambda: row)
+    authority = SimpleNamespace(sessions={'s': SimpleNamespace(compression_count=0)}, persistence=SimpleNamespace(
+        sessions=SimpleNamespace(get=lambda sid: record if sid == 's' else None)))
+    ref = SimpleNamespace(session_id='s')
+    reset = int(time.time() * 1000) + 3_600_000
+    gauge = {'id': 'day', 'scope': 'all', 'label': 'today', 'used_bp': 4_200, 'resets_at_ms': reset}
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info',
+                        lambda **_kw: SimpleNamespace(usage_window=SimpleNamespace(gauges=[gauge])))
+
+    usage = snapshot_usage(authority, ref, SimpleNamespace(model='m', session_api_calls=0))
+
+    assert usage['plan_gauge'] == {'id': 'day', 'label': 'today', 'used_bp': 4_200, 'resets_at_ms': reset}
+    assert usage['calls'] == 3  # the stored counters still answer
+
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info',
+                        lambda **_kw: SimpleNamespace(usage_window=SimpleNamespace(
+                            gauges=[{**gauge, 'resets_at_ms': 1}])))
+    assert 'plan_gauge' not in snapshot_usage(authority, ref, None)
+
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info', lambda **_kw: None)
+    assert 'plan_gauge' not in snapshot_usage(authority, ref, None)
+
+
 @pytest.mark.asyncio
 async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp_path, monkeypatch):
     """A keep-alive renews the cache with no turn running, when nothing else publishes: the session's own

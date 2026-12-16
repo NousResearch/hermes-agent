@@ -28,8 +28,10 @@ class TestConnectionsToolsetMigration:
 
     @staticmethod
     def _write_config(tmp_path, config):
+        # An explicit voice mode keeps the later voice-mode pin (v58) out of the results these
+        # tests read: they judge only what the connections step records.
         (tmp_path / "config.yaml").write_text(
-            yaml.safe_dump(config), encoding="utf-8"
+            yaml.safe_dump({"voice": {"voice_chat_mode": "chained"}, **config}), encoding="utf-8"
         )
 
     @staticmethod

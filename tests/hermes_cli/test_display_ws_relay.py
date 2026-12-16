@@ -584,7 +584,6 @@ class TestLeaseOverRealSockets:
     def _run(monkeypatch, action, *, streaming: bool) -> tuple[list, str]:
         import asyncio
         import contextlib
-        import socket
         import tempfile
         from pathlib import Path
 
@@ -593,11 +592,7 @@ class TestLeaseOverRealSockets:
 
         from bots.desktop import lease
         from tests.bot_desktop_lease import reset_lease
-
-        def free_port() -> int:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                return sock.getsockname()[1]
+        from tests.loopback_ports import listen_port as free_port
 
         async def start(app: FastAPI, port: int):
             server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error",

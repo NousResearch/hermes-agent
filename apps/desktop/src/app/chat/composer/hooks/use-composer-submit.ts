@@ -1,4 +1,4 @@
-import { randomUuid, SLASH_COMMAND_RE } from '@hermes/shared'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -21,6 +21,7 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
 import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
+import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
 import { answerParkedCard, skipParkedCards, yieldParkedCardsToMessage } from '@/store/parked-card-answers'
@@ -81,6 +82,8 @@ interface UseComposerSubmitArgs {
   onSteer: ChatBarProps['onSteer']
   onSteerHidden: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
+  /** A prompt the user typed just left the composer (sent, steered, queued or answering a card). */
+  onPromptSent?: (text: string) => void
   /** This composer's own pre-session send was just given its new session's scope. */
   onSessionCreated?: (scope: string) => void
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
@@ -90,10 +93,20 @@ interface UseComposerSubmitArgs {
   queuedPrompts: QueuedPromptEntry[]
   sessionId: string | null | undefined
   setComposerText: (value: string) => void
+  /** The routed session is still loading (HADESK-620): its runtime may still belong to the previous
+   *  chat, so sends and steers are held until it resumes. The draft stays editable. */
+  sessionLoading?: boolean
   stashAt: (scope: string | null, text?: string, attachments?: ComposerAttachment[]) => void
   /** Restored-send identity (see use-composer-draft); absent = every send is a new message. */
   rememberDraftRetry?: (scope: string | null, retry: ComposerDraftRetry) => void
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
+function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
+  if (!queueEdit && text.trim()) {
+    onPromptSent?.(text)
+  }
 }
 
 /**
@@ -126,12 +139,14 @@ export function useComposerSubmit({
   onSteer,
   onSteerHidden,
   onSubmit,
+  onPromptSent,
   onSessionCreated,
   queueCurrentDraft,
   queueEdit,
   queuedPrompts,
   sessionId,
   setComposerText,
+  sessionLoading = false,
   stashAt,
   rememberDraftRetry,
   takeDraftRetry
@@ -183,7 +198,7 @@ export function useComposerSubmit({
     // The composer owns this send's identity: the caller's (a queue entry), the restored draft's
     // (the explicit retry), else a new one. Equal text never inherits an identity, so a new
     // message that repeats an uncertain send, in this pane or another, is its own turn.
-    const submissionId = target?.submission_id ?? randomUuid()
+    const submissionId = target?.submission_id ?? mintSubmissionId()
 
     // Journaled before the send chain's first await: closing or reloading the window inside that
     // chain must not take the words with it (see composer-outbox).
@@ -258,6 +273,7 @@ export function useComposerSubmit({
           surfaceId !== null &&
           requestedSurfaceId === surfaceId &&
           paneVisible &&
+          !sessionLoading &&
           !refusesExternalSubmit(inputDisabled, backendTransition)
         ) {
           const current = externalSubmitRef.current
@@ -334,7 +350,7 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, surfaceId]
+    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply
@@ -596,7 +612,7 @@ export function useComposerSubmit({
   }
 
   const submitDraft = () => {
-    if (disabled && !replyPaused) {
+    if (sessionLoading || (disabled && !replyPaused)) {
       return
     }
 
@@ -615,6 +631,8 @@ export function useComposerSubmit({
     if (disabled && !hold) {
       return
     }
+
+    notePromptSent(text, queueEdit, onPromptSent)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)
@@ -695,6 +713,10 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
+    if (sessionLoading) {
+      return
+    }
+
     const text = draftRef.current.trim()
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
     const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
@@ -772,7 +794,7 @@ export function useComposerSubmit({
 
   const queueDraft = () => {
     // A paused reply's chat queues like a busy one (see submitDraft).
-    if ((disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
+    if (sessionLoading || (disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
       return
     }
 

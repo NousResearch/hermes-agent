@@ -1,10 +1,26 @@
 """Admission-scoped finite consumers, independent of viewer or daemon lifetime."""
+from collections import Counter
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
 
 _finite_turn = ContextVar('finite_turn', default=None)
+class _FiniteHolds:
+    """One finite turn's held process ids. ``closed`` once the turn ended: a tool worker the turn
+    left running (the executor's grace period ran out) must not register a hold nothing releases."""
+    __slots__ = ("closed", "ids")
+
+    def __init__(self):
+        self.ids: set[str] = set()
+        self.closed = False
+
+
+_finite_holds: ContextVar[_FiniteHolds | None] = ContextVar('finite_holds', default=None)
+# Refcounted holds across all running finite scopes so nested/overlapping scopes never clear each other.
+_held_process_ids: Counter[str] = Counter()
+_holds_lock = threading.Lock()  # a registration and the turn's close never interleave
 _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
 
@@ -13,6 +29,16 @@ def finite_turn_required():
     # None preserves legacy standalone CLI's marker. A bound owner turn must
     # never inherit process launch flags from another viewer.
     return _finite_turn.get()
+
+
+def is_finite_turn() -> bool:
+    """Whether this turn ends its run (``chat -q``, ``-z``): the admission's finite flag, else (no
+    admission bound it) the standalone one-shot CLI's ``HERMES_SINGLE_QUERY_SESSION`` marker."""
+    finite = finite_turn_required()
+    if finite is not None:
+        return finite is True
+    from gateway.session_context import get_session_env
+    return get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"
 
 
 FINITE_CLARIFY_NOTICE = (
@@ -38,14 +64,44 @@ def hermes_launched_turn():
     return _hermes_launched_turn.get()
 
 
+def hold_for_finite_turn(session) -> None:
+    """Keep *session*'s gateway completion watcher from delivering while this finite turn runs: the
+    turn's stop gate takes the completion itself. Released when the turn's scope ends, so a
+    completion the turn did not take still reaches the session afterwards."""
+    holds = _finite_holds.get()
+    if holds is None:
+        return
+    with _holds_lock:
+        if not holds.closed and session.id not in holds.ids:
+            holds.ids.add(session.id)
+            _held_process_ids[session.id] += 1
+
+
+def held_for_finite_turn(session_id: str) -> bool:
+    """Whether a running finite turn takes this process's completion (see :func:`hold_for_finite_turn`)."""
+    return _held_process_ids.get(session_id, 0) > 0
+
+
 @contextmanager
 def finite_turn_scope(finite, unattended=False, hermes_launched=False):
     token = _finite_turn.set(finite)
     unattended_token = _unattended_turn.set(bool(finite and unattended))
     launched_token = _hermes_launched_turn.set(bool(finite and hermes_launched))
+    holds = _FiniteHolds() if finite is True else None
+    holds_token = _finite_holds.set(holds)
     try:
         yield
     finally:
+        if holds is not None:
+            with _holds_lock:
+                holds.closed = True
+                for sid in holds.ids:
+                    remaining = _held_process_ids.get(sid, 0) - 1
+                    if remaining > 0:
+                        _held_process_ids[sid] = remaining
+                    else:
+                        _held_process_ids.pop(sid, None)
+        _finite_holds.reset(holds_token)
         _hermes_launched_turn.reset(launched_token)
         _unattended_turn.reset(unattended_token)
         _finite_turn.reset(token)

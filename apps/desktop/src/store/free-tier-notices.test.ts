@@ -13,6 +13,7 @@ import {
   type FreeTierNotice,
   freeTierNoticeDismissKey,
   limitCardNoticeForOwner,
+  sanitizeFreeTierNotices,
   sanitizePortalNoticeUrl,
   setFreeTierNotices
 } from './free-tier-notices'
@@ -399,5 +400,21 @@ describe('experiment-gated notices', () => {
 
     expect(evaluator).not.toHaveBeenCalled()
     expect(kept).toEqual([notice({ id: 'gated', experiment: 'key-a' })])
+  })
+
+  it('preserves distinct variants sharing a logical (placement, id) through sanitization', async () => {
+    const raw = [
+      notice({ id: 'trial-limit', placement: 'limit_card', title: 'Variant A', experiment: 'trial-copy', experimentVariant: 'a' }),
+      notice({ id: 'trial-limit', placement: 'limit_card', title: 'Variant B', experiment: 'trial-copy', experimentVariant: 'b' })
+    ]
+
+    const sanitized = sanitizeFreeTierNotices(raw)
+    expect(sanitized).toHaveLength(2)
+
+    const keepB = await filterNoticesByExperiments(sanitized, evaluate({ 'trial-copy': 'b' }))
+    expect(keepB.map(entry => entry.title)).toEqual(['Variant B'])
+
+    setFreeTierNotices(sanitized)
+    expect($freeTierNotices.get().map(entry => entry.title)).toEqual(['Variant A'])
   })
 })

@@ -191,7 +191,9 @@ export function sanitizeFreeTierNotices(notices: readonly unknown[]): FreeTierNo
       continue
     }
 
-    const key = `${notice.placement}:${notice.id}`
+    // Preserve distinct experiment variants sharing a logical `(placement, id)` until
+    // `filterNoticesByExperiments` selects the viewer's assigned cohort.
+    const key = `${notice.placement}:${notice.id}\0${notice.experiment ?? ''}\0${notice.experimentVariant ?? ''}`
 
     if (seen.has(key)) {
       continue
@@ -206,7 +208,19 @@ export function sanitizeFreeTierNotices(notices: readonly unknown[]): FreeTierNo
 
 /** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
 export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
-  const next = sanitizeFreeTierNotices(notices)
+  const seen = new Set<string>()
+  const next: FreeTierNotice[] = []
+
+  for (const notice of sanitizeFreeTierNotices(notices)) {
+    const key = `${notice.placement}:${notice.id}`
+
+    if (seen.has(key)) {
+      continue
+    }
+
+    seen.add(key)
+    next.push(notice)
+  }
 
   $freeTierNotices.set(next)
   $freeTierNoticeConnectionId.set(next.length ? ownerKey(ownerConnectionId) : null)

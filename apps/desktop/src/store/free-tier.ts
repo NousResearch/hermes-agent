@@ -45,8 +45,12 @@ export const $freeTierSignInOpen = computed(
 
 // Fed here, beside the atom, so every importer of this store gets the same link.
 $freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open }))
+/** Only the newest `refreshFreeTierStatus` may publish notices; older awaits or post-reset finishes are stale. */
+let freeTierRefreshSequence = 0
+
 $freeTierStatus.listen(status => {
   if (status === null) {
+    freeTierRefreshSequence += 1
     setFreeTierNotices([])
   }
 })
@@ -62,9 +66,6 @@ function activeFreeTierConnectionId(): null | string {
 
   return connection?.connectionId?.trim() || (connection?.mode === 'local' ? 'local' : null)
 }
-
-/** Only the newest `refreshFreeTierStatus` may publish notices; older awaits are stale. */
-let freeTierRefreshSequence = 0
 
 /**
  * Pull the current status. No polling loop of its own: callers ride an existing

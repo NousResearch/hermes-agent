@@ -164,4 +164,27 @@ describe('refreshFreeTierStatus notices', () => {
     expect($freeTierNotices.get()).toEqual([])
     expect($freeTierNoticeConnectionId.get()).toBeNull()
   })
+
+  it('drops stale notices when $freeTierStatus is reset to null during evaluation', async () => {
+    let finishEvaluation: (variants: Record<string, string>) => void = () => undefined
+
+    evaluate.mockImplementationOnce(
+      () => new Promise(resolve => (finishEvaluation = resolve))
+    )
+
+    const inflight = refreshFreeTierStatus(
+      gateway(status({ notices: [notice({ id: 'reset-race', experiment: 'key-a' })] })),
+      undefined,
+      'conn-old'
+    )
+
+    await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(1))
+
+    $freeTierStatus.set(null)
+    finishEvaluation({ 'key-a': 'treatment' })
+    await inflight
+
+    expect($freeTierNotices.get()).toEqual([])
+    expect($freeTierNoticeConnectionId.get()).toBeNull()
+  })
 })

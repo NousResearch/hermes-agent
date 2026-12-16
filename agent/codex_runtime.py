@@ -634,6 +634,88 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
+def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
+    """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
+
+    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml and
+    then validates every turn against its *current* provider. Both prerequisites fail on the first
+    turn with an opaque ``-32600`` and no hint, so name the missing piece before it runs. The turn
+    still proceeds — this is a heads-up, not a gate (fix the config, or ``/codex-runtime auto``).
+    Unknown config (missing file, invalid TOML) is not treated as missing, so a profile or ``-c``
+    override never draws a false warning. Preflight must never fail the turn.
+    """
+    if not model_provider:
+        return
+    checked = getattr(agent, "_codex_provider_preflight", None)
+    if checked is None:
+        checked = {}
+        try:
+            agent._codex_provider_preflight = checked
+        except AttributeError:
+            return
+    if model_provider in checked:
+        # One verdict per provider per agent instance; a second agent costs one small file read.
+        return
+    try:
+        from pathlib import Path
+
+        from hermes_cli.codex_provider_tables import (
+            codex_config_path,
+            codex_provider_config,
+            model_provider_table_snippet,
+        )
+        snapshot = codex_provider_config()
+        if snapshot is None:
+            # Unreadable / unparsable config: we cannot say what to add. Do not memoize — the file
+            # may be fixed (or created) before the next turn.
+            return
+        table_ids, current = snapshot
+        if model_provider not in table_ids:
+            reason = "table"
+        elif current != model_provider:
+            reason = "current"
+        else:
+            checked[model_provider] = "ok"
+            return
+        config_path = codex_config_path()
+        try:
+            display = "~/" + config_path.expanduser().resolve().relative_to(
+                Path.home().resolve()).as_posix()
+        except (OSError, ValueError):
+            display = str(config_path)
+        if reason == "table":
+            snippet = model_provider_table_snippet(
+                model_provider,
+                base_url=str(getattr(agent, "base_url", "") or ""),
+                env_key=str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or ""),
+            )
+            logger.warning(
+                "codex has no [model_providers.%s] table in %s; this turn will fail until you add:\n%s",
+                model_provider, display, snippet.rstrip(),
+            )
+            user_message = (
+                f"Codex has no [model_providers.{model_provider}] table in {display}; "
+                "this turn will fail until you add it (see log) or switch runtime with /codex-runtime auto."
+            )
+        else:
+            shown = current or "codex's default (openai)"
+            logger.warning(
+                "codex's current provider is %s, but this thread asks for %s (%s); every turn will be "
+                "rejected until %s sets at the top level:\nmodel_provider = \"%s\"\n"
+                "(top level, not inside [model_providers.%s])",
+                shown, model_provider, display, display, model_provider, model_provider,
+            )
+            user_message = (
+                f"Codex's current provider is {shown}, but this chat needs {model_provider}; "
+                f"set model_provider = \"{model_provider}\" at the top of {display} "
+                "(or switch runtime with /codex-runtime auto)."
+            )
+        checked[model_provider] = reason
+        agent._emit_warning(user_message)
+    except Exception:  # health: allow BLE001 -- preflight must never fail the turn
+        logger.debug("codex model-provider preflight failed", exc_info=True)
+
+
 def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -> None:
     """Lazily spawn one CodexAppServerSession per AIAgent (reused across turns, closed by the _cleanup hook).
     A live session whose thread was started with a different prompt composition (TUI/Desktop ``/personality``
@@ -643,6 +725,11 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
+    # Codex resolves [model_providers.<id>] itself and validates the turn against its config's
+    # top-level model_provider; either one missing fails the first turn as JSON-RPC -32600 with no
+    # hint. Warn now so the config can be fixed (or the runtime switched) before decoding a
+    # traceback. Continue either way — this is not a gate.
+    _warn_codex_provider_preflight(agent, model_provider)
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an

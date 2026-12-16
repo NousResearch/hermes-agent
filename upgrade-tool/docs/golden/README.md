@@ -72,7 +72,8 @@ SQLite reads reject a nonempty WAL.
 `dump.py` preserves file kinds, modes and link spelling. SQLite magic takes precedence; otherwise
 strict UTF-8 means text (BOM and line endings retained), and undecodable bytes are hashed. Where
 POSIX modes cannot be represented, integrity uses tar member modes and comparisons omit modes.
-SQLite comparison includes catalog root pages, DDL and typed rows including FTS shadows. Each table
+SQLite comparison includes catalog root pages, DDL and typed rows including FTS shadows (see
+`fts="logical"` under 'Comparing one pass' for indexes a pass builds). Each table
 records primary-key columns in key order or, for unkeyed tables, rowids aligned with its sorted rows.
 The store's `pragmas` include `user_version`, `application_id`, `page_size`, `auto_vacuum`, `encoding`
 and `journal_mode`. Header bytes 18–19 distinguish WAL from rollback format (called `delete`, not
@@ -158,8 +159,26 @@ ref = h.expected('fresh-0.23.1', after)['state.db']
 names = [r['name'] for r in ref['sqlite_master'] if r['tbl_name'] != 'delivery_obligations']
 created = [h.Owned('state.db', objects=names, tables=set(ref['tables']) - {'delivery_obligations'},
                    pragmas=['*'], metadata=True), h.Owned('cache/schema_columns.json')]
-h.assert_owned_matches(root, 'fresh-0.23.1', after, owned=created, created=True, run=(start, end))
+# The pass builds both FTS5 indexes with this host's SQLite: compare them logically (below).
+h.assert_owned_matches(root, 'fresh-0.23.1', after, owned=created, created=True, run=(start, end),
+                       fts='logical')
 ```
+
+### FTS5 index pages: `fts="logical"`
+
+FTS5 shadow pages (`<name>_data`, `<name>_idx`) are written by the SQLite that builds the index,
+and their bytes differ between SQLite versions (e.g. an empty index's structure record on Termux).
+The golden pages came from the builder's SQLite. When the pass under test **creates or rebuilds** an
+FTS5 index, pass `fts="logical"` to `assert_owned_matches`, `compare`, `differences`,
+`assert_matches` or `expected`/`snapshot`. On both sides, each FTS5 table's `<name>_data` then holds
+its token postings (`fts5vocab` instance rows keyed by `term`, `doc`, `col`, `offset`) and
+`<name>_idx` the outcomes of FTS5's `integrity-check` (with `rank=1`, so an external-content index
+is checked against its content) and of reading the postings: `ok` or the SQLite result code. The
+check runs on a private copy; the store is never opened for writing. Schema text and catalog rows,
+the virtual table's content, `_docsize` and `_config` are still compared exactly, and ownership
+grants keep using the shadow table names. The default (`fts="bytes"`) is the canonical dump pinned
+by `manifest.json`. `assert_rest_untouched` has no such option: an index the pass does not own must
+keep the source's own bytes.
 
 `generated(name, release)` identifies creation sites, not every stored ID. Without `created=True`,
 the usual replay rules apply. With it, validators replace equality for those fields only. Pass an

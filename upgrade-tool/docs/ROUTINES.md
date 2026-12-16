@@ -283,9 +283,11 @@ Use `pass_pairs(pass_id, target)`, `Owned`, `assert_owned_matches` and `assert_r
 from `tests/golden/harness.py`; use `differences` for typed diagnostics, not rendered `compare`
 strings. For creation use `created=True, run=(start, end)` and the harness's `generated(...)`
 validators, then assert release-specific relationships such as the generation-derived application ID.
-Do not add a local volatility mask. If a freshly built empty FTS5 index's structure bytes differ
-across SQLite builds, retain exact schema comparison and check both the index's `integrity-check`
-and absence of indexed rows. Gate file-mode expectations with `harness.compare_modes()`.
+Do not add a local volatility mask. FTS5 index pages differ between SQLite versions: where this
+pass creates or rebuilds an FTS5 index, pass `fts="logical"` to `assert_owned_matches` (or
+`compare`/`differences`/`assert_matches`) instead of excusing the shadow tables by hand; schema,
+content, `_docsize` and `_config` stay exact. Keep `assert_rest_untouched` byte-exact. Gate
+file-mode expectations with `harness.compare_modes()`.
 
 - Variant: minimal source → exact result; repeat probe and action; later shapes; absent datum,
   table or key; unsettled, damaged and capability branches. Exercise coordinated groups together.

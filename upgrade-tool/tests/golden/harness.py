@@ -1,4 +1,11 @@
-"""Golden stage helpers. Paths are relative to each home; use ["**"] for the whole tree."""
+"""Golden stage helpers. Paths are relative to each home; use ["**"] for the whole tree.
+
+fts="logical" (comparisons of a TARGET, never assert_rest_untouched): for a pass that creates
+or rebuilds an FTS5 index. The golden index pages were written by the builder's SQLite, the
+actual ones by this host's, and FTS5 page bytes differ between SQLite versions. Each FTS5
+table's <name>_data then holds its token postings and <name>_idx FTS5's integrity outcomes,
+on both sides; schema text, content, _docsize and _config stay exact.
+"""
 
 import json
 import lzma
@@ -81,11 +88,11 @@ def witnesses(routine_id: str) -> list[Pair]:
 
 
 @cache
-def expected(lineage: str, release: str) -> dict:
-    """Session-cached canonical snapshot. Treat this shared result as read-only."""
+def expected(lineage: str, release: str, *, fts: str = "bytes") -> dict:
+    """Session-cached snapshot, canonical by default. Treat this shared result as read-only."""
     tar = lzma.decompress(_archive(lineage, release))
     with TemporaryDirectory() as dest:
-        return stage_snapshot(unpack(tar, Path(dest)), tar)
+        return stage_snapshot(unpack(tar, Path(dest)), tar, fts=fts)
 
 
 def _meta(entry: dict) -> dict:
@@ -233,11 +240,12 @@ def _sides(
     source: bool = False,
     created: bool = False,
     run: tuple[datetime, datetime] | None = None,
+    fts: str = "bytes",
 ) -> tuple[dict, dict, str]:
-    reference = expected(seed, to_release)
+    reference = expected(seed, to_release, fts=fts)
     record = _records().get(seed)
     target = to_release if record and record.seed != to_release and not source else ""
-    actual = snapshot(actual_root)
+    actual = snapshot(actual_root, fts=fts)
     if created:
         _validate(actual, reference, generated(seed, to_release), run)
     # Do not let a replay mask swallow a failed creation validator.
@@ -265,9 +273,11 @@ def _records_diff(sides: tuple[dict, dict, str], *, expand: bool = False) -> lis
     return result
 
 
-def differences(actual_root: Path, lineage: str, release: str, *, data: list[str]) -> list[Difference]:
+def differences(
+    actual_root: Path, lineage: str, release: str, *, data: list[str], fts: str = "bytes"
+) -> list[Difference]:
     """Typed uncapped equivalent of compare, ordered by path, object and row key."""
-    return _records_diff(_sides(actual_root, lineage, release, data))
+    return _records_diff(_sides(actual_root, lineage, release, data, fts=fts))
 
 
 def _assert_partition(sides: tuple[dict, dict, str], owned: list[Owned], index: int, label: str) -> None:
@@ -288,23 +298,30 @@ def assert_owned_matches(
     owned: list[Owned],
     created: bool = False,
     run: tuple[datetime, datetime] | None = None,
+    fts: str = "bytes",
 ) -> None:
     """Check only selected target cells. Supply the UTC run interval for new clocks."""
-    sides = _sides(actual_home, lineage, release, ["**"], created=created, run=run)
+    sides = _sides(actual_home, lineage, release, ["**"], created=created, run=run, fts=fts)
     _assert_partition(sides, owned, 0, f"owned {lineage}/{release}")
 
 
 def assert_rest_untouched(
     actual_home: Path, lineage: str, source_release: str, *, owned: list[Owned]
 ) -> None:
-    """Compare all unowned cells to the source, without replay allowances."""
+    """Compare all unowned cells to the source, without replay allowances.
+
+    Always byte-exact, FTS pages included: an index this pass does not own was not rewritten,
+    so its pages are the source's own bytes whatever this host's SQLite version is.
+    """
     sides = _sides(actual_home, lineage, source_release, ["**"], source=True)
     _assert_partition(sides, owned, 1, f"unowned {lineage}/{source_release}")
 
 
-def compare(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -> list[str]:
+def compare(
+    actual_root: Path, seed: str, to_release: str, *, data: list[str], fts: str = "bytes"
+) -> list[str]:
     """Compare selected home-relative POSIX globs in both homes, actual first."""
-    left, right, target = _sides(actual_root, seed, to_release, data)
+    left, right, target = _sides(actual_root, seed, to_release, data, fts=fts)
     diff = []
     for key in sorted(left.keys() | right.keys()):
         path, ordinal = key
@@ -317,8 +334,10 @@ def compare(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -
     return diff
 
 
-def assert_matches(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -> None:
+def assert_matches(
+    actual_root: Path, seed: str, to_release: str, *, data: list[str], fts: str = "bytes"
+) -> None:
     """Raise with the stage and all selected differences."""
-    diff = compare(actual_root, seed, to_release, data=data)
+    diff = compare(actual_root, seed, to_release, data=data, fts=fts)
     if diff:
         raise AssertionError(f"{seed}/{to_release}:\n" + "\n".join(diff))

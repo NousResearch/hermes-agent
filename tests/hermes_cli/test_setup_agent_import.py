@@ -189,3 +189,27 @@ def test_hermes_migrate_names_an_agent_installs_the_plugin_and_forwards_its_flag
     # A failed import fails the command, so `hermes migrate x && ...` stops there.
     monkeypatch.setattr(step.subprocess, "run", lambda argv, env, check=False: subprocess.CompletedProcess(argv, 1))
     assert args.func(args) == 1
+
+
+def test_antigravity_is_found_by_its_own_folders_and_migrate_forwards_project_folders(homes, monkeypatch):
+    """Antigravity shares ~/.gemini with Gemini CLI: only its own subfolders make setup offer it.
+    `hermes migrate antigravity --project <folder>` hands each folder to the plugin's import."""
+    import argparse
+
+    from hermes_cli.subcommands.migrate import build_migrate_parser
+    user_home, hermes_home, calls, _answers = homes
+    (user_home / ".gemini").mkdir()  # Gemini CLI alone: nothing to offer
+    assert step.offer_agent_import(hermes_home) == ""
+    (user_home / ".gemini" / "config").mkdir()
+    assert step.offer_agent_import(hermes_home) == "Antigravity"
+    assert calls[0] == ("ask", "Import your setup from Antigravity?", True)
+
+    calls.clear()
+    monkeypatch.setattr(step, "_ensure_plugin", lambda home: True)
+    parser = argparse.ArgumentParser()
+    build_migrate_parser(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["migrate", "antigravity", "--project", "~/work/api", "--project", "/srv/web",
+                              "--dry-run"])
+    assert args.func(args) == 0
+    assert calls[-1][1] == ["--profile", "default", "import-agent", "antigravity", "--dry-run",
+                            "--project", str(user_home / "work" / "api"), "--project", "/srv/web"]

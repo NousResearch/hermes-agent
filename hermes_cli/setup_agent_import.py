@@ -36,6 +36,9 @@ IMPORT_SOURCES: tuple[ImportSource, ...] = (
     ImportSource("claude-code", "Claude Code", (".claude",)),
     ImportSource("codex", "Codex CLI", (".codex",)),
     ImportSource("cursor", "Cursor", (".cursor",)),
+    # Antigravity shares ~/.gemini with Gemini CLI; these subfolders are Antigravity's own. Project
+    # folders are not discoverable (the App keeps its project list internally): `--project` names them.
+    ImportSource("antigravity", "Antigravity", (".gemini/config", ".gemini/antigravity", ".gemini/antigravity-cli")),
     # Grok Bot lives in its cloud account: the desktop app's dirs only show it is used here, and the
     # plugin walks the user through having each Bot export itself (or reads an export already saved).
     ImportSource("grok-bot", "Grok Bot", ("Library/Application Support/Grok Bot", "/Applications/Grok Bot.app",

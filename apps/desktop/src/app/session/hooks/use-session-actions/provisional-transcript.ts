@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import type { SessionInfo } from '@/hermes'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { $messages, setMessages } from '@/store/session'
@@ -16,6 +18,11 @@ export function transcriptRestScope(
 
   return connectionId ? { connectionId, profile: profile || 'default' } : profile || undefined
 }
+
+/** The transcript array a cache paint last put on screen. The cache holds only
+ *  a bounded tail, so while this exact array is shown, older rows may be
+ *  missing; the authoritative read replaces it with a new array. */
+export const $provisionalTranscript = atom<null | readonly ChatMessage[]>(null)
 
 /** Display-only cache paint: never becomes runtime or persisted-display authority. */
 export function provisionalTranscriptPaint(storedSessionId: string, isCurrent: () => boolean) {
@@ -39,6 +46,10 @@ export function provisionalTranscriptPaint(storedSessionId: string, isCurrent: (
           setMessages([])
         }
 
+        if ($provisionalTranscript.get() === messages) {
+          $provisionalTranscript.set(null)
+        }
+
         messages = null
       }
 
@@ -53,6 +64,7 @@ export function provisionalTranscriptPaint(storedSessionId: string, isCurrent: (
       messages = loadTranscriptTail(storedSessionId, scope)
 
       if (messages) {
+        $provisionalTranscript.set(messages)
         setMessages(messages)
       }
     },

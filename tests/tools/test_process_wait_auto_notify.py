@@ -140,3 +140,21 @@ def test_a_finite_turn_promised_an_already_notifying_job_holds_it(sleeper, monke
         result = policy.apply_wait_poll_policy("poll", session.id, {"status": "running"})
         assert result.get("notify_on_complete") is True
         assert held_for_finite_turn(session.id)
+
+
+def test_a_finite_first_wait_promises_only_a_job_its_stop_gate_reserved(sleeper):
+    """A resumed one-shot turn's FIRST wait on a job an earlier turn armed: the promise holds only for
+    the task the stop gate serves, and only once the job is held from the gateway watcher."""
+    from gateway.session_finite import finite_turn_scope, held_for_finite_turn
+    import tools.process_registry_wait_policy as policy
+
+    _home, session = sleeper
+    session.notify_on_complete = True
+    with finite_turn_scope(True):
+        other = policy.apply_wait_poll_policy("wait", session.id, {"status": "timeout"}, "t-other")
+        assert "wait again" in other["timeout_note"] and not held_for_finite_turn(session.id)
+        policy._forget(session.id)  # a first wait again, not the repeated-wait promotion
+        owned = json.loads(process_manage_tool._handle_process(
+            {"action": "wait", "session_id": session.id, "timeout": 1}, task_id=session.owner_task_id))
+        assert "you will be notified" in owned["timeout_note"].lower()
+        assert held_for_finite_turn(session.id)

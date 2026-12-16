@@ -110,6 +110,12 @@ export function ModelSettingsSkeleton({ subpage }: Pick<ModelSettingsProps, 'sub
 
 type SpeedTier = 'fast' | 'normal' | 'ultrafast'
 
+function visibleEffortValues(persistentSupported: boolean, currentEffort: string) {
+  return REASONING_EFFORT_VALUES.filter(
+    value => value !== 'persistent' || persistentSupported || currentEffort === 'persistent'
+  )
+}
+
 // A provider row is "ready" to pick a model from when it reports models. The
 // backend now surfaces the full `hermes model` universe (every canonical
 // provider), so unconfigured providers come back with `authenticated:false`
@@ -486,7 +492,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {REASONING_EFFORT_VALUES.map(value => (
+                {visibleEffortValues(Boolean(mainCaps?.persistent_reasoning), effortValue).map(value => (
                   <SelectItem key={value} value={value}>
                     {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                   </SelectItem>
@@ -722,7 +728,7 @@ function AuxiliaryModelsSection({
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                              {REASONING_EFFORT_VALUES.map(value => (
+                              {visibleEffortValues(false, auxDraft.reasoningEffort).map(value => (
                                 <SelectItem key={value} value={value}>
                                   {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                                 </SelectItem>

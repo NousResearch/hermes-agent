@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 # Value: (speed tiers per model, fetched-at, ``available_access_programs.cyber`` per model). One
 # record, published by one assignment, so a reader never pairs a fresh timestamp with stale programs.
 _catalogs: dict[str, tuple[dict[str, frozenset[str]], float, dict[str, frozenset[str]]]] = {}
+# Companion map for advertised ``supported_reasoning_levels`` per model (keyed identically to ``_catalogs``
+# so existing callers unpacking the 3-tuple in ``_catalogs`` stay unaffected).
+_reasoning_levels: dict[str, dict[str, frozenset[str]]] = {}
 _TTL = 3600
 _MAX_CATALOGS = 128
 DAYBREAK_PROGRAM = "daybreak_blue"
@@ -42,9 +45,25 @@ def _advertised_cyber_programs(entry: dict[str, Any]) -> frozenset[str] | None:
     return None
 
 
+def _advertised_reasoning_levels(entry: dict[str, Any]) -> frozenset[str] | None:
+    """``supported_reasoning_levels`` effort slugs advertised by the Codex catalog, or None if absent/malformed."""
+    levels = entry.get("supported_reasoning_levels")
+    if not isinstance(levels, list):
+        return None
+    parsed: set[str] = set()
+    for item in levels:
+        if isinstance(item, dict) and isinstance(item.get("effort"), str) and item["effort"].strip():
+            parsed.add(item["effort"].strip().lower())
+        elif isinstance(item, str) and item.strip():
+            parsed.add(item.strip().lower())
+        else:
+            return None
+    return frozenset(parsed)
+
+
 def remember_catalog(cache_key: str, entries: list[Any]) -> None:
-    """Retain only speed and access-program metadata, even when a model omits its context window."""
-    models, programs = {}, {}
+    """Retain speed, access-program, and reasoning-level metadata, even when a model omits its context window."""
+    models, programs, reasoning = {}, {}, {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("slug"), str):
             continue
@@ -55,9 +74,15 @@ def remember_catalog(cache_key: str, entries: list[Any]) -> None:
         cyber = _advertised_cyber_programs(entry)
         if cyber is not None:
             programs[slug] = cyber
+        levels = _advertised_reasoning_levels(entry)
+        if levels is not None:
+            reasoning[slug] = levels
     if cache_key not in _catalogs and len(_catalogs) >= _MAX_CATALOGS:
-        del _catalogs[min(_catalogs, key=lambda key: _catalogs[key][1])]
+        oldest = min(_catalogs, key=lambda key: _catalogs[key][1])
+        del _catalogs[oldest]
+        _reasoning_levels.pop(oldest, None)
     _catalogs[cache_key] = (models, time.time(), programs)
+    _reasoning_levels[cache_key] = reasoning
 
 
 def _fresh_catalog(access_token: str, base_url: str) -> tuple | None:
@@ -85,6 +110,14 @@ def _cyber_programs_for_model(access_token: str, base_url: str, model: str) -> f
     from agent import model_metadata as metadata
     cached = _fresh_catalog(access_token, base_url)
     return None if cached is None else cached[2].get(metadata.strip_codex_context_variant_suffix(model))
+
+
+def _reasoning_levels_for_model(access_token: str, base_url: str, model: str) -> frozenset[str] | None:
+    from agent import model_metadata as metadata
+    if _fresh_catalog(access_token, base_url) is None:
+        return None
+    key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
+    return (_reasoning_levels.get(key) or {}).get(metadata.strip_codex_context_variant_suffix(model))
 
 
 def _account_catalog_token(access_token: Any) -> str | None:
@@ -119,6 +152,44 @@ def codex_account_offers_tier(
     from agent.model_metadata import _bare_codex_slug
     supported = _tiers_for_model(token, base, _bare_codex_slug(str(model or "")))
     return None if supported is None else tier in supported
+
+
+def codex_account_offers_persistent(
+    model: Any, *, base_url: Any = None, access_token: Any = None,
+) -> bool | None:
+    """Whether the signed-in ChatGPT account's Codex catalog lists ``persistent`` in
+    ``supported_reasoning_levels`` for ``model`` (``None`` when unknown/unreadable)."""
+    from agent.codex_headers import CODEX_AUX_BASE_URL, is_official_codex_base_url
+    base = str(base_url or "").strip() or CODEX_AUX_BASE_URL
+    if not is_official_codex_base_url(base):
+        return None
+    token = _account_catalog_token(access_token)
+    if token is None:
+        return None
+    from agent.model_metadata import _bare_codex_slug
+    levels = _reasoning_levels_for_model(token, base, _bare_codex_slug(str(model or "")))
+    return None if levels is None else "persistent" in levels
+
+
+def persistent_offered(
+    model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
+) -> bool:
+    """Whether Persistent reasoning mode is offered for ``model`` on this route (and, on the
+    ChatGPT/Codex subscription, not explicitly excluded by this account's Codex catalog)."""
+    from urllib.parse import urlparse
+
+    from agent.reasoning_effort import route_supports_persistent_reasoning
+    from hermes_cli.models import normalize_provider
+
+    normalized_provider = normalize_provider(provider) if provider else None
+    if not route_supports_persistent_reasoning(normalized_provider, str(model or ""), base_url=base_url):
+        return False
+    on_codex_sub = normalized_provider == "openai-codex" or (
+        (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com"
+    )
+    return not on_codex_sub or codex_account_offers_persistent(
+        model, base_url=base_url, access_token=access_token,
+    ) is not False
 
 
 def daybreak_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> bool:

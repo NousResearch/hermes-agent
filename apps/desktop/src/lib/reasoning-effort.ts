@@ -12,7 +12,8 @@ const SHORT_LABELS: Record<string, string> = {
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
-  ultra: 'Ultra'
+  ultra: 'Ultra',
+  persistent: 'Persistent'
 }
 
 /**

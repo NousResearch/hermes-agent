@@ -9,39 +9,13 @@ and imports this module, so test patches keep working.
 
 import hashlib
 import os
-import stat
 from pathlib import Path
 from typing import Any, Optional
 
 from approval import write_approval as _wa
 from tools.skill_manager_guards import (
-    _background_review_read_before_write_guard, _is_background_review, _refusal as _err,
+    NonRegularEntry, _background_review_read_before_write_guard, _is_background_review, _read_regular, _refusal as _err,
     background_review_read_version)
-
-
-class NonRegularEntry(OSError):
-    """A skill entry that is neither a regular file, a directory nor a symlink (a named pipe,
-    socket or device): it has no content to pin, and opening one can block."""
-
-    def __init__(self, rel: str) -> None:
-        super().__init__(f"'{rel}' is not a regular file (named pipe, socket or device)")
-
-
-# Non-blocking open: a FIFO swapped in after the type check opens at once instead of waiting
-# for a writer, and fstat then refuses it.
-_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-
-
-def _read_regular(path: Path, rel: str) -> bytes:
-    """Bytes of the regular file at ``path`` (a link followed), else ``NonRegularEntry``."""
-    fd = os.open(path, _READ_FLAGS)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise NonRegularEntry(rel)
-        with os.fdopen(fd, "rb", closefd=False) as f:
-            return f.read()
-    finally:
-        os.close(fd)
 
 
 def _tree_digest(skill_dir: Path) -> str:

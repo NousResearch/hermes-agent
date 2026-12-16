@@ -6,6 +6,8 @@ so test patches keep working."""
 import contextvars as _ctxvars
 import hashlib
 import logging
+import os
+import stat
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -82,9 +84,34 @@ def content_version(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+class NonRegularEntry(OSError):
+    """A skill entry that is neither a regular file, a directory nor a symlink (a named pipe,
+    socket or device): it has no content to pin, and opening one can block."""
+
+    def __init__(self, rel: str) -> None:
+        super().__init__(f"'{rel}' is not a regular file (named pipe, socket or device)")
+
+
+# Non-blocking open: a FIFO swapped in after the type check opens at once instead of waiting
+# for a writer, and fstat then refuses it.
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _read_regular(path: Path, rel: str) -> bytes:
+    """Bytes of the regular file at ``path`` (a link followed), else ``NonRegularEntry``."""
+    fd = os.open(path, _READ_FLAGS)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NonRegularEntry(rel)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
 def _disk_version(path: Path) -> str:
     try:
-        return content_version(path.read_bytes())
+        return content_version(_read_regular(path, path.name))
     except FileNotFoundError:
         return "absent"
     except OSError:
@@ -309,7 +336,7 @@ def _background_review_read_before_write_guard(
             f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
             f"content just returned.",
             _read_before_write_required=True)
-    if current != seen:
+    if current == "unreadable" or current != seen:
         return _refusal(REVIEW_SKILL_STALE.format(label=f"'{name}/{file_label}'"), _stale_since_read=True)
     return None
 

@@ -225,14 +225,19 @@ def test_delete_staging_refuses_a_named_pipe_without_opening_it(skills_root):
     fifo = skills_root / "references" / "pipe"
     os.mkfifo(fifo)
     out = []
-    t = threading.Thread(target=lambda: out.append(json.loads(skill_manage(action="delete", name="fixture-deploy"))),
-                         daemon=True)
+    def check_versions():
+        from tools.skill_manager_guards import _disk_version
+        out.append(json.loads(skill_manage(action="delete", name="fixture-deploy")))
+        out.append(_disk_version(fifo))
+
+    t = threading.Thread(target=check_versions, daemon=True)
     t.start()
     t.join(5)
     if t.is_alive():  # release the blocked reader so the run can finish, then fail
         os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
         t.join(5)
-        pytest.fail("delete staging blocked opening a named pipe")
+        pytest.fail("skill version check blocked opening a named pipe")
+    assert out[1] == "unreadable"
     assert out[0]["success"] is False and not out[0].get("staged"), out
     assert "references/pipe" in out[0]["error"], out
     assert wa.list_pending(wa.SKILLS) == []

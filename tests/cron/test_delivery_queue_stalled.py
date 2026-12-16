@@ -41,7 +41,7 @@ def test_cron_doctor_flags_a_stalled_queue(tmp_path, monkeypatch, capsys):
 
 def test_stalled_pending_orders_age_by_instant_across_offsets(tmp_path, monkeypatch):
     """A row from the first pass of a DST fall-back is old by epoch even if its text sorts late."""
-    from datetime import datetime, timezone
+    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     from cron import delivery_queue as queue

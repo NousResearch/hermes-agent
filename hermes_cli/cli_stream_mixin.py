@@ -532,7 +532,7 @@ class CLIStreamMixin:
                 continue
             source = line
             if self.final_response_markdown == "strip":
-                line, self._stream_in_fence = strip_markdown_line(line, getattr(self, "_stream_in_fence", False))
+                line, self._stream_in_fence = strip_markdown_line(line, getattr(self, "_stream_in_fence", None))
             self._emit_stream_line(line, source_row=source)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
@@ -580,7 +580,7 @@ class CLIStreamMixin:
             source = self._stream_buf
             line = source
             if self.final_response_markdown == "strip":
-                line, _ = strip_markdown_line(source, getattr(self, "_stream_in_fence", False))
+                line, _ = strip_markdown_line(source, getattr(self, "_stream_in_fence", None))
             self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
@@ -596,7 +596,7 @@ class CLIStreamMixin:
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
         self._stream_buf = ""
-        self._stream_in_fence = False
+        self._stream_in_fence = None
         self._stream_started = False
         self._stream_box_opened = False
         self._stream_text_ansi = ""

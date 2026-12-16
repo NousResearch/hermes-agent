@@ -381,12 +381,14 @@ def _rich_text_from_ansi(text: str) -> _RichText:
 _FENCE_LINE_RE = re.compile(r"^[ \t]{0,3}(?:```+|~~~+)")
 
 
-def strip_markdown_line(line: str, in_fence: bool) -> tuple[str, bool]:
-    """One streamed line in ``strip`` mode: ``(shown, in_fence after it)``. A fence line loses its
-    marker; a line inside a fenced block is shown verbatim (code and diffs are not markdown)."""
+def strip_markdown_line(line: str, in_fence: tuple[str, int] | None) -> tuple[str, tuple[str, int] | None]:
+    """Strip only actual opening and closing markers, using the same rules as wrapping."""
     if _FENCE_LINE_RE.match(line):
-        return _FENCE_LINE_RE.sub("", line).strip(), not in_fence
-    return (line, True) if in_fence else (_strip_markdown_syntax(line), False)
+        from hermes_cli.cli_modern_layout import _next_fence
+        _, following = _next_fence(line, in_fence)
+        if following != in_fence:
+            return _FENCE_LINE_RE.sub("", line).strip(), following
+    return (line, in_fence) if in_fence else (_strip_prose(line), None)
 
 
 def _strip_markdown_syntax(text: str) -> str:
@@ -394,7 +396,7 @@ def _strip_markdown_syntax(text: str) -> str:
     from cli import _rich_text_from_ansi
     plain = _rich_text_from_ansi(text or "").plain
     if re.search(r"(?m)^[ \t]{0,3}(?:```|~~~)", plain):
-        out, prose, in_fence = [], [], False
+        out, prose, in_fence = [], [], None
         for line in plain.split("\n"):
             if in_fence or _FENCE_LINE_RE.match(line):
                 if prose:

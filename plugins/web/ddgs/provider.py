@@ -1,8 +1,10 @@
-"""DuckDuckGo search via the optional ``ddgs`` package (search only, no key). ``is_available()``
+"""DuckDuckGo search + page extraction via the optional ``ddgs`` package (no key). ``is_available()``
 reflects package importability; the plugin registers either way so ``hermes tools`` can offer to
 install it. Isolation: ``ddgs``/``primp`` can block inside native code while holding the GIL, so a
 thread-pool ``future.result(timeout=…)`` cap can never fire and Ctrl+C/SIGTERM freeze the process —
-each search runs in a disposable child process the parent can terminate/kill.
+each search runs in a disposable child process the parent can terminate/kill. Extract is a plain
+sync call (``DDGS().extract(url, fmt=…)``, one URL per call in ddgs 9.x) run in a thread by the
+extract dispatcher, which bounds it with the shared ``web.extract_timeout`` cap.
 """
 
 from __future__ import annotations
@@ -16,7 +18,10 @@ import sys
 import time
 from typing import Any, Dict, Optional
 
-from plugins.web._common import BaseWebSearchProvider, search_fail, search_ok, setup_schema, title_hit
+from plugins.web._common import (
+    BaseWebSearchProvider, document, extract_fail, page_error, run_extract, search_fail, search_ok, setup_schema,
+    title_hit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -181,12 +186,42 @@ def _run_ddgs_search_bounded(query: str, safe_limit: int) -> list[dict[str, Any]
     return _parse_envelope(raw, proc)
 
 
+_DDGS_FORMATS = {
+    "markdown": "text_markdown",
+    "text_markdown": "text_markdown",
+    "text_plain": "text_plain",
+    "text_rich": "text_rich",
+    "text": "text",
+    "content": "content",
+}
+
+
+def _ddgs_format(value: Any) -> str:
+    """Map hermes's ``format`` kwarg (``markdown`` / None) onto a ddgs ``fmt``.
+
+    Unknown values (``html`` included) fall back to ``text_markdown`` — ddgs itself
+    also falls back to markdown for an unrecognised fmt, and ``text`` (raw HTML) is
+    not what hermes's markdown-oriented callers expect.
+    """
+    key = str(value or "").strip().lower()
+    return _DDGS_FORMATS.get(key, "text_markdown")
+
+
+def _as_text(value: Any) -> str:
+    """ddgs returns ``bytes`` for ``fmt="content"``; decode it instead of str()-ing a repr."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value or "")
+
+
 class DDGSWebSearchProvider(BaseWebSearchProvider):
-    """DuckDuckGo HTML-scrape search provider (no API key; DDG rate-limits server-side).
-    ddgs errors surface as ``{"success": False, "error": ...}`` rather than raising."""
+    """DuckDuckGo HTML-scrape search + extract provider (no API key; DDG rate-limits
+    server-side). ddgs search errors surface as ``{"success": False, "error": ...}``;
+    extract failures are per-URL ``error`` entries, never raised."""
 
     NAME = "ddgs"
     DISPLAY_NAME = "DuckDuckGo (ddgs)"
+    EXTRACT = True
 
     def is_available(self) -> bool:
         """True when ``ddgs`` is importable. Must NOT do network I/O — runs at
@@ -223,9 +258,50 @@ class DDGSWebSearchProvider(BaseWebSearchProvider):
         logger.info("DDGS search '%s': %d results (limit %d)", query, len(web_results), limit)
         return search_ok(web_results)
 
+    def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+        """Extract page content from *urls* via ``ddgs`` (one URL per ``extract()`` call).
+
+        ``ddgs`` 9.x returns ``{"url", "content"}`` per URL and raises
+        ``DDGSException`` on non-200; there is no batch call. Each URL is
+        normalized to the shared ``document()`` shape, and a per-URL failure
+        becomes an ``error`` entry naming only the exception class (the full
+        detail stays in the log — vendor text must not reach the model).
+        """
+        fmt = _ddgs_format(kwargs.get("format"))
+
+        def _body() -> list[dict[str, Any]]:
+            results: list[dict[str, Any]] = []
+            try:
+                from ddgs import DDGS  # type: ignore
+            except ImportError:
+                return extract_fail(urls, "ddgs package is not installed — run `pip install ddgs`")
+            logger.info("DDGS extract: %d URL(s) (fmt=%s)", len(urls), fmt)
+            try:
+                with DDGS() as client:
+                    for url in urls:
+                        try:
+                            raw = client.extract(url, fmt=fmt)
+                        except Exception as exc:  # ddgs raises DDGSException on non-200
+                            logger.warning("DDGS extract error for %s: %s", url, exc)
+                            results.append(page_error(url, f"DuckDuckGo extract failed: {type(exc).__name__}"))
+                            continue
+                        if not isinstance(raw, dict):
+                            logger.warning("DDGS extract returned %s for %s", type(raw).__name__, url)
+                            results.append(page_error(url, f"DuckDuckGo extract returned unexpected {type(raw).__name__}"))
+                            continue
+                        content = _as_text(raw.get("content"))
+                        results.append(document(str(raw.get("url") or url), str(raw.get("title") or ""), content, source_url=url))
+            except Exception as exc:  # client init/exit failure fails the URLs not yet handled
+                logger.warning("DDGS extract error: %s", exc)
+                results.extend(page_error(u, f"DuckDuckGo extract failed: {type(exc).__name__}") for u in urls[len(results):])
+            return results
+
+        # verbatim_value_error=False keeps run_extract's fallback from echoing raw exception text.
+        return run_extract("DuckDuckGo", logger, urls, _body, verbatim_value_error=False)
+
     def get_setup_schema(self) -> dict[str, Any]:
         # post_setup triggers `_run_post_setup("ddgs")` so the package gets pip-installed on first pick.
         return setup_schema(
-            "DuckDuckGo (ddgs)", "free · no key · search only",
-            "Search via the ddgs Python package — no API key (pair with any extract provider)", post_setup="ddgs",
+            "DuckDuckGo (ddgs)", "free · no key · search + extract",
+            "Search + extract via the ddgs Python package — no API key", post_setup="ddgs",
         )

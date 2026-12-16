@@ -22,7 +22,7 @@ from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
-from agent.spend_ceiling import stop_before_call, tally as spend_tally
+from agent.spend_ceiling import bound_ceiling, session_call_count, stop_before_call, tally as spend_tally
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
@@ -157,9 +157,9 @@ def _spend_fields(agent, calls, stop_report):
 
 def _summary_spend(agent, before_summary, api_call_count, interrupted):
     """Summary requests are billed, but do not consume extra iteration slots."""
-    if getattr(agent, "spend_ceiling_usd", None) is None:
+    if bound_ceiling(agent) is None:
         return api_call_count, None
-    calls = api_call_count + (getattr(agent, "session_api_calls", 0) - before_summary)
+    calls = api_call_count + (session_call_count(agent) - before_summary)
     stop = stop_before_call(agent, calls) if calls > api_call_count and not interrupted else None
     return calls, stop
 
@@ -730,7 +730,7 @@ def finalize_turn(
     vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
 
     agent._empty_response_retry_hint = None
-    before_summary = getattr(agent, "session_api_calls", 0)
+    before_summary = session_call_count(agent)
     (final_response, _turn_exit_reason, preserved_verification_fallback, interrupted,
      spend_ceiling_report) = _resolve_budget_fallback(
         agent, final_response=final_response, api_call_count=api_call_count,

@@ -63,6 +63,11 @@ def bind_client(cli: Any, client: Any) -> None:
     bind(client, ceiling, strict, balance.spent_usd, balance.unmetered)
 
 
+def session_call_count(agent: Any) -> int:
+    """Snapshot billed-session calls independently of the loop iteration count."""
+    return int(getattr(agent, "session_api_calls", 0) or 0)
+
+
 def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: float = 0.0,
          unmetered: bool = False, *, unattributed: bool = False) -> None:
     """Attach this invocation's ceiling to its agent (None = no ceiling). Spend is measured from here:
@@ -72,7 +77,7 @@ def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: floa
     agent.spend_ceiling_usd = ceiling_usd
     agent.spend_ceiling_strict = bool(strict and ceiling_usd is not None)
     agent.spend_ceiling_base_usd = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(spent_usd or 0.0)
-    agent.spend_ceiling_base_calls = int(getattr(agent, "session_api_calls", 0) or 0)
+    agent.spend_ceiling_base_calls = session_call_count(agent)
     agent.spend_ceiling_prior_usd = float(spent_usd or 0.0)
     agent.spend_ceiling_prior_unmetered = bool(unmetered and ceiling_usd is not None)
     # A gateway-admitted completion whose producing run is unknown while a budgeted run is attached
@@ -108,7 +113,7 @@ def _unmetered_cause(agent: Any, status: Any) -> Optional[str]:
         return "route_unpriced"
     if getattr(agent, "spend_ceiling_prior_unmetered", False):  # an earlier turn of this invocation
         return "response_unmetered"
-    responded = int(getattr(agent, "session_api_calls", 0) or 0) > int(getattr(agent, "spend_ceiling_base_calls", 0) or 0)
+    responded = session_call_count(agent) > int(getattr(agent, "spend_ceiling_base_calls", 0) or 0)
     return "response_unmetered" if responded and status == "unknown" else None
 
 

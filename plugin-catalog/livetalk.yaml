@@ -1,0 +1,20 @@
+name: livetalk
+repo: https://github.com/cruzlxyz/livetalk
+sha: 6d1b513317dbf7853b6618de8fa53c090677d1da
+description: "Realtime duplex voice chat with the Hermes agent — a composer mini-bar for the Hermes desktop app with three interchangeable speech providers: Gemini Live (now offering Gemini 4 Live, with 3.8 Live still the default), ElevenLabs Realtime and Grok Voice. The voice model answers small talk itself and delegates real work through a declared `talk` tool to a dedicated Hermes agent session; a second `recall` tool searches earlier turns of that session. One provider-aware Settings page holds the per-provider model, voice and language (each provider keeps its own values, and a voice or model change opens a fresh session rather than replaying the old configuration). Full-proxy architecture: the plugin backend owns the upstream WebSocket and reads the user's key through `agent.secret_scope.get_secret` (requires_env GOOGLE_API_KEY, ELEVENLABS_API_KEY, XAI_API_KEY — only the selected provider's key is needed; Grok also accepts the Hermes-managed `xai-oauth` login in place of an API key); the desktop UI only talks to localhost. No Hermes agent tools registered; dashboard tab hidden. Disclosure — pressing Start captures microphone audio and streams it from the local backend to the selected provider (generativelanguage.googleapis.com, api.elevenlabs.io or api.x.ai); each voice session also opens with the dedicated Hermes session's last five messages and a short digest of recent requests, the `recall` tool sends matching earlier messages of that session to the provider, and the agent's replies to `talk` requests are sent there to be spoken; input/output transcripts are held in backend memory for the session only; a Gemini session resumption handle is written to .resume.json and an xAI conversation id to .resume-grok.json inside the plugin's install directory; settings live in config.yaml under plugins.entries.livetalk.settings."
+maintainer: cruzlxyz
+tier: community
+version: "2.5.0"
+requires_hermes: ">=0.23.0"
+category: voice
+docs_url: https://github.com/cruzlxyz/livetalk#readme
+image: https://raw.githubusercontent.com/cruzlxyz/livetalk/6d1b513317dbf7853b6618de8fa53c090677d1da/assets/cover.jpg
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - GOOGLE_API_KEY
+  - ELEVENLABS_API_KEY
+  - XAI_API_KEY

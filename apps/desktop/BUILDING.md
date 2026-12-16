@@ -9,11 +9,27 @@ commands package the current desktop build; they do not stage a fresh runtime.
 |---|---|---|
 | Windows x64 / ARM64, sideload | Signed per-architecture MSIX packages, combined into a universal `.msixbundle`; `.appinstaller` descriptor | Windows App Installer |
 | Windows x64 / ARM64, Store | Store-identity MSIX packages and a separate Store bundle | Microsoft Store |
-| macOS ARM64 / x64 | Signed, notarized `Hermes.app` in DMG and ZIP artifacts | `electron-updater` with Squirrel.Mac |
-| Linux x64 / ARM64 | Local builder can produce AppImage | External replacement; Linux desktop release legs are disabled |
+| macOS ARM64 (Apple Silicon) | Signed, notarized `Hermes Agent.app` in DMG and ZIP artifacts | `electron-updater` with Squirrel.Mac |
+| Linux x64 / ARM64 | AppImage (`x86_64` and `arm64`), built and install-smoked on canary tags and opt-in `--with linux` stable claims; the local builder (`scripts/build-bundle.sh`) builds them without the smoke | Canary and opt-in stable builds: `electron-updater` (`AppImageUpdater`) from `releases/linux/<channel>/<channel>-linux{,-arm64}.yml`, published only when both arches pass smoke (stable reconciled post-publication via `linux-evidence.json`). Local builds without a baked feed URL: external replacement |
 
-The current MSIX manifest requires Windows 11 22H2 (`10.0.22621.0`).
-The source-script Windows support range is separate from this package floor.
+The current MSIX manifest requires Windows 11 22H2 (`10.0.22621.0`) for both
+sideload and Store builds (x64 and ARM64). The macOS bundle requires macOS 13
+Ventura (`13.0`) or later on Apple Silicon (`arm64`; Electron 44 dropped macOS
+11/12, and Intel macOS release bundles were dropped in `#148622`). The Linux
+AppImage bundles enforce a glibc floor audited at build time: Ubuntu 22.04 /
+Debian 12 (`glibc 2.35`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
+engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.39`) on
+`arm64`. On the first launch of each build, an AppImage run from its FUSE mount
+unpacks its bundled `agent-payload` into
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+(`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
+symlinks and the background gateway survive after the AppImage exits. An
+extracted AppImage (`--appimage-extract-and-run`, or a `--appimage-extract`
+tree) makes no copy and runs the payload in place; `--appimage-extract-and-run`
+deletes its temporary extraction when the app quits (unless `NO_CLEANUP` is
+set), and the CLI links and gateway stop working with it.
+The source-script support ranges (`install.ps1` / `install.sh`) are separate
+from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.
 
 `bundled` carries the local runtime. `store` carries the same runtime under
@@ -47,7 +63,7 @@ need them for Git-dependent operations.
 
 User data remains outside the package. Optional additions use writable PM
 storage and complete Python environment generations, not writes into the app.
-See [Package management](../../website/docs/reference/package-management.md).
+See [Package management](../../apps/docs/content/en/reference/package-management.md).
 
 ## Python runtime contract
 
@@ -67,6 +83,15 @@ The macOS custom signer retains the builder's entitlements and file selection.
 It refreshes digests after child signatures and before the outer app signature.
 Unsigned macOS builds refresh them at the end of `afterPack`.
 Do not refresh facts in `afterSign`: that changes resources covered by the signature.
+
+electron-builder copies the payload with builder-util, whose `walk()` drops
+`.gitkeep` and `.DS_Store` files and whose `copyDir()` never creates empty
+directories. The resource copy, the AppImage stage and the MSIX file map all
+use them, and tool digests cover those files. `run-electron-builder.mjs`
+therefore starts the builder with `scripts/patch-electron-builder-copy.mjs`,
+which removes both omissions in memory. Before relocation, framework repair
+and signing change anything, `afterPack` fails the pack unless the packaged
+payload has the prepared payload's entries, types, file sizes and link targets.
 
 ## Local test build
 
@@ -118,8 +143,8 @@ python scripts/bundles/desktop.py --tag=vX.Y.Z
 Replace `vX.Y.Z` with an actual immutable tag. Stable tags must match the
 version in `pyproject.toml`. Canary tags use the release script's tag grammar.
 Start with host Python 3.11+ and Git. Use `python3` if that is your host's command.
-Preparation asks PM for the pinned Python, Node, npm and private installer;
-preinstalling a separate Node/npm/uv toolchain is not required. Native dependency
+Preparation asks PM for the pinned Python, Node, pnpm and private installer;
+preinstalling a separate Node/pnpm/uv toolchain is not required. Native dependency
 builds still need the platform's compiler, SDK and libraries. Windows ARM64 uses
 the shared Visual Studio/Clang/Rust/static OpenSSL preparation provider, which
 can require Administrator permissions for missing system components. macOS
@@ -141,8 +166,8 @@ is the sole packaging configuration. The wrapper disables automatic publishing;
 the release workflow owns uploads and channel promotion.
 
 `pm bundle --out DIR --ref REF` stages the native runtime only.
-`scripts/bundles/stage.py` also builds the TUI/dashboard unless both products
-are supplied explicitly. Both generate launchers; neither creates an Electron installer.
+`scripts/bundles/stage.py` also builds the TUI, dashboard and Webapp unless the
+TUI and dashboard products are supplied explicitly. Both generate launchers; neither creates an Electron installer.
 The launcher stage checks the payload and records its relative launch paths.
 The Electron build bakes these paths into its stamp. Desktop startup does not
 inspect, create, or repair a PM payload. Non-bundled builds carry no placeholder payload.
@@ -239,8 +264,8 @@ It rejects mixed tag, release-phase, channel-publication, and upgrade inputs.
 Builder jobs check out the admitted SHA. Their artifacts and completion receipts
 go to `releases/commit/FULL_SHA/`, separate from tag archives and update channels.
 The run summary lists Windows sideload packages and their universal bundle, macOS DMG/ZIP
-files, and the Termux package. Linux release legs remain disabled and are listed
-as not built. Only receipt-listed artifacts that exist in storage get download
+files, and the Termux package. Commit builds skip the Linux legs, which are listed
+as skipped. Only receipt-listed artifacts that exist in storage get download
 links. Missing receipts show the failed or incomplete leg.
 
 Each commit build also writes a downloads page to
@@ -371,15 +396,15 @@ signing/notarization acceptance; a successful download is not native execution p
 
 ## Development, assets, and verification
 
-Prepare and activate the [PM developer environment](../../website/docs/reference/package-management.md#developer-workflow)
+Prepare and activate the [PM developer environment](../../apps/docs/content/en/reference/package-management.md#developer-workflow)
 first. Use Bash `source ./activate` or PowerShell `. .\activate.ps1`, and keep a
 separate development home. Activation supplies the toolchain, not `node_modules`.
 
 From the repository root:
 
 ```sh
-npm ci
-npm run dev --workspace apps/desktop
+pnpm install --frozen-lockfile
+pnpm --dir apps/desktop run dev
 ```
 
 For an ordinary package of that desktop build, use the workspace's

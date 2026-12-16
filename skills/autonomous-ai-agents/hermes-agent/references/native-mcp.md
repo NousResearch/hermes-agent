@@ -27,19 +27,22 @@ python -c "import pm; pm.sync_venv(['mcp'], explicit=True)"
 
 ## Quick Start
 
-For a catalog server, use `manage_connections` where available; otherwise run `hermes mcp install NAME` in `terminal`.
-For a custom server, run one of these commands in `terminal` (always pass `--yes` before `--args`):
+Add MCP servers to `~/.hermes/config.yaml` under the `mcp_servers` key:
 
-```bash
-hermes mcp add NAME --yes --command npx --args -y PKG
-hermes mcp add NAME --url URL --yes # add --auth header when required
+```yaml
+mcp_servers:
+  time:
+    command: "uvx"
+    args: ["mcp-server-time"]
 ```
 
-The user approves the command. `--yes` skips the prompts (authentication follows `--auth`) and enables all discovered tools.
-It never replaces an existing server (run `hermes mcp remove NAME` first) and does not skip OAuth
-sign-in; header authentication requires the server's `MCP_*_API_KEY` in `.env` first.
-The running session picks up the server, or use `/reload-mcp` to load it into open sessions.
-Never edit `config.yaml` by hand to add a server.
+Restart Hermes Agent. On startup it will:
+1. Connect to the server
+2. Discover available tools
+3. Register them with the prefix `mcp_time_*`
+4. Inject them into all platform toolsets
+
+You can then use the tools naturally -- just ask the agent to get the current time.
 
 ## Configuration Reference
 
@@ -182,7 +185,7 @@ If an MCP tool call fails, any credential-like patterns in the error message are
 - GitHub PATs (`ghp_...`)
 - OpenAI-style keys (`sk-...`)
 - Bearer tokens
-- Generic `token=`, `key=`, `API_KEY=`, `password=`, `secret=` patterns
+- Generic assignments to `token`, `key`, `API_KEY`, `password` and `secret` names
 
 ## Troubleshooting
 
@@ -208,7 +211,10 @@ Common causes:
 
 ### "MCP server 'X' requires HTTP transport but mcp.client.streamable_http is not available"
 
-If the MCP dependencies are damaged, rebuild the recorded environment through PM:
+The parenthesized cause, when present, is the import's own error. A transient failure (two
+threads importing the SDK at once, or a dependency mid-swap during an update) is retried on the
+next connect attempt, so it recovers without a restart. If the error persists, the MCP
+dependencies are damaged; rebuild the recorded environment through PM:
 
 ```bash
 hermes pm repair
@@ -258,9 +264,11 @@ mcp_servers:
     command: "npx"
     args: ["-y", "@modelcontextprotocol/server-github"]
     env:
-      GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_xxxxxxxxxxxxxxxxxxxx"
+      GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}"
     timeout: 60
 ```
+
+`${VAR}` placeholders resolve from the environment (which includes `~/.hermes/.env`) when the server connects, so the token itself never sits in `config.yaml`.
 
 Registers tools like `mcp_github_list_issues`, `mcp_github_create_pull_request`, etc.
 
@@ -271,7 +279,7 @@ mcp_servers:
   company_api:
     url: "https://mcp.mycompany.com/v1/mcp"
     headers:
-      Authorization: "Bearer sk-xxxxxxxxxxxxxxxxxxxx"
+      Authorization: "Bearer ${COMPANY_API_KEY}"
       X-Team-Id: "engineering"
     timeout: 180
     connect_timeout: 30
@@ -293,12 +301,12 @@ mcp_servers:
     command: "npx"
     args: ["-y", "@modelcontextprotocol/server-github"]
     env:
-      GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_xxxxxxxxxxxxxxxxxxxx"
+      GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}"
 
   company_api:
     url: "https://mcp.internal.company.com/mcp"
     headers:
-      Authorization: "Bearer sk-xxxxxxxxxxxxxxxxxxxx"
+      Authorization: "Bearer ${COMPANY_API_KEY}"
     timeout: 300
 ```
 

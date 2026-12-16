@@ -1,8 +1,12 @@
-import { atom, host, randomUuid, useQuery, useValue } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
+import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
-import { canonicalGroupRequest, discoverCanonicalGroups, listCanonicalRooms } from './canonical-groups'
+import type { CanonicalGroupMessages } from './canonical-group-locales'
+import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, listCanonicalRooms } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
+import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
+import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab } from './group-panes'
 import { rpcMethodMissing } from './rpc-errors'
 import { ID } from './shared'
@@ -12,7 +16,7 @@ export const $canonicalGroupBindings = atom<Record<string, CanonicalGroupBinding
 const $canonicalGroupListRevision = atom(0)
 // Rooms this window saw disbanded. A `groups.list` that started before the
 // disband (or a failed re-read keeping the last good list) never lists them again.
-const $disbandedGatewayRooms = atom<ReadonlySet<string>>(new Set())
+export const $disbandedGatewayRooms = atom<ReadonlySet<string>>(new Set())
 
 export function refreshGatewayGroupRooms(): void {
   $canonicalGroupListRevision.set($canonicalGroupListRevision.get() + 1)
@@ -20,17 +24,53 @@ export function refreshGatewayGroupRooms(): void {
 
 /** Drop a disbanded room's key and every alias to it, then re-read the sidebar list. */
 export function forgetCanonicalGroup({ connectionId, profile, roomId }: CanonicalGroupBinding): void {
+  for (const [name, record] of Object.entries($groupChats.get())) {
+    const owner = record.engine
+
+    if (typeof owner !== 'object' || owner.connectionId !== connectionId || owner.profile !== profile || owner.roomId !== roomId) {continue}
+    updateGroupChat(name, room => ({ ...room, tombstone: true }), { sync: false })
+    const remaining = { ...$groupChats.get() }
+    delete remaining[name]
+    $groupChats.set(remaining)
+  }
+
   $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId)))
   $canonicalGroupBindings.set(Object.fromEntries(Object.entries($canonicalGroupBindings.get()).filter(([, binding]) =>
     binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId)))
   refreshGatewayGroupRooms()
 }
 
-function canonicalGroupKey(route: CanonicalGroupRoute, roomId: string): string {
+/** The key of a room on a route: `canonical:<connection>:<profile>:<room_id>`. Exported so callers
+ *  outside the registry (History) can test a room against `$disbandedGatewayRooms` the same way. */
+export function canonicalGroupKey(route: CanonicalGroupRoute, roomId: string): string {
   return `canonical:${encodeURIComponent(route.connectionId)}:${encodeURIComponent(route.profile)}:${roomId}`
 }
 
-export function registerCanonicalGroup(route: CanonicalGroupRoute, room: CanonicalRoom): string {
+export function registerCanonicalGroup(route: CanonicalGroupRoute, room: CanonicalRoom, { created = false } = {}): string {
+  // A native Rename (or a rename seen on refresh) moves our durable owner record too.
+  const records = $groupChats.get()
+
+  const previous = Object.entries(records).find(([, record]) => {
+    const owner = record.engine
+
+    return typeof owner === 'object' && owner.kind === 'gateway' && owner.connectionId === route.connectionId &&
+      owner.profile === route.profile && owner.roomId === room.room_id
+  })
+
+  // A create never adopts a different room by name, including one added while its reply was lost.
+  if (created && !previous) {
+    const name = uniqueGroupChatName(room.name, new Set(liveGroupChatNames()))
+    updateGroupChat(name, record => ({ ...record, roomId: room.room_id,
+      engine: { kind: 'gateway', connectionId: route.connectionId, profile: route.profile, roomId: room.room_id } }), { sync: false })
+  }
+
+  if (previous && previous[0] !== room.name && !records[room.name]) {
+    const renamed = { ...records, [room.name]: previous[1] }
+    delete renamed[previous[0]]
+    $groupChats.set(renamed)
+    updateGroupChat(room.name, record => record, { sync: false })
+  }
+
   const key = canonicalGroupKey(route, room.room_id)
   const current = $canonicalGroupBindings.get()[key]
 
@@ -140,6 +180,12 @@ function canonicalGroupViews({ connectionId, profile, roomId }: CanonicalGroupBi
   return views
 }
 
+/** Close every view of a confirmed disbanded room. */
+export function endCanonicalGroup(binding: CanonicalGroupBinding): void {
+  canonicalGroupViews(binding).forEach(closeGroupChatMainTab)
+  forgetCanonicalGroup(binding)
+}
+
 /** One gateway Group Chat as the roster lists it: its exact authority binding and
  *  the `canonical:` key the open path takes. */
 export interface GatewayGroupRoom {
@@ -159,55 +205,90 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
   return registerCanonicalGroup(binding, room)
 }
 
-/** The active source's rooms. A backend that predates gateway Group Chats has none. */
-async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
+/** One room read: the rooms, and which profiles it could not reach. `unreadProfiles` is null for
+ *  an older gateway's one-profile `groups.list`; for a host-wide `groups.list_all` it names the
+ *  served profiles whose rooms could not be read this time (missing from `rooms`, not gone). */
+export interface GatewayGroupRoomRead {
+  rooms: GatewayGroupRoom[]
+  unreadProfiles: null | readonly string[]
+}
+
+/** The host's rooms (`hostWide`), else the active profile's list. A gateway that predates or
+ *  refuses the host-wide read (a profile-scoped connection) answers with the active profile's list. */
+async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boolean): Promise<GatewayGroupRoomRead> {
   let rooms: CanonicalRoom[]
+  // The profiles this read could not reach (host-wide reads), or null for a one-profile read.
+  let unread: null | string[] = null
 
   try {
-    rooms = await listCanonicalRooms(route)
+    rooms = hostWide
+      ? await listAllCanonicalRooms(route).then(
+          answer => {
+            unread = answer.unreadProfiles
+
+            return answer.rooms
+          },
+          () => listCanonicalRooms(route)
+        )
+      : await listCanonicalRooms(route)
   } catch (error) {
-    if (rpcMethodMissing(error)) {return []}
+    if (rpcMethodMissing(error)) {return { rooms: [], unreadProfiles: null }}
     throw error
   }
 
-  const listed = rooms.map(room => ({
-    binding: { ...route, roomId: room.room_id, roomName: room.name },
-    key: canonicalGroupKey(route, room.room_id),
-    members: room.members ?? [],
-    name: room.name,
-    room,
-    updatedAt: (room.updated_at ?? 0) * 1000
-  }))
+  const listed = rooms.map(room => {
+    // Only a host-wide read names the owning profile; a one-profile list is the active profile's.
+    const binding = { ...route, profile: (unread && room.profile?.trim()) || route.profile, roomId: room.room_id, roomName: room.name }
 
-  // A disbanded room this read no longer lists is gone at the gateway: stop hiding it.
-  const prefix = canonicalGroupKey(route, '')
+    return {
+      binding,
+      key: canonicalGroupKey(binding, room.room_id),
+      members: room.members ?? [],
+      name: room.name,
+      room,
+      updatedAt: (room.updated_at ?? 0) * 1000
+    }
+  })
+
+  // A disbanded room this read no longer lists is gone at the gateway: stop hiding it. The read
+  // answers for every profile on the connection it reached, or (older gateway) the active one.
+  const answered = (key: string) =>
+    unread
+      ? key.startsWith(canonicalGroupKey(route, '').replace(/[^:]*:$/, '')) &&
+        !unread.some(profile => key.startsWith(canonicalGroupKey({ ...route, profile }, '')))
+      : key.startsWith(canonicalGroupKey(route, ''))
   const keys = new Set(listed.map(room => room.key))
   const hidden = $disbandedGatewayRooms.get()
-  const kept = [...hidden].filter(key => !key.startsWith(prefix) || keys.has(key))
+  const kept = [...hidden].filter(key => !answered(key) || keys.has(key))
 
   if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
 
-  return listed
+  return { rooms: listed, unreadProfiles: unread }
 }
 
 const ROOMS_KEY = [ID, 'gateway-group-rooms']
+// Older hosts' SDK has no shell read: they run the classic shell.
+const usePortalShell = 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
 
 /** Gateway Group Chats for the Bots roster, kept current without a refresh
  *  button: re-read on a poll, on every socket/source change and after a
  *  create or disband here. A failed read keeps the last good list (the roster
  *  shows rooms, never a transport error); a window whose connection has no
  *  registry id cannot bind a room to an authority, so it lists none. */
-export function useGatewayGroupRooms(): GatewayGroupRoom[] {
+export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
+  // Host-wide only in the redesign, whose sidebar lists every agent's rooms; classic lists the
+  // active profile's, as it always has.
+  const hostWide = usePortalShell?.() ?? false
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
   const revision = useValue($canonicalGroupListRevision)
   const disbanded = useValue($disbandedGatewayRooms)
 
   const { data, refetch } = useQuery({
-    queryKey: [...ROOMS_KEY, connectionId, profile],
+    queryKey: [...ROOMS_KEY, connectionId, profile, hostWide],
     enabled: Boolean(connectionId && profile) && gateway === 'open',
-    queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }),
+    queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide),
     refetchInterval: 10_000,
     retry: false,
     // Always stale, so the socket reopening (boot, reconnect, wake) re-reads at once.
@@ -220,15 +301,25 @@ export function useGatewayGroupRooms(): GatewayGroupRoom[] {
   }, [revision, refetch])
 
   return useMemo(
-    () => (connectionId ? (data ?? []).filter(room => !disbanded.has(room.key)) : []),
+    () =>
+      connectionId && data
+        ? { rooms: data.rooms.filter(room => !disbanded.has(room.key)), unreadProfiles: data.unreadProfiles }
+        : NO_ROOM_READ,
     [connectionId, data, disbanded]
   )
 }
 
+const NO_ROOM_READ: GatewayGroupRoomRead = { rooms: [], unreadProfiles: null }
+
+/** The rooms of {@link useGatewayGroupRoomRead}. */
+export function useGatewayGroupRooms(): GatewayGroupRoom[] {
+  return useGatewayGroupRoomRead().rooms
+}
+
 /** Disband on the room's own gateway, then retire it everywhere this window shows it.
  *  A refusal rejects before anything is dropped, so the row stays and the confirm shows why. */
-export async function disbandGatewayGroupRoom(room: GatewayGroupRoom, doneMessage: string): Promise<void> {
-  await canonicalGroupRequest(room.binding, 'groups.disband', { room_id: room.binding.roomId, cancel_id: randomUuid() })
+export async function disbandGatewayGroupRoom(room: GatewayGroupRoom, doneMessage: string, labels: CanonicalGroupMessages): Promise<void> {
+  if (!await disbandCanonicalGroup(room.binding, labels)) {throw new Error(labels.disbandUnconfirmed)}
   // Collect before forgetting: the bindings are the only record of which views alias this room.
   canonicalGroupViews(room.binding).add(room.key).forEach(closeGroupChatMainTab)
   forgetCanonicalGroup(room.binding)

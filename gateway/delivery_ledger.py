@@ -210,13 +210,11 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
         try:
             from gateway.status import _pid_exists
         except Exception:
-            if os.name == "nt":
-                return False  # never fall back to a raw sig-0 probe on Windows
+            from hermes_cli._subprocess_compat import pid_exists_stdlib
             try:
-                os.kill(pid, 0)  # windows-footgun: ok — POSIX-only fallback branch
-                return True
-            except OSError as exc:  # incl. ProcessLookupError; EPERM means the pid exists
-                return isinstance(exc, PermissionError)
+                return bool(pid_exists_stdlib(pid))
+            except Exception:
+                return False
         try:
             return bool(_pid_exists(pid))
         except Exception:

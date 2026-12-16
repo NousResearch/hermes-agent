@@ -551,7 +551,12 @@ def _active_llamacpp_model_id() -> str | None:
 
 
 @router.get("/api/local-models/status")
-def local_models_status():
+def local_models_status(profile: Optional[str] = None):
+    with _config_profile_scope(profile):
+        return _local_models_status()
+
+
+def _local_models_status():
     """Cheap, immediate: config state + installed runtime + staged models + supervisor state (GPU facts live
     in /hardware). Sync def on purpose: blocking urlopen/scans run in the threadpool."""
     section = _runtime_section()
@@ -603,9 +608,11 @@ def _nvidia_smi_facts() -> dict:
 
 
 @router.get("/api/local-models/hardware")
-def local_models_hardware():
+def local_models_hardware(profile: Optional[str] = None):
     """The budget as plain facts, polled by the pane and statusbar. Sync def: shells out to nvidia-smi — threadpool."""
-    budget = hardware.probe_budget()
+    # The device is shared, but a profile pinned to CPU budgets against RAM.
+    with _config_profile_scope(profile):
+        budget = hardware.probe_budget()
     ram_total, ram_avail = hardware._ram_bytes()
     out = {
         "uma": budget.uma, "vram_total_bytes": budget.total_device_bytes, "vram_usable_bytes": budget.usable_vram_bytes,
@@ -684,7 +691,12 @@ def _catalog_row(entry, budget, recommended, recommended_reason, staged_ids) -> 
 
 
 @router.get("/api/local-models/catalog")
-def local_models_catalog():
+def local_models_catalog(profile: Optional[str] = None):
+    with _config_profile_scope(profile):
+        return _local_models_catalog()
+
+
+def _local_models_catalog():
     """Every entry answers up front: how big is the download, will it fit, what context/speed shape will I
     get. The row advertises the BEST build for this machine (highest quality fully on GPU at the 64K floor;
     else the smallest that works, spilled and priced). No entry is hidden; unaffordable models show WHY.
@@ -833,9 +845,10 @@ def _download_target(model_id: str):
 
 
 @router.post("/api/local-models/download")
-def local_models_download(body: ModelDownloadBody):
+def local_models_download(body: ModelDownloadBody, profile: Optional[str] = None):
     """Accepts either a family id (downloads this machine's selected variant) or an exact variant model_id."""
-    entry, variant = _download_target(body.model_id)
+    with _config_profile_scope(profile):
+        entry, variant = _download_target(body.model_id)
     plan = _download_plan(entry, variant)
     if plan and all(dest.is_file() for _, dest, _ in plan):
         return {"job_id": None, "already_downloaded": True, "model_id": variant.model_id}
@@ -939,9 +952,9 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
         # Refuse before the job can install an engine, download a model or bounce the
         # server; queuing first left all that work done behind a failed config write.
         config_write_allowed_or_409("set up the local model")
-    entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
-    _tag, backend = _runtime_target()
-    need_runtime = binaries.installed_engine(backend) is None
+        entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
+        _tag, backend = _runtime_target()
+        need_runtime = binaries.installed_engine(backend) is None
     download_plan = _download_plan(entry, variant)
     need_download = any(not dest.is_file() for _, dest, _ in download_plan)
     if not need_download:
@@ -954,7 +967,8 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
         nonlocal entry, variant, download_plan
         if need_runtime and binaries.installed_engine(backend) is None:
             _install_engine_job(job, backend)
-            entry, variant, download_plan = _repriced_quickstart(job, body, variant)
+            with _config_profile_scope(profile):
+                entry, variant, download_plan = _repriced_quickstart(job, body, variant)
         if download_plan:
             # Each phase has its own complete download plan. Resume within a
             # phase retains counters until PM reports the durable bytes.

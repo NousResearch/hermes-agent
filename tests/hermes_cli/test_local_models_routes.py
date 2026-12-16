@@ -63,6 +63,64 @@ def test_status_shape_and_defaults(client):
     assert isinstance(data["models"], list)
 
 
+@pytest.fixture
+def recovery_profile(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / ".hermes"
+    work = home / "profiles" / "work"
+    work.mkdir(parents=True)
+    for folder, backend in ((home, "cpu"), (work, "cuda")):
+        (folder / "config.yaml").write_text(
+            f"local_runtime:\n  backend: {backend}\n  enabled: true\n", encoding="utf-8")
+    return work
+
+
+def test_recovery_status_matches_the_selected_engine(client, recovery_profile, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    cpu = lm.binaries.Engine("cpu", "b12969", Path("unused"))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: cpu if backend == "cpu" else None)
+    monkeypatch.setattr(lm.binaries, "resolve_backend", lambda backend: backend)
+    monkeypatch.setattr(lm.binaries, "pinned_tag", lambda backend: "b12969")
+    monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: lm.binaries.Engine(backend, "b12969", cpu.binary))
+    monkeypatch.setattr(lm.bootstrap, "staged_models", list)
+    status = client.get("/api/local-models/status?profile=work").json()
+    install = client.post("/api/local-models/runtime/install?profile=work", json={}).json()
+    assert _poll_job(client, install["job_id"])["status"] == "done"
+    assert (status["runtime_installed"], install["backend"]) == (False, "cuda")
+    assert client.get("/api/local-models/status").json()["runtime_backend"] == "cpu"
+
+
+def test_named_catalog_and_setup_use_the_same_engine_budget(client, recovery_profile, monkeypatch):
+    from hermes_cli.local_runtime.estimator import HardwareBudget
+    from hermes_cli.web_routers import local_models as lm
+
+    def budget(**kwargs):
+        size = (64 if lm._runtime_section()["backend"] == "cuda" else 1) << 30
+        return HardwareBudget(size, size, 0)
+
+    monkeypatch.setattr(lm.hardware, "probe_budget", budget)
+    monkeypatch.setattr(lm, "_nvidia_smi_facts", dict)
+    monkeypatch.setattr(lm, "_engine_too_old", lambda minimum: False)
+    monkeypatch.setattr(lm, "_run_download_plan", lambda *args: None)
+    monkeypatch.setattr(lm, "_refresh_runtime", lambda msg: None)
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: None)
+    monkeypatch.setattr(lm.binaries, "resolve_backend", lambda backend: backend)
+    monkeypatch.setattr(lm.binaries, "pinned_tag", lambda backend: "b12969")
+    installs = []
+    monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: installs.append(backend))
+    monkeypatch.setattr(lm, "_ensure_server", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lm, "_assign_default", lambda job, model_id: None)
+    assert client.get("/api/local-models/hardware?profile=work").json()["vram_total_bytes"] == 64 << 30
+    rows = client.get("/api/local-models/catalog?profile=work").json()["models"]
+    model = next(row["id"] for row in rows if row["fits"])
+    for path in ("download", "quickstart"):
+        response = client.post(f"/api/local-models/{path}?profile=work", json={"model_id": model})
+        assert response.status_code == 200, response.text
+        assert _poll_job(client, response.json()["job_id"])["status"] == "done"
+    assert installs == ["cuda"]
+
+
 def test_status_renders_degraded_when_config_cannot_be_read(client, monkeypatch):
     """The status pane is garnish: an unreadable/uninitialized config renders defaults, never a 500."""
     from hermes_cli import config as config_mod

@@ -161,7 +161,8 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
     if isinstance(content, str) and (
         is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
     ):
-        summary = content.split("\n", 1)[0].partition(_UNREAD_NOTE_SEP)[0].partition(ARCHIVE_POINTER_SEP)[0]
+        # A blocked multiline command can put its verdict after a newline.
+        summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
         return cc._compact_fallback_turn(summary)
     raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
     return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))

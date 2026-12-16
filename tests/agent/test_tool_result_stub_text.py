@@ -64,12 +64,16 @@ def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
         mark_unread_excerpt(row := {"content": unread_excerpt_stub("terminal", json.dumps(args), body)})
         rows.append(row)
     assert "EXCERPT-TAIL" in rows[-1]["content"]
+    blocked = _summary("terminal", {"command": "printf first\nprintf second"}, json.dumps({"status": "blocked", "error": "locked skill"}))
+    archived_block = blocked + ARCHIVE_POINTER_SEP + "~/.hermes/cache/pruned/t-2.txt"
     turns = []
     for i, row in enumerate(rows):
         call = {"id": f"t{i}", "type": "function", "function": {"name": "terminal", "arguments": json.dumps(args)}}
         turns += [{"role": "assistant", "content": "", "tool_calls": [call]}, {**row, "role": "tool", "tool_call_id": f"t{i}"}]
     compressor = ContextCompressor(model="gpt-4o", config_context_length=131072, quiet_mode=True)
     actions = [a for a in compressor._fallback_anchors(turns)["completed"] if "[terminal]" in a]
+    blocked_actions = compressor._fallback_anchors([turns[0], {**turns[1], "content": archived_block}])["completed"]
+    assert "printf first printf second` BLOCKED, not run" in blocked_actions[-1]
     assert [a.split("] ", 1)[1].split(" `")[0] for a in actions] == [
         "did not run", "did not run", "ran", "ran", "did not run", "ran"]
     assert "-> exit 126" in actions[2] and "-> exit 0" in actions[3]

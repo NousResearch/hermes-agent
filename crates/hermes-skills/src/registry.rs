@@ -7,7 +7,7 @@
 //! `Optional`. All mutating operations are strictly confined to the user's
 //! `<HERMES_HOME>/skills` tree and refuse symlinked or traversing paths.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -125,6 +125,7 @@ impl FileSignature {
 struct FileCacheEntry {
     signature: FileSignature,
     record: SkillRecord,
+    access_tick: u64,
 }
 
 type FileCacheKey = (SkillSource, PathBuf);
@@ -132,7 +133,8 @@ type FileCacheKey = (SkillSource, PathBuf);
 #[derive(Debug)]
 struct SkillFileCache {
     entries: HashMap<FileCacheKey, FileCacheEntry>,
-    lru: VecDeque<FileCacheKey>,
+    lru: BTreeMap<u64, FileCacheKey>,
+    access_tick: u64,
     max_entries: usize,
     racy_window: Duration,
     reuse_enabled: bool,
@@ -145,7 +147,8 @@ impl SkillFileCache {
     fn new(max_entries: usize) -> Self {
         Self {
             entries: HashMap::new(),
-            lru: VecDeque::new(),
+            lru: BTreeMap::new(),
+            access_tick: 0,
             max_entries,
             racy_window: RACY_STAT_WINDOW,
             reuse_enabled: cfg!(unix),
@@ -199,22 +202,57 @@ impl SkillFileCache {
         let key = (source, path.to_path_buf());
         if !self.entries.contains_key(&key) {
             while self.entries.len() >= self.max_entries {
-                let Some(oldest) = self.lru.pop_front() else {
+                let Some((_, oldest)) = self.lru.pop_first() else {
                     break;
                 };
                 self.entries.remove(&oldest);
             }
         }
-        self.entries
-            .insert(key.clone(), FileCacheEntry { signature, record });
+        let access_tick = self.entries.get(&key).map_or(0, |entry| entry.access_tick);
+        self.entries.insert(
+            key.clone(),
+            FileCacheEntry {
+                signature,
+                record,
+                access_tick,
+            },
+        );
         self.touch(&key);
     }
 
     fn touch(&mut self, key: &FileCacheKey) {
-        if let Some(index) = self.lru.iter().position(|cached| cached == key) {
-            self.lru.remove(index);
+        let Some(old_tick) = self.entries.get(key).map(|entry| entry.access_tick) else {
+            return;
+        };
+        self.lru.remove(&old_tick);
+        if self.access_tick == u64::MAX {
+            self.rebase_access_ticks();
         }
-        self.lru.push_back(key.clone());
+        self.access_tick = self.access_tick.saturating_add(1);
+        let access_tick = self.access_tick;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.access_tick = access_tick;
+            self.lru.insert(access_tick, key.clone());
+        }
+    }
+
+    fn rebase_access_ticks(&mut self) {
+        let ordered = std::mem::take(&mut self.lru);
+        self.access_tick = 0;
+        for (_, key) in ordered {
+            self.access_tick = self.access_tick.saturating_add(1);
+            let access_tick = self.access_tick;
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.access_tick = access_tick;
+                self.lru.insert(access_tick, key);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.lru.clear();
+        self.access_tick = 0;
     }
 }
 
@@ -312,15 +350,19 @@ impl SkillManager {
     /// reads started before this reload cannot publish stale entries afterward.
     pub fn reload(&self) {
         let mut cache = self.cache_lock();
-        cache.entries.clear();
-        cache.lru.clear();
+        cache.clear();
         cache.generation = cache.generation.wrapping_add(1);
     }
 
     fn cache_lock(&self) -> MutexGuard<'_, SkillFileCache> {
         match self.file_cache.lock() {
             Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+            Err(poisoned) => {
+                let mut cache = poisoned.into_inner();
+                cache.clear();
+                self.file_cache.clear_poison();
+                cache
+            }
         }
     }
 
@@ -1643,6 +1685,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn file_cache_evicts_least_recently_used_entry_after_touch() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let path = directory.path().join(SKILL_FILE);
+        write_skill(&path, "cached", "record");
+        let metadata = std::fs::metadata(&path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        let signature = FileSignature::from_metadata(&metadata);
+        let record = SkillRecord {
+            name: "cached".to_owned(),
+            description: "record".to_owned(),
+            category: None,
+            tags: Vec::new(),
+            triggers: Vec::new(),
+            source: SkillSource::UserHome,
+            path: PathBuf::from("unused"),
+            content_sha256: String::new(),
+            updated_at: Utc::now(),
+        };
+        let first = (SkillSource::UserHome, PathBuf::from("first"));
+        let second = (SkillSource::UserHome, PathBuf::from("second"));
+        let third = (SkillSource::UserHome, PathBuf::from("third"));
+        let mut cache = SkillFileCache::new(2);
+        let generation = cache.generation;
+        for key in [&first, &second] {
+            cache.publish(key.0, &key.1, signature, record.clone(), generation);
+        }
+
+        cache.touch(&first);
+        cache.publish(third.0, &third.1, signature, record, generation);
+
+        assert!(cache.entries.contains_key(&first));
+        assert!(!cache.entries.contains_key(&second));
+        assert!(cache.entries.contains_key(&third));
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.lru.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn racy_file_is_reread_until_its_signature_settles() {
         let (_directory, manager, path) = manager_with_one_skill("settling");
         manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, RACY_STAT_WINDOW);
@@ -1720,6 +1800,14 @@ mod tests {
         assert_eq!(compact_description(&format!("  {exact}\r\n")), exact);
         let over = "é".repeat(INDEX_DESC_MAX_CHARS + 5);
         assert_eq!(compact_description(&over), format!("{exact}..."));
+    }
+
+    #[test]
+    fn compact_description_strips_dangerous_control_and_invisible_scalars() {
+        assert_eq!(
+            compact_description("safe\x00\x1b\u{202e}\u{200b}\u{e0001} text"),
+            "safe text"
+        );
     }
 
     #[test]

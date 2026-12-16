@@ -15,10 +15,30 @@ screenshots:
 - https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/calls.jpg
 - https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/vault.jpg
 - https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/30d2221c1f1f7f7db4e5d576da690bf7adf8d830/docs/img/settings.jpg
-platforms: []
+platforms:
+- linux
 known_issues:
 - 'The plugin talks to the cardhub service: run ./install.sh from the repository once (it installs the service, the plugin and the skill). Installing the plugin alone gives tools that report the service is missing.'
 - Granting conversation.cards needs Hermes' own y/N prompt in a terminal (hermes plugins enable live-cards); until then cards are shown with a ::preview line instead of being posted.
 - Cards sent outside a turn (a job finishing, a scheduled card) arrive as a phone push that opens the card, because there is no public way for a plugin to address a chat outside a turn.
 - 'The Calls card''s Twilio + ElevenLabs adapter is covered by stub tests but this version has not yet placed a real phone call end to end; demo mode (calls.provider: demo) shows the full card without dialling.'
 - Telegram cards open only from a private chat with the bot (Telegram limits web_app buttons to private chats), and the phone must reach the hub over https (Tailscale on the phone, or --public-url). 'Ask Hermes' buttons in Telegram stay off unless the user grants allow_gateway_injection.
+capabilities:
+  provides_tools:
+  - show_card
+  - card_job
+  - card_wait
+  - card_run
+  - card_draft
+  - card_vault
+  - card_call
+  - card_setup
+  - card_do
+  - card_takeover
+  - card_telegram
+  provides_hooks:
+  - pre_tool_call
+  - on_session_prompt
+  - on_session_prompt_settled
+  provides_middleware: []
+  requires_env: []

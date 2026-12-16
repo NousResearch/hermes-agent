@@ -573,6 +573,64 @@ class GoalsSection(SectionSchema):
     )
     max_turns: int
 
+
+class LoopsSection(SectionSchema):
+    SECTION_PATH = ("loops",)
+    FIELDS = (
+        FieldSpec(
+            "min_interval_seconds",
+            30,
+            FieldKind.INT,
+            min_value=5,
+            clamp_min=True,
+            hint="Set loops.min_interval_seconds to an integer >= 5.",
+        ),
+        FieldSpec(
+            "max_ticks",
+            100,
+            FieldKind.INT,
+            min_value=0,
+            clamp_min=True,
+            hint="Set loops.max_ticks to a non-negative integer (0 = unlimited).",
+        ),
+        FieldSpec(
+            "self_paced_floor_seconds",
+            60,
+            FieldKind.INT,
+            min_value=10,
+            clamp_min=True,
+            hint="Set loops.self_paced_floor_seconds to an integer >= 10.",
+        ),
+        FieldSpec(
+            "self_paced_ceiling_seconds",
+            900,
+            FieldKind.INT,
+            min_value=10,
+            clamp_min=True,
+            hint="Set loops.self_paced_ceiling_seconds to an integer >= 10.",
+        ),
+    )
+    min_interval_seconds: int
+    max_ticks: int
+    self_paced_floor_seconds: int
+    self_paced_ceiling_seconds: int
+
+
+class DoctorSection(SectionSchema):
+    SECTION_PATH = ("doctor",)
+    FIELDS = (
+        FieldSpec(
+            "live_probe_timeout",
+            10,
+            FieldKind.FLOAT,
+            min_value=1.0,
+            clamp_min=True,
+            hint="Set doctor.live_probe_timeout to a number >= 1.",
+        ),
+    )
+    live_probe_timeout: float
+
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

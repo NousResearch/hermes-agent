@@ -10,9 +10,11 @@ from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
     DatabaseSection,
+    DoctorSection,
     FallbackSection,
     GoalsSection,
     HumanDelaySection,
+    LoopsSection,
     PrivacySection,
     RuntimeSection,
     SessionSection,
@@ -1350,13 +1352,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "goals": GoalsSection.defaults(),
     # Loops — /loop re-runs a prompt or slash command on a cadence in-session. Fixed interval fires
     # on the user's clock; self-paced (no interval) starts at the floor and backs off exponentially
-    # while replies stop changing.
-    "loops": {
-        "min_interval_seconds": 30,  # smallest fixed interval; tighter cadences raised to it
-        "max_ticks": 100,  # auto-pause after this many wakeups unless --times set; 0 = unlimited
-        "self_paced_floor_seconds": 60,  # Self-paced cadence bounds (seconds).
-        "self_paced_ceiling_seconds": 900,
-    },
+    # while replies stop changing. min_interval_seconds: smallest fixed interval; max_ticks: auto-
+    # pause after this many wakeups unless --times set (0 = unlimited); self_paced_floor_seconds /
+    # self_paced_ceiling_seconds: self-paced cadence bounds (seconds).
+    "loops": LoopsSection.defaults(),
     # Mixture of Agents — named presets used by /moa. A preset is an execution mode around the main
     # model, not a model itself: references + aggregator synthesize private guidance before each
     # main-model iteration.
@@ -2279,10 +2278,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
 
-    "doctor": {
-        # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
-        "live_probe_timeout": 10,
-    },
+    # live_probe_timeout: per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
+    "doctor": DoctorSection.defaults(),
 
     "updates": {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.

@@ -157,7 +157,7 @@ Switching mode changes where scripts run and which interpreter runs them, not wh
 
 ## Persistent session kernel
 
-For local project cells, `kernel.entry_cwd` records the working directory at the **start** of that cell. Use it to interpret relative paths after changing directories. It does not track `os.chdir()` inside the cell or prove which file a variable came from. Strict mode omits this field, as do unavailable, redacted, non-printable or unusually long paths.
+For local project cells, `kernel.entry_cwd` records the working directory at the **start** of that cell. Use it to interpret relative paths after changing directories. It does not track `os.chdir()` inside the cell or prove which file a variable came from. The absolute path can include user and project names. Hermes checks it for secrets even when normal output redaction is disabled. Strict mode omits this field, as do unavailable, redacted, non-printable or unusually long paths.
 
 Calls reuse a Python child for the same session, execution mode, interpreter,
 and tool set. Imports, variables, and loaded data can persist between cells.

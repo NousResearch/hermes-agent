@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from agent.redact import redact_sensitive_text
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
@@ -990,7 +991,6 @@ def stale_modules_warning(payload: dict[str, Any]) -> str:
              if isinstance(name, str) and len(name) <= 200 and all(part.isidentifier() for part in name.split("."))]
     if not names:
         return ""
-    from agent.redact import redact_sensitive_text
     # Redacted like the cell's stdout: a module name is cell-chosen text.
     shown = redact_sensitive_text(", ".join(names[:8]), code_file=True) + (
         f" and {len(names) - 8} more" if len(names) > 8 else "")
@@ -1094,7 +1094,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     # The next cell's cwd cannot establish where an earlier relative read started.
     cwd = payload.get("cwd")
     if (project_cwd and isinstance(cwd, str) and 0 < len(cwd) <= 512
-            and cwd.isprintable() and os.path.isabs(cwd) and clean(cwd) == cwd):
+            and cwd.isprintable() and os.path.isabs(cwd)
+            and redact_sensitive_text(cwd, force=True) == cwd):
         result["kernel"]["entry_cwd"] = cwd
     result.update(stdout_metadata)
     from tools.code_execution_rpc import tool_errors_since

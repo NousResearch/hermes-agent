@@ -212,6 +212,17 @@ class TestSessionStatePersistence(unittest.TestCase):
             self.assertEqual(second["kernel"]["entry_cwd"], str(Path(dest).resolve()))
             shutdown_all_kernels()
 
+    def test_entry_cwd_omits_secret_even_when_redaction_disabled(self):
+        with tempfile.TemporaryDirectory() as parent, _kernel_config(mode="project"):
+            dest = Path(parent) / "API_KEY=opaque456789abcd" / "repo"
+            dest.mkdir(parents=True)
+            with patch("agent.redact._REDACT_ENABLED", False):
+                first = _run(f"import os; os.chdir({str(dest)!r})")
+                self.assertEqual(first["status"], "success", first)
+                second = _run("pass")
+                shutdown_all_kernels()
+                self.assertNotIn("entry_cwd", second["kernel"])
+
     def test_reset_discards_state(self):
         with _kernel_config():
             _run("x = 41")

@@ -238,6 +238,13 @@ def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
     parent may steer/stop its own children and grandchildren, never a sibling tree owned by another conversation."""
     return parent_agent is not None and any(a is parent_agent for a in ancestors(child_agent))
 
+def release_live_session(owner: Any) -> None:
+    """A reset keeps a LOCAL ``LiveSession`` but replaces its conversation: drop the old children's owner stamp."""
+    with _active_subagents_lock:
+        for record in _active_subagents.values():
+            if record.get("owner_live_session") is owner:
+                record["owner_live_session"] = record["agent"]._canonical_session_owner = None
+
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.
 _CONTROL_ACTIONS = frozenset({"list", "steer", "stop"})

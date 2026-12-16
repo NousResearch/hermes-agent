@@ -280,7 +280,7 @@ class SubagentLedger(Protocol):
         ...
 
     def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
-        """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; a cancelled attempt may also refund its stopped or superseded row. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
+        """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:

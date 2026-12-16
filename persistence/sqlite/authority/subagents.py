@@ -480,7 +480,8 @@ class SubagentLedgerVerbs:
             if _unstarted_auto_claim(row):
                 conn.execute(f"UPDATE resumable_subagents SET record_json=json_remove({sql}, '$.auto_claim'), "
                              "state='resumable' WHERE subagent_id=?", (*params, subagent_id))
-            elif kind == AutoRefusal.CANCELLED and row.state in (SubagentState.STOPPED, SubagentState.SUPERSEDED):
+            elif (kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT)
+                  and row.state in (SubagentState.STOPPED, SubagentState.SUPERSEDED)):
                 _refund(conn, subagent_id)
         self._subagent_write(_do)
 

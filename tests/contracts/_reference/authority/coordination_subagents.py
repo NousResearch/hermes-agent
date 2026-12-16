@@ -347,7 +347,7 @@ class SubagentRecords:
             return
         document = row["document"]
         if not _unstarted_auto_claim(row):
-            if kind == AutoRefusal.CANCELLED and row["state"] in (S.STOPPED, S.SUPERSEDED):
+            if kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT) and row["state"] in (S.STOPPED, S.SUPERSEDED):
                 document["auto_attempts"] = attempts
             return
         if kind == AutoRefusal.CANCELLED:

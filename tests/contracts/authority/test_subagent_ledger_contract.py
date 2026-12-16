@@ -405,6 +405,21 @@ def test_settle_refusal(store, kind, expected):
     assert {k: row.document.get(k) for k in expected} == expected
 
 
+@pytest.mark.parametrize("state", [S.STOPPED, S.SUPERSEDED])
+def test_transient_refusal_after_dismissal_refunds_only_the_count(store, state):
+    coord = store.coordination
+    _auto_claimed(store)
+    assert coord.note_subagent(subagent_id="sa-1", note="dismissed", state=state, from_states=(),
+                               unstarted_claim=True, now=T0 + 2)
+    dismissed = coord.get_subagent(subagent_id="sa-1")
+    for _ in range(2):
+        coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.TRANSIENT,
+                                  attempts=0, note="pool full", owner_pid=PID)
+        row = coord.get_subagent(subagent_id="sa-1")
+        assert row.document == {**dismissed.document, "auto_attempts": 0}
+        assert (row.state, row.pinned, row.updated_at) == (state, dismissed.pinned, dismissed.updated_at)
+
+
 def test_stale_refusal_leaves_the_parents_new_manual_claim_intact(store):
     coord = store.coordination
     _auto_claimed(store)

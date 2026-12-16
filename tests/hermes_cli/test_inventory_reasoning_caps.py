@@ -158,6 +158,43 @@ def test_catalog_failure_never_breaks_the_picker(monkeypatch):
     assert caps["reasoning"] is True
 
 
+def test_provider_model_efforts_reach_inventory_and_wire_without_an_invented_off(monkeypatch):
+    from types import SimpleNamespace
+
+    import providers
+    from agent.reasoning_effort import offered_effort_levels, route_supported_efforts
+
+    profile = SimpleNamespace(base_url="acp://demo", model_capabilities={
+        "vendor/reasoner": {"reasoning_efforts": ["low", "high", "max", "HIGH", "typo"]},
+        "vendor/other": {"supports_reasoning": True},
+    })
+    lookup = providers.get_provider_profile
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == "demo" else lookup(name))
+    rows: list[dict] = [{"slug": "demo", "api_url": profile.base_url, "models": list(profile.model_capabilities)}]
+    inv._apply_capabilities(rows, metadata_config={})
+    caps = rows[0]["capabilities"]
+    expected = ("low", "high", "max")
+    assert caps["vendor/reasoner"]["reasoning_efforts"] == list(expected)
+    assert route_supported_efforts("demo", "vendor/reasoner", None, profile.base_url) == expected
+    assert offered_effort_levels("demo", "vendor/reasoner", profile.base_url) == expected
+    assert "reasoning_efforts" not in caps["vendor/other"]
+
+
+def test_config_wins_and_another_endpoint_does_not_inherit_provider_levels(monkeypatch):
+    from types import SimpleNamespace
+
+    import providers
+    from agent.reasoning_effort import explicit_route_efforts
+
+    url = "https://one.example/v1"
+    profile = SimpleNamespace(base_url=url, model_capabilities={"demo-m": {"reasoning_efforts": ["low", "max"]}})
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == "demo" else None)
+    config = {"providers": {"demo": {"base_url": url, "models": {"demo-m": {"reasoning_efforts": ["high"]}}}}}
+    assert explicit_route_efforts("demo", "demo-m", url, config) == ("none", "high")
+    assert not explicit_route_efforts("demo", "demo-m", "https://two.example/v1", {})
+    assert not explicit_route_efforts("other", "demo-m", None, {})
+
+
 def test_declared_model_levels_reach_the_picker_from_the_clamp_resolver(monkeypatch):
     """A model's own ``reasoning_efforts`` declaration (#164122) is what the menus offer: the
     payload carries exactly the levels the entry clamp accepts, and nothing for undeclared models."""

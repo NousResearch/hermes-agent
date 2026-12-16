@@ -299,12 +299,34 @@ def declared_route_efforts(
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
+def _profile_model_efforts(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str],
+) -> tuple[str, ...]:
+    """Only the serving profile's explicit model metadata, never an inferred catalog ladder."""
+    name = (provider or "").strip().lower()
+    if not name or not model or name == "custom" or name.startswith("custom:"):
+        return ()
+    try:
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(name)
+        if profile is None or (base_url and base_url.rstrip("/") != (profile.base_url or "").rstrip("/")):
+            return ()
+        entry = profile.model_capabilities.get(model)
+        if not isinstance(entry, dict) or entry.get("supports_reasoning") is False:
+            return ()
+        return _normalize_declared_efforts(entry.get("reasoning_efforts"))
+    except Exception:  # optional metadata must not break the request or picker
+        logging.getLogger(__name__).debug("provider effort lookup failed for %s", model, exc_info=True)
+        return ()
+
+
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
-    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
+    then the managed local catalog, then the provider's per-model declaration; ``()`` otherwise (the route
     then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
     read this one answer, so a menu never offers a level the wire would remap."""
     declared = declared_route_efforts(provider, model, base_url, config)
@@ -313,21 +335,21 @@ def explicit_route_efforts(
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else ()
+    # Unlike a local template, a provider may not accept a disable level at all.
+    return ("none", *local) if local else _profile_model_efforts(provider, model, base_url)
 
 
 def offered_effort_levels(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels ``/reasoning`` offers for the route: ``none`` plus the model's explicitly declared
-    levels (:func:`explicit_route_efforts`), else ``none`` plus the full ladder."""
+    """Offer only explicitly declared levels; otherwise offer ``none`` plus the full ladder."""
     from hermes_constants import VALID_REASONING_EFFORTS
     try:
         explicit = explicit_route_efforts(provider, model, base_url)
     except Exception:  # a menu must never break on a catalog read
         logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
         explicit = ()
-    return ("none", *(lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit))
+    return tuple(lv for lv in ("none", *VALID_REASONING_EFFORTS) if not explicit or lv in explicit)
 
 
 def route_supported_efforts(

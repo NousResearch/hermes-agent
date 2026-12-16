@@ -3,6 +3,7 @@
 import codecs
 import errno
 import json
+import random
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -11,6 +12,7 @@ from stat import S_IMODE
 
 import pytest
 
+from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.home import View, discover, readonly_views
 from hermes_upgrade.lib import effective_config, envfile
 from hermes_upgrade.lib.writers import POSIX
@@ -1180,3 +1182,113 @@ def test_view_io_failure_propagates(tmp_path, target, method, monkeypatch):
         if method != 'read_bytes':
             with pytest.raises(OSError, match='injected engine I/O failure'):
                 scheduler_start_established(home, target, homes=homes)
+
+
+# Ruling L2-3: the four answers of one home never contradict each other, over generated installations
+# (a reduced form of launch review 2's Part B corpus: root and named evidence kinds, stored vetoes, topology
+# flags, scheduler evidence and supplied launch facts at the boundary releases).
+_EDGES = ('0.20.1', '0.20.6', '0.21.0', '0.21.4', '0.21.6', '0.22.1', '0.23.4', '1.0.2')
+_KINDS = ('live', 'tombstone', 'ghost', 'standalone', 'parked', 'stopped', 'running')
+_EVIDENCE = ('none', 'mirror', 'obligations', 'routing')
+_FACTS = (
+    LaunchFacts(),
+    LaunchFacts(independent_homes=frozenset({'profile:p1'})),
+    LaunchFacts(independent_homes=frozenset({'profile:p1', 'profile:p2', 'profile:p3'})),
+    S6,
+    LaunchFacts(supervised=True, supervisor_multiplex=True, foreground_home=False),
+    LaunchFacts(supervised=True, supervisor_multiplex=None, foreground_home=None),
+    LaunchFacts(supervised=True, foreground_home='profile:p1', supervisor_multiplex=False),
+    LaunchFacts(supervised=False, foreground_home='profile:p2'),
+    LaunchFacts(implicit_blocked=False, independent_homes=frozenset({'profile:p2'})),
+    LaunchFacts(gateway_ticker=True, desktop_home=False),
+    LaunchFacts(gateway_ticker=False, desktop_home='root'),
+    LaunchFacts(gateway_ticker=True, desktop_home='profile:p1'),
+)
+
+
+def _evidence(home, kind):
+    if kind == 'mirror':
+        _mirror(home, {'route': ROUTE})
+    elif kind == 'obligations':
+        _sql(home, OBLIGATIONS)
+    elif kind == 'routing':
+        _sql(home, ROUTING + ROW)
+
+
+def _ticker(home):
+    _sql(home, EXECUTIONS, 'cron/executions.db')
+    _file(home, 'cron/ticker_heartbeat', b'1765000000.123456')
+
+
+def _generated_installation(root, rng):
+    _evidence(root, rng.choice(_EVIDENCE))
+    if rng.random() < .3:
+        _file(root, 'config.yaml', b'multiplex_profiles: true\n')
+    if rng.random() < .4:
+        _ticker(root)
+    kinds = {}
+    for name in rng.sample(['p1', 'p2', 'p3'], rng.randint(0, 3)):
+        kind = kinds[name] = rng.choice(_KINDS)
+        home = root / 'profiles' / name
+        if kind == 'ghost':
+            _file(home, 'cron/notes', b'')  # a directory without any identity file
+            _evidence(home, rng.choice(('none', 'mirror')))  # state.db would be an identity file
+        else:
+            _file(home, 'SOUL.md', b'identity')
+            _evidence(home, rng.choice(_EVIDENCE))
+        if kind == 'tombstone':
+            _file(root, f'profiles/.deleted/{name}', b'')
+        elif kind == 'standalone':
+            _file(home, 'config.yaml', b'gateway:\n  standalone: true\n')
+        elif kind == 'parked':
+            _file(home, 'gateway.parked', b'')
+        elif kind in ('stopped', 'running'):
+            _status(home, {'desired_state': kind})
+        if rng.random() < .4:
+            _ticker(home)
+    return kinds
+
+
+def _vetoed(kind, target):
+    index = RELEASES.index(target)
+    return ((kind == 'tombstone' and index >= RELEASES.index('0.21.0'))
+            or (kind == 'ghost' and index >= RELEASES.index('0.21.4')))
+
+
+@pytest.mark.parametrize('target', _EDGES)
+def test_four_answers_of_one_home_agree(tmp_path, monkeypatch, target):
+    monkeypatch.setattr(launch, '_authored_env', _test_environment)
+    rng = random.Random(f'launch-consistency-{target}')
+    for i in range(24):
+        root = tmp_path / str(i)
+        root.mkdir()
+        kinds = _generated_installation(root, rng)
+        facts = rng.choice(_FACTS)
+        before = _snapshot(root)
+        with readonly_views(discover(root)) as homes:
+            scope = launch.resolve_launch_scope(homes, target, facts=facts)
+            top = next(h for h in homes if h.is_root)
+            for home in homes:
+                start, place = scope.gateway_start_established(home), scope.gateway_launch_home(home)
+                ticked, owner = scope.scheduler_start_established(home), scope.scheduler_launch_home(home)
+                where = i, home.id, kinds, facts
+                if start is True:
+                    assert place is home, where
+                elif place is not None:  # only a proved root serving a named profile places it elsewhere
+                    assert not home.is_root and place is top, where
+                    assert scope.gateway_start_established(top) is True, where
+                if owner is not None:
+                    assert ticked is True, where
+                if _vetoed(kinds.get(home.profile), target):
+                    assert (start, place, owner) == (False, None, None) and ticked is not True, where
+            probe = homes[-1]
+            assert (
+                gateway_start_established(probe, target, homes=homes, facts=facts),
+                gateway_launch_home(probe, target, homes=homes, facts=facts),
+                scheduler_start_established(probe, target, homes=homes, facts=facts),
+                scheduler_launch_home(probe, target, homes=homes, facts=facts),
+            ) == (
+                scope.gateway_start_established(probe), scope.gateway_launch_home(probe),
+                scope.scheduler_start_established(probe), scope.scheduler_launch_home(probe),
+            )
+        assert _snapshot(root) == before

@@ -405,6 +405,13 @@ uv_bootstrap_target() {
     esac
 }
 
+# curl has no idle timeout of its own: a transfer that stalls mid-body waits
+# forever and never reaches the mirror fallback in ensure_uv. Below 1 KiB/s
+# for 30s counts as a stall, so curl exits 28 (a fallback status) instead.
+fetch_uv_archive() { # $1 = url, $2 = destination
+    curl -LsSf --connect-timeout 15 --speed-limit 1024 --speed-time 30 -o "$2" "$1"
+}
+
 # Provision uv for this host from the pinned pm/lock.json artifact. Stages
 # the EXACT artifact pm itself uses into the same store slot
 # (<store>/uv-<version>-<target>/, the store pm's store_root() resolves),
@@ -433,7 +440,7 @@ ensure_uv() {
         mkdir -p "$_tmp"
         local _fetched_from="$UV_PIN_URL"
         # Only network availability failures permit trying identical mirrored bytes.
-        if curl -LsSf "$UV_PIN_URL" -o "$_tmp/uv.tar.gz"; then
+        if fetch_uv_archive "$UV_PIN_URL" "$_tmp/uv.tar.gz"; then
             :
         else
             local _curl_status=$?
@@ -441,7 +448,7 @@ ensure_uv() {
                 5|6|7|18|22|28|52|55|56) ;;
                 *) rm -rf "$_tmp"; fail "failed to download pinned uv from $UV_PIN_URL (curl $_curl_status)" download_failed ;;
             esac
-            if [ -n "${UV_PIN_MIRROR:-}" ] && curl -LsSf "$UV_PIN_MIRROR" -o "$_tmp/uv.tar.gz"; then
+            if [ -n "${UV_PIN_MIRROR:-}" ] && fetch_uv_archive "$UV_PIN_MIRROR" "$_tmp/uv.tar.gz"; then
                 _fetched_from="$UV_PIN_MIRROR"
             else
                 rm -rf "$_tmp"

@@ -1,9 +1,9 @@
 name: hermes-lang-he
 repo: https://github.com/Adolanium/hermes-lang-he
-sha: 9e470ec786f5abf7c97d1939dd8898782a36d430
+sha: 88b9bf5db371ad9b481fbf71e33353b4f95151c0
 description: >-
-  Hebrew (עברית) language pack for Hermes — core CLI, gateway and tips (3,396 of
-  3,486 keys on main), TUI (1,331 of 1,356) and Desktop (5,153 of 5,245), with
+  Hebrew (עברית) language pack for Hermes — core CLI, gateway and tips (3,451 of
+  3,542 keys on main), TUI (1,427 of 1,451) and Desktop (5,946 of 6,045), with
   Desktop flipped right-to-left. Hermes bundles no Hebrew, so the pack ships all
   three catalogs; values identical to English and entries whose English wording
   depends on an argument (on/off, show/hide) are omitted so they fall back to
@@ -16,8 +16,8 @@ tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/Adolanium/hermes-lang-he#readme
-version: "0.1.0"
-image: https://raw.githubusercontent.com/Adolanium/hermes-lang-he/9e470ec786f5abf7c97d1939dd8898782a36d430/assets/catalog-banner.png
+version: "0.1.1"
+image: https://raw.githubusercontent.com/Adolanium/hermes-lang-he/88b9bf5db371ad9b481fbf71e33353b4f95151c0/assets/catalog-banner.png
 platforms: []
 capabilities:
   provides_tools: []

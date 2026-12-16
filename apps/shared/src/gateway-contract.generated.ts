@@ -753,7 +753,7 @@ export interface SharedMetricsStartupLatencyParams {
 export interface SharedMetricsStartupLatencyResult {
   ok: boolean
 }
-/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
+/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
 export interface SharedMetricsUpdateRunParams {
   profile?: string | null
   outcome: string
@@ -784,6 +784,10 @@ export interface SharedMetricsDesktopOnboardingParams {
   profile?: string | null
   step: string
   event: string
+}
+export interface SharedMetricsDesktopOnboardingResult {
+  ok?: boolean
+  recorded: boolean
 }
 /** ``signal`` quick_close|cancelled|setting_off_default|rage_click|undo|feature_disabled; ``target`` a closed code-defined id for that signal (area, flow, action, undo path, feature toggle); ``setting`` a config key for setting_off_default only (the value is never sent — the backend compares it to the default). */
 export interface SharedMetricsDesktopDislikeParams {
@@ -819,6 +823,7 @@ export interface SharedMetricsDesktopLongFramesParams {
   day: string
   frames?: SharedMetricsDesktopLongFrameCount[]
   visible_ms?: number
+  desktop_os?: 'linux' | 'macos' | 'windows' | null
 }
 /** Long animation frames counted in one duration bucket while the window was visible. */
 export interface SharedMetricsDesktopLongFrameCount {
@@ -856,6 +861,7 @@ export interface SharedMetricsDesktopConnectionSwitch {
 }
 export interface ModelOptionsParams {
   profile?: string | null
+  picker_usage?: boolean
   session_id?: string | null
   explicit_only?: boolean
   include_unconfigured?: boolean
@@ -928,6 +934,16 @@ export interface ProviderLimit {
 export interface ProviderUsage {
   windows?: ProviderUsageWindow[]
   accounts?: ProviderUsageAccount[] | null
+  last_known?: ProviderUsageLastKnown | null
+  on_demand?: boolean | null
+  unavailable?: boolean | null
+  model_shares?: ProviderUsageShare[] | null
+  display_mode?: 'low_only' | 'persistent' | null
+  precision?: number | null
+  warn_used_percent?: number | null
+  danger_used_percent?: number | null
+  show_unavailable?: boolean | null
+  summary_label?: string | null
 }
 /** One subscription usage window (``agent/account_usage.py::AccountUsageWindow``): e.g. the 5-hour session or the weekly cap, with how much of it is spent and when it rolls over (ISO). ``scope``: ``account`` — exhausting the window exhausts the whole login (Codex session/weekly, so a limited account's resets_at must wait for it); ``model`` — the window caps only one model family (Anthropic Opus/Sonnet weekly) and can never imply the account itself is out of quota. */
 export interface ProviderUsageWindow {
@@ -943,6 +959,19 @@ export interface ProviderUsageAccount {
   windows?: ProviderUsageWindow[]
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
+}
+/** ``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last good reading after a refresh that started later failed: a dated reference, never a live gauge. ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise; ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the reading reaches its bounded age and must no longer be shown, even if no new catalog arrives. */
+export interface ProviderUsageLastKnown {
+  windows: ProviderUsageWindow[]
+  as_of: string
+  expires_at: string
+  reason: 'throttled' | 'failed'
+  retry_at: string
+}
+/** One model's share of the usage so far: a proportion of one allowance, not a per-model cap. */
+export interface ProviderUsageShare {
+  model_id: string
+  percent: number
 }
 export interface ImageGenerateParams {
   prompt?: string | null
@@ -1006,7 +1035,7 @@ export interface GoalSnapshot {
   last_reason?: string | null
   wait_barrier?: WaitBarrierUntil | WaitBarrierTarget | null
 }
-/** ``hermes_cli/goals.py::GoalContract.to_dict``. */
+/** ``hermes_cli/goals/manager.py::GoalContract.to_dict``. */
 export interface GoalContractSnapshot {
   outcome?: string
   verification?: string
@@ -2498,6 +2527,7 @@ export interface VaultItem {
   identifier_type?: string | null
   has_otp?: boolean | null
   allowed_origins?: string[] | null
+  revision?: number | null
   backend: string
 }
 export interface VaultSourcesResult {
@@ -2563,10 +2593,11 @@ export type VaultKind = 'login' | 'payment' | 'address'
 export interface VaultAddResult {
   id: string
 }
-/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. */
+/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to reject outdated edits (5195). */
 export interface VaultUpdateParams {
   profile?: string | null
   id?: string | null
+  expected_revision?: number | null
   label?: string | null
   origin?: string | null
   secret?: Record<string, unknown> | null
@@ -3046,6 +3077,7 @@ export interface PromptSubmitParams {
   surface?: string | null
   voice_context?: string | null
   voice_turn?: boolean | null
+  voice_aside?: VoiceAside | null
   title_preview?: string | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
@@ -3054,6 +3086,11 @@ export interface PromptSubmitParams {
   confirm_empty_truncate?: boolean | null
   confirm_deep_truncate?: boolean | null
   rebind_survivor_row_ids?: number[] | null
+}
+/** Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` / ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live voice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice Chat, where Hermes still owes the spoken answer. */
+export interface VoiceAside {
+  spoken: boolean
+  mode?: 'live' | 'chained' | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -3092,6 +3129,33 @@ export interface ImageAttachParams {
 }
 /** ``content_base64`` (or the ``data`` alias) carries the bytes; ``filename`` / ``ext`` only hint the extension — magic bytes decide. */
 export interface ImageAttachBytesParams {
+  session_id: string
+  profile?: string | null
+  content_base64?: string | null
+  data?: string | null
+  filename?: string | null
+  ext?: string | null
+}
+export interface MediaAttachParams {
+  session_id: string
+  profile?: string | null
+  path: string
+}
+/** ``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn (``agent/media_input.py`` decides native parts vs a path note at submit). */
+export interface AttachedMediaResult {
+  attached: boolean
+  kind?: 'audio' | 'video' | null
+  path?: string | null
+  mime?: string | null
+  name?: string | null
+  count?: number | null
+  bytes?: number | null
+  remainder?: string | null
+  text?: string | null
+  message?: string | null
+}
+/** ``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` / ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams). */
+export interface MediaAttachBytesParams {
   session_id: string
   profile?: string | null
   content_base64?: string | null
@@ -3279,8 +3343,10 @@ export interface VoiceRecordResult {
   reason?: string | null
 }
 export type VoiceRecordStatus = 'recording' | 'stopped' | 'busy'
+/** ``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off). */
 export interface VoiceTtsParams {
-  text: string
+  text?: string
+  stop?: boolean
   profile?: string | null
 }
 export interface VoiceTtsResult {
@@ -3293,8 +3359,9 @@ export interface WakeStartParams {
   client_capture?: boolean | null
   session_id?: string | null
   profile?: string | null
+  persist_if?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -3303,9 +3370,19 @@ export interface WakeStartResult {
   provider?: string | null
   owner_surface?: string | null
   enabled_persisted?: boolean | null
+  persist_error?: string | null
+  persist_if?: string | null
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null
+  unheard?: WakeUnheardPhrase[] | null
+}
+/** ``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword). */
+export interface WakeUnheardPhrase {
+  phrase: string
+  profile: string
+  reason: string
+  taken_by?: string | null
 }
 export interface WakeStopParams {
   persist?: boolean | null
@@ -3332,7 +3409,7 @@ export interface WakeStatusParams {
   client_capture?: boolean | null
   profile?: string | null
 }
-/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``). */
+/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure. */
 export interface WakeStatusResult {
   listening: boolean
   owned_by_caller: boolean
@@ -3345,10 +3422,12 @@ export interface WakeStatusResult {
   hint: string
   enabled: boolean
   audio_silent: boolean
+  engine_error?: string
   capture: string
   local_input_available: boolean
   sample_rate: number
   frame_length: number
+  unheard?: WakeUnheardPhrase[] | null
 }
 /** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {
@@ -3625,6 +3704,7 @@ export interface SessionTitleParams {
   session_id: string
   profile?: string | null
   title?: string | null
+  voice_chat?: boolean | null
 }
 export interface SessionTitleResult {
   title: string
@@ -3911,6 +3991,7 @@ export interface SessionCorrectionParams {
   session_id: string
   profile?: string | null
   text: string
+  voice_aside?: VoiceAside | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4397,17 +4478,19 @@ export interface ReloadEnvParams {
 export interface ReloadEnvResult {
   updated: number
 }
-/** Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``); ``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing). */
+/** Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``); a typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing). */
 export interface ReloadMcpParams {
   session_id?: string | null
   confirm?: boolean
   always?: boolean
+  answer?: string | null
   rev?: string | null
 }
-/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs. */
+/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs; ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``: the config revision the servers now hold, ``""`` when the config changed during every pass so none is known loaded (absent: the revision asked for). */
 export interface ReloadMcpResult {
   status: ReloadMcpStatus
   message?: string | null
+  opted_out?: boolean | null
   loaded_rev?: string | null
   coalesced?: boolean | null
   turn_isolation?: boolean | null
@@ -4416,7 +4499,7 @@ export interface ReloadMcpResult {
   unavailable?: string[] | null
   session_servers?: string[] | null
 }
-export type ReloadMcpStatus = 'confirm_required' | 'reloaded'
+export type ReloadMcpStatus = 'confirm_required' | 'cancelled' | 'reloaded'
 export type ReloadMcpSession = 'applied' | 'unchanged' | 'busy'
 /** ``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size`` apply to ``browse``. */
 export interface SkillsManageParams {
@@ -4767,6 +4850,7 @@ export interface PluginsManageResult {
   unchanged?: boolean | null
   restart_required?: boolean | null
   gateway_reloaded?: boolean | null
+  platforms_restarted?: string[] | null
   activation?: PluginActivation | null
   cleared_memory_provider?: boolean | null
   name?: string | null
@@ -4848,7 +4932,7 @@ export interface PluginSettingField {
   has_value?: boolean | null
 }
 export type PluginSettingFieldType = 'string' | 'number' | 'boolean' | 'enum' | 'secret' | 'json'
-/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). */
+/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving). */
 export interface PluginActivation {
   name: string
   key: string
@@ -4858,10 +4942,12 @@ export interface PluginActivation {
   missing_dependencies?: string[]
   missing_in?: PluginRestartTarget[]
   load_error?: string | null
+  dashboard_api_failed?: string[]
 }
 export interface PluginLiveNow {
   mcp_servers?: PluginLiveServer[]
   skills?: PluginLiveSkill[]
+  dashboard_apis?: string[]
 }
 /** One plugin MCP server connected at activation: its callable tool names, or the reason it did not connect. */
 export interface PluginLiveServer {
@@ -5001,6 +5087,29 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface GroupsListAllResult {
+  rooms: ListedProfileRoom[]
+  next_offset: number | null
+  unread_profiles?: string[] | null
+}
+export interface ListedProfileRoom {
+  room_id: string
+  name: string
+  members: RoomMember[]
+  authority_gateway_id: string
+  authority_epoch: number
+  revision: number
+  created_at: number
+  updated_at: number
+  idempotent?: boolean
+  disbanded_at?: number | null
+  latest_seq?: number | null
+  adopted?: boolean | null
+  claim_event?: RoomEvent | null
+  authority_claim?: RoomEvent | null
+  event?: RoomEvent | null
+  profile: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5046,7 +5155,7 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
-/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
+/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
 export interface SessionMutateParams {
   session_id: string
   request_id: string
@@ -5074,6 +5183,18 @@ export interface SessionPruneResult {
   routing_deleted?: number | null
   skipped?: number | null
   skipped_ids?: string[] | null
+}
+/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+export interface PromptHistoryListResult {
+  entries: string[]
+}
+export interface PromptHistoryAddParams {
+  profile?: string | null
+  text: string
+}
+export interface PromptHistoryAddResult {
+  ok: boolean
+  remembered: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -5632,6 +5753,7 @@ export interface CanonicalCorrectionParams {
   session_id: string
   execution_generation: number
   text: string
+  voice_aside?: VoiceAside | null
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5689,6 +5811,7 @@ export interface CanonicalSubmitParams {
   voice_context?: string | null
   interrupted?: boolean
   voice_turn?: boolean
+  voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
   turn_author?: CanonicalTurnAuthor | null
@@ -5736,6 +5859,7 @@ export interface CanonicalReplaceQueuedParams {
   admission_id: string
   submission_id: string
   text: string
+  surface?: 'desktop' | 'tui' | 'cli' | null
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
@@ -6279,6 +6403,7 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  reply_surface?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -6400,6 +6525,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  unsaved?: string | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -6914,6 +7040,8 @@ export interface RpcMethods {
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
   /** List rooms hosted by this gateway, most recently changed first. */
   'groups.list': { params: GroupsListParams; result: GroupsListResult }
+  /** List rooms across this backend's profiles, each tagged with the profile that stores it. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** A monotonic room-log delta after since_seq, bounded by count and page bytes. */
   'groups.log': { params: GroupsLogParams; result: GroupsLogResult }
   /** Replace the local roster of an idle hosted room while preserving the room and its history. */
@@ -6954,7 +7082,7 @@ export interface RpcMethods {
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
   'image.attach_bytes': { params: ImageAttachBytesParams; result: AttachedImageResult }
-  /** Drop a queued image before the turn is sent. */
+  /** Drop a queued image or audio/video clip before the turn is sent. */
   'image.detach': { params: ImageDetachParams; result: ImageDetachResult }
   /** Generate an image through the tool's provider dispatcher and hand the renderer a data URL. */
   'image.generate': { params: ImageGenerateParams; result: ImageGenerateResult }
@@ -6998,6 +7126,10 @@ export interface RpcMethods {
   'mcp.servers.status': { params: ProfileParams; result: McpServersStatusResult }
   /** Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok. */
   'mcp.servers.test': { params: McpServersTestParams; result: McpServersTestResult }
+  /** Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither. */
+  'media.attach': { params: MediaAttachParams; result: AttachedMediaResult }
+  /** Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach. */
+  'media.attach_bytes': { params: MediaAttachBytesParams; result: AttachedMediaResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
@@ -7208,8 +7340,8 @@ export interface RpcMethods {
   'shared_metrics.desktop_friction': { params: SharedMetricsDesktopFrictionParams; result: OkResult }
   /** Record one finished Desktop day's long-frame histogram (uncapped); recorded=false keeps it for a retry. */
   'shared_metrics.desktop_long_frames': { params: SharedMetricsDesktopLongFramesParams; result: SharedMetricsDesktopDailyResult }
-  /** Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on). */
-  'shared_metrics.desktop_onboarding': { params: SharedMetricsDesktopOnboardingParams; result: OkResult }
+  /** Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry. */
+  'shared_metrics.desktop_onboarding': { params: SharedMetricsDesktopOnboardingParams; result: SharedMetricsDesktopOnboardingResult }
   /** Write both shared-metrics opt-ins at once (send requires collection) and reconcile consent windows. */
   'shared_metrics.set': { params: SharedMetricsSetParams; result: SharedMetricsConsentResult }
   /** Count one user-typed slash command (fire-and-forget; a no-op unless shared metrics are on). */
@@ -7381,6 +7513,7 @@ export const RPC_METHODS = [
   'groups.disband',
   'groups.discard',
   'groups.list',
+  'groups.list_all',
   'groups.log',
   'groups.members.update',
   'groups.peer.invite',
@@ -7423,6 +7556,8 @@ export const RPC_METHODS = [
   'mcp.servers.set_api_key',
   'mcp.servers.status',
   'mcp.servers.test',
+  'media.attach',
+  'media.attach_bytes',
   'message.react',
   'model.disconnect',
   'model.options',
@@ -7613,6 +7748,8 @@ export interface CanonicalRpcMethods {
   'groups.create': { params: CanonicalRoomCreateParams; result: GroupsCreateResult }
   /** Discard one indeterminate room task after explicit user confirmation. */
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
+  /** Host scoped: list visible rooms across served local profiles, most recently changed first. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
@@ -7630,6 +7767,10 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
+  'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out. */
+  'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
@@ -7703,6 +7844,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.attachment.upload',
   'groups.create',
   'groups.discard',
+  'groups.list_all',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',
@@ -7713,6 +7855,8 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'prompt.cancel',
+  'prompt.history.add',
+  'prompt.history.list',
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
@@ -7879,6 +8023,8 @@ export interface BackendGatewayEventMap {
   'moa.progress': MoaProgressPayload
   /** One MoA reference model's output. */
   'moa.reference': MoaReferencePayload
+  /** A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options. */
+  'model_catalog.changed': ChangeSignalPayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
   /** Withdraw the notice with this key. */
@@ -8014,6 +8160,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.phase',
   'moa.progress',
   'moa.reference',
+  'model_catalog.changed',
   'notice',
   'notification.clear',
   'notification.show',

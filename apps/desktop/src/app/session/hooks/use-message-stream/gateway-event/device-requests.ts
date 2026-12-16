@@ -8,15 +8,16 @@ import {
 
 import type { ScopedServerRequest } from '@/store/gateway'
 import { forgetServerRequest, hasOpenServerRequest, rememberServerRequest } from '@/store/server-requests'
-import { isThisDevice, loadUserDevice, parkDeviceConsent, userDeviceBridge } from '@/store/user-device'
+import { isThisDevice, loadUserDevice, userDeviceBridge } from '@/store/user-device'
 
-import { declineIfSessionStopped, type Handler, markNeedsInput, str } from './server-request-context'
+import { declineIfSessionStopped, type Handler } from './server-request-context'
 
 /**
  * The `device.*` server requests: a remote agent acting on this computer. Electron main judges
  * every one (that agent's mode, grant, device id); this module relays them with the agent each
- * came from (its connection and profile) and, in Ask mode, parks the consent card. A request naming another device id is declined (4404) — it was meant for the
- * window of another computer that declared on the same session.
+ * came from (its connection and profile). Whether a command may run was already settled by the
+ * backend's command approvals. A request naming another device id is declined (4404) — it was meant
+ * for the window of another computer that declared on the same session.
  */
 
 type Bridge = NonNullable<ReturnType<typeof userDeviceBridge>>
@@ -61,6 +62,20 @@ const params = <T>(request: ScopedServerRequest) => request.params as unknown as
 const agentOf = (request: ScopedServerRequest): UserDeviceAgent =>
   requestUserDeviceAgent(request.connectionId, request.params)
 
+const relayed =
+  (call: (bridge: Bridge, request: ScopedServerRequest) => Promise<UserDeviceAnswer<object>>): Handler =>
+  ({ request }) => {
+    void bridgeFor(request).then(async bridge => {
+      if (bridge) {
+        relay(request, await call(bridge, request))
+      }
+    })
+  }
+
+/**
+ * Main answers at once (Off: denied, On: a grant). A chat stopped, or a request withdrawn, while the bridge
+ * round trips were out never receives the grant: its tool must not start after Stop.
+ */
 const deviceAuthorize: Handler = ctx => {
   const { request } = ctx
 
@@ -71,7 +86,6 @@ const deviceAuthorize: Handler = ctx => {
   // Open before the bridge round trips, so a `request.cancel` during them forgets it.
   rememberServerRequest(request)
 
-  // Withdrawn (`request.cancel`, already forgotten) or the chat was stopped meanwhile: no card.
   const gone = () => {
     if (!hasOpenServerRequest(request.id)) {
       return true
@@ -103,35 +117,10 @@ const deviceAuthorize: Handler = ctx => {
       return
     }
 
-    if (!answer.ok || !('ask' in answer.result)) {
-      forgetServerRequest(request.id)
-      relay(request, answer)
-
-      return
-    }
-
-    parkDeviceConsent({
-      agent: agentOf(request),
-      detail: str(request.params.detail),
-      requestId: request.id,
-      sessionId: ctx.sessionId,
-      summary: str(request.params.summary),
-      tool: str(request.params.tool),
-      toolCallId: str(request.params.tool_call_id) || null
-    })
-    markNeedsInput(ctx)
+    forgetServerRequest(request.id)
+    relay(request, answer)
   })
 }
-
-const relayed =
-  (call: (bridge: Bridge, request: ScopedServerRequest) => Promise<UserDeviceAnswer<object>>): Handler =>
-  ({ request }) => {
-    void bridgeFor(request).then(async bridge => {
-      if (bridge) {
-        relay(request, await call(bridge, request))
-      }
-    })
-  }
 
 export const DEVICE_REQUEST_HANDLERS: Record<string, Handler> = {
   'device.authorize': deviceAuthorize,

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from agent.completion_notices.awaiting import release, take_ready
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
@@ -28,6 +29,7 @@ from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
+from gateway import run_notifications_ledger as _ledger
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -1160,31 +1162,40 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 return False
         return True
 
-    async def _preflight_completion_delivery(self, evt: dict) -> _CompletionClaim:
+    async def _preflight_completion_delivery(self, evt: dict, claim: Optional[_CompletionClaim] = None) -> _CompletionClaim:
         """Claim the durable row (async delegations) and verify the target before adapter acceptance.
 
         Adapter acceptance is not proof of delivery: the inner resolver can still fail closed inside
         the pipeline after acceptance, falsely acking the durable row. Verifying first gives drops an
-        honest durable disposition.
+        honest durable disposition. Fills the caller's ``claim`` as it goes, so a cancel or error after
+        the durable claim still leaves its id for the caller's settle.
         """
-        claim = self._CompletionClaim()
+        claim = claim if claim is not None else self._CompletionClaim()
         evt_type = evt.get("type")
         if evt_type == "async_delegation" and not await self._completion_delivery_ready(evt):
             claim.proceed, claim.early_result = False, False
             return claim
         # An interim per-task notice shares the batch's delegation_id but is not the durable
         # completion; claiming that row here would acknowledge the FINAL result before it exists.
-        if evt_type == "async_delegation" and not evt.get("task_failure_notice"):
-            claim.delegation_id = str(evt.get("delegation_id") or "")
-            if claim.delegation_id:
+        from agent.subagents.background import is_interim_delegation_event
+        if evt_type == "async_delegation" and not is_interim_delegation_event(evt):
+            delegation_id = str(evt.get("delegation_id") or "")
+            if delegation_id:
                 try:
-                    from agent.subagents.background import claim_completion_delivery
-                    claim.claim_id = f"gateway:{id(self)}:{__import__('uuid').uuid4().hex}"
-                    if not claim_completion_delivery(claim.delegation_id, claim.claim_id):
+                    from agent.subagents import background as async_delegation
+                    claim_id = f"gateway:{id(self)}:{__import__('uuid').uuid4().hex}"
+                    # Until it returns, _ledger.claim owns a cancelled claim's cleanup; the caller's
+                    # settle takes over only a claim that is already held.
+                    if not await _ledger.claim(
+                        self._settle_durable_claim,
+                        lambda: claim_id if async_delegation.claim_completion_delivery(delegation_id, claim_id) else None,
+                        delegation_id,
+                    ):
                         claim.proceed = False
                         return claim
+                    claim.delegation_id, claim.claim_id = delegation_id, claim_id
                 except Exception as exc:
-                    logger.warning("Could not claim durable async completion %s: %s", claim.delegation_id, exc)
+                    logger.warning("Could not claim durable async completion %s: %s", delegation_id, exc)
                     claim.proceed, claim.early_result = False, False
                     return claim
         elif evt_type != "completion":
@@ -1207,8 +1218,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     "terminally dropping delivery (result remains in the delegation records).",
                     claim.delegation_id or "<legacy>", parent_session_id,
                 )
-                if claim.claim_id:
-                    self._settle_durable_claim("drop", claim.delegation_id, claim.claim_id)
+                await _ledger.settle_claims(
+                    self._settle_durable_claim, [("drop", claim.delegation_id, claim.claim_id)])
             else:
                 logger.warning(
                     "Background process %s completion targets "
@@ -1293,7 +1304,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         claim = self._CompletionClaim()
         accepted = identity_claimed = refused = False
         try:
-            claim = await self._preflight_completion_delivery(evt)
+            claim = await self._preflight_completion_delivery(evt, claim)
             if not claim.proceed:
                 return claim.early_result
             if getattr(self, 'session_authority', None) is not None:
@@ -1332,11 +1343,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 with self._completion_delivery_lock:
                     self._completion_deliveries_inflight.discard(identity)
             operation = "complete" if accepted else "defer" if refused or claim.defer else "release"
-            if claim.claim_id:
-                self._settle_durable_claim(operation, claim.delegation_id, claim.claim_id)
-            for sibling, claim_id in sibling_claims:
-                if claim_id:
-                    self._settle_durable_claim(operation, sibling["delegation_id"], claim_id)
+            await _ledger.settle_claims(self._settle_durable_claim, [
+                (operation, claim.delegation_id, claim.claim_id),
+                *((operation, str(sibling.get("delegation_id") or ""), claim_id) for sibling, claim_id in sibling_claims),
+            ])
             if accepted and sibling_claims:
                 self._record_coalesced_completion_siblings([event for event, _claim_id in sibling_claims])
 
@@ -1571,17 +1581,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         for evt, _text in deliverable:
             if not await self._completion_delivery_ready(evt):
                 return False
-        from agent.subagents.background import claim_event_delivery
         primary_evt, primary_text = deliverable[0]
-        blocks = [primary_text]
-        siblings: list[tuple[dict, str]] = []
-        for evt, synth_text in deliverable[1:]:
-            claim_id = claim_event_delivery(evt, f"gateway-batch:{id(self)}")
-            if claim_id is None:
-                # Another consumer owns this row: keep it out of our text so it is never double-injected.
-                continue
-            siblings.append((evt, claim_id))
-            blocks.append(synth_text)
+        claimed = await _ledger.claim_async_delegation_siblings(self, deliverable[1:])
+        if claimed is None:
+            return False
+        siblings = [(evt, claim_id) for evt, _text, claim_id in claimed]
+        blocks = [primary_text, *(text for _evt, text, _claim_id in claimed)]
         if not siblings:
             return await self._deliver_completion_notification(primary_text, primary_evt)
         header = (
@@ -1654,62 +1659,65 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         consumer; both must progress without a later foreground turn.
         """
         await asyncio.sleep(3)  # let platforms finish connecting
-        from agent.subagents.background import ORPHAN_SWEEP_INTERVAL_S
+        from agent.subagents import background as async_delegation
         from terminal_backends.process_registry import process_registry as _pr
-        last_orphan_sweep = None
         while self._running:
+            # Retain the sweep across watcher restarts but exclude it from idle checks.
+            sweep = getattr(self, "_orphan_sweep_task", None)
+            now = time.monotonic()
+            if (sweep is None or sweep.done()) and (
+                now - getattr(self, "_orphan_sweep_finished_at", float("-inf")) >= async_delegation.ORPHAN_SWEEP_INTERVAL_S
+            ):
+                sweep = asyncio.create_task(_ledger.run_orphan_sweep(self, time.monotonic))
+                sweep._hermes_supervised_watcher = True  # ty: ignore[missing-attribute]  # asyncio.Task marker
+                self._orphan_sweep_task = self._retain_background_task(sweep)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                done, _ = await asyncio.wait({sweep}, timeout=_ledger.WATCHER_WAIT_S)
+                if not done:
+                    logger.debug("Orphaned async completion sweep still running; continuing queue drain")
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
-                # Completions whose owner process died while this gateway runs (#97202).
-                if last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S:
-                    last_orphan_sweep = time.monotonic()
-                    await asyncio.to_thread(self._sweep_orphaned_completion_ledgers)
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
-                requeue = []
-                async_events = []
-                while not _pr.completion_queue.empty():
-                    try:
-                        evt = _pr.completion_queue.get_nowait()
-                    except Exception:
-                        break
-                    (async_events if evt.get("type") == "async_delegation" else requeue).append(evt)
+                # Every drained completion stays held until it is back on the queue or its batch's
+                # delivery ends, so neither a stop gate, the orphan sweep nor an owner reaper sees it gone.
+                ready = take_ready(_pr.completion_queue, 0)
+                async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
+                requeue = [evt for evt in ready if evt.get("type") != "async_delegation"]
                 for evt in requeue:
                     _pr.completion_queue.put(evt)
+                release(requeue)
                 # A fan-out finishing together yields N completions for one session; group by full route +
                 # parent session so each group becomes ONE consolidated turn.
                 # A same-tick drain often carries several completions for the SAME originating session (a
                 # fan-out of background subagents finishing together). Events for different sessions never
                 # coalesce. See #70300.
-                groups: dict[tuple[str, ...], list[dict]] = {}
-                # Dequeued but not yet admitted: a restart waiting for idle still counts these.
-                self._async_notices_in_delivery = list(async_events)
-                try:
+                # Delivery runs as one retained task so a ledger claim stuck behind a held SQLite lock
+                # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
+                # completions that arrive meanwhile wait on the queue for the next batch.
+                delivery = getattr(self, "_async_delivery_task", None)
+                if delivery is not None and not delivery.done():
                     for evt in async_events:
-                        self._enrich_async_delegation_routing(evt)
-                        groups.setdefault(self._event_route_key(evt, self._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
-                    await self._deliver_async_delegation_groups(groups, _pr)
-                finally:
-                    self._async_notices_in_delivery = []
-            await asyncio.sleep(interval)
-
-    async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:
-        """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
-        for group in groups.values():
-            if any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
-                for evt in group:
-                    _pr.completion_queue.put(evt)
-                continue
-            try:
-                delivered = await self._deliver_async_delegation_group(group)
-                if delivered is False:
-                    self._back_off_refused_completions(group)
-                    for evt in group:
                         _pr.completion_queue.put(evt)
-            except Exception as e:
-                for evt in group:
-                    _pr.completion_queue.put(evt)
-                logger.error("Async delegation injection error: %s", e, exc_info=True)
+                    release(async_events)
+                    # Give the batch still in delivery up to WATCHER_WAIT_S of this tick.
+                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
+                elif async_events:
+                    delivery = _ledger.start_async_delivery(self, async_events, _pr, time.monotonic)
+                    # Not a supervised watcher: a batch in delivery is live work, so it keeps a scale-to-zero
+                    # gateway awake until the result is delivered.
+                    self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
+            await asyncio.sleep(interval)
+        # A stop lets the batch already in delivery finish, for up to 5 s.
+        delivery = getattr(self, "_async_delivery_task", None)
+        if delivery is not None and not delivery.done():
+            await asyncio.wait({delivery}, timeout=5.0)
+
+    @staticmethod
+    def _delegation_ledger_ops_live(budget: float) -> int:
+        """Delegation-ledger ops (claims, settles, late defers, the orphan sweep) still running after up to
+        ``min(budget, 1 s)``; they write through the shared store writer, so shutdown keeps state.db open (#101093)."""
+        return _ledger.quiesce(min(budget, 1.0))
 
     @staticmethod
     def _back_off_refused_completions(group: list[dict]) -> None:
@@ -1878,6 +1886,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if exit != 0) / off."""
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        from gateway.session_finite import held_for_finite_turn
         session_id = watcher["session_id"]
         interval = watcher["check_interval"]
         platform_name = watcher.get("platform", "")
@@ -1913,6 +1922,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             current_output_len = len(session.output_buffer)
             has_new_output = current_output_len > last_output_len
             last_output_len = current_output_len
+            if session.exited and held_for_finite_turn(session_id):
+                continue  # the finite turn that started it takes the completion; recheck once it ends
             if session.exited:
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).

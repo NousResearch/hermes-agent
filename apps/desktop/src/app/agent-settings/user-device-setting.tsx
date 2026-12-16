@@ -1,13 +1,12 @@
-import { agentUserDeviceMode, USER_DEVICE_MODES, type UserDeviceMode, type UserDeviceState } from '@hermes/shared'
+import { agentUserDeviceMode, type UserDeviceState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { reachesOtherMachine } from '@/api/client'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
@@ -15,7 +14,6 @@ import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
 
-import { CONTROL_TEXT } from '../settings/constants'
 import { ListRow } from '../settings/primitives'
 import { SettingsCard, SettingsGroup } from '../settings/settings-card'
 
@@ -87,16 +85,11 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
   )
 }
 
-/**
- * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
- * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is on (Ask
- * every time). Electron only, and only for an agent on another machine: one on this computer already
- * acts here, and the Webapp has no bridge.
- */
-export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
+/** One agent's "This computer" setting, or null where it does not apply: outside Electron, for an agent on
+ *  this computer (it already acts here), and until main has reported the setting. */
+export function useAgentUserDevice(owner: AgentRouteOwner) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
-  const redesign = usePortalShell()
   const state = useStore($userDevice)
   const primary = useStore($connection)
   const roster = useStore($fleetRoster)
@@ -117,37 +110,56 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     return null
   }
 
-  const modeLabel: Record<UserDeviceMode, string> = copy.modes
+  return {
+    on: agentUserDeviceMode(state, agent) === 'on',
+    pending: agent.profile === null,
+    setOn: (on: boolean) =>
+      void setUserDeviceMode(agent, on ? 'on' : 'off').catch(error => notifyError(error, copy.failed)),
+    state
+  }
+}
+
+export function UserDeviceSwitch({
+  device,
+  label
+}: {
+  device: NonNullable<ReturnType<typeof useAgentUserDevice>>
+  /** The title of the row it sits on: its accessible name. */
+  label: string
+}) {
+  return (
+    <Switch
+      aria-label={label}
+      checked={device.on}
+      data-slot="user-device-mode"
+      disabled={device.pending}
+      onCheckedChange={device.setOn}
+    />
+  )
+}
+
+/**
+ * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
+ * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is On, and its
+ * commands go through the agent's own command approvals like any other. Electron only, and only for an
+ * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
+ */
+export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const copy = t.settings.gateway.userDevice
+  const redesign = usePortalShell()
+  const device = useAgentUserDevice(owner)
+
+  if (!device) {
+    return null
+  }
 
   return (
     <SettingsGroup title={copy.section}>
       <SettingsCard>
         <ListRow
-          action={
-            <Select
-              disabled={agent.profile === null}
-              onValueChange={value =>
-                void setUserDeviceMode(agent, value as UserDeviceMode).catch(error => notifyError(error, copy.failed))
-              }
-              value={agentUserDeviceMode(state, agent)}
-            >
-              <SelectTrigger
-                aria-label={copy.title}
-                className={cn('min-w-44', CONTROL_TEXT)}
-                data-slot="user-device-mode"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {USER_DEVICE_MODES.map(mode => (
-                  <SelectItem key={mode} value={mode}>
-                    {modeLabel[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-          below={<UserDeviceStatus state={state} />}
+          action={<UserDeviceSwitch device={device} label={copy.title} />}
+          below={<UserDeviceStatus state={device.state} />}
           description={copy.description}
           title={copy.title}
           wide={redesign}

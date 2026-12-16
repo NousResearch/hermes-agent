@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
-from .._schema import TITLE_SOURCE_USER
+from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
 from ._runtime import _epoch, _json, _sqlite_text, _text, replay_mutation_receipt
 
 
@@ -138,13 +138,16 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     affected = set()
     result = {}
     for key, value in payload.items():
-        if key == 'title':
+        if key == 'voice_chat':
+            affected.update(_mark_voice_chat(conn, _compression_tip_on(holder, conn, session_id)))
+        elif key == 'title':
             # The listing shows a compressed conversation under its live tip's title, so a rename
             # addressed to an ended segment (a stale tab/row) lands there. Every segment can rename
             # that tip, so a committed rename advances the whole lineage's revision, as the
             # lineage-wide flags below do: a client holding any segment's older copy refuses.
             tip = _compression_tip_on(holder, conn, session_id)
-            written = _set_session_title_in_transaction(holder, conn, tip, value, source=TITLE_SOURCE_USER)
+            written = (_title_voice_chat(holder, conn, tip, value) if payload.get('voice_chat')
+                       else _set_session_title_in_transaction(holder, conn, tip, value, source=TITLE_SOURCE_USER))
             # A row the uniqueness rule freed the name from (an empty chat, a retired Bot Chat) changed too.
             affected.update(written)
             if written:
@@ -290,3 +293,22 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
     detached = _attach_import_parents(conn, parents) + len(foreign)
     return set(imported), {'ok': True, 'imported': len(imported), 'skipped': len(skipped),
         'imported_ids': imported, 'skipped_ids': skipped, 'detached': detached, 'errors': []}
+
+
+def _mark_voice_chat(conn, session_id):
+    """Mark a voice-only chat (``_voice_chat`` in ``model_config``): the listing admits it with no message."""
+    changed = conn.execute(
+        "UPDATE sessions SET model_config = json_set(CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,"
+        " '$._voice_chat', json('true')) WHERE id = ?", (session_id,)).rowcount
+    return [session_id] if changed else []
+
+
+def _title_voice_chat(holder, conn, session_id, title):
+    """A voice-only chat's name at ``derived`` authority, through the same title rules as a rename: a later
+    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``."""
+    from ..conversation._store.titles import _set_session_title_in_transaction
+    try:
+        return _set_session_title_in_transaction(holder, conn, session_id, title, source=TITLE_SOURCE_DERIVED)
+    except ValueError:
+        return _set_session_title_in_transaction(
+            holder, conn, session_id, next_title_in_lineage(conn, title), source=TITLE_SOURCE_DERIVED)

@@ -245,6 +245,7 @@ class LoadedPlugin:
     # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
     missing_dependencies: Optional[tuple[str, ...]] = None
     dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
+    revision: Optional[str] = None  # plugins_revision.plugin_revision: its code as this load read it
 
 
 def _resolve_hook_callback_timeout() -> float:

@@ -10,7 +10,6 @@ time, or an operator who listed only their npub is rejected with
 import pytest
 
 from gateway.config import Platform
-from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.session import SessionSource
 
 # Chip's public identity (public information, not a secret) — the same pair
@@ -35,23 +34,6 @@ def _isolate_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-@pytest.fixture
-def buzz_registered():
-    """Register a minimal Buzz platform entry (allowed_users_env contract)."""
-    platform_registry.register(
-        PlatformEntry(
-            name="buzz",
-            label="Buzz",
-            adapter_factory=lambda cfg: None,
-            check_fn=lambda: True,
-            allowed_users_env="BUZZ_ALLOWED_USERS",
-            allow_all_env="BUZZ_ALLOW_ALL_USERS",
-        )
-    )
-    yield
-    platform_registry.unregister("buzz")
-
-
 def _make_runner():
     from gateway.run import GatewayRunner
 
@@ -71,35 +53,35 @@ def _make_source(user_id: str, chat_type: str = "dm"):
     )
 
 
-def test_npub_only_allowlist_authorizes_hex_identity(monkeypatch, buzz_registered):
+def test_npub_only_allowlist_authorizes_hex_identity(monkeypatch):
     """The reported bug: listing only the npub must authorize the hex pubkey."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_NPUB)
     runner = _make_runner()
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_hex_only_allowlist_still_authorizes(monkeypatch, buzz_registered):
+def test_hex_only_allowlist_still_authorizes(monkeypatch):
     """Existing hex-only allowlists keep working unchanged."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_PUBKEY)
     runner = _make_runner()
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_mixed_npub_and_hex_allowlist_authorizes(monkeypatch, buzz_registered):
+def test_mixed_npub_and_hex_allowlist_authorizes(monkeypatch):
     """Both forms in one allowlist authorize the same identity."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", f"{SELF_NPUB},{SELF_PUBKEY}")
     runner = _make_runner()
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_npub_allowlist_still_denies_other_user(monkeypatch, buzz_registered):
+def test_npub_allowlist_still_denies_other_user(monkeypatch):
     """Normalization must not turn into fail-open for unrelated senders."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_NPUB)
     runner = _make_runner()
     assert runner._is_user_authorized(_make_source(OTHER_PUBKEY)) is False
 
 
-def test_uppercase_npub_allowlist_authorizes(monkeypatch, buzz_registered):
+def test_uppercase_npub_allowlist_authorizes(monkeypatch):
     """npub entries are case-insensitive, like the adapter's own decoder."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_NPUB.upper())
     runner = _make_runner()
@@ -160,32 +142,32 @@ def _make_runner_with_adapter(extra: dict):
     return runner
 
 
-def test_config_only_npub_allowlist_authorizes_single_profile(buzz_registered):
+def test_config_only_npub_allowlist_authorizes_single_profile():
     """#82871 repro: npub listed ONLY in config.extra.allowed_users (no env
     var at all) must authorize the sender's hex pubkey."""
     runner = _make_runner_with_adapter({"allowed_users": [SELF_NPUB]})
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_config_only_hex_allowlist_authorizes_single_profile(buzz_registered):
+def test_config_only_hex_allowlist_authorizes_single_profile():
     runner = _make_runner_with_adapter({"allowed_users": [SELF_PUBKEY]})
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_config_only_allowlist_still_denies_unlisted_sender(buzz_registered):
+def test_config_only_allowlist_still_denies_unlisted_sender():
     """Consulting the adapter allowlist must not fail open."""
     runner = _make_runner_with_adapter({"allowed_users": [SELF_NPUB]})
     assert runner._is_user_authorized(_make_source(OTHER_PUBKEY)) is False
 
 
-def test_env_allowlist_hex_entry_is_compared_as_written(monkeypatch, buzz_registered):
+def test_env_allowlist_hex_entry_is_compared_as_written(monkeypatch):
     """BUZZ_ALLOWED_USERS hex entries are not passed through the adapter's normalizer."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_PUBKEY.upper())
     runner = _make_runner_with_adapter({})
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is False
 
 
-def test_config_only_empty_allowlist_keeps_default_deny(buzz_registered):
+def test_config_only_empty_allowlist_keeps_default_deny():
     """No allowlist anywhere: the default-deny is preserved (SECURITY.md §2.6)."""
     runner = _make_runner_with_adapter({})
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is False

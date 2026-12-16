@@ -19,6 +19,7 @@ from hermes_cli.bundle_migration.launchers import (
     find_source_gui_leftovers,
     find_stale_install_keys,
     find_surviving_dangling_gateway_targets,
+    is_repairable_managed_shim,
     is_valid_source_checkout,
 )
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
@@ -110,6 +111,7 @@ def inspect_source_install(
         explicit_source_root=explicit_source_root,
         platform=plat,
     )
+    repairable = tuple(str(p) for p in dangling_shims if is_repairable_managed_shim(p, home, plat))
 
     if source_root is None:
         raw_dangling: list[SourceServiceRef] = []
@@ -173,6 +175,7 @@ def inspect_source_install(
             services=dangling_services,
             cli_shims=(),
             dangling_shims=tuple(str(p) for p in dangling_shims),
+            repairable_shims=repairable,
             gui_leftovers=(),
             stale_install_keys=(),
             can_delete_checkout=False,
@@ -206,7 +209,7 @@ def inspect_source_install(
     services = tuple(merged_services)
     if has_foreign_services:
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
-        git_state = replace(git_state, safe_to_delete=False, keep_reasons=reasons)
+        git_state = replace(git_state, safe_to_delete=False, safe_to_switch=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
     running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
@@ -218,14 +221,6 @@ def inspect_source_install(
         )
     )
     stale_keys = tuple(find_stale_install_keys(source_root, home))
-
-    warnings: list[str] = []
-    if risk.warning:
-        warnings.append(risk.warning)
-    if not git_state.safe_to_delete and git_state.keep_reasons:
-        warnings.append(
-            "Source checkout folder will be kept intact (" + ", ".join(git_state.keep_reasons) + ")."
-        )
 
     return SourceInstallInspection(
         found=True,
@@ -239,9 +234,10 @@ def inspect_source_install(
         services=services,
         cli_shims=cli_shims,
         dangling_shims=tuple(str(p) for p in dangling_shims),
+        repairable_shims=repairable,
         gui_leftovers=gui_leftovers,
         stale_install_keys=stale_keys,
         can_delete_checkout=git_state.safe_to_delete,
-        warnings=tuple(warnings),
+        warnings=(risk.warning,) if risk.warning else (),
         running_gateway_start_times=running_start_times,
     )

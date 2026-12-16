@@ -818,13 +818,14 @@ def test_gateway_drain_retains_and_formats_overflow_events():
     """watch_overflow_* events must survive the gateway drain and render
     their summary — previously they were discarded at the drain (only
     watch_match/watch_disabled were retained) and had no formatter branch."""
-    import asyncio
+    from queue import Queue
+
     from gateway.run import (
         _drain_gateway_watch_events,
         _format_gateway_process_notification,
     )
 
-    queue = asyncio.Queue()
+    queue = Queue()  # the registry's completion_queue type
     tripped = {
         "type": "watch_overflow_tripped",
         "message": "watch flood detected: 47 notifications suppressed for pattern 'ERROR'",

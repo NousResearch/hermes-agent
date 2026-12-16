@@ -258,6 +258,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 from hermes_cli.subcommands.cron import build_cron_parser
@@ -1630,8 +1631,8 @@ def cmd_model(args):
     _require_tty("model")
     if getattr(args, "refresh", False):
         try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
+            from hermes_cli.model_catalog import refresh_catalogs
+            refresh_catalogs()
             print("  Cleared model picker cache.")
         except Exception:
             pass
@@ -2937,14 +2938,11 @@ def _try_termux_fast_tui_launch() -> bool:
 def _advertise_agent_env() -> None:
     """Advertise the agent harness to child processes.
 
-    ``AI_AGENT`` is the cross-agent standard (huggingface_hub reads it); the
-    value must be our id in the public agent-harness registry
-    (``hermes-agent``) — matching is exact. ``HERMES_AGENT`` is the
-    Hermes-specific marker. setdefault: never clobber an outer harness.
-
-    ``AI_AGENT`` is the emerging cross-agent standard (huggingface_hub's agent detection reads it; pi and
-    other agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the
-    harness that spawned them. Hermes running inside another agent's terminal).
+    ``AI_AGENT`` is the cross-agent standard (huggingface_hub's agent detection reads it; pi and other
+    agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the harness
+    that spawned them; the value must be our id in the public agent-harness registry (``hermes-agent``) —
+    matching is exact. ``HERMES_AGENT`` is the Hermes-specific marker. setdefault: never clobber an outer
+    harness (Hermes running inside another agent's terminal).
     """
     os.environ.setdefault("AI_AGENT", "hermes-agent")
     os.environ.setdefault("HERMES_AGENT", "true")
@@ -3153,6 +3151,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
     _set_process_title()

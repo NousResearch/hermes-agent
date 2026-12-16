@@ -286,11 +286,26 @@ class GatewaySecondaryReconnectMixin:
         ``owner``'s teardown hold that outlived its profile's unserve."""
         held = getattr(self, "_secondary_held_claims", None) or {}
         entry = held.get((profile_name, platform))
+        released = []
         if entry is not None and entry[0] is owner:
             del held[(profile_name, platform)]
+            released.append((profile_name, platform))
         teardown = getattr(self, "_teardown_held_claims", None) or {}
         if (entry := teardown.get(id(owner))) is not None and entry[0] is owner:
             del teardown[id(owner)]
+            released.append(entry[1])
+        for key in released:  # a rescan deferred this platform's rebuild or disowning to the release
+            if key in self._rescan_on_release:
+                self._rescan_on_release.discard(key)
+                self._schedule_platform_reconcile(key[0], "claim-released")  # ty: ignore[missing-attribute]
+
+    @property
+    def _rescan_on_release(self) -> set:
+        """``(profile, platform)`` whose rescan waits for the release of the claim held on it."""
+        pending = getattr(self, "_rescan_on_release_keys", None)
+        if pending is None:
+            pending = self._rescan_on_release_keys = set()
+        return pending
 
     def _held_claim_owners(self, exclude: Optional[tuple] = None) -> dict[tuple, str]:
         """Claim -> profile for every held secondary claim, teardowns that outlived an unserve included, but
@@ -519,6 +534,9 @@ class GatewaySecondaryReconnectMixin:
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop,
             # in this profile's scope (the registry keeps deferred loaders per profile home).
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
+            # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
+            build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
             adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
             if adapter is None:
                 if self._adapter_may_heal(platform, profile_config):
@@ -541,6 +559,9 @@ class GatewaySecondaryReconnectMixin:
             if claims is None:
                 return None, None
             self._hold_secondary_claims(profile_name, platform, asyncio.current_task(), claims)
+            # What the rescan compares against: a platform boot never built is otherwise invisible to it
+            # once this attempt publishes, so disabling or changing it would leave the adapter running.
+            self._note_secondary_build(profile_name, platform, build_print)  # ty: ignore[missing-attribute]
             carry_inbound_dedup(predecessor, adapter)
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)

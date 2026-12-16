@@ -58,8 +58,9 @@ def test_post_setup_xai_grok_bails_when_noninteractive(monkeypatch):
     """Desktop spawns post-setup hooks with stdin=DEVNULL; _post_setup_xai_grok must not prompt."""
     monkeypatch.setattr("hermes_cli.auth.get_xai_oauth_auth_status", lambda: {"logged_in": False})
     monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda name, default=None: default)
+    # Patch setup first: its first import must not bind config's patched get_env_value.
     monkeypatch.setattr("hermes_cli.setup.is_noninteractive", lambda: True)
+    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda name, default=None: default)
     monkeypatch.setattr(
         "hermes_cli.setup.prompt_choice",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not prompt non-interactively")),

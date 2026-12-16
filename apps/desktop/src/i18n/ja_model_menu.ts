@@ -28,6 +28,11 @@ export const jaModelMenu = {
   modelResets: (time: string) => `${time} に再開`,
   modelLimitedTip: (time: string) =>
     `このモデルは個別の上限に達しており、${time} に再開します。ここにある他のモデルは引き続き使えます。`,
+  allowanceUsed: (percent: string) => `${percent}% 使用済み`,
+  allowanceRemaining: (percent: string) => `${percent}% 残り`,
+  modelShares: 'モデル別の使用割合',
+  usageUnavailable: '現在、使用状況を取得できません',
+  usageLastKnown: (percent: number, ago: string) => `残り ${percent}%（${ago}時点）`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `残り ${percent}% · ${time} にリセット` : `残り ${percent}%`,
   poolAccounts: (count: number) => `${count} アカウント`,

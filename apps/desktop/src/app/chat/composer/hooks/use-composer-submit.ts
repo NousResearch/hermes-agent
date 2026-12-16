@@ -1,4 +1,4 @@
-import { randomUuid, SLASH_COMMAND_RE } from '@hermes/shared'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -21,6 +21,7 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
 import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
+import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
 import { answerParkedCard, skipParkedCards, yieldParkedCardsToMessage } from '@/store/parked-card-answers'
@@ -81,6 +82,8 @@ interface UseComposerSubmitArgs {
   onSteer: ChatBarProps['onSteer']
   onSteerHidden: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
+  /** A prompt the user typed just left the composer (sent, steered, queued or answering a card). */
+  onPromptSent?: (text: string) => void
   /** This composer's own pre-session send was just given its new session's scope. */
   onSessionCreated?: (scope: string) => void
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
@@ -97,6 +100,13 @@ interface UseComposerSubmitArgs {
   /** Restored-send identity (see use-composer-draft); absent = every send is a new message. */
   rememberDraftRetry?: (scope: string | null, retry: ComposerDraftRetry) => void
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
+function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
+  if (!queueEdit && text.trim()) {
+    onPromptSent?.(text)
+  }
 }
 
 /**
@@ -129,6 +139,7 @@ export function useComposerSubmit({
   onSteer,
   onSteerHidden,
   onSubmit,
+  onPromptSent,
   onSessionCreated,
   queueCurrentDraft,
   queueEdit,
@@ -187,7 +198,7 @@ export function useComposerSubmit({
     // The composer owns this send's identity: the caller's (a queue entry), the restored draft's
     // (the explicit retry), else a new one. Equal text never inherits an identity, so a new
     // message that repeats an uncertain send, in this pane or another, is its own turn.
-    const submissionId = target?.submission_id ?? randomUuid()
+    const submissionId = target?.submission_id ?? mintSubmissionId()
 
     // Journaled before the send chain's first await: closing or reloading the window inside that
     // chain must not take the words with it (see composer-outbox).
@@ -620,6 +631,8 @@ export function useComposerSubmit({
     if (disabled && !hold) {
       return
     }
+
+    notePromptSent(text, queueEdit, onPromptSent)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)

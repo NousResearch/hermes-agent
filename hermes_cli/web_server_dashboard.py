@@ -1070,7 +1070,8 @@ async def _plugin_api_request_refused(name: str) -> bool:
     """The runtime gate for one ``/api/plugins/<name>/`` request, HTTP and WebSocket alike.
 
     :func:`_mount_plugin_api_routes` gates at import time; a plugin disabled while the server runs
-    keeps its router mounted until restart, so every request is checked again. An unknown name
+    keeps its router mounted until restart, so every request is checked again (an updated one is
+    remounted: ``web_server_plugin_remount``). An unknown name
     counts as a user plugin (safe default: refused).
     """
     from hermes_cli.web_server import _get_dashboard_plugins
@@ -1245,7 +1246,9 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
     """``plugins.isolation: host``: the plugin's router runs in the requesting profile's plugin host;
     this process only forwards each ``/api/plugins/<name>/`` request to it (auth and the profile
     scope still apply here first). Responses are buffered: streaming and websockets need in-process."""
+    from hermes_cli.web_server_plugin_remount import mounted_api_revision, note_api_mounted
     name = plugin["name"]
+    note_api_mounted(name, plugin["_dir"])  # sent with each request: the host reloads an updated API
 
     async def forward(request: Request, path: str = "") -> Response:
         # Resolve the plugin again in the REQUESTING profile (the route is mounted once, from the
@@ -1262,7 +1265,7 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
         authenticated = admitted_for_sensitive_route(request)
         return await run_hosted_request(host.home, name, lambda timeout: host.asgi_request(
             name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
-            timeout=timeout, authenticated=authenticated))
+            timeout=timeout, authenticated=authenticated, revision=mounted_api_revision(name)))
 
     app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
                       methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
@@ -1466,6 +1469,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
+        from hermes_cli.web_server_plugin_remount import note_api_mounted
+        note_api_mounted(plugin["name"], dashboard_dir)  # before the import: a later change reads as an update
         # Registered in sys.modules while the body runs so pydantic/FastAPI can resolve
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")

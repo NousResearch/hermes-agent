@@ -581,7 +581,7 @@ function stripReasoningBlocks(text: string): string {
   return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
 }
 
-interface MarkdownSegment {
+export interface MarkdownSegment {
   code: boolean
   // A closed fence whose closer is the very next line.
   empty: boolean
@@ -595,7 +595,7 @@ interface MarkdownSegment {
 // fences of a ````-fenced markdown example, is code, not a boundary: treating it
 // as one ran the prose rewrites over the rest of the listing (`arr[0]` lost its
 // index, `$5` gained a backslash) and dropped the closing fences.
-function splitFencedCode(text: string): MarkdownSegment[] {
+export function splitFencedCode(text: string): MarkdownSegment[] {
   const segments: MarkdownSegment[] = []
   let cursor = 0
   let fence: null | { marker: string; openerEnd: number; start: number } = null

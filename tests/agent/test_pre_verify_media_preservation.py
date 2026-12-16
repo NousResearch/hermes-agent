@@ -261,3 +261,34 @@ def test_held_draft_media_survives_a_late_lsp_note_in_the_same_turn(agent, monke
         result = agent.run_conversation("Update app/page.html and send a screenshot")
 
     assert result["final_response"] == "Diagnostics fixed.\nMEDIA:/tmp/shot1.png"
+
+
+def test_preserve_intercepted_media_tags_carries_as_document_directive():
+    from agent.turn_stop_gates import preserve_intercepted_media_tags
+
+    messages = [
+        {"role": "user", "content": "Send the uncompressed image"},
+        {
+            "role": "assistant",
+            "content": "Here is the file.\n[[as_document]]\nMEDIA:/tmp/raw.png",
+            "finish_reason": "verify_hook_continue",
+        },
+        {"role": "user", "content": "Run QA.", "ephemeral": True},
+    ]
+    merged = preserve_intercepted_media_tags(messages, "QA passed.", turn_start=0)
+    assert merged == "QA passed.\n[[as_document]]\nMEDIA:/tmp/raw.png"
+
+
+def test_preserve_intercepted_media_tags_does_not_break_intentional_silence():
+    from agent.turn_stop_gates import preserve_intercepted_media_tags
+
+    messages = [
+        {"role": "user", "content": "Check quietly"},
+        {
+            "role": "assistant",
+            "content": "Draft.\nMEDIA:/tmp/shot1.png",
+            "finish_reason": "verify_hook_continue",
+        },
+        {"role": "user", "content": "Run QA.", "ephemeral": True},
+    ]
+    assert preserve_intercepted_media_tags(messages, "[SILENT]", turn_start=0) == "[SILENT]"

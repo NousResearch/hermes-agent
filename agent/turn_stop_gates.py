@@ -66,6 +66,10 @@ def preserve_intercepted_media_tags(
     """
     if not isinstance(final_response, str):
         return final_response
+    from gateway.response_filters import is_intentional_silence_response
+
+    if is_intentional_silence_response(final_response):
+        return final_response
     drafts = [
         text
         for msg in _current_turn_messages(messages, turn_start)
@@ -83,22 +87,28 @@ def preserve_intercepted_media_tags(
     seen_paths = {path for path, _ in existing_media}
     missing_tags: list[str] = []
     needs_voice = False
+    needs_document = False
     for draft in drafts:
         draft_media, _ = BasePlatformAdapter.extract_media(draft)
+        added_from_draft = False
         for path, is_voice in draft_media:
             if path in seen_paths:
                 continue
             seen_paths.add(path)
             missing_tags.append(_format_media_tag(path))
+            added_from_draft = True
             if is_voice:
                 needs_voice = True
+        if added_from_draft and "[[as_document]]" in draft:
+            needs_document = True
     if not missing_tags:
         return final_response
-    lines = (
-        ["[[audio_as_voice]]"]
-        if needs_voice and "[[audio_as_voice]]" not in final_response
-        else []
-    ) + missing_tags
+    directives: list[str] = []
+    if needs_voice and "[[audio_as_voice]]" not in final_response:
+        directives.append("[[audio_as_voice]]")
+    if needs_document and "[[as_document]]" not in final_response:
+        directives.append("[[as_document]]")
+    lines = directives + missing_tags
     base = final_response.rstrip()
     return "\n".join(lines) if not base else f"{base}\n" + "\n".join(lines)
 

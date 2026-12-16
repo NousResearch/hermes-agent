@@ -53,6 +53,9 @@ class TurnRetryState:
     # Route-scoped one-shot repairs: the route visit (``route_verdicts.route_visit``) each was spent on.
     # A route change resets the verdicts and starts a new visit, which re-arms them.
     invalid_encrypted_content_retry_visit: int | None = None
+    classified_replay_unverified_retry_visit: int | None = None
+    # Recomputed at dispatch: middleware may own the wire input even if it is value-identical.
+    classified_replay_input_unproven: bool = False
     native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
     audio_too_large_retry_attempted: bool = False

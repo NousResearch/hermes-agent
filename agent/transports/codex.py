@@ -825,6 +825,8 @@ class ResponsesApiTransport(ProviderTransport):
     # Issuer kind of the most recent build_kwargs/convert_messages call (normalize_response fallback).
     _last_issuer_kind: Optional[str] = None
     _last_issuer_model: Optional[str] = None
+    _last_top_level_input_overridden: bool = False
+    _last_input_overridden: bool = False
     # ``{wire_alias: original}`` of the most recent build_kwargs. None = no request built (legacy map).
     _last_wire_aliases: Optional[dict[str, str]] = None
     # Wire models that 400'd on ``reasoning.context`` this session (the transport is cached per agent).
@@ -1021,6 +1023,7 @@ class ResponsesApiTransport(ProviderTransport):
         text_verbosity = params.get("text_verbosity")
         if text_verbosity and not is_xai_responses:
             kwargs["text"] = {"verbosity": text_verbosity}
+        self._last_top_level_input_overridden = "input" in request_overrides
         if request_overrides:
             kwargs.update(request_overrides)
             kwargs["model"] = wire_model
@@ -1186,7 +1189,13 @@ class ResponsesApiTransport(ProviderTransport):
             sanitize_harmony_tokens=sanitize_harmony_tokens,
         )
         _bound_prompt_cache_key_field(normalized)
-        _bound_prompt_cache_key_field(normalized.get("extra_body"))
+        extra_body = normalized.get("extra_body")
+        _bound_prompt_cache_key_field(extra_body)
+        # Keep the builder's verdict across preflights. The SDK merges extra_body over input,
+        # and final preflight sees extra_body overrides added by middleware too.
+        self._last_input_overridden = self._last_top_level_input_overridden or (
+            extra_body is not None and "input" in extra_body
+        )
         return normalized
 
 

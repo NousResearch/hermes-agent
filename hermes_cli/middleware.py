@@ -134,10 +134,12 @@ def apply_tool_request_middleware(
 
 
 def run_llm_execution_middleware(
-    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
-    """Run provider execution through registered LLM execution middleware."""
+    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], *,
+    _on_middleware: Callable[[], None] | None = None, **context: Any,
+) -> Any:
+    """Run provider execution; notify ``_on_middleware`` before any callback sees the live request."""
     return _run_execution_chain(
-        LLM_EXECUTION_MIDDLEWARE, next_call,
+        LLM_EXECUTION_MIDDLEWARE, next_call, _on_middleware=_on_middleware,
         request=request, original_request=context.pop("original_request", request), **context)
 
 
@@ -159,7 +161,10 @@ class _DownstreamExecutionError(Exception):
         self.original = original
 
 
-def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwargs: Any) -> Any:
+def _run_execution_chain(
+    kind: str, terminal_call: Callable[[Any], Any], *,
+    _on_middleware: Callable[[], None] | None = None, **kwargs: Any,
+) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
@@ -168,6 +173,8 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
     callbacks = list(manager._middleware.get(kind, []))
     if not callbacks:
         return terminal_call(kwargs[payload_key])
+    if _on_middleware is not None:
+        _on_middleware()
 
     def call_at(index: int, payload: Any) -> Any:
         if index >= len(callbacks):

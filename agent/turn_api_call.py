@@ -125,6 +125,16 @@ def perform_api_call(
 
     from hermes_cli.middleware import run_llm_execution_middleware
 
+    _responses = agent.api_mode == "codex_responses"
+    if _responses:
+        # Only the no-middleware fast path returns the same object for both. With callbacks,
+        # copies hide input identity and may fall back to shallow copies even on an empty trace.
+        _retry.classified_replay_input_unproven = api_kwargs is not _original_api_kwargs
+
+    def _mark_execution_middleware() -> None:
+        # Execution callbacks receive the live payload and can mutate it before next_call().
+        _retry.classified_replay_input_unproven = True
+
     # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
     # so redirect() can't observe a half-toggled flag.
     _model_request_active = getattr(agent, "_model_request_active", None)
@@ -140,6 +150,7 @@ def perform_api_call(
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
+            _on_middleware=_mark_execution_middleware if _responses else None,
         )
     finally:
         with _bracket:

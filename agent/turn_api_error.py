@@ -21,6 +21,7 @@ from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
+from agent.turn_recovery_codex import is_classified_replay_401
 from agent.turn_recovery import (
     abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
     interruptible_backoff_sleep, log_api_error_attempt,
@@ -346,10 +347,14 @@ def settle_unrecovered_error(
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
     _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    # A classified replay 401 judged the request's encrypted items, not the credential, and its bounded repair has
+    # run: it ends here, with no stale-credential refresh, fallback switch or resend of the same request.
+    replay_401 = is_classified_replay_401(classified)
     is_client_error = (
         is_local_validation_error
         or shrink_spent
         or reasoning_spent
+        or replay_401
         or (
             not classified.retryable
             and not classified.should_compress
@@ -367,6 +372,7 @@ def settle_unrecovered_error(
         # credential + client rebuild, one retry, SAME provider.
         if (
             not _retry.provider_stale_refresh_attempted
+            and not replay_401
             and (profile := _credential_refresh_profile(agent)) is not None
             and ask_on_error_path(
                 profile, "is_stale_credential_error", False,
@@ -386,7 +392,7 @@ def settle_unrecovered_error(
         # a recognised verdict that opts out wins even when the exception is a ValueError subclass.
         # A provider error-classifier hook that declined fallback vetoes every eager reason below.
         _unclassified_local = is_local_validation_error and classified.reason == FailoverReason.unknown
-        if not _hook_declines_fallback and (
+        if not (_hook_declines_fallback or replay_401) and (
             classified.should_fallback or _unclassified_local or shrink_spent or reasoning_spent
         ):
             # Announce the fallback only when a chain exists, else "trying fallback..." lies

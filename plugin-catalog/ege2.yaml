@@ -1,0 +1,26 @@
+name: ege2
+repo: https://github.com/fj906880l-web/ege2
+sha: 80a6f841714fe020355efa48265d820cf565f49e
+subdir: plugin-ege2
+description: >-
+  EGE-2 Epistemic Growth Engine: three local deterministic tools for
+  epistemic analysis — claim evaluation through the dual-branch pipeline
+  (Phi fact engine / Psi intent engine / Sigma-Cortex arbitration, 7-tier
+  evidence hierarchy, quantum belief superposition), manipulation and
+  sycophancy scanning, and queries against the seeded 14-field epistemic
+  knowledge graph. Zero dependencies, zero network calls, zero credentials.
+maintainer: fj906880l-web
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+version: "2.1.0"
+title: EGE-2 Epistemic Engine
+readme: true
+capabilities:
+  provides_tools:
+    - ege2_evaluate_claim
+    - ege2_sycophancy_scan
+    - ege2_graph_query
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

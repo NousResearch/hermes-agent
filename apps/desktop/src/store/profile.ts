@@ -31,6 +31,7 @@ import {
 import {
   forgetFreshDraftsForOwner,
   freshDraftOwnerKey,
+  nextFreshDraftKey,
   parkFreshDraft,
   PROFILE_DOOR_DRAFT_SOURCE,
   setFreshDraftCurrentOwnerReader
@@ -1206,12 +1207,16 @@ export function selectProfile(name: string): void {
   // earlier pick is still activating, the gateway is behind the draft, so
   // pressing the gateway's profile must still move the draft (decided before
   // the pins below change the owner).
+  // A new chat already owned by the pick's owner is not left: a repeated press
+  // (⌘N again while the first pick dials, or Retry after a failed one) must
+  // keep the draft on screen, not park it and rotate to a blank one.
   const onNewChat = !$activeSessionId.get() && !$selectedStoredSessionId.get()
 
   const switching =
     $showAllProfiles.get() ||
-    target !== normalizeProfileKey($activeGatewayProfile.get()) ||
-    (onNewChat && newChatOwnerKey() !== profilePickDraftOwnerKey(target))
+    (onNewChat
+      ? newChatOwnerKey() !== profilePickDraftOwnerKey(target)
+      : target !== normalizeProfileKey($activeGatewayProfile.get()))
   $showAllProfiles.set(false)
   // Until this switch lands the window has not moved, so New session keeps the
   // default meanwhile (and after a failure) instead of the profile it may never reach.
@@ -1437,10 +1442,27 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
+// A failed pick hands the new chat back to the preserved owner. The words on
+// screen were typed for the pick's owner: park them there and put the
+// preserved owner's own draft (parked when the pick left it) back on screen,
+// so Enter never sends them to an owner they were not typed for. Only the
+// draft key moves: the failed pick's Retry and intent stay as they are.
+function rollBackFailedDraftPick(owner: AgentProfileRoute): void {
+  parkLeavingNewChat()
+  restorePreservedDraftOwner(owner)
+  nextFreshDraftKey(newChatOwnerKey() ?? undefined)
+  requestPreservedDraftReconcile()
+}
+
 export function newSessionInProfile(name: string): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
+
+  if (preservedDraftOwner) {
+    parkLeavingNewChat()
+  }
+
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
@@ -1464,8 +1486,7 @@ export function newSessionInProfile(name: string): void {
     },
     () => {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
-        restorePreservedDraftOwner(preservedDraftOwner)
-        requestPreservedDraftReconcile()
+        rollBackFailedDraftPick(preservedDraftOwner)
       }
     },
     () => {
@@ -1505,6 +1526,11 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
+
+  if (preservedDraftOwner) {
+    parkLeavingNewChat()
+  }
+
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
@@ -1540,8 +1566,7 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
       }
 
       if (preservedDraftOwner) {
-        restorePreservedDraftOwner(preservedDraftOwner)
-        requestPreservedDraftReconcile()
+        rollBackFailedDraftPick(preservedDraftOwner)
       }
 
       notifyError(error, `Failed to open profile "${captured.profile}"`)

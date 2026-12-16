@@ -56,7 +56,7 @@ export const zhHantKeptApps: KeptAppsCopy = {
     snapshot: '快照',
     snapshotTitle: '已儲存項目的離線副本',
     snapshotDescription:
-      '匯出一個靜態檔案,包含此應用程式已儲存的項目(含你最近的變更)。它是供閱讀的副本,不是應用程式本身:不含即時資料和按鈕,在其中輸入或點擊的內容都不會儲存,開啟它的人不會以你的身分操作。',
+      '將此應用程式已儲存的所有項目(含你最近的變更)儲存為一個檔案。檔案不含指令碼,因此應用程式執行時產生的檢視可能缺少;該檔案也無法以你的身分執行應用程式的任何操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 來自代理 ${agent} · ${when} · ${entries} 筆已儲存項目`,
     snapshotSave: '儲存檔案',

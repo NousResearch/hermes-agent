@@ -61,7 +61,7 @@ export const deKeptApps: KeptAppsCopy = {
     snapshot: 'Momentaufnahme',
     snapshotTitle: 'Offline-Kopie der gespeicherten Einträge',
     snapshotDescription:
-      'Exportiert eine statische Datei mit den Einträgen, die diese App gespeichert hat, einschließlich deiner letzten Änderung. Sie ist eine Kopie zum Lesen, nicht die App: ohne Live-Daten und ohne Schaltflächen, und nichts, was darin eingegeben oder angeklickt wird, wird gespeichert. Daher handelt niemand, der sie öffnet, in deinem Namen.',
+      'Speichert eine Datei mit allen Einträgen, die diese App gespeichert hat, einschließlich deiner letzten Änderung. Skripte werden weggelassen, daher können Ansichten fehlen, die die App erst beim Ausführen aufbaut, und die Datei kann keine Aktionen der App in deinem Namen ausführen.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · von Agent ${agent} · ${when} · ${entries} gespeicherte Einträge`,
     snapshotSave: 'Datei speichern',

@@ -57,7 +57,7 @@ export const enKeptApps: KeptAppsCopy = {
     snapshot: 'Snapshot',
     snapshotTitle: 'Offline copy of saved entries',
     snapshotDescription:
-      'Exports one static file with the entries this app has saved, your latest change included. It is a copy to read, not the app: it has no live data and no buttons, and nothing typed or clicked in it is saved, so whoever opens it never acts as you.',
+      'Saves one file with every entry this app has saved, your latest change included. Scripts are left out, so views the app builds while it runs may be missing, and the file cannot run any of the app’s actions as you.',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · from agent ${agent} · ${when} · ${entries} saved ${entries === 1 ? 'entry' : 'entries'}`,
     snapshotSave: 'Save file',

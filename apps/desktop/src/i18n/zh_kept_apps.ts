@@ -56,7 +56,7 @@ export const zhKeptApps: KeptAppsCopy = {
     snapshot: '快照',
     snapshotTitle: '已保存条目的离线副本',
     snapshotDescription:
-      '导出一个静态文件,包含此应用已保存的条目(含你最近的更改)。它是供阅读的副本,不是应用本身:不含实时数据和按钮,在其中输入或点击的内容都不会保存,打开它的人不会以你的身份操作。',
+      '将此应用已保存的所有条目(含你最近的更改)保存为一个文件。文件不含脚本,因此应用运行时生成的视图可能缺失;该文件也无法以你的身份执行应用的任何操作。',
     snapshotPanel: (source, agent, when, entries) =>
       `${source} · 来自代理 ${agent} · ${when} · ${entries} 条已保存条目`,
     snapshotSave: '保存文件',

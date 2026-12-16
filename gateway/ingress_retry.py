@@ -1,8 +1,9 @@
 """A passing fault while one input is received must not lose it.
 
 A serial reader saves its cursor past an input it has handed over, so one whose handling raises before
-its admission commits is never fetched again. Trying it again here is bounded on purpose: holding the
-cursor instead would let one message that always fails replay everything behind it on every boot.
+its admission commits is never fetched again. Trying it again here is bounded on purpose: the cursor
+waits for the tries (``session_ingress_burst.start_held``), so a restart between two of them fetches the
+input again, but one message that always fails must not hold it and replay everything behind it.
 """
 import asyncio
 import logging

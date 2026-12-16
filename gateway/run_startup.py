@@ -1643,6 +1643,7 @@ class GatewayStartupMixin:
         self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
 
     def _start_owner_watchers(self: Any) -> None:
+        """Owner-only watchers belong here: a warm claim calls this without rerunning startup."""
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():

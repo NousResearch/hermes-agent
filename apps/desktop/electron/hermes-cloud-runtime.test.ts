@@ -111,3 +111,36 @@ test('a hand-saved remote row the gateway adopted (machine link, kind kept) gets
   expect(calls.at(-1)).toBe('/api/cloud/agents/m2/token?account=user-1%3Ao1')
   await expect(runtime.machines.shouldDeferRoster({ ...adopted, ...link })).resolves.toBe(false)
 })
+
+// The mint asks "is this a Cloud machine?" on every user open (`wake`): one saved linked row whose URL
+// no longer parses must neither throw for an unrelated gateway nor hide a valid linked row after it.
+test('a linked row with an unparseable URL matches nothing and hides no other row', () => {
+  const link = { cloudAccountId: 'user-1:o1', cloudMachineId: 'm2' }
+  const rows = [
+    { id: 'broken', kind: 'remote', url: 'https://[', ...link },
+    { id: 'mine', kind: 'remote', url: 'https://two.example.test', ...link }
+  ]
+
+  const runtime = createHermesCloudRuntime({
+    userDataDir: () => os.tmpdir(),
+    portalBaseUrl: () => 'https://portal.example.test',
+    normalizeUrl: url => new URL(url).href.replace(/\/+$/, ''),
+    nativeTokens: {
+      load: () => null,
+      store: () => undefined,
+      clear: () => undefined,
+      urls: () => [],
+      coordinatedStore: () => undefined,
+      coordinatedClear: () => undefined
+    },
+    postJson: async () => ({}),
+    fetchJson: async () => ({}),
+    openExternal: async () => undefined,
+    localGateway: () => async () => ({}),
+    readRegistry: () => ({ connections: rows }),
+    log: () => undefined
+  })
+
+  expect(runtime.tokenRoute.isCloudAgentUrl('https://box.example.test')).toBe(false)
+  expect(runtime.tokenRoute.isCloudAgentUrl('https://two.example.test')).toBe(true)
+})

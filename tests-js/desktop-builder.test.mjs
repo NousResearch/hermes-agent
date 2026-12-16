@@ -59,7 +59,14 @@ function fixture() {
   put(join(app, 'index.html'), '<html><div id="app"></div><script type="module" src="/src/index.js"></script></html>')
   put(join(app, 'src/index.js'), 'document.getElementById("app").textContent = "built renderer"')
   put(join(app, 'electron/entry.ts'), "await import('./main')")
-  put(join(app, 'electron/main.ts'), 'console.log(JSON.stringify({ stamp: __HERMES_INSTALL_STAMP__, identity: __HERMES_PRODUCT_IDENTITY__ }))')
+  put(join(app, 'electron/main.ts'), `
+    console.log(JSON.stringify({
+      stamp: __HERMES_INSTALL_STAMP__, identity: __HERMES_PRODUCT_IDENTITY__,
+      fonts: typeof __HERMES_CALLBACK_FONTS__ === 'undefined' ? '' : __HERMES_CALLBACK_FONTS__
+    }))
+  `)
+  put(join(app, 'src/fonts/Oswald.ttf'), 'fixture heading font')
+  put(join(app, 'src/fonts/MonaSans.ttf'), 'fixture body font')
   put(join(app, 'electron/preload.ts'), 'globalThis.fixturePreload = "compiled preload"')
   put(join(app, 'electron/preview-guest-preload-entry.ts'), 'globalThis.fixtureGuestPreload = "compiled guest preload"')
   cpSync(join(repo, 'apps/desktop/product-identity.cjs'), join(app, 'product-identity.cjs'))
@@ -127,7 +134,12 @@ test('desktop compiler consumes explicit immutable inputs, replaces variants, an
   expect(productCurrent({ ...input, product: 'desktop' })).toBe(false)
   expect(files(join(input.out, 'node_modules/node-pty')).some(([name]) => name.endsWith('.node'))).toBe(true)
   const run = () => JSON.parse(execFileSync(process.execPath, [join(input.out, 'electron-main.mjs')], { cwd: tmpdir(), encoding: 'utf8' }))
-  expect(run().identity.light).toBe(true)
+  const { identity, fonts } = run()
+  expect(identity.light).toBe(true)
+  for (const file of ['Oswald.ttf', 'MonaSans.ttf']) {
+    const data = readFileSync(join(input.source, 'apps/desktop/src/fonts', file)).toString('base64')
+    expect(fonts).toContain(`data:font/ttf;base64,${data}`)
+  }
   put(input.stamp, JSON.stringify({ schemaVersion: 1, payload: 'bundled', updateMechanism: 'microsoft-store', commit: 'b'.repeat(40), tag: null }))
   // Ambient variant/tag must not override explicit stamp inputs or cached CJS identity.
   execFileSync(process.execPath, [join(repo, 'scripts/build/desktop.mjs'), ...Object.entries(input).flatMap(([key, value]) => [`--${key === 'nativeDeps' ? 'native-deps' : key}`, value])], {

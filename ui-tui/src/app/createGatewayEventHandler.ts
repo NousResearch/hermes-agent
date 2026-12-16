@@ -618,6 +618,12 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   }
 }
 
+function reportDeferredEffort(update: Record<string, unknown> | undefined, sys: (text: string) => void) {
+  if (update?.operation === 'reasoning' && update.status === 'refused') {
+    sys(`error: ${String(update.detail ?? update.reason ?? 'refused')}`)
+  }
+}
+
 /** A model pick made during a turn resolves at the next turn boundary. The owner announces a pick
  *  that did not apply on `session.updated`: a refusal is named and the committed model shown again;
  *  a guarded target asks with the same dialog as `/model`. Applied picks arrive as session.info. */
@@ -628,6 +634,8 @@ function applyDeferredPickOutcome(
   sys: (text: string) => void
 ): void {
   if (update?.operation !== 'model' || !sid) {
+    reportDeferredEffort(update, sys)
+
     return
   }
 

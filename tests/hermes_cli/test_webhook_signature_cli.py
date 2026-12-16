@@ -1,5 +1,6 @@
 """``hermes webhook subscribe`` pins new routes to ``signature: generic`` and ``webhook test`` signs so the
 real adapter accepts it under that pin (#84265)."""
+import argparse
 import json
 from argparse import Namespace
 from unittest.mock import MagicMock
@@ -8,7 +9,8 @@ import pytest
 from multidict import CIMultiDict
 
 from gateway.config import PlatformConfig
-from gateway.platforms.webhook import WebhookAdapter
+from gateway.platforms.webhook import _SIGNATURE_SCHEMES, WebhookAdapter
+from hermes_cli.subcommands.webhook import build_webhook_parser
 from hermes_cli.webhook import _load_subscriptions, _mutate_subscriptions, webhook_command
 
 
@@ -76,9 +78,12 @@ def test_provider_pin_is_kept_and_test_signs_with_the_provider_scheme(monkeypatc
     assert _adapter_accepts(route, req)
 
 
-@pytest.mark.parametrize("pin", ["generic", "github", "gitlab", "linear"])
+@pytest.mark.parametrize("pin", sorted(_SIGNATURE_SCHEMES))
 def test_webhook_test_signs_so_the_pinned_route_accepts_it(monkeypatch, pin):
-    webhook_command(_args(signature=pin))
+    parser = argparse.ArgumentParser()
+    build_webhook_parser(parser.add_subparsers(), cmd_webhook=webhook_command)
+    parsed = parser.parse_args(["webhook", "subscribe", "hook", "--signature", pin])
+    webhook_command(_args(signature=parsed.signature))
     route = _load_subscriptions()["hook"]
     assert _adapter_accepts(route, _send_test(monkeypatch, "hook"))
 

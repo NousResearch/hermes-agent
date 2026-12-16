@@ -8,7 +8,7 @@ import time
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
+from approval.gate import ack_gateway_approval, list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
 from tools.connectors.effects import redact_effect
 
 
@@ -126,6 +126,11 @@ class PendingControls:
                            if prompt_id in self.remote_responders or (
                                not route.event.is_set() if prompt['kind'] == 'clarify' else
                                any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))})
+
+    def has_dispatch_approval(self) -> bool:
+        with self.events.lock:
+            return any(ack_gateway_approval(route, prompt_id) for prompt_id, (route, prompt) in self.pending.items()
+                       if prompt.get('lifetime') == 'dispatch')
 
     def snapshot(self, session_id, generation):
         with self.events.lock:

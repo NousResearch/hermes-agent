@@ -276,6 +276,7 @@ class SessionActiveItem(Result):
     last_active: float
     message_count: int
     model: str
+    pending_dispatch_approval: bool = False
     preview: str
     session_key: str
     source: str | None = None

@@ -224,6 +224,8 @@ export interface ClientSessionState {
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */
   needsInput: boolean
+  /** A child approval reported by the live list, independent of this turn. */
+  pendingDispatchApproval?: boolean
   /** Epoch ms this renderer attached to the live runtime. Per-runtime so a
    *  cached session keeps its elapsed anchor when it becomes foreground again. */
   runtimeStartedAt: number

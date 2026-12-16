@@ -3803,6 +3803,7 @@ export interface SessionActiveItem {
   last_active: number
   message_count: number
   model: string
+  pending_dispatch_approval?: boolean
   preview: string
   session_key: string
   source?: string | null

@@ -27,10 +27,11 @@ def _status(live, handle, pending) -> str:
     return 'starting' if any(row['status'] == 'queued' for row in pending) else 'idle'
 
 
-def _statuses(entries) -> list[str]:
+def _statuses(entries) -> list[tuple[str, bool]]:
     """Worker thread: a running turn's status takes its stream lock and the approval and viewer-request
     locks, which the turn's own thread holds while it asks."""
-    return [_status(entry.live, entry.handle, entry.pending) for entry in entries]
+    return [(_status(entry.live, entry.handle, entry.pending), entry.live.controls.has_dispatch_approval())
+            for entry in entries]
 
 
 async def active_list(connection, ref, params):
@@ -52,7 +53,7 @@ async def active_list(connection, ref, params):
     if authority.retiring or authority.retired:
         return {'sessions': []}  # parked or unserved during the read, as ``live_entries`` answers
     rows = []
-    for entry, status in zip(entries, statuses):
+    for entry, (status, pending_dispatch_approval) in zip(entries, statuses):
         if authority.sessions.get(entry.session_id) is not entry.live:
             continue  # retired or restored anew during the read, as ``live_entries`` drops one
         row = entry.row
@@ -61,5 +62,5 @@ async def active_list(connection, ref, params):
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
-                     'source': row.get('source'), 'status': status})
+                     'source': row.get('source'), 'status': status, 'pending_dispatch_approval': pending_dispatch_approval})
     return {'sessions': rows}

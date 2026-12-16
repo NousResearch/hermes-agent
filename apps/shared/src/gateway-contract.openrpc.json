@@ -41718,6 +41718,11 @@
             "title": "Model",
             "type": "string"
           },
+          "pending_dispatch_approval": {
+            "default": false,
+            "title": "Pending Dispatch Approval",
+            "type": "boolean"
+          },
           "preview": {
             "title": "Preview",
             "type": "string"

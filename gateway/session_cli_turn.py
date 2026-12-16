@@ -368,11 +368,39 @@ def _refused(usd):
     return {'usd': usd, 'require_pricing': True, 'spent_usd': 0.0, 'unmetered': True, 'unattributed': True}
 
 
+def _could_settle_into(earlier, row):
+    """*earlier* (an admission record that executed) is work whose spend may have settled into *row*'s
+    run: a budgeted turn of the same principal, or gateway-admitted background work (the ledger does
+    not name its producer)."""
+    payload = earlier.payload if isinstance(earlier.payload, dict) else {}
+    if 'local_automation_v1' in payload:
+        return True
+    turn = payload.get('cli_turn_v1')
+    budgeted = bool(turn.get('spend_ceiling')) if isinstance(turn, dict) else bool(turn)
+    return budgeted and earlier.principal_id == row.get('principal_id')
+
+
+async def _ran_ahead_of(authority, ref, row):
+    """False only when the ledger proves no work that could have settled into *row*'s run executed ahead
+    of it, so its client's submitted total is still the run's balance. Read off the owner loop; a read
+    that fails raises (the turn fails, never runs on a stale total)."""
+    from gateway.session_persistence import authority_persistence
+    seq = row.get('seq')
+    if not isinstance(seq, int):
+        return True
+    rows = await asyncio.to_thread(authority_persistence(authority).admissions.list,
+                                   session_id=ref.session_id, pending_only=False)
+    return any(r.seq < seq and r.generation is not None and _could_settle_into(r, row) for r in rows)
+
+
 async def attached_spend_row(authority, ref, row):
     """``(cli_turn_v1 fields to bind, producer, subscription to settle into)`` for executing *row*.
 
     A submitted turn is its own producer: ``(subscription, limit)`` for a ``--max-budget-usd`` run,
     ``(None, None)`` otherwise; background work it starts records that (``agent/spend_ceiling``). A
+    budgeted turn whose run's gateway-held balance is gone (detach, restart) runs on its client's
+    submitted total only when the ledger proves nothing that could settle into it ran ahead; else it
+    is refused (the balance it would need lived only in the old gateway's memory). A
     gateway-admitted completion, watch match or process tick (a fold too) runs as its producers did:
     all known unbudgeted runs unbound, even beside an attached budgeted viewer; all one budgeted run
     still attached runs under that run's limit and balance and settles into it. Anything else is
@@ -387,8 +415,10 @@ async def attached_spend_row(authority, ref, row):
     if own is not None:
         subscription = live.spend_owners.get(row.get('admission_id')) if live is not None else None
         held = limits.get(subscription)
-        if held is None:  # its connection is gone: the client owns its total; what it starts stays budgeted
-            return committed, (subscription or row.get('admission_id'), own['usd']), None
+        if held is None:  # its run's balance is gone (detach, restart, eviction): what it starts stays budgeted
+            if not await _ran_ahead_of(authority, ref, row):
+                return committed, (subscription or row.get('admission_id'), own['usd']), None
+            return {**committed, 'spend_ceiling': _refused(own['usd'])}, None, None
         ceiling = {**own, 'spent_usd': max(float(own.get('spent_usd') or 0.0), held['spent_usd']),
                    'unmetered': bool(own.get('unmetered')) or held['unmetered']}
         return {**committed, 'spend_ceiling': ceiling}, (subscription, held['usd']), subscription

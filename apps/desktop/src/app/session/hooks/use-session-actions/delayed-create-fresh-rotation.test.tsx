@@ -189,7 +189,7 @@ describe('delayed session.create fresh-lifecycle isolation', () => {
     expect(takeSessionDraft(freshKeyB).text).toBe('private draft in B')
   })
 
-  it('cancels and blocks the 3s create retry timer after fresh B starts while A’s view is held', async () => {
+  async function renderHeldCreateActions() {
     const freshKeyA = rotateFreshDraftKey()
     createdKeys.push(freshKeyA)
 
@@ -259,6 +259,12 @@ describe('delayed session.create fresh-lifecycle isolation', () => {
     expect(creatingSessionRef.current).toBe(true)
     expect(held).toBeDefined()
 
+    return { creatingSessionRef, freshKeyA, held: held!, navigate, result }
+  }
+
+  it('cancels and blocks the 3s create retry timer after fresh B starts while A’s view is held', async () => {
+    const { creatingSessionRef, freshKeyA, held, navigate, result } = await renderHeldCreateActions()
+
     // User starts fresh chat B before the held view settles and before the 3s retry timer fires.
     act(() => {
       result.current.startFreshSessionDraft()
@@ -275,7 +281,27 @@ describe('delayed session.create fresh-lifecycle isolation', () => {
 
     expect(navigate).not.toHaveBeenCalled()
     expect(creatingSessionRef.current).toBe(false)
-    expect(held!.publish()).toBe(false)
+    expect(held.publish()).toBe(false)
+    expect(newSessionDraftAnnouncedFor('stored-held-a')).toBe(false)
+  })
+
+  it('drops an armed 3s create retry timer when rotateFreshDraftKey advances directly without startFreshSessionDraft', async () => {
+    const { creatingSessionRef, freshKeyA, held, navigate } = await renderHeldCreateActions()
+
+    // Rotate the fresh lifecycle key directly while leaving the 3s retry timer armed.
+    const freshKeyB = rotateFreshDraftKey()
+    createdKeys.push(freshKeyB)
+    expect(freshKeyB).not.toBe(freshKeyA)
+
+    navigate.mockClear()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(creatingSessionRef.current).toBe(false)
+    expect(held.publish()).toBe(false)
     expect(newSessionDraftAnnouncedFor('stored-held-a')).toBe(false)
   })
 })

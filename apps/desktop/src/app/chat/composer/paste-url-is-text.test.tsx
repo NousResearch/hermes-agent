@@ -745,4 +745,88 @@ describe('large focused paste handoff and cancellation', () => {
 
     expect(composerPlainText(editor)).toBe('private draft in B')
   })
+
+  it('preserves typing awaiting a requestAnimationFrame flush when an unfocused attach resolves false', async () => {
+    let nextFrameId = 1
+    const pendingFrames = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      const id = nextFrameId++
+      pendingFrames.set(id, callback)
+
+      return id
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+      pendingFrames.delete(id)
+    })
+
+    const flushAnimationFrames = () => {
+      const batch = [...pendingFrames.entries()]
+      pendingFrames.clear()
+
+      for (const [, callback] of batch) {
+        callback(0)
+      }
+    }
+
+    try {
+      let resolveAttach!: (value: boolean) => void
+      const onAttachPastedText = vi.fn(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveAttach = resolve
+          })
+      )
+
+      const { container } = render(
+        <ComposerSurfaceProvider value="surf-raf">
+          <div data-composer-surface-id="surf-raf" data-composer-target="main">
+            <LargePasteHarness onAttachPastedText={onAttachPastedText} queueSessionKey="stored-1" />
+          </div>
+        </ComposerSurfaceProvider>
+      )
+
+      const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+      act(() => {
+        editor.textContent = 'draft'
+        fireEvent.input(editor)
+        flushAnimationFrames()
+      })
+
+      expect(composerPlainText(editor)).toBe('draft')
+
+      act(() => {
+        expect(routeClipboardToComposer(textClipboard(HUGE))).toBe(true)
+      })
+
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(onAttachPastedText).toHaveBeenCalledTimes(1)
+
+      act(() => {
+        editor.textContent = 'draftX'
+        fireEvent.input(editor)
+      })
+
+      expect(pendingFrames.size).toBeGreaterThan(0)
+
+      await act(async () => {
+        resolveAttach(false)
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+
+      expect(composerPlainText(editor)).toBe(`draftX ${HUGE}`)
+
+      act(() => {
+        flushAnimationFrames()
+      })
+
+      expect(composerPlainText(editor)).toBe(`draftX ${HUGE}`)
+    } finally {
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+  })
 })

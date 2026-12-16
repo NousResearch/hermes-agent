@@ -614,7 +614,10 @@ export function ChatBar({
     activeQueueSessionKey,
     inputDisabled,
     draftGenerationRef,
-    text => appendExternalText(pathifyRefs(linkifyUrls(text)), 'inline')
+    text => {
+      syncDraftFromEditor()
+      appendExternalText(pathifyRefs(linkifyUrls(text)), 'inline')
+    }
   )
 
   // Prior history belongs to the draft that just left — undoing into another
@@ -1013,6 +1016,7 @@ export function ChatBar({
             return
           }
 
+          syncDraftFromEditor()
           appendExternalText(formatted, 'inline')
         })
 

@@ -680,8 +680,8 @@ users.users.your-username.linger = true;
 ```
 
 ```bash
-# anywhere else
-sudo loginctl enable-linger your-username
+# anywhere else (non-Nix installs using `hermes gateway install` try non-root `loginctl enable-linger` automatically first; Home Manager requires enabling it yourself — use `sudo` if non-root is denied)
+loginctl enable-linger your-username   # or: sudo loginctl enable-linger your-username
 ```
 
 macOS has no equivalent option. A `launchd` agent with `RunAtLoad` starts at login and continues to run.

@@ -11,14 +11,37 @@ The moment you make the Webapp reachable beyond loopback — by setting `webapp.
 
 Four bundled sign-in providers ship out of the box:
 
-- **[Nous Research (OAuth)](#nous-research)** — recommended for internet-facing hosts, tunnels, and remote Hermes Desktop connections. Every sign-in is verified against your Nous account.
+- **[Nous Research (OAuth)](#nous-research)** — recommended for internet-facing hosts, tunnels (Tailscale Serve, Cloudflare Tunnel), [Hermes Mobile](../mobile.md), and remote Hermes Desktop connections. Every sign-in is verified against your Nous account.
 - **[Username and password](#username-password)** — quickest option for a trusted LAN or VPN (no external identity provider). **Not suitable for direct public-internet exposure.**
 - **[Self-hosted OIDC](#self-hosted-oidc)** — bring your own OpenID Connect identity provider (Keycloak, Authentik, Zitadel, Authelia, Auth0, Okta, Google, etc.). Suitable for public-internet exposure when fronted by a conformant OIDC server.
 - **[Deployment session token](#deployment-session-token)** — for secret-managed, token-only deployments (Nix/agenix, headless remote Desktop connections) using `HERMES_DASHBOARD_SESSION_TOKEN`.
 
 ## Quickstarts
 
-### LAN / Tailscale (`0.0.0.0`) with Nous Portal
+### Behind an HTTPS tunnel or reverse proxy with Nous Portal (recommended)
+
+Works with **Tailscale Serve**, **Cloudflare Tunnel**, Caddy, nginx, or Traefik — keeps full HTTPS features (Agent Screen, microphone, clipboard, notifications) and works with browsers, Hermes Desktop, and [Hermes Mobile](../mobile.md):
+
+```bash
+hermes auth add nous            # if not already logged into Nous Portal
+hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when the proxy/tunnel runs on this machine
+hermes webapp --status          # confirm: Serving at ...
+```
+
+If the reverse proxy or tunnel connects from **another container or host** (not loopback), bind `--host 0.0.0.0` (or the LAN IP) and list the proxy's IP or dedicated proxy subnet in `~/.hermes/config.yaml` so `X-Forwarded-Proto: https` and `X-Forwarded-For` are trusted:
+
+```yaml
+dashboard:
+  trusted_proxies:
+    - "172.20.0.5"        # exact proxy IP, or a bounded CIDR such as "172.20.0.0/24"
+```
+
+See [Example: Tailscale Serve](#example-tailscale-serve), [Example: Cloudflare Tunnel](#example-cloudflare-tunnel), [Public URL and trusted proxies](#public-url-and-trusted-proxies), and [Docker → Behind a tunnel or reverse proxy](../docker.md#webapp-behind-a-proxy) for details.
+
+### Direct LAN (`0.0.0.0`) with Nous Portal
+
+If you cannot run an HTTPS tunnel or reverse proxy on a local network (for Tailscale, prefer [Tailscale Serve](#example-tailscale-serve) over HTTPS instead):
 
 ```bash
 hermes auth add nous            # if not already logged into Nous Portal
@@ -31,25 +54,6 @@ Running `hermes webapp register` without a target flag also auto-detects the cal
 :::caution[What plain HTTP on another host loses]
 Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features, serve the Webapp over HTTPS using a reverse proxy or tunnel (`webapp.public_url`) or reach `127.0.0.1` over an SSH tunnel.
 :::
-
-### Behind an HTTPS reverse proxy or tunnel with Nous Portal
-
-Works with Cloudflare Tunnel, Caddy, nginx, Traefik, or Tailscale Serve:
-
-```bash
-hermes webapp register --public-url https://hermes.example.com
-hermes webapp --host 0.0.0.0    # or omit --host (keeps 127.0.0.1) if the proxy runs on the same machine
-```
-
-If the reverse proxy or tunnel connects from **another container or host** (not loopback), also list its IP or dedicated proxy subnet in `~/.hermes/config.yaml` so `X-Forwarded-Proto: https` and `X-Forwarded-For` are trusted:
-
-```yaml
-dashboard:
-  trusted_proxies:
-    - "172.20.0.5"        # exact proxy IP, or a bounded CIDR such as "172.20.0.0/24"
-```
-
-See [Public URL and trusted proxies](#public-url-and-trusted-proxies) and [Docker → Behind a tunnel or reverse proxy](../docker.md#webapp-behind-a-proxy) for details.
 
 ### Trusted LAN / VPN with Username and Password
 
@@ -149,12 +153,13 @@ Run `hermes webapp register` on the host where the gateway runs (make sure you a
 Examples:
 
 ```bash
-# Register for LAN / Tailscale access
-hermes webapp register --lan
-hermes webapp --host 0.0.0.0
-
-# Register behind an HTTPS reverse proxy or Cloudflare Tunnel
+# Register behind an HTTPS tunnel or reverse proxy (Tailscale Serve, Cloudflare Tunnel, Caddy, nginx)
+hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when proxy/tunnel runs on this host
+
+# Register for direct LAN access (plain HTTP)
+hermes webapp register --lan
 hermes webapp --host 0.0.0.0
 
 # Auto-detect from existing webapp.public_url / webapp.host / LAN IP
@@ -435,17 +440,49 @@ dashboard:
 - **Proxies in another container or host** must be listed explicitly by exact IP or a bounded CIDR for a dedicated proxy network. Hermes rejects `*`, `0.0.0.0/0`, and `::/0`.
 - Only trusted peers may supply `X-Forwarded-Proto` (which controls the `Secure` flag on session and PKCE cookies) and `X-Forwarded-For` (used for password-login rate limits, native sign-in caps, and auth audit log IPs). Without a trusted-proxy entry, clients behind that proxy share the proxy's rate-limit bucket and audit entries log the proxy IP.
 
-### Example: Tailscale Serve
+### Example: Tailscale Serve [#example-tailscale-serve]
 
-Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`:
+Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`. **MagicDNS** is enabled by default on tailnets created since October 2022; **HTTPS Certificates** must be enabled in your Tailscale admin console (if not enabled yet, `tailscale serve` prints a one-click browser consent URL).
+
+Check existing Serve routes first so you do not overwrite an existing port-443 mapping, then register your public URL with Nous Portal OAuth and start the Webapp on loopback:
 
 ```bash
+tailscale serve status                  # check existing port-443 routes first
+hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<machine>.<tailnet>.ts.net
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes webapp --status                  # confirm: Serving at ...
 tailscale serve --bg http://127.0.0.1:9120
 ```
 
 Because `webapp.public_url` is a non-loopback HTTPS origin, the sign-in gate engages automatically while `webapp.host` stays private on `127.0.0.1`.
+
+:::danger[Never use `tailscale funnel` for private access]
+Use **`tailscale serve`**, never `tailscale funnel`. Funnel exposes the endpoint to the public internet, whereas `tailscale serve` keeps traffic inside your tailnet.
+:::
+
+:::note[Certificate Transparency logs]
+Enabling Tailscale HTTPS certificates records your `*.ts.net` hostname in public Certificate Transparency (CT) logs. Outsiders still cannot reach a `tailscale serve` endpoint because it only serves traffic on your tailnet.
+:::
+
+### Example: Cloudflare Tunnel [#example-cloudflare-tunnel]
+
+Cloudflare Tunnel exposes your Webapp at `https://<your-hostname>` over an outbound `cloudflared` connection — no VPN app on your phone and no open inbound router ports — while keeping `webapp.host` on loopback `127.0.0.1:9120`. It also gives you remote browser access to the Hermes Webapp at the same URL with no extra setup.
+
+1. Point your Cloudflare Tunnel published application route (`https://<your-hostname>`) to `http://127.0.0.1:9120`.
+2. Sign in to Nous Portal, register the public URL, start the Webapp on loopback `9120`, and check status:
+
+```bash
+hermes auth add nous                    # if not already logged into Nous Portal
+hermes webapp register --public-url https://<your-hostname>
+hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes webapp --status                  # confirm: Serving at ...
+```
+
+- **Trusted proxies:** When `cloudflared` runs on the same host and forwards to `127.0.0.1:9120`, loopback is trusted automatically. You only need to list the proxy's IP or dedicated CIDR in `dashboard.trusted_proxies` if `cloudflared` runs on **another machine or container** on your LAN.
+- **Never port-forward port `9120` on your router.** Always terminate HTTPS through the tunnel rather than exposing `9120` directly.
+
+For pairing and push notifications with the mobile app over either Tailscale Serve or Cloudflare Tunnel, see [Hermes Mobile](../mobile.md).
 
 ## OAuth flow
 

@@ -2143,6 +2143,10 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # One block in transports/codex.py build_kwargs; strict backends 400 on tool_choice without tools.
         for key in ("tools", "tool_choice", "parallel_tool_calls"):
             codex_kwargs.pop(key, None)
+        # Persistent requires the hosted clock: this tool-free request gets a fixed Max effort instead
+        # (request-only; the session setting is untouched). Timing items then drop in preflight.
+        from agent.codex_responses_adapter import downgrade_persistent_reasoning_for_toolless_request
+        downgrade_persistent_reasoning_for_toolless_request(codex_kwargs)
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).

@@ -8,9 +8,15 @@ Helper names must not collide with server.py's own (``_cmd_`` / ``_toolset_`` / 
 import contextlib
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # method_ctx binds these names from server at installation.
+    import logging
+    logger: logging.Logger
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -597,10 +603,7 @@ def _bundle_key_for(name: str):
 
 
 def _meeting_mark_refusal(rid, session, loaded_names):
-    """None to hand the loaded skills out; a 4018 refusal when they include a meeting skill (judged on the
-    canonical names the loader resolved, never the typed text) and the session could not be marked
-    meeting-derived first. ``session.create`` writes no row until the first prompt, so the agent's row
-    is materialized before the mark (fail closed: no row, no content)."""
+    """Require a durable marker for resolved meeting skills before returning their content."""
     from tools.meeting_ingest import loads_meeting_skill, mark_session
     if not loads_meeting_skill(loaded_names):
         return None

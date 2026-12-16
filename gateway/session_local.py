@@ -320,6 +320,22 @@ def staged_creation_source(authority, actor, request_id, default):
     return source if isinstance(source, str) else default
 
 
+def _bind_preload(policy, params, skills_prompt, meeting_preload):
+    from dataclasses import replace
+    from gateway.session_policy import launch_skills
+    if launch_skills(params) and skills_prompt is None:
+        # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
+        # skipped it must not mint a session silently missing its preload.
+        raise AuthorityRefusal('invalid_params', field='skills',
+                               detail='the caller must render -s skills before minting the session')
+    policy = replace(policy, skills_prompt=skills_prompt)
+    if meeting_preload and skills_prompt:
+        import json
+        from gateway.session_policy import MEETING_PRELOAD
+        policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), MEETING_PRELOAD: True}))
+    return policy
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False, meeting_preload=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -410,17 +426,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         if not is_active_project_id(store.scope.profile_dir, params['project_id']):
             raise AuthorityRefusal('invalid_project', field='project_id',
                                    detail=f"unknown or archived project: {params['project_id']}")
-    from gateway.session_policy import launch_skills
-    if launch_skills(params) and skills_prompt is None:
-        # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
-        # skipped it must not mint a session silently missing its preload.
-        raise AuthorityRefusal('invalid_params', field='skills',
-                               detail='the caller must render -s skills before minting the session')
-    policy = replace(policy, skills_prompt=skills_prompt)
-    if meeting_preload and skills_prompt:
-        import json
-        from gateway.session_policy import MEETING_PRELOAD
-        policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), MEETING_PRELOAD: True}))
+    policy = _bind_preload(policy, params, skills_prompt, meeting_preload)
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}

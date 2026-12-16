@@ -88,6 +88,50 @@ def auto_resume_interrupted_for_source(runner, source) -> bool:
     return auto_resume_interrupted(home)
 
 
+def recovery_note_template(profile_dir=None) -> str | None:
+    """The custom recovery note (``gateway.resume_recovery_note``) of the profile at *profile_dir* (None:
+    the launch profile): that profile's own key, else the launch profile's; None = the built-in note. A
+    set but empty or non-string value, or an unreadable config.yaml on that chain, is the built-in note."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    launch = get_routing_process_hermes_home()
+    chain = [launch] if profile_dir is None or hermes_home_key(profile_dir) == hermes_home_key(launch) else [
+        Path(profile_dir), launch]
+    for home in chain:
+        try:
+            loaded = load_user_config_effective(Path(home) / 'config.yaml', fail_closed=True, backup=False)
+        except Exception:  # health: allow BLE001 -- a bad config must not abort the resumed turn
+            logger.warning('Unreadable config.yaml in %s: the built-in recovery note is used', home, exc_info=True)
+            return None
+        section = loaded.get('gateway') if isinstance(loaded, dict) else None
+        value = section.get('resume_recovery_note') if isinstance(section, dict) else None
+        if value is not None:
+            return value if isinstance(value, str) and value else None
+    return None
+
+
+def recovery_note_template_for_source(runner, source) -> str | None:
+    """``recovery_note_template`` for the profile owning *source*'s session (``session_profile_home``, the
+    owner the resume switch reads); an owner that cannot be resolved gets the built-in note."""
+    try:
+        home = session_profile_home(runner, source)
+    except Exception:  # health: allow BLE001 -- an unresolved owner must not abort the resumed turn
+        logger.debug('Recovery note owner unresolved; the built-in note is used', exc_info=True)
+        return None
+    return recovery_note_template(home)
+
+
+def recovery_note_template_for_authority(authority) -> str | None:
+    """``recovery_note_template`` for the authority's own profile (the store boot resume requeued from)."""
+    from gateway.session_persistence import authority_persistence
+    try:
+        home = authority_persistence(authority).scope.profile_dir
+    except Exception:  # health: allow BLE001 -- an unresolved owner must not abort the resumed turn
+        logger.debug('Recovery note owner unresolved; the built-in note is used', exc_info=True)
+        return None
+    return recovery_note_template(home)
+
+
 def auto_continue_settings(profile_dir) -> tuple[bool, float, int]:
     """``(enabled, freshness window in seconds, max attempts)`` from the profile's ``desktop.auto_continue``;
     ``enabled`` also needs that profile's ``gateway.auto_resume_interrupted`` (``auto_resume_interrupted``)."""
@@ -225,15 +269,18 @@ def resumed_request_stored(history) -> bool:
 RESUMED_DISPLAY_KIND = 'auto_continue'
 
 
-def crash_resume_message(reason, original, *, interactive, history, stored=None) -> tuple[str, str, str | None]:
+def crash_resume_message(reason, original, *, interactive, history, stored=None,
+                         template=None) -> tuple[str, str, str | None]:
     """``(model message, persisted user row, its display kind)`` for a resumed turn: main's recovery
     note (the one the messaging auto-resume sends). The lost request already sits in the transcript
     when the dead turn got that far: the stored row is the note, typed as a resume notice. Otherwise
     the note quotes the request so the resume never answers nothing, and the stored row is the
     request the person typed (a normal user row, shown once). ``stored``: whether that row is in
-    ``history`` (by turn identity, ``resumed_request_stored``); defaults to the in-process binding."""
+    ``history`` (by turn identity, ``resumed_request_stored``); defaults to the in-process binding.
+    ``template``: the owning profile's ``gateway.resume_recovery_note`` (None: the built-in note)."""
     from gateway.run import build_resume_recovery_note
-    note = build_resume_recovery_note(reason or 'restart_interrupted', '', interactive=interactive, history=history)
+    note = build_resume_recovery_note(reason or 'restart_interrupted', '', interactive=interactive, history=history,
+                                      template=template)
     text = original.strip() if isinstance(original, str) else ''
     if stored is None:
         stored = resumed_request_stored(history)

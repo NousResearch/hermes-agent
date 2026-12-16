@@ -2137,10 +2137,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # also catches SLOW ~150s crash cycles. max_restarts=0 disables.
         "restart_loop_guard": {"max_restarts": 3, "window_seconds": 60, "max_gap_seconds": 300},
         "auto_resume_interrupted": True,  # Boot auto-resume, per profile: own > launch profile > this; bad yaml = off
-        # Respawn-storm circuit breaker (complements restart_loop_guard): counts (re)starts in a
-        # sliding window and sleeps an exponential backoff before booting so a crash-looping
-        # supervisor can't hammer the process. max_starts <= 0 disables. Env escape hatches:
-        # HERMES_GATEWAY_MAX_STARTS / HERMES_GATEWAY_START_WINDOW_S.
+        "resume_recovery_note": None,  # Custom resume note: {reason} {message} {calls}; own > launch; unset = built-in
+        # Respawn-storm circuit breaker (complements restart_loop_guard): counts (re)starts in a sliding
+        # window and sleeps an exponential backoff before booting so a crash-looping supervisor can't hammer
+        # the process. max_starts <= 0 disables. Env: HERMES_GATEWAY_MAX_STARTS / HERMES_GATEWAY_START_WINDOW_S.
         "respawn_storm": {"max_starts": 5, "window_seconds": 120},
         # Prefix user messages IN THE MODEL'S CONTEXT with a timestamp (e.g. "[Tue 2026-04-28
         # 13:40:53 CEST]") for temporal awareness. Persisted transcripts stay clean (timestamp is

@@ -1094,6 +1094,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         API server) continue the work — nobody is present to answer."""
         return bool(getattr(self._runner._delivery_adapter_for(self._ctx.source), "interactive_resume", True))
 
+    def _resume_note_template(self) -> Optional[str]:
+        """The session's owning profile's ``gateway.resume_recovery_note`` (None: the built-in note)."""
+        from gateway.session_crash_resume import recovery_note_template_for_source
+        return recovery_note_template_for_source(self._runner, self._ctx.source)
+
     def _prepare_turn_message(self, agent_history):
         """Prepend recovery/notice guidance to ``ctx.message``.
 
@@ -1146,14 +1151,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Whether its request was stored is read by turn identity from the durable transcript.
             ctx.message, persist_override, resumed_kind = crash_resume_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
-                stored=resumed_request_stored(ctx.history))
+                stored=resumed_request_stored(ctx.history), template=self._resume_note_template())
             ctx.persist_user_display_kind = ctx.persist_user_display_kind or resumed_kind
         elif resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history,
+                shown=agent_history, template=self._resume_note_template(),
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
@@ -1175,7 +1180,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(
                 resume_reason, "", interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history)
+                shown=agent_history, template=self._resume_note_template())
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):

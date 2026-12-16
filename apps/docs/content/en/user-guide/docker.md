@@ -23,7 +23,7 @@ This page covers option 1. The container stores all user data (config, API keys,
 
 The workflow builds and tests amd64 and arm64 images. Stable publication uses
 the tested image archives rather than rebuilding them. Only the full release
-promotion moves `stable` and `latest`; a main push does not advance those tags.
+promotion moves `stable` and `latest`; a main push does not advance those tags, and neither does a pull-request preview (`vX.Y.Z-prN-<sha7>` or `…-desktop`), which is built for maintainers, is not a release and may be deleted.
 
 The image's Python environment follows `pyproject.toml` and `uv.lock` (currently
 Python 3.14). Its curated extras are not the native desktop bundle's
@@ -259,6 +259,8 @@ When a reverse proxy such as Traefik or nginx runs in another container, set `da
 The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6 (also with `--detach`, which starts nothing), changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends --dry-run` in the container first to see the backend it found and its address.
 
 The image ships the Webapp prebuilt, so there is nothing to build. Keep the sign-in variables the dashboard used (`HERMES_DASHBOARD_BASIC_AUTH_*`, `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, `HERMES_DASHBOARD_OIDC_*`) or the `dashboard.*` settings in `config.yaml`: the Webapp signs in with the same providers, and a non-loopback `webapp.host` requires one. See [What clients notice after the move](features/web-dashboard.md#after-the-move).
+
+The steps below set `webapp.host` and `webapp.port` in `config.yaml`, which is what the supervised gateway in the image reads. On a host without a container, `hermes gateway run --listen HOST:PORT` (or `HERMES_GATEWAY_LISTEN=HOST:PORT`) binds the Webapp to an address for one foreground run without changing `config.yaml`, which is handy for trying the address before you commit it; the host takes the same values as `webapp.host` (`[::1]:9119` for IPv6). Inside the image `gateway run --listen` is refused, because the s6-supervised gateway would ignore it, unless you also pass `--no-supervise` to run it unsupervised in the foreground.
 
 A dashboard reached through a proxy or tunnel at its own `https://` hostname has that address in `HERMES_DASHBOARD_PUBLIC_URL` or `dashboard.public_url`. The Webapp reads neither: it builds its sign-in callback on `webapp.public_url`. So when `webapp.public_url` is unset, copy the address the dashboard actually used into it. The dashboard takes the first of these that is set to an `http://` or `https://` URL (a blank or malformed value is skipped):
 

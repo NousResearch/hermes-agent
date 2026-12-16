@@ -1353,8 +1353,8 @@ class _ExecPlan:
 _PROMOTED_NOTE = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; poll with "
-    "process_manage(action=\"poll\", session_id=...) if you need it sooner."
+    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
+    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
 )
 
 
@@ -1450,10 +1450,11 @@ def _plan_execution(
     )
 
 
-_PROMOTED_NOTE_POLL_ONLY = (
+_PROMOTED_NOTE_WAIT_ONLY = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications, so poll it with process_manage(action=\"poll\", session_id=...) until it exits."
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
 )
 
 
@@ -1467,7 +1468,7 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
         return result_json
     if not isinstance(data, dict) or data.get("error"):
         return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_POLL_ONLY
+    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
 
@@ -1502,6 +1503,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
             new_env = _create_configured_env(
                 plan.config, env_type, image=plan.image, cwd=plan.cwd,
                 timeout=plan.effective_timeout, task_id=eff, host_cwd=plan.host_cwd,
+                overrides=resolve_task_overrides(task_id),
             )
         except ImportError as e:
             raise _Rejected(_error_json(
@@ -1612,7 +1614,9 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "
             "Create it first or pass an existing directory.",
-            exit_code=126, status="error",
+            # ``executed: False`` is the structured "refused before execution" marker the
+            # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
+            exit_code=126, status="error", executed=False,
         ))
 
 

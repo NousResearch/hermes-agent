@@ -87,7 +87,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     if unknown and entry.dynamic_schema_overrides is not None:
         # A name the served (dynamic) schema adds was offered to the model: never refuse it.
         served = _served_parameters(entry, {**params, "properties": properties})
-        if served is None:
+        # A dynamic schema can also open the object or move properties into branches.
+        if (served is None or served.get("additionalProperties", False) is not False
+                or any(key in served for key in _OPEN_ROOT_KEYWORDS)):
             return None
         properties = served["properties"]
         unknown = [key for key in unknown if key not in properties]

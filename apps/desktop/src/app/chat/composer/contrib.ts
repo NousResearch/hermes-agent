@@ -8,7 +8,12 @@
  *                             composer.underside — floating strip BELOW the
  *                                                  whole composer (no chrome)
  *                             composer.leading   — inline after the "+" menu
- *                             composer.actions   — inline before the model pill
+ *                             composer.actions   — the tool lane, beside Send
+ *
+ * A control in `leading` or `actions` still takes the card's two-row layout while it is registered:
+ * the field keeps a row of its own and `+`/the tool lane take the next one, so a plugin's icons
+ * never squeeze the input or truncate the model name into one row. Unregistering the last one
+ * restores the single-row pill.
  *
  *   data kinds (`data`):      composer.middleware    (ComposerMiddleware)
  *                             composer.attachments   (ComposerAttachmentProvider)
@@ -80,8 +85,24 @@ export interface ComposerContextMenuProvider {
 }
 
 export interface ComposerDraft {
+  /** What the agent receives. */
   text: string
   attachments?: ComposerAttachment[]
+  /** What the user typed, when a middleware gave `text` context meant for the agent only: the
+   *  chat shows and stores this, and the agent still receives `text`. */
+  userText?: string
+}
+
+/**
+ * The context a middleware added for the agent only: what follows the user's own words
+ * (`userText`) in the agent's copy (`text`), or '' when the chain rewrote those words.
+ */
+export function agentOnlyNote(draft: ComposerDraft): string {
+  const typed = draft.userText
+
+  return typed !== undefined && draft.text.length > typed.length && draft.text.startsWith(typed)
+    ? draft.text.slice(typed.length)
+    : ''
 }
 
 /** Payload of a `composer.middleware` data contribution. */
@@ -160,6 +181,14 @@ export async function runComposerMiddleware(draft: ComposerDraft): Promise<Compo
   }
 
   return current
+}
+
+/** The agent-only note the middleware chain gives a message the user already sent, for a resend
+ *  (regenerate, restore, edit) that does not pass through the composer. */
+export async function agentOnlyNoteFor(text: string): Promise<string> {
+  const draft = await runComposerMiddleware({ text })
+
+  return draft?.userText === text ? agentOnlyNote(draft) : ''
 }
 
 /** Attach-menu entries contributed by plugins/core, with stable render keys. */

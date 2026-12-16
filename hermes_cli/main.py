@@ -258,6 +258,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 from hermes_cli.subcommands.cron import build_cron_parser
@@ -316,6 +317,7 @@ from hermes_cli.subcommands.egress import build_egress_parser
 from hermes_cli.subcommands.migrate import build_migrate_parser
 from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
 from hermes_cli.subcommands.bundles import build_bundles_parser
+from hermes_cli.subcommands.machines import build_machines_parser
 from hermes_cli.subcommands.curator import build_curator_parser
 from hermes_cli.subcommands.pets import build_pets_parser
 from hermes_cli.subcommands.clipboard import build_clipboard_parser
@@ -1630,8 +1632,8 @@ def cmd_model(args):
     _require_tty("model")
     if getattr(args, "refresh", False):
         try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
+            from hermes_cli.model_catalog import refresh_catalogs
+            refresh_catalogs()
             print("  Cleared model picker cache.")
         except Exception:
             pass
@@ -2937,14 +2939,11 @@ def _try_termux_fast_tui_launch() -> bool:
 def _advertise_agent_env() -> None:
     """Advertise the agent harness to child processes.
 
-    ``AI_AGENT`` is the cross-agent standard (huggingface_hub reads it); the
-    value must be our id in the public agent-harness registry
-    (``hermes-agent``) — matching is exact. ``HERMES_AGENT`` is the
-    Hermes-specific marker. setdefault: never clobber an outer harness.
-
-    ``AI_AGENT`` is the emerging cross-agent standard (huggingface_hub's agent detection reads it; pi and
-    other agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the
-    harness that spawned them. Hermes running inside another agent's terminal).
+    ``AI_AGENT`` is the cross-agent standard (huggingface_hub's agent detection reads it; pi and other
+    agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the harness
+    that spawned them; the value must be our id in the public agent-harness registry (``hermes-agent``) —
+    matching is exact. ``HERMES_AGENT`` is the Hermes-specific marker. setdefault: never clobber an outer
+    harness (Hermes running inside another agent's terminal).
     """
     os.environ.setdefault("AI_AGENT", "hermes-agent")
     os.environ.setdefault("HERMES_AGENT", "true")
@@ -3049,12 +3048,10 @@ def _build_cli_parser():
     from hermes_cli.portal_cli import add_parser as _add_portal_parser
     _add_portal_parser(subparsers)
 
-    from hermes_cli.kanban import build_parser as _build_kanban_parser
+    from hermes_cli.kanban_parser import build_parser as _build_kanban_parser
     _build_kanban_parser(subparsers).set_defaults(func=cmd_kanban)
-
     from hermes_cli.projects_cmd import build_parser as _build_project_parser
     _build_project_parser(subparsers).set_defaults(func=cmd_project)
-
     build_hooks_parser(subparsers, cmd_hooks=cmd_hooks)
     build_doctor_parser(subparsers, cmd_doctor=cmd_doctor)
     build_verify_parser(subparsers, cmd_verify=cmd_verify)
@@ -3072,6 +3069,7 @@ def _build_cli_parser():
     build_pairing_parser(subparsers, cmd_pairing=cmd_pairing)
     build_skills_parser(subparsers, cmd_skills=cmd_skills)
     build_bundles_parser(subparsers)
+    build_machines_parser(subparsers)
     build_plugins_parser(subparsers, cmd_plugins=cmd_plugins)
 
     _register_plugin_cli_commands(subparsers)
@@ -3153,6 +3151,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
     _set_process_title()

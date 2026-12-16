@@ -1,3 +1,6 @@
+import { useStore } from '@nanostores/react'
+
+import { $webappSignedOut } from '@/store/boot'
 import { isWatchWindow } from '@/store/windows'
 
 import type { DragKind } from './hooks/use-file-drop-zone'
@@ -7,12 +10,16 @@ interface ShowChatBarOptions {
 }
 
 // Hide the composer only in the exhausted error state (no live runtime to send
-// to until a retry rebinds one) and in watch windows (pure spectators of a
-// subagent run driven elsewhere). A chat switch keeps it: the docked bar must
+// to until a retry rebinds one), in watch windows (pure spectators of a
+// subagent run driven elsewhere) and in a signed-out Webapp tab (its sign-in
+// view covers the page and nothing it typed could reach the gateway; the thread
+// drops its messages there too). A chat switch keeps it: the docked bar must
 // not unmount and pop back in while the next transcript loads — that was the
 // HADESK-620 flicker.
 export function useShowChatBar({ resumeExhausted }: ShowChatBarOptions): boolean {
-  return !(resumeExhausted || isWatchWindow())
+  const signedOut = useStore($webappSignedOut)
+
+  return !(resumeExhausted || signedOut || isWatchWindow())
 }
 
 // While a session drag targets one of the surface's EDGES or a tab strip, the

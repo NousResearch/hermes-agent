@@ -204,7 +204,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         current_defs = []
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
-    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id) if ids else None
+    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
@@ -482,7 +482,7 @@ def handle_function_call(
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:
             try:
-                from tools.file_tools_read_tracking import notify_other_tool_call
+                from tools.builtin.files.tracking import notify_other_tool_call
                 notify_other_tool_call(task_id or "default")
             except Exception:
                 pass  # file_tools may not be loaded yet

@@ -23,7 +23,7 @@ import { $cronSessions, $messagingSessions, $unlistedSessionOwnerRows } from '@/
 import { $sessionDotStateById, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $sessionStates, knownOwnerForSession, runtimeSessionOwner } from '@/store/session-states'
 import { $unreadFinishedMarkers } from '@/store/session-unread'
-import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from '@/store/session-unread-remote'
+import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedOwner } from './use-simplified-agents'
 
@@ -246,7 +246,7 @@ function rowAttention(
   const unambiguous = ids.every(id => sources.ownersById.get(id)?.size === 1)
   const dots = unambiguous ? ids.map(id => sources.dots[id]) : []
   const guard = unambiguous ? unreadGuard.get(row.id) : undefined
-  const unread = guard && Date.now() - guard.at < UNREAD_WRITE_GUARD_MS ? guard.value : row.unread
+  const unread = guardedUnread(row, guard)
 
   if (dots.includes('needs-input')) {
     return { kind: 'input', session: row }

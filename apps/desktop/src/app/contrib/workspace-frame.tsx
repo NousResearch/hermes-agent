@@ -1,3 +1,4 @@
+import { $workspaceLayoutView } from '@/app/redesign/phone-terminal-dock'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 
 import { LayoutTreeCover } from './route-cover'
@@ -22,7 +23,7 @@ import { WiredPane } from './wiring'
 export function WorkspaceFrame() {
   return (
     <LayoutTreeCover>
-      <LayoutTreeRoot titlebar />
+      <LayoutTreeRoot titlebar view={$workspaceLayoutView} />
       <WiredPane part="terminalHost" />
     </LayoutTreeCover>
   )

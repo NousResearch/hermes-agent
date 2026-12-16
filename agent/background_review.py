@@ -1244,7 +1244,7 @@ def _review_tool_whitelist(
     # self-improvement loop — the model never loaded SKILL.md the way the read-before-write guard requires,
     # so almost no patch landed. This is a DISPATCH-side change only: the advertised ``tools[]`` stays
     # byte-identical to the parent's, so prompt-cache parity is untouched. read_file registers the read with
-    # the read-before-write guard (tools/file_tools.py), so a read_file → skill_manage(patch) sequence now
+    # the read-before-write guard (tools/builtin/files/tool.py), so a read_file → skill_manage(patch) sequence now
     # succeeds. Write tools (write_file/patch/terminal) stay denied — autonomous maintenance must go through
     # skill_manage's validation, and the deny message below names that substitute so one denial redirects
     # the model instead of a storm.
@@ -1294,6 +1294,30 @@ def release_cache_parity_fork(
     return usage
 
 
+def _plugin_skips_skill_review(
+    agent: Any, review_agent: Any, routed: bool, review_memory: bool,
+) -> bool:
+    """``pre_background_review`` plugin hook, fired once per AUTOMATIC review after the fork is
+    built and before its first request. ``model``/``provider`` are the fork's resolved runtime
+    (after any aux-route fallback to the main model); the fork is built without a fallback chain,
+    so they are the only model it can call. No base_url/credentials are passed. A callback returning ``{"action": "skip_skills"}``
+    drops skill work: a skill-only review is skipped, a memory/combined review runs memory-only.
+    Fails open: a hook error never blocks the review."""
+    try:
+        from hermes_cli.plugins import invoke_hook
+        results = invoke_hook(
+            "pre_background_review",
+            model=getattr(review_agent, "model", None), provider=getattr(review_agent, "provider", None),
+            routed=routed, parent_model=getattr(agent, "model", None),
+            parent_provider=getattr(agent, "provider", None), review_memory=review_memory,
+            session_id=getattr(agent, "session_id", None), platform=getattr(agent, "platform", None),
+        )
+    except Exception:
+        logger.debug("pre_background_review hook failed; reviewing as configured", exc_info=True)
+        return False
+    return any(isinstance(r, dict) and r.get("action") == "skip_skills" for r in results or [])
+
+
 def _run_review_fork(
     agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
     review_run: Optional[_BackgroundReviewRun], st: _ReviewForkState, review_memory: bool = False,
@@ -1307,22 +1331,41 @@ def _run_review_fork(
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
+    skip_skills = not explicit and _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
+    if skip_skills and not review_memory:
+        # Skill-only automatic review vetoed: no provider request is ever made.
+        logger.info("Background skill review skipped by a pre_background_review plugin hook (model %s/%s)",
+                    getattr(st.review_agent, "provider", None), getattr(st.review_agent, "model", None))
+        _release_fork_clients(st.review_agent)
+        st.review_agent = None
+        finish_background_review_run(agent, review_run)
+        return
+    if skip_skills:
+        prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
+    if skip_skills:  # dispatch-side only: the advertised tools[] (and prompt cache) are unchanged
+        review_whitelist.discard("skill_manage")
+        configured_extra_tools.discard("skill_manage")
     extra_list = ", ".join(sorted(configured_extra_tools))
-    deny_extra = f" Configured extra tools also allowed: {extra_list}." if configured_extra_tools else ""
+    # The dispatcher formats {tool_name} later. Configured names must remain literal
+    # or a stray brace can raise during denial and the caller will fail open.
+    literal_extras = extra_list.replace("{", "{{").replace("}", "}}")
+    deny_extra = f" Configured extra tools also allowed: {literal_extras}." if configured_extra_tools else ""
     prompt_extra = f" Exception — these configured tools are also allowed: {extra_list}." if configured_extra_tools else ""
     # Keep the deny/prompt wording in sync with the whitelist: a memory-less review must not
     # tell the model that memory is available, or it will burn iterations on denied calls.
     memory_phrase_deny = " and memory for notes (add only)" if "memory" in review_whitelist else ""
     memory_phrase_prompt = "memory and skill " if "memory" in review_whitelist else "skill "
+    if skip_skills:
+        memory_phrase_prompt = "memory "
     set_thread_tool_whitelist(
         review_whitelist,
         deny_msg_fmt=(
             "Background review denied non-whitelisted tool: "
-            "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read, "
-            "skill_manage(action='patch'|...) to change skills"
+            "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read"
+            + (", skill_manage(action='patch'|...) to change skills" if "skill_manage" in review_whitelist else "")
             + memory_phrase_deny + "." + deny_extra + " Do not retry {tool_name}."
         ),
     )

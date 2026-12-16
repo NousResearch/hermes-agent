@@ -167,7 +167,7 @@ All write paths use `os.open(O_WRONLY | O_CREAT | O_NOFOLLOW, 0o600)` + `os.fsta
 
 `_build_proxy_subprocess_env` MUST NOT use `os.environ.copy()`.  The allowlist is `_PROXY_SUBPROCESS_ENV_ALLOWLIST` (PATH, HOME, locale, etc.) plus the env names referenced by `load_mappings()`.  Everything else stays on the host.
 
-Regression: `test_subprocess_env_strips_unrelated_secrets`, `test_subprocess_env_strips_proxy_recursion_vars`, `test_subprocess_env_keeps_infrastructure_vars`.
+Regression: `test_subprocess_env_strips_unrelated_secrets` (`tests/agent/test_iron_proxy.py`).
 
 ### Bind policy
 
@@ -177,21 +177,17 @@ Regression: `test_subprocess_env_strips_unrelated_secrets`, `test_subprocess_env
 
 **v0.39 schema constraint and listener roles (verified live against the binary):** the binary's `config.Proxy` struct has only singular listener fields — there is no `http_listens` (plural) list.  `tunnel_listen` is the CONNECT + MITM listener (what `HTTPS_PROXY` traffic hits); `http_listen` only handles absolute-form plain-HTTP forwards (a CONNECT sent to it is relayed upstream as a regular request and 400s).  `build_proxy_config` therefore binds `tunnel_listen` on `tunnel_port` and `http_listen` on `tunnel_port + 1`, both on the platform bind host.  The Docker backend sets `HTTPS_PROXY` to `tunnel_port` and `HTTP_PROXY` to `tunnel_port + 1`.
 
-The liveness probes (`start_proxy` poll loop, `get_status`) read the configured bind host via `_read_http_listen_from_config()` and probe THAT host — a hardcoded loopback probe would report a healthy bridge-bound daemon as dead.
+The liveness probes (`start_proxy` poll loop, `get_status`) read the configured bind host via `_probe_target()` (the `proxy.tunnel_listen` value in `proxy.yaml`, falling back to `http_listen` for older configs) and probe THAT host — a hardcoded loopback probe would report a healthy bridge-bound daemon as dead.
 
-Regression: `test_default_bind_is_loopback_not_zero_zero` (asserts no INADDR_ANY AND that `http_listens` is NOT in the rendered yaml), `test_default_bind_uses_docker_bridge_on_linux`, `test_default_bind_falls_back_to_loopback_without_bridge`, `test_default_bind_is_loopback_on_macos`, `test_detect_docker_bridge_ip_rejects_dangerous` (parametrized over 8 attack inputs).
+Regression: `test_get_status_probes_configured_bind_host` (`tests/agent/test_iron_proxy.py`) covers the bind-host-aware liveness probe.
 
 ### Metrics port collision
 
 `metrics.listen` defaults to `:9090` in iron-proxy v0.39 — the SAME port as Hermes's default `tunnel_port: 9090`.  `build_proxy_config` MUST explicitly pin `metrics.listen: 127.0.0.1:0` so the metrics binding gets an ephemeral loopback port that can never collide with the proxy listener regardless of operator-chosen `tunnel_port`.
 
-Regression: `test_metrics_listener_pinned_to_loopback_ephemeral`.
-
 ### Default deny CIDRs
 
 `_DEFAULT_UPSTREAM_DENY_CIDRS` covers loopback (v4 + v6), link-local (incl. IMDS at 169.254.169.254 and the IPv4-mapped-v6 form), RFC1918, IPv6 ULA, CGNAT, and the RFC2544 benchmark range.  `build_proxy_config(..., upstream_deny_cidrs=None)` MUST emit the default; only an explicit empty list opts out.
-
-Regression: `test_default_deny_cidrs_present_when_unspecified`, `test_default_deny_includes_ipv4_mapped_v6`.
 
 ### Audit log fail-loud
 
@@ -199,7 +195,7 @@ Regression: `test_default_deny_cidrs_present_when_unspecified`, `test_default_de
 
 **v0.39 schema constraint:** `log.audit_path` is NOT a field in iron-proxy v0.39's `config.Log` struct, so `build_proxy_config` accepts the `audit_log` kwarg but does NOT emit it into the rendered yaml.  Per-request records on v0.39 land in `iron-proxy.log` alongside daemon-level events.  The `audit.log` file is still pre-created at `0o600` with `O_NOFOLLOW` so the privacy contract holds when the pinned version is bumped to one that supports the separate stream.
 
-Regression: `test_ensure_audit_log_raises_on_immutable_parent`, `test_audit_log_kwarg_does_not_inject_audit_path_v039`.
+Regression: `test_audit_log_kwarg_does_not_inject_audit_path_v039`, `test_ensure_audit_log_creates_with_0o600` and `test_ensure_audit_log_tightens_existing_perms` (`tests/agent/test_iron_proxy.py`); `test_cmd_setup_audit_log_failure_is_warning_not_abort` (`tests/hermes_cli/test_iron_proxy_cli.py`) for the setup-time warning.
 
 ### Bitwarden mode fail-loud
 
@@ -210,31 +206,27 @@ When `credential_source: bitwarden` AND `proxy.allow_env_fallback: false` (defau
 
 Falling back to host env in BW mode reintroduces exactly the staleness bug the BW path is meant to defeat.
 
-Regression: `test_cmd_start_refuses_when_bitwarden_token_missing` (CLI layer); strict-mode assertions in `_build_proxy_subprocess_env` (daemon layer).
+Regression: `test_cmd_start_refuses_when_bitwarden_mode_but_disabled` and `test_cmd_setup_from_bitwarden_refuses_on_empty_vault` (CLI layer, `tests/hermes_cli/test_iron_proxy_cli.py`); `test_partial_bitwarden_secrets_raise_without_fallback`, `test_partial_bitwarden_secrets_honor_allow_env_fallback` and `test_bitwarden_importerror_raise_without_fallback` (daemon layer, `tests/agent/test_iron_proxy.py`).
 
 ### docker_env collision detection
 
-When `enforce_on_docker: true`, `docker_env` overrides on any of the egress-controlling vars (HTTPS_PROXY, SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, etc.) OR any mapped `real_env_name` (OPENROUTER_API_KEY, etc.) raises `RuntimeError` BEFORE the container starts.
+When `enforce_on_docker: true`, `docker_env` overrides on any of the egress-controlling vars (HTTPS_PROXY, SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, etc.) OR any mapped `real_env_name` (OPENROUTER_API_KEY, etc.) raises `RuntimeError` BEFORE the container starts (`terminal_backends/docker_egress.py::check_docker_env_collisions`). The sibling `docker_forward_env` and `docker_extra_args` checks apply the same rule.
 
-Regression: `test_docker_env_collision_with_proxy_raises_when_enforce`.
+Regression: `test_forward_env_non_suffixed_egress_name_refuses_under_egress`, `test_extra_args_proxy_override_refuses_under_egress` and `test_extra_args_joined_shorthand_refuses_under_egress` (`tests/terminal_backends/test_docker_environment.py`).
 
 ### PID recycling defense
 
 `_pid_alive` MUST consult either the in-process `_proxy_nonce` (same-process case) OR the on-disk `iron-proxy.nonce` (cross-CLI case) before trusting an `argv[0]` basename match.  `stop_proxy` MUST re-check `/proc/<pid>/stat` starttime before SIGKILL and suppress the signal on starttime drift.
 
-Regression: `test_stop_proxy_suppresses_sigkill_on_pid_recycle`, `test_pid_proc_starttime_parses_comm_with_parens`, `test_persisted_nonce_roundtrip`.
+Regression: `test_persisted_nonce_roundtrip` and `test_pid_alive_reads_a_proxy_that_exited_after_the_liveness_probe_as_dead` (`tests/agent/test_iron_proxy.py`).
 
 ### Token preservation on re-setup
 
 `merge_mappings(existing, discovered, rotate=False)` MUST return prior tokens for providers that overlap.  Re-running `hermes egress setup` cannot silently 401 running sandboxes.  `--rotate-tokens` is the explicit opt-in.
 
-Regression: `test_merge_mappings_preserves_existing_tokens`, `test_merge_mappings_rotate_mints_fresh_tokens`.
-
 ### `credential_source` preservation
 
 `cmd_setup` MUST NOT downgrade `credential_source: bitwarden` to `env` on re-run without an explicit `--no-bitwarden` flag.  Running `hermes egress setup` (no flag) preserves whatever was previously configured.
-
-Tested via the `cmd_setup` flow in CLI tests (the bitwarden-preservation path is exercised when `--from-bitwarden` is followed by a plain `setup` re-run).
 
 ## Extension points
 

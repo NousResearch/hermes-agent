@@ -73,4 +73,29 @@ describe('spend window helpers', () => {
     expect(Object.keys(exported.rows[0]).sort()).toEqual(Object.keys(agentWindow('p-1', 1_200, 10).rows[0]).sort())
     expect(exported.rows[0].recorded_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/)
   })
+
+  it('never writes a local model path, host or a field the export does not name', () => {
+    const window = agentWindow('p-1', 1_200, 10)
+    const localPaths = [
+      '/home/synthetic-person/private/project/model.gguf',
+      'C:\\Users\\synthetic\\models\\x.gguf',
+      '~/models/secret',
+      'http://192.168.1.9:8080/v1',
+      'my-box:11434'
+    ]
+
+    window.rows = localPaths.map(model => ({ ...window.rows[0], model, session_id: 'synthetic-session' }))
+    window.rows.push({ ...window.rows[0], model: 'anthropic/claude-sonnet-4' })
+    window.rows.push({ ...window.rows[0], model: 'anthropic.claude-3-5-sonnet-20241022-v2:0' })
+    const text = JSON.stringify(windowExport(window, { provider: '', source: '' }))
+
+    expect(text).not.toContain('synthetic')
+    expect(text).not.toContain('192.168')
+    expect(text).not.toContain('11434')
+    expect(windowExport(window, { provider: '', source: '' }).rows.map(row => row.model)).toEqual([
+      ...localPaths.map(() => 'local'),
+      'anthropic/claude-sonnet-4',
+      'anthropic.claude-3-5-sonnet-20241022-v2:0'
+    ])
+  })
 })

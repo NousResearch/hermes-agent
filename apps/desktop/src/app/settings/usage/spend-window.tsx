@@ -19,7 +19,8 @@ import {
   windowBounds,
   windowExport,
   windowExportFilename,
-  type WindowFilters
+  type WindowFilters,
+  windowQueryKey
 } from './window'
 
 const ALL = 'all'
@@ -27,6 +28,8 @@ const HOUR_MS = 3_600_000
 
 interface WindowResult {
   error: string
+  /** The query (bounds, filters, agents) `window` answers; export refuses it once the screen asks another. */
+  key: string
   loading: boolean
   unsupported: boolean
   window: RequestWindowResponse | null
@@ -93,7 +96,13 @@ export function SpendWindow({ scopes }: { scopes: readonly AgentUsageScope[] }) 
   const [provider, setProvider] = useState(ALL)
   const [source, setSource] = useState(ALL)
   const [reloadToken, setReloadToken] = useState(0)
-  const [result, setResult] = useState<WindowResult>({ error: '', loading: false, unsupported: false, window: null })
+  const [result, setResult] = useState<WindowResult>({
+    error: '',
+    key: '',
+    loading: false,
+    unsupported: false,
+    window: null
+  })
   const requestRef = useRef(0)
   const bounds = useMemo(() => windowBounds(from, to), [from, to])
 
@@ -102,24 +111,28 @@ export function SpendWindow({ scopes }: { scopes: readonly AgentUsageScope[] }) 
     [provider, source]
   )
 
+  const queryKey = useMemo(() => (bounds ? windowQueryKey(bounds, filters, scopes) : ''), [bounds, filters, scopes])
+
   useEffect(() => {
     if (!bounds) {
-      return
+      return // an answer still in flight lands under a key the screen no longer asks, so it never exports
     }
 
+    const key = windowQueryKey(bounds, filters, scopes)
     const requestId = ++requestRef.current
     setResult(previous => ({ ...previous, error: '', loading: true }))
 
     loadWindow(bounds.start, bounds.end, filters, scopes).then(
       loaded => {
         if (requestRef.current === requestId) {
-          setResult({ error: loaded.error, loading: false, unsupported: false, window: loaded.window })
+          setResult({ error: loaded.error, key, loading: false, unsupported: false, window: loaded.window })
         }
       },
       (error: unknown) => {
         if (requestRef.current === requestId) {
           setResult({
             error: error instanceof Error ? error.message : String(error),
+            key,
             loading: false,
             unsupported: isMissingRoute(error),
             window: null
@@ -130,21 +143,23 @@ export function SpendWindow({ scopes }: { scopes: readonly AgentUsageScope[] }) 
   }, [bounds, filters, reloadToken, scopes])
 
   const report = result.window
+  // Only an answer to exactly the question on screen, settled (not mid-reload), may be written out.
+  const exportable = report && !result.loading && queryKey !== '' && result.key === queryKey ? report : null
 
   const onExport = useCallback(() => {
-    if (!report) {
+    if (!exportable) {
       return
     }
 
-    const blob = new Blob([JSON.stringify(windowExport(report, filters), null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify(windowExport(exportable, filters), null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = windowExportFilename(report)
+    anchor.download = windowExportFilename(exportable)
     anchor.click()
     URL.revokeObjectURL(url)
     notify({ durationMs: 2_000, kind: 'success', message: copy.exported })
-  }, [copy.exported, filters, report])
+  }, [copy.exported, exportable, filters])
 
   const providers = report?.providers ?? []
   const sources = report?.sources ?? []
@@ -200,7 +215,7 @@ export function SpendWindow({ scopes }: { scopes: readonly AgentUsageScope[] }) 
             ))}
           </SelectContent>
         </Select>
-        <Button disabled={!report || report.rows.length === 0} onClick={onExport} size="xs" variant="outline">
+        <Button disabled={!exportable || exportable.rows.length === 0} onClick={onExport} size="xs" variant="outline">
           {copy.export}
         </Button>
       </div>

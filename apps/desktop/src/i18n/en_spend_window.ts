@@ -29,7 +29,7 @@ export const enSpendWindow: SpendWindowCopy = {
   attributionOff:
     'Which tool results each request carried is not recorded (off by default; it would stay on this computer). To record it, run `hermes config set privacy.local_request_attribution true` in a terminal, then see `hermes insights`.',
   unrecorded: (replies, chats) =>
-    `${replies} ${replies === 1 ? 'reply' : 'replies'} in ${chats} ${chats === 1 ? 'chat' : 'chats'} in this window have no recorded request (activity from before Hermes recorded requests) and are not counted above.`,
+    `${replies} ${replies === 1 ? 'reply' : 'replies'} in ${chats} ${chats === 1 ? 'chat' : 'chats'} in this window ${replies === 1 ? 'has' : 'have'} no recorded request (activity from before Hermes recorded requests) and ${replies === 1 ? 'is' : 'are'} not counted above.`,
   unpriced: requests => `${requests} ${requests === 1 ? 'request has' : 'requests have'} no price for its model.`,
   partial: message => `Some agents could not answer: ${message}`
 }

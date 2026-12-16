@@ -1,4 +1,4 @@
-import type { RequestWindowBucket, RequestWindowKind, RequestWindowResponse } from '@/types/hermes'
+import type { RequestWindowBucket, RequestWindowKind, RequestWindowResponse, RequestWindowRow } from '@/types/hermes'
 
 /** The longest window the backend reads (`/api/analytics/requests`). */
 export const MAX_WINDOW_SECONDS = 366 * 86_400
@@ -111,16 +111,79 @@ const isoLocal = (epochSeconds: number) => {
   return `${localInputValue(date)}:${pad(date.getSeconds())}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`
 }
 
+/** The exact question a window answers: bounds, filters and the agents asked. A settled answer is
+ *  exportable only while the screen still asks the same question. */
+export function windowQueryKey(
+  bounds: { end: number; start: number },
+  filters: WindowFilters,
+  scopes: readonly { connectionId: null | string; profile: string }[]
+): string {
+  return JSON.stringify([
+    bounds.start,
+    bounds.end,
+    filters.provider,
+    filters.source,
+    scopes.map(scope => [scope.connectionId, scope.profile])
+  ])
+}
+
+/** A route label the user's own machine or account names: a URL or filesystem path, a weight file,
+ *  a loopback/IPv4 host, `host:port`, or an AWS ARN (it carries the account id). Bedrock's `...-v1:0`
+ *  stays readable (one-digit suffix). */
+const LOCATION_LABEL =
+  /arn:|:\/|^[~.]?[/\\]|^[a-z]:[/\\]|[/\\]\.{0,2}[/\\]|\.(?:gguf|bin|safetensors|pt|onnx)$|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:[:/]|$)|[^/:]+:\d{2,5}(?:\/|$)/i
+
+/** A route label safe to write to a file someone may share: a short catalog-style id, else `local`. */
+export function exportLabel(value: unknown): string {
+  if (typeof value !== 'string' || !value) {
+    return ''
+  }
+
+  const label = value.trim()
+
+  return label.length > 128 || /\s/.test(label) || LOCATION_LABEL.test(label) ? 'local' : label
+}
+
+const numberOr = (value: unknown, fallback: null | number) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback
+
+/** One exported request, written field by field: a field a backend adds later never rides along, and
+ *  a model, provider, source or task that names a local path or host is replaced with `local`. */
+function exportRow(row: RequestWindowRow) {
+  return {
+    recorded_at: isoLocal(row.recorded_at),
+    kind: WINDOW_KINDS.includes(row.kind) ? row.kind : 'main',
+    task: exportLabel(row.task),
+    model: exportLabel(row.model),
+    provider: exportLabel(row.provider),
+    source: exportLabel(row.source),
+    api_calls: numberOr(row.api_calls, 0),
+    input_tokens: numberOr(row.input_tokens, 0),
+    cache_read_tokens: numberOr(row.cache_read_tokens, 0),
+    cache_write_tokens: numberOr(row.cache_write_tokens, 0),
+    output_tokens: numberOr(row.output_tokens, 0),
+    reasoning_tokens: numberOr(row.reasoning_tokens, 0),
+    observed_usd: numberOr(row.observed_usd, null),
+    estimated_usd: numberOr(row.estimated_usd, null)
+  }
+}
+
+const exportBucket = (bucket: RequestWindowBucket | undefined) =>
+  Object.fromEntries(BUCKET_KEYS.map(key => [key, numberOr(bucket?.[key], 0)])) as unknown as RequestWindowBucket
+
 /** The export file: the window in local time, the filters, the itemized totals and one row per
- *  request. Only what the backend already redacted (times, routes, numbers) is written. */
+ *  request: times, kinds, route labels and numbers only. */
 export function windowExport(window: RequestWindowResponse, filters: WindowFilters) {
   return {
     window: { end: isoLocal(window.end), start: isoLocal(window.start) },
-    filters: { provider: filters.provider || null, source: filters.source || null },
-    total: window.total,
-    by_kind: window.by_kind,
-    unrecorded: window.unrecorded,
-    rows: window.rows.map(row => ({ ...row, recorded_at: isoLocal(row.recorded_at) }))
+    filters: { provider: exportLabel(filters.provider) || null, source: exportLabel(filters.source) || null },
+    total: exportBucket(window.total),
+    by_kind: Object.fromEntries(WINDOW_KINDS.map(kind => [kind, exportBucket(window.by_kind?.[kind])])),
+    unrecorded: {
+      replies: numberOr(window.unrecorded?.replies, 0),
+      sessions: numberOr(window.unrecorded?.sessions, 0)
+    },
+    rows: window.rows.map(exportRow)
   }
 }
 

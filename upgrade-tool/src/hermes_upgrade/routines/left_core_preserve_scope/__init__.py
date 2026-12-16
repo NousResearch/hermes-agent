@@ -1,0 +1,16 @@
+from hermes_upgrade.passes.api import Variant
+from hermes_upgrade.passes.left_core_memory import OFFLINE, SPLIT
+
+from . import since_0_21_6, since_0_22_0, since_0_22_6, since_0_23_1, since_0_23_6
+
+VARIANTS = tuple(
+    Variant(
+        m.ROUTINE,
+        m.SINCE,
+        m.pending,
+        run=m.run,
+        publishes=True,
+        deviations=(OFFLINE, SPLIT) if "camofox" in m.ROWS else (OFFLINE,),
+    )
+    for m in (since_0_21_6, since_0_22_0, since_0_22_6, since_0_23_1, since_0_23_6)
+)

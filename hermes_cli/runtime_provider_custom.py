@@ -600,10 +600,10 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     endpoint first, then the ownership-checked managed server, then a configured model or
     provider. Every session persistence/restore path shares this lookup."""
     rp = _rp()
-    if base_url and _clean(requested).lower() in ("", "custom") and bare_custom_withheld(base_url):
-        return None  # a bare block with its own key beside another account's entries stays bare
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
+    if base_url and identity == "custom" and bare_custom_withheld(base_url):
+        return None  # a bare block with its own key beside another account's entries stays bare
     if identity != "custom":
         # Entries sharing one relay URL differ by key and model: healing onto the URL's first entry
         # bills its key for a model it never declared (#143568), so the one serving *model* wins.
@@ -662,7 +662,7 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
         entry = _get_named_custom_provider(requested, config=config, resolve_credentials=False)
         if entry and _route_key(_entry_url(entry)) == url:
             return requested
-    elif url and bare_custom_withheld(_clean(base_url), config):
+    if url and bare_custom_withheld(_clean(base_url), config):
         # Naming another account here makes it an explicit request on resume.
         return adapter
     if url:

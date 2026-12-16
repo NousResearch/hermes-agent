@@ -21,7 +21,12 @@ const { PREVIEW_CHARS, matchDetails, rememberedDetails } = await import('./remem
 // The phrase sits well past the preview a result row shows, so only a full-text search finds it.
 const LONG_BODY = `Home lab notes. ${'Racks, cables and switches. '.repeat(12)}The NAS backup runs nightly at 03:15 to the garage drive.`
 
-function card(source: StarmapMemoryCard['source'], title: string, body: string, fingerprint: string): StarmapMemoryCard {
+function card(
+  source: StarmapMemoryCard['source'],
+  title: string,
+  body: string,
+  fingerprint: string
+): StarmapMemoryCard {
   return { body, dateSource: 'file', fingerprint, source, timestamp: 1_700_000_000, title }
 }
 
@@ -74,7 +79,12 @@ describe('Memory Layers remembered-details shortcut', () => {
           : Promise.resolve(ALPHA)
         : Promise.resolve(graph([]))
     )
-    vi.mocked(getLearningNode).mockResolvedValue({ content: LONG_BODY, kind: 'memory', label: 'Home lab notes.', ok: true })
+    vi.mocked(getLearningNode).mockResolvedValue({
+      content: LONG_BODY,
+      kind: 'memory',
+      label: 'Home lab notes.',
+      ok: true
+    })
     vi.mocked(editLearningNode).mockResolvedValue({ message: '', ok: true })
 
     const view = render(
@@ -132,7 +142,12 @@ describe('Memory Layers remembered-details shortcut', () => {
     vi.mocked(getStarmapGraph).mockImplementation(async scope =>
       typeof scope === 'object' && scope?.connectionId === 'gw-a' ? ALPHA : graph([])
     )
-    vi.mocked(getLearningNode).mockResolvedValue({ content: LONG_BODY, kind: 'memory', label: 'Home lab notes.', ok: true })
+    vi.mocked(getLearningNode).mockResolvedValue({
+      content: LONG_BODY,
+      kind: 'memory',
+      label: 'Home lab notes.',
+      ok: true
+    })
     vi.mocked(editLearningNode).mockImplementation(() => new Promise(resolve => (finishSave = resolve)))
 
     render(<MemoryLayersPanel provider="" />)

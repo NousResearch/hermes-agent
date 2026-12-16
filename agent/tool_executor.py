@@ -48,7 +48,8 @@ from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _bridge_rejection_target, _context_pruned_argument_paths, _ensure_file_checkpoint,
+    _parse_tool_arguments, _plan_tool_batch_segments, make_tool_result_message,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -98,28 +99,6 @@ def _record_persisted_path_for_stub(agent, tool_call_id: str, function_result) -
             agent._tool_guardrails.record_persisted_result(tool_call_id, path)
     except Exception as exc:
         logger.debug("persisted-path record for result stub failed: %s", exc)
-
-
-def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effective_task_id: str) -> None:
-    """Checkpoint the same workspace path that the file tool will mutate, resolved the way
-    file tools do (against the task's live cwd, which differs from the process cwd in Docker)."""
-    file_path = function_args.get("path", "")
-    if not file_path:
-        return
-    from agent.file_safety import is_nt_namespace_path
-    from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
-
-    if container_backend_for_task(effective_task_id or "default") is not None:
-        return  # container paths: nothing to checkpoint on the host
-
-    # Resolving an NT-namespace path is itself the NTLM-leak trigger; leave the
-    # tool's raw-string guard to refuse it without a checkpoint stat.
-    if is_nt_namespace_path(file_path):
-        return
-    resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
-    agent._checkpoint_mgr.ensure_checkpoint(
-        agent._checkpoint_mgr.get_working_dir_for_path(str(resolved_path)), f"before {function_name}",
-    )
 
 
 def _budget_for_agent(agent) -> BudgetConfig:
@@ -176,20 +155,6 @@ def _authorization_gate_lock_timeout() -> float:
 class _BatchAbandoned(BaseException):
     """Raised inside a worker when the batch was abandoned before dispatch; a BaseException
     so ``except Exception`` handlers in the middleware chain can't swallow it."""
-
-
-def _parse_tool_arguments(raw_arguments: Any) -> tuple[dict, Optional[str]]:
-    """Parse model-emitted arguments without repairing or coercing them."""
-    try:
-        arguments = json.loads(raw_arguments)
-    except (json.JSONDecodeError, TypeError):
-        arguments = None
-    if isinstance(arguments, dict):
-        return arguments, None
-    return {}, json.dumps(
-        {"error": "Invalid tool arguments", "message": "Tool arguments must be a valid JSON object; tool was not executed."},
-        ensure_ascii=False,
-    )
 
 
 def _resolve_concurrent_tool_timeout() -> float | None:
@@ -436,17 +401,6 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
     except Exception:
         pass
     return function_name, function_args, scope_block
-
-
-def _bridge_rejection_target(function_name: str, function_args: dict) -> tuple[str, dict]:
-    """Match successful bridged calls so a corrected call resets the tool's failures."""
-    from tools.deferral import resolve_underlying_call
-
-    with contextlib.suppress(Exception):
-        name, args, error = resolve_underlying_call(function_args)
-        if name and not error:
-            return name, args
-    return function_name, function_args
 
 
 @dataclass

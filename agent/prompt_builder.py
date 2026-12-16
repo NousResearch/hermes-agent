@@ -383,8 +383,7 @@ EXECUTION_GUIDANCE_MODELS = (
     "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
 )
 
-# Universal "finish the job" guidance (ALL models): don't stop after a stub, never
-# fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
+# Universal "finish the job" guidance (ALL models with tools). Ships in every cached prompt — keep tight.
 TASK_COMPLETION_GUIDANCE = (
     "# Finishing the job\n"
     "When the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real "
@@ -394,7 +393,9 @@ TASK_COMPLETION_GUIDANCE = (
     "If a tool, install, or network call fails and blocks the real path, say so directly and try an alternative "
     "(different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated "
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
-    "produce. Reporting a blocker honestly is always better than inventing a result."
+    "produce. Reporting a blocker honestly is always better than inventing a result.\n"
+    "If an input you need is missing or empty, or two inputs conflict, and your tools cannot resolve it, say so "
+    "instead of guessing silently; do the parts that do not depend on it and name the part that waits."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls

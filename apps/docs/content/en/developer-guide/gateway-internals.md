@@ -117,6 +117,24 @@ Text-only submissions keep the `{text}` payload and fingerprint. The ACP transpo
 agent uses this for image, image resource-link and embedded-image prompt blocks;
 Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPCs.
 
+## Hosted gateway ownership
+
+A warm-pool gateway starts its Webapp listener **before it has an owner**.
+An authenticated, single-use `POST /api/pool/claim` installs the owner in the
+running process. Neither gateway startup nor the HTTP lifespan runs again.
+
+When adding a service that needs the owner's login or configuration, share its
+initialisation between cold startup and `gateway/pool_claim/apply.py`. Keep it
+dormant until ownership is established. For example, `_start_owner_watchers`
+arms idle sleep and status reporting, while `machines.start_discovery` runs on
+signed-in boot, claim and interactive sign-in. A slow Portal must not hold up
+the claim. An interrupted claim must never make the slot available for reuse.
+
+Extend the shared assertions in `tests/gateway/test_pool_claim_lifecycle.py`
+for cold boot, live claim and restart. Observe the service's effect before any
+UI action that could trigger it independently. Run that file together with
+`tests/gateway/test_pool_claim.py` via `scripts/run_tests.sh`.
+
 ## Native admission startup recovery
 
 Ordinary gateway startup recovers accepted native inputs after adapter connection,

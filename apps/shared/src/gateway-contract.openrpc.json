@@ -9440,6 +9440,23 @@
             "default": null,
             "title": "Run Budget"
           },
+          "max_budget_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Budget Usd"
+          },
+          "require_pricing": {
+            "default": false,
+            "title": "Require Pricing",
+            "type": "boolean"
+          },
           "verbose": {
             "default": false,
             "title": "Verbose",

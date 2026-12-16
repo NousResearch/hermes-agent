@@ -51,6 +51,10 @@ class CanonicalCreateParams(ProfileParams):
     cwd_explicit: bool | None = None
     # Wall-clock budget per run in seconds (the classic CLI's `--run-budget`).
     run_budget: float | None = None
+    # The classic one-shot CLI's `--max-budget-usd` / `--require-pricing`: this session's estimated
+    # spend ceiling (no further model call once reached) and whether unknown pricing refuses the run.
+    max_budget_usd: float | None = None
+    require_pricing: bool = False
     # The classic CLI's `-v`: the session agent's status lines are not quieted.
     verbose: bool = False
     # A shell-launched client's allowlisted environment (HERMES_* behaviour values, toolchain PATH/venv),

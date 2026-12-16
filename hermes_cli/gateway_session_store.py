@@ -671,10 +671,14 @@ def _launch_cwd():
 
 
 def _classic_only_policy(launch):
-    """Main's `--run-budget` and `-v`, which the thin client refuses."""
+    """Main's `--run-budget`, `--max-budget-usd`/`--require-pricing` and `-v`, which the thin client refuses."""
     policy = {}
     if launch.get("run_budget") is not None:
         policy["run_budget"] = float(launch["run_budget"])
+    if launch.get("max_budget_usd") is not None:
+        policy["max_budget_usd"] = float(launch["max_budget_usd"])
+    if launch.get("require_pricing"):
+        policy["require_pricing"] = True
     if launch.get("verbose"):
         policy["verbose"] = True
     return policy

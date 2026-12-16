@@ -29,6 +29,9 @@ def turn_exit_code(
         return 1
     if result.get("interrupted"):
         return 130
+    from agent.spend_ceiling import exit_code_for
+    if (ceiling_code := exit_code_for(result)) is not None:
+        return ceiling_code
     if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
         return 0
     if kanban_worker:

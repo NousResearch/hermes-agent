@@ -1739,6 +1739,8 @@ def main(
     base_url: str | None = None,
     max_turns: int | None = None,
     run_budget: float | None = None,
+    max_budget_usd: float | None = None,
+    require_pricing: bool = False,
     verbose: Optional[bool] = None,
     quiet: bool = False,
     compact: bool = False,
@@ -1817,6 +1819,13 @@ def main(
         quiet = True
     cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
+    if (max_budget_usd is not None or require_pricing) and not query:
+        print("--max-budget-usd / --require-pricing apply to one-shot runs: pass -q/--query.", file=sys.stderr)
+        sys.exit(2)
+    if require_pricing and max_budget_usd is None:
+        print("--require-pricing needs --max-budget-usd.", file=sys.stderr)
+        sys.exit(2)
+    cli._spend_ceiling = (max_budget_usd, require_pricing)
 
     # Join the background worktree creation before anything consumes TERMINAL_CWD.
     # A requested worktree whose setup failed aborts: never silently run without isolation.

@@ -19,6 +19,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
+from agent.spend_ceiling import stop_before_call
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1607,6 +1608,14 @@ def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     })
 
 
+def _spend_ceiling_result(agent: Any, s: _LoopState, stop: tuple[str, str, dict[str, Any]]) -> dict[str, Any]:
+    """Finalize a turn the invocation's spend ceiling stopped before its next model call."""
+    s._turn_exit_reason, s.final_response, report = stop
+    result = _finalize_from_state(agent, s)
+    result["spend_ceiling"], result["completed"] = report, False
+    return result
+
+
 def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optional[dict[str, Any]]:
     """The turn's result when it never enters the generic loop, else None. A ``pre_llm_call``
     veto finalizes with no inference request (the block message closes the transcript pair);
@@ -1738,6 +1747,8 @@ def _run_conversation_turn(
     if _prelude_action == "return":
         return _prelude_result
     while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
+        if (_spend_stop := stop_before_call(agent, s.api_call_count)) is not None:
+            return _spend_ceiling_result(agent, s, _spend_stop)
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)

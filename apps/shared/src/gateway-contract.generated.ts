@@ -5586,6 +5586,8 @@ export interface CanonicalCreateParams {
   service_tier?: string | null
   cwd_explicit?: boolean | null
   run_budget?: number | null
+  max_budget_usd?: number | null
+  require_pricing?: boolean
   verbose?: boolean
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null

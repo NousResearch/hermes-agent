@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import json
 import logging
 import os
 import sys
@@ -201,6 +202,8 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     )
 
     author = take_turn_author_from_env()
+    from agent.spend_ceiling import bind as _bind_spend_ceiling
+    _bind_spend_ceiling(cli.agent, *getattr(cli, "_spend_ceiling", (None, False)))
     # A spawner that bounds only the turn (cron Bot Chat lane) learns the outcome from this
     # report, written before the linger below; popped so tool subprocesses do not inherit it.
     turn_report_path = take_turn_report_path()
@@ -260,6 +263,9 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
 
         _report_turn(result)
+        if isinstance(result, dict) and result.get("spend_ceiling"):
+            # The machine-readable stop (ceiling, estimate, overshoot, calls) for CI logs; the exit code says which.
+            print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
         if isinstance(result, dict) and not result.get("failed"):
             history = result.get("messages") or cli.conversation_history
 

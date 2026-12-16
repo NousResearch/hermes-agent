@@ -3063,7 +3063,11 @@ def _command_origin_for_source(source: Any) -> Optional[dict]:
                 "platform": platform,
                 "chat_id": str(chat_id),
                 "chat_name": getattr(source, "chat_name", None),
-                "thread_id": getattr(source, "thread_id", None)}
+                "thread_id": getattr(source, "thread_id", None),
+                # Same identity a cron tool call captures (cron.job_args): Slack ids are only
+                # unique within a workspace, and delivery and the session seed key on both.
+                "user_id": getattr(source, "user_id", None),
+                "scope_id": getattr(source, "scope_id", None)}
     except Exception:
         pass
     return None

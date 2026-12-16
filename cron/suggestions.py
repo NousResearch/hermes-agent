@@ -351,16 +351,15 @@ def job_review(record: dict[str, Any], *, origin: Optional[dict[str, Any]] = Non
     deliver = _normalize_deliver_param(spec.get("deliver")) or ("origin" if spec.get("origin") else "local")
     targets: Optional[list[dict[str, Any]]] = None
     try:
-        from cron.scheduler_delivery import _resolve_delivery_targets
+        from cron.scheduler_delivery import review_delivery_targets
 
-        resolved = _resolve_delivery_targets({**spec, "deliver": deliver}, skipped=[])
-        targets = [{"platform": str(t.get("platform") or ""), "chat_id": str(t.get("chat_id") or ""),
-                    "thread_id": t.get("thread_id")} for t in resolved]
+        targets = review_delivery_targets({**spec, "deliver": deliver})
     except Exception:  # health: allow BLE001 -- the review shows the raw deliver value instead
         logger.debug("could not resolve suggestion delivery for %s", record.get("id"), exc_info=True)
-    # The accepting chat counts by where it routes (a renamed chat is the same destination).
+    # The accepting chat counts by where it routes (a renamed chat is the same destination; the same
+    # Slack channel id in another workspace is not).
     origin_now = spec.get("origin")
-    route = ({k: origin_now.get(k) for k in ("platform", "chat_id", "thread_id")}
+    route = ({k: origin_now.get(k) for k in ("platform", "chat_id", "thread_id", "scope_id")}
              if isinstance(origin_now, dict) else origin_now)
     blob = json.dumps({"job_spec": record.get("job_spec") or {}, "origin": route, "deliver": deliver,
                        "targets": targets},

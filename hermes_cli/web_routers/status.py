@@ -671,6 +671,9 @@ async def get_status(profile: Optional[str] = None,
             "version": local["version"], "release_date": __release_date__,
             # `hermes import --keep-host` and /api/ops/transfer/*: a client checks it before a transfer.
             "import_keep_host": 1,
+            # One import at a time, action ids with request keys, per-import status and undo
+            # ordering (web_routers/import_ops.py).
+            "import_operations": 1,
             "config_version": local["config_version"], "latest_config_version": local["latest_config_version"],
             "can_update_hermes": local["can_update_hermes"],
             "gateway_running": gateway_running, "gateway_state": gateway_state,
@@ -733,10 +736,6 @@ async def get_status(profile: Optional[str] = None,
                     status["fs_rename_pending"] = True
             else:
                 status["fs_rename"] = False
-
-        # Advisory only. Expose no paths or process identities on this public probe.
-        from hermes_cli.shared_profile_warning import shared_profile_warning
-        status["shared_profile_warning"] = bool(await run_in_threadpool(shared_profile_warning))
 
         # dashboard.sessions=gateway: whether chats reach the gateway, or the named reason they don't.
         if request is not None and (relay := getattr(request.app.state, "session_relay", None)) is not None:

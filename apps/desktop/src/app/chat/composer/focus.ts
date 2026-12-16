@@ -845,6 +845,23 @@ export const requestModelMenuToggle = (): boolean => {
 export const onComposerModelMenuRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(MODEL_MENU_EVENT, ({ target }) => handler(target))
 
+/** Synchronous focus for a caller that has already chosen the owning editor. */
+export function focusEditorWithCaret(el: HTMLElement) {
+  // A remounted editor gets its draft painted before its portal host is
+  // attached, so that paint's placeCaretEnd bails on `!isConnected`, and
+  // focus() on a contenteditable with no selection inside it collapses the
+  // caret to offset 0 — the next keystrokes land before the draft (#140142).
+  // Read the selection BEFORE focusing: afterwards it is always inside.
+  const selection = window.getSelection()
+  const hadCaret = Boolean(selection?.rangeCount && el.contains(selection.anchorNode))
+
+  el.focus({ preventScroll: true })
+
+  if (!hadCaret) {
+    placeCaretEnd(el)
+  }
+}
+
 // Bumped whenever a composer gives the keyboard away, so focus retries queued before it stand down.
 let focusYields = 0
 
@@ -892,19 +909,7 @@ export const focusComposerInput = (el: HTMLElement | null) => {
       return
     }
 
-    // A remounted editor gets its draft painted before its portal host is
-    // attached, so that paint's placeCaretEnd bails on `!isConnected`, and
-    // focus() on a contenteditable with no selection inside it collapses the
-    // caret to offset 0 — the next keystrokes land before the draft (#140142).
-    // Read the selection BEFORE focusing: afterwards it is always inside.
-    const selection = window.getSelection()
-    const hadCaret = Boolean(selection?.rangeCount && el.contains(selection.anchorNode))
-
-    el.focus({ preventScroll: true })
-
-    if (!hadCaret) {
-      placeCaretEnd(el)
-    }
+    focusEditorWithCaret(el)
   }
 
   const retry = () => {

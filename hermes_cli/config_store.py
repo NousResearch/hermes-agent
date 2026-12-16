@@ -15,15 +15,30 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
 
+if TYPE_CHECKING:
+    from hermes_cli.home_layout import HomeLayout
+
 _UNSET: Any = object()
+_NO_BACKUPS = ContextVar("config_no_backups", default=False)
+
+
+@contextmanager
+def without_config_backups():
+    """Keep nested config reads side-effect free in credential previews, even on a cold cache."""
+    token = _NO_BACKUPS.set(True)
+    try:
+        yield
+    finally:
+        _NO_BACKUPS.reset(token)
 
 
 class ConfigLayer(str, Enum):
@@ -269,9 +284,9 @@ class ConfigStore:
         if self._explicit_path is not None:
             return self._explicit_path
         if self._is_root:
-            from hermes_constants import get_default_hermes_root
+            from hermes_cli.home_layout import HomeLayout
 
-            return get_default_hermes_root() / "config.yaml"
+            return HomeLayout.root().config_file
         from hermes_cli.config import get_config_path
 
         return get_config_path()
@@ -280,6 +295,13 @@ class ConfigStore:
     def home(self) -> Path:
         """Profile home directory that owns :attr:`config_path`."""
         return self.config_path.parent
+
+    @property
+    def layout(self) -> HomeLayout:
+        """:class:`HomeLayout` for this store's :attr:`home`."""
+        from hermes_cli.home_layout import HomeLayout
+
+        return HomeLayout.for_home(self.home)
 
     def exists(self) -> bool:
         """Whether this store's user ``config.yaml`` currently exists in the active backend."""
@@ -323,6 +345,7 @@ class ConfigStore:
         When *readonly* is ``True``, the returned mapping may alias an in-process cache entry
         (never mutate it); when ``False``, callers receive an isolated copy.
         """
+        backup = backup and not _NO_BACKUPS.get()
         resolved_layer = ConfigLayer(layer)
         resolved_error = OnReadError(on_error)
         handler = _READ_HANDLERS.get((resolved_layer, resolved_error))

@@ -17,6 +17,9 @@ import { ModelPickerDialog } from './model-picker'
 // whatever the backend answers; answering with the seeded jobs keeps the two equal.
 const seededJobs: { current: readonly LocalRuntimeJob[] } = vi.hoisted(() => ({ current: [] }))
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
 vi.mock('@/hermes', () => ({
   getLocalModelsJobs: vi.fn(async () => ({ jobs: [...seededJobs.current] })),
   getLocalModelsStatus: vi.fn().mockResolvedValue({ loading: {} })
@@ -106,6 +109,15 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
+  const onOpenChange = vi.fn()
+  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupProfile: 'alias' })
+  fireEvent.click(await screen.findByText('Sign in again'))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('example', { connectionId: 'remote', profile: 'alias' })
 })
 
 describe('persistent pooled usage in the dialog', () => {
@@ -690,5 +702,32 @@ describe('ModelPickerDialog search ranking', () => {
 
       expect(rows).toContain(expected)
     })
+  })
+})
+
+describe('Enter with no query', () => {
+  // The provider order changed (Nous first, then alphabetical); Enter must still keep the
+  // current model instead of committing whichever row the new order put on top.
+  it.each([
+    ['without Nous', []],
+    ['with Nous connected', [{ slug: 'nous', name: 'Nous Portal', models: ['hermes-test'], authenticated: true }]]
+  ])('keeps the current model %s', async (_label, extra) => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      model: 'gemini-test',
+      provider: 'google',
+      providers: [
+        { slug: 'google', name: 'Google', models: ['gemini-test'], is_current: true, authenticated: true },
+        { slug: 'anthropic', name: 'Anthropic', models: ['claude-test'], authenticated: true },
+        ...extra
+      ]
+    })
+    const onSelect = vi.fn()
+    renderPicker({ currentModel: 'gemini-test', currentProvider: 'google', onSelect })
+
+    await screen.findByText('claude-test')
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+
+    await waitFor(() => expect(onSelect).toHaveBeenCalled())
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
   })
 })

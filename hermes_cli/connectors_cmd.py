@@ -1,4 +1,5 @@
-"""``hermes connectors``: list, connect, rename and remove hosted connector accounts."""
+"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, and turn apps on or
+off for one profile (agent)."""
 
 from __future__ import annotations
 
@@ -67,6 +68,8 @@ def _list(args) -> int:
     width = max(len(str(r.get("connector", ""))) for r in rows)
     for row in sorted(rows, key=lambda r: str(r.get("connector", ""))):
         state = "connected" if row.get("connected") else "not connected"
+        if row.get("enabled") is False:
+            state += ", off for this agent"
         print(f"{str(row.get('connector', '')).ljust(width)}  {state}")
     return 0
 
@@ -218,6 +221,28 @@ def _disconnect(args) -> int:
     return 0
 
 
+def _set_allowed(args, allowed: bool) -> int:
+    from tools.connectors.gateway.config import set_connector_allowed
+    from tools.connectors.portal.client import validate_slug
+    from tools.connectors.portal.errors import InvalidConnectorSlug
+
+    app = args.app.strip().lower()
+    try:
+        validate_slug(app)
+    except InvalidConnectorSlug:
+        _fail(f"Invalid app name {args.app!r}.")
+    set_connector_allowed(app, allowed)
+    print(f"{app} is now {'on' if allowed else 'off'} for this agent. Other agents are unchanged.")
+    return 0
+
+
+# Local profile settings: no sign-in needed.
+_LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
+    "enable": lambda args: _set_allowed(args, True),
+    "disable": lambda args: _set_allowed(args, False),
+}
+
+
 _ACTIONS: dict[str, Callable[[Any], int]] = {
     "list": _list,
     "ls": _list,
@@ -232,11 +257,12 @@ def cmd_connectors(args) -> int:
     from tools.connectors import connectors_available
     from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
 
-    handler = _ACTIONS.get(getattr(args, "connectors_action", None) or "list")
+    action = getattr(args, "connectors_action", None) or "list"
+    handler = _ACTIONS.get(action) or _LOCAL_ACTIONS.get(action)
     if handler is None:
         print(f"Unknown connectors action: {args.connectors_action}", file=sys.stderr)
         return 2
-    if not connectors_available():
+    if action not in _LOCAL_ACTIONS and not connectors_available():
         print(f"Connectors are not available. {_SIGN_IN}", file=sys.stderr)
         return 1
     try:

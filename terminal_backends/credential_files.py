@@ -51,6 +51,12 @@ def _get_registered() -> dict[str, str]:
     return val
 
 
+def bind_credential_registry() -> None:
+    """Create this context's registry before a thread hop: ``to_thread`` copies the context, so a
+    registry first created on the worker would be discarded with that copy."""
+    _get_registered()
+
+
 def _mount(host_path: Path | str, container_path: str) -> dict[str, str]:
     return {"host_path": str(host_path), "container_path": container_path}
 

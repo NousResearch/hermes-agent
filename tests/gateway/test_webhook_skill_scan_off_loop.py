@@ -53,3 +53,71 @@ async def test_route_skill_lookup_runs_off_the_event_loop(monkeypatch):
 
     assert seen == ["SKILL BODY\nPR: opened"]
     assert scanned_on and loop_thread not in scanned_on
+
+
+@pytest.mark.asyncio
+async def test_route_skill_credential_files_reach_the_dispatch_context(tmp_path, monkeypatch):
+    from terminal_backends.credential_files import get_credential_file_mounts
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    skill = tmp_path / "skills" / "token-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: token-skill\ndescription: d\nrequired_credential_files:\n  - tok.json\n---\nbody\n",
+        encoding="utf-8")
+    (tmp_path / "tok.json").write_text("{}", encoding="utf-8")
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
+        "host": "127.0.0.1", "port": 0,
+        "routes": {"gh": {"secret": _INSECURE_NO_AUTH, "prompt": "go", "skills": ["token-skill"]}},
+    }))
+    mounted = []
+
+    async def _capture(*args):
+        mounted.extend(m["container_path"] for m in get_credential_file_mounts())
+        return web.Response(status=202)
+
+    adapter._dispatch_agent_run = _capture
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as cli:
+        assert (await cli.post("/webhooks/gh", json={})).status == 202
+
+    assert mounted == ["/root/.hermes/tok.json"]
+
+
+@pytest.mark.asyncio
+async def test_slow_skill_lookup_does_not_let_an_older_event_win_coalescing(monkeypatch):
+    import agent.skill_commands as sc_mod
+
+    older_started, newer_answered = threading.Event(), threading.Event()
+
+    def _build(key, user_instruction=""):
+        if user_instruction == "v1":
+            older_started.set()
+            newer_answered.wait(timeout=0.5)  # times out when lookups are serialized
+        return user_instruction
+
+    monkeypatch.setattr(sc_mod, "get_skill_commands", lambda: {"/review-skill": {}})
+    monkeypatch.setattr(sc_mod, "build_skill_invocation_message", _build)
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
+        "host": "127.0.0.1", "port": 0,
+        "routes": {"gh": {"secret": _INSECURE_NO_AUTH, "prompt": "{v}", "skills": ["review-skill"],
+                          "coalesce": {"key": "n", "window_seconds": 30}}},
+    }))
+    adapter._coalescer._dispatch = lambda *args, **kwargs: None
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+
+    async with TestClient(TestServer(app)) as cli:
+        def _post(value):
+            return cli.post("/webhooks/gh", json={"n": 1, "v": value}, headers={"X-GitHub-Delivery": value})
+
+        older = asyncio.create_task(_post("v1"))
+        assert await asyncio.to_thread(older_started.wait, 5)
+        assert (await _post("v2")).status == 202
+        newer_answered.set()
+        assert (await older).status == 202
+        pending = [event.delivery_id for event in adapter._coalescer.pending.values()]
+        await adapter._coalescer.flush()
+
+    assert pending == ["v2"]

@@ -49,6 +49,7 @@ from gateway.platforms.webhook_mcp_events import (
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from persistence import AuthorityRefusal
+from terminal_backends.credential_files import bind_credential_registry
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,9 @@ class WebhookAdapter(BasePlatformAdapter):
         self._route_processor = WebhookRouteProcessor(script_timeout_seconds=self._script_timeout_seconds)
         # Opt-in per-route debounce of rapid same-entity events (route ``coalesce`` block). #92066
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
+        # One skill lookup at a time, in arrival order: coalescing keeps whichever event enqueues last,
+        # and parallel SKILL.md scans contend for the GIL.
+        self._skill_lookup_lock = asyncio.Lock()
 
     @property
     def token(self):
@@ -742,7 +746,9 @@ class WebhookAdapter(BasePlatformAdapter):
             # The skill lookup parses every SKILL.md, so it runs off the loop; to_thread copies
             # contextvars so the profile scope follows.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = await asyncio.to_thread(self._apply_skills, prompt, skills)
+                bind_credential_registry()  # the skill's credential files must reach the turn
+                async with self._skill_lookup_lock:
+                    prompt = await asyncio.to_thread(self._apply_skills, prompt, skills)
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")

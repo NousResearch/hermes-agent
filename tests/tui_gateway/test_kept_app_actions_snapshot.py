@@ -51,6 +51,12 @@ def test_approved_action_runs_once_per_confirmation_and_only_when_approved():
     _call("apps.action.revoke", {"id": app["id"], "action": action["id"]})
     run["request_id"] = "req-00000003"
     assert _resp("apps.action.run", run)["error"]["code"] == 5083
+    # A second approval with the same label is not the original authorization.
+    replacement = _call("apps.action.approve", {"id": app["id"], "label": "Propose issue",
+                                                "target": "Archive"})["action"]
+    assert _resp("apps.action.run", run)["error"]["code"] == 5083
+    _call("apps.action.revoke", {"id": app["id"], "action": action["id"]})
+    assert _call("apps.get", {"id": app["id"]})["app"]["actions"] == [replacement]
     assert len(_call("apps.proposals", {"id": app["id"]})["items"]) == 1
 
 

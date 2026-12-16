@@ -211,9 +211,8 @@ def approve_action(app_id: str, *, label: str, target: str) -> dict:
         actions = [a for a in meta.get("actions") or [] if isinstance(a, dict)]
         if len(actions) >= MAX_ACTIONS:
             raise ValueError(f"an app keeps at most {MAX_ACTIONS} approved actions")
-        action_id = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:30] or "action"
-        if any(a.get("id") == action_id for a in actions):
-            action_id = f"{action_id}-{uuid.uuid4().hex[:4]}"
+        # A confirmation belongs to this grant, never to a later reuse of its label.
+        action_id = uuid.uuid4().hex
         action = {"id": action_id, "kind": "propose_item", "label": label, "target": target,
                   "approved_at": int(time.time() * 1000)}
         meta["actions"] = [*actions, action]

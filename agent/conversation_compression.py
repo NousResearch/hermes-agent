@@ -3042,11 +3042,10 @@ def _salvage_or_refuse_grown_transcript(
     _rough_in = estimate_messages_tokens_rough(original_messages)
     _rough_out = estimate_messages_tokens_rough(compressed)
     if _rough_out > _rough_in:
-        # Todo refresh and user-turn anchoring run after the compressor's own size check
-        # and can tip a break-even candidate; give it one mechanical salvage pass.
+        from agent.subagents.required_context import salvage_keeps_references
         from agent.context_compressor import salvage_grown_transcript
         _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
-        if _salvaged is not None:
+        if _salvaged is not None and salvage_keeps_references(agent, _salvaged):
             _salv_est = estimate_messages_tokens_rough(_salvaged)
             if _salv_est < _rough_in:
                 logger.info(

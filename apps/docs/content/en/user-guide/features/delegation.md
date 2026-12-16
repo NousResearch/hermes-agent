@@ -99,7 +99,7 @@ When writing a task for the built-in delegation runner, put the names of essenti
 }
 ```
 
-Hermes removes this key before showing or validating the answer schema. The child should still read the skill for its initial work. During normal summary compaction, Hermes restores a missing copy of the required text. It does not restore linked files or infer requirements from the transcript. If a required skill cannot be read or the combined text exceeds a quarter of the child's compaction threshold, the normal preflight check stops the child with `required_context_unavailable`. Check for that failure before relying on the result. Native provider-managed compaction is outside this guarantee.
+Hermes removes this key before showing or validating the answer schema. The child should still read the skill for its initial work. The child must have access to `skill_view`; naming a skill does not grant access. During normal summary compaction, Hermes restores a missing copy of the required text with the same strict secret redaction as the summary. It does not restore linked files or infer requirements from the transcript. If a required skill cannot be read or the combined text exceeds a quarter of the child's compaction threshold, the normal preflight check stops the child with `required_context_unavailable`. Check for that failure before relying on the result. Native provider-managed compaction is outside this guarantee.
 
 ## How Subagent Context Works
 

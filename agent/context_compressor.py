@@ -40,7 +40,7 @@ from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summ
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
-    elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+    elide_keeping_skill_safety_rule, standalone_handoff, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
@@ -574,7 +574,8 @@ def salvage_grown_transcript(
             and len(content) > _SALVAGE_SUMMARY_MAX_CHARS
             and _looks_like_compaction_summary(msg, content)
         ):
-            msg["content"] = elide_keeping_skill_safety_rule(content, _SALVAGE_SUMMARY_MAX_CHARS) + "\n\n" + _SUMMARY_END_MARKER
+            msg["content"] = elide_keeping_skill_safety_rule(
+                content, _SALVAGE_SUMMARY_MAX_CHARS, msg.get("_restored_skill_chars")) + "\n\n" + _SUMMARY_END_MARKER
     _prune_stale_reasoning_replay(out)
     if estimate_messages_tokens_rough(out) >= budget:
         _salvage_reduce_todo_snapshot(out)
@@ -5065,6 +5066,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
         summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
+        before_restore = len(summary)
         if self.required_context is not None:  # a delegated child's explicit manifest (agent/subagents/required_context.py)
             summary = self.required_context.with_restored(summary, compressed + tail_messages, self.threshold_tokens)
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
@@ -5072,12 +5074,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         )
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
-            # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
-            summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
-                              and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
-            compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
-                               COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
-                               **({"timestamp": summary_ts} if summary_ts is not None else {})})
+            compressed.append(standalone_handoff(summary_role, summary, summarized, bool(self._summary_has_user_turn),
+                                                  len(summary) - before_restore))
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0

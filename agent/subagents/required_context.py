@@ -6,7 +6,7 @@ not grow; the key is stripped before the contract is shown or validated). Nothin
 or tool text, and skills outside the manifest are never reloaded.
 
 Each child owns one :class:`RequiredContext` on its compressor (instance state, never class state). It resolves the
-manifest once with the same ``skill_view`` resolver the model uses, restores each body verbatim into every handoff
+manifest once with the same ``skill_view`` resolver the model uses, restores each strictly redacted body into every handoff
 that lost it, and records a failure when a skill is missing or the bodies exceed the restore budget. The pre-API
 gate (``agent/turn_preflight_gate.py``) ends the turn before the next inference on that failure, and
 ``child_run._validate_child_output_schema`` propagates it past the output-schema retry.
@@ -15,6 +15,7 @@ gate (``agent/turn_preflight_gate.py``) ends the turn before the next inference 
 from __future__ import annotations
 
 import json
+import weakref
 from typing import Any, Optional
 
 MANIFEST_KEY = "x-hermes-required-skills"
@@ -45,10 +46,30 @@ def _load_skill(name: str) -> Optional[str]:
     return content if isinstance(content, str) and content.strip() else None
 
 
+def _retained_texts(messages: list[dict[str, Any]]) -> list[str]:
+    from agent.redact import redact_derived_text
+    from session_rules.turns import _content_text_for_contains
+    texts = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        text = _content_text_for_contains(msg.get("content"))
+        texts.append(text)
+        if msg.get("role") == "tool" and text.lstrip().startswith("{"):
+            try:
+                data = json.loads(text)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(data, dict) and data.get("success") is True and isinstance(data.get("content"), str):
+                texts.append(redact_derived_text(data["content"]))
+    return texts
+
+
 class RequiredContext:
     """One child's mandatory references: resolved once, restored within budget, failure recorded."""
 
-    def __init__(self, names: list[str]) -> None:
+    def __init__(self, names: list[str], *, child: Any = None) -> None:
+        self._child = weakref.ref(child) if child is not None else None
         self.names = tuple(names)
         self.resolve_count = 0
         self.failure: Optional[str] = None
@@ -59,12 +80,15 @@ class RequiredContext:
         if self._bodies is None:
             self.resolve_count += 1
             loaded = {n: _load_skill(n) for n in self.names}
-            self._bodies = {n: b for n, b in loaded.items() if b is not None}
+            from agent.redact import redact_derived_text
+            self._bodies = {n: redact_derived_text(b) for n, b in loaded.items() if b is not None}
             self._missing = [n for n, b in loaded.items() if b is None]
         return self._bodies
 
     def check(self, threshold_tokens: int) -> Optional[str]:
         """The stop message when a required skill is missing or over budget, else None. Sticky once set."""
+        if self._child is not None and "skill_view" not in (getattr(self._child(), "valid_tool_names", None) or ()):
+            self.failure = "Required skills cannot be read: skill_view is unavailable to this child."
         if self.failure:
             return self.failure
         from agent.model_metadata import estimate_tokens_rough
@@ -83,8 +107,7 @@ class RequiredContext:
         """*summary* plus each required body no kept message carries verbatim (none when the check failed)."""
         if self.check(threshold_tokens):
             return summary
-        from session_rules.turns import _content_text_for_contains
-        texts = [_content_text_for_contains(m.get("content")) for m in kept if isinstance(m, dict)]
+        texts = [summary, *_retained_texts(kept)]
         lost = [(n, b) for n, b in self._resolve().items() if not any(b in t for t in texts)]
         if not lost:
             return summary
@@ -92,15 +115,24 @@ class RequiredContext:
         return f"{summary}\n\n{RESTORED_HEADING}\n" + "\n\n".join(parts)
 
 
-def split_restored(content: str, end_marker: str) -> tuple[str, str]:
-    """``(content without the restored section, the section)``. The section is the last ``RESTORED_HEADING`` block,
-    up to *end_marker* or the end of *content*, so a cut that elides a long handoff can keep it whole."""
-    start = content.rfind(f"\n\n{RESTORED_HEADING}\n")
-    if start < 0:
+def split_restored(content: str, end_marker: str, size: int | None) -> tuple[str, str]:
+    """Use the compressor's length, not a heading that could also occur inside a skill or summary."""
+    end = len(content.rstrip()) - len(end_marker) - 2
+    if not isinstance(size, int) or not 0 < size <= end:
         return content, ""
-    end = content.find(end_marker, start)
-    end = len(content) if end < 0 else end
-    return content[:start] + content[end:], content[start:end]
+    start = end - size
+    if not content.startswith(f"\n\n{RESTORED_HEADING}\n", start):
+        return content, ""
+    return content[:start], content[start:end]
+
+
+def salvage_keeps_references(agent: Any, candidate: list[dict[str, Any]]) -> bool:
+    """Reject a salvage that cut a required body out of a retained tool row or the summary itself."""
+    rc = getattr(getattr(agent, "context_compressor", None), "required_context", None)
+    if not isinstance(rc, RequiredContext) or not rc._bodies:
+        return True
+    texts = _retained_texts(candidate)
+    return all(any(body in text for text in texts) for body in rc._bodies.values())
 
 
 def stop_message(agent: Any) -> Optional[str]:

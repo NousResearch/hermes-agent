@@ -804,7 +804,7 @@ def _build_result_entry(
             entry["schema_retries"] = schema.retries
         if not schema.valid and schema.errors:
             entry["schema_errors"] = schema.errors
-        if schema.valid is False and usable_summary:
+        if schema.valid is False and usable_summary and status == "completed":
             entry["schema_note"] = (
                 "Final answer does not satisfy the declared output_schema"
                 + (" (after 1 retry)" if schema.retries else "")

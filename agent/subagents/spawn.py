@@ -544,7 +544,7 @@ def _build_children(
             with _quiet("Could not attach output schema to child %d", i):
                 child._delegate_output_schema = _task_schema
         if _required_skills and getattr(child, "context_compressor", None) is not None:
-            child.context_compressor.required_context = RequiredContext(_required_skills)  # this child's own
+            child.context_compressor.required_context = RequiredContext(_required_skills, child=child)
         # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
         _t_images = task_images[i] if task_images and i < len(task_images) else None
         if _t_images:

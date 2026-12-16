@@ -226,14 +226,30 @@ def without_skill_safety_rule(content: str) -> str:
     return content.replace(_SKILL_SAFETY_SUFFIX, "")
 
 
-def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
+def standalone_handoff(role: str, summary: str, summarized: list[dict[str, Any]], has_user: bool,
+                       restored_chars: int) -> dict[str, Any]:
+    """Record the restored suffix length so skill text cannot be confused with a section delimiter."""
+    from agent.context_compressor import COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
+    row = {"role": role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
+           COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: has_user}
+    # Anchor to the summarized span so background compaction does not advance the last message time.
+    stamp = max((float(ts) for m in summarized if isinstance(m, dict)
+                 and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
+    if stamp is not None:
+        row["timestamp"] = stamp
+    if restored_chars:
+        row["_restored_skill_chars"] = restored_chars
+    return row
+
+
+def elide_keeping_skill_safety_rule(content: str, limit: int, restored_chars: int | None = None) -> str:
     """``elide(content, limit)`` that keeps an attached rule: the head-only cut would drop it from a long handoff
     while marker rows beside it survive (anti-growth salvage). A delegated child's restored required references
     (appended last, already within their own budget) are kept whole for the same reason."""
     from agent.compression_marker import elide
     from agent.context_compressor import _SUMMARY_END_MARKER
     from agent.subagents.required_context import split_restored
-    content, restored = split_restored(content, _SUMMARY_END_MARKER)
+    content, restored = split_restored(content, _SUMMARY_END_MARKER, restored_chars)
     if SKILL_SAFETY_RULE not in content:
         return elide(content, limit - len(restored)) + restored
     rule = _SKILL_SAFETY_SUFFIX + restored

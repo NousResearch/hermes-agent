@@ -92,7 +92,8 @@ def test_summary_failure_fallback_and_anti_growth_salvage_keep_the_restored_body
     """Summarizer down -> static fallback handoff still restores the body; the commit-site salvage that elides a long
     handoff to its head keeps the restored section (appended last) instead of cutting it off."""
     from agent.context_compressor import salvage_grown_transcript
-    _make_skill("required-skill", "REQUIRED-RULE-7: field ids are integers " + "keep " * 600)
+    body = "REQUIRED-RULE-7: field ids are integers " + "keep " * 600 + f"\n\n{RESTORED_HEADING}\nExample."
+    _make_skill("required-skill", body)
     comp = _compressor(["required-skill"])
     with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summarizer exploded")):
         failed = comp.compress(_transcript(["required-skill"]), force=True)
@@ -106,7 +107,45 @@ def test_summary_failure_fallback_and_anti_growth_salvage_keep_the_restored_body
         compressed = _compressor(["required-skill"]).compress(original, force=True)
     salvaged = salvage_grown_transcript(original, compressed, budget=10**9)
     assert salvaged is not None and _texts(salvaged).count("REQUIRED-RULE-7: field ids are integers") == 1
-    assert RESTORED_HEADING in _texts(salvaged)
+    assert body in _texts(salvaged)
+
+
+def test_required_reads_obey_child_access_and_stop_before_advisors():
+    from agent.turn_request_assembly import _prepare_moa_request
+    comp = _compressor()
+    child = MagicMock(context_compressor=comp, valid_tool_names={"web_search"})
+    comp.required_context = RequiredContext(["private"], child=child)
+    with patch("agent.subagents.required_context._load_skill") as load:
+        assert comp.required_context.with_restored("summary", [], 10000) == "summary"
+        load.assert_not_called()
+    assert stop_message(child)
+    comp.required_context = RequiredContext(["missing-reference"])
+    assert _prepare_moa_request(child, [], None) == (None, [], None)
+    child.client.chat.completions.prepare.assert_not_called()
+    from agent.subagents.child_run import _build_result_entry, _SchemaOutcome
+    result = {"failed": True, "failure_reason": "required_context_unavailable", "final_response": stop_message(child)}
+    entry = _build_result_entry(child, result, 0, 0.0, _SchemaOutcome({}, False, [], 0))
+    assert entry["status"] == "failed" and "schema_note" not in entry
+
+
+def test_restoration_redacts_and_recognizes_escaped_skill_results():
+    import json
+    from agent.redact import redact_derived_text
+    from tools.skills_tool import skill_view
+    _make_skill("private-check", "Step one\nhttps://user:synthetic-pass@example.org/path\nStep two")
+    rc = RequiredContext(["private-check"])
+    result = skill_view("private-check", reference_only=True)
+    safe = redact_derived_text(json.loads(result)["content"])
+    restored = rc.with_restored("summary", [], 10000)
+    assert safe in restored and "synthetic-pass" not in restored
+    assert rc.with_restored(safe, [], 10000) == safe
+    retained = [{"role": "tool", "content": result}]
+    assert rc.with_restored("summary", retained, 10000) == "summary"
+    from agent.subagents.required_context import salvage_keeps_references
+    child = MagicMock()
+    child.context_compressor.required_context = rc
+    assert salvage_keeps_references(child, retained)
+    assert not salvage_keeps_references(child, [{"role": "tool", "content": "[pruned]"}])
 
 
 def test_provider_413_retry_sends_the_restored_body(monkeypatch):

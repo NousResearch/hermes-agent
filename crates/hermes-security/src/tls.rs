@@ -81,29 +81,40 @@ fn cached_extra_ca_certificates(
     certificates
 }
 
+const MAX_EXTRA_CA_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
+
 fn read_extra_ca_certificates(key: &str, path: &Path) -> Vec<Certificate> {
-    let pem = match std::fs::read(path) {
-        Ok(pem) => pem,
+    let mut pem = Vec::new();
+    let read_result = std::fs::File::open(path).and_then(|file| {
+        let mut reader = std::io::Read::take(file, MAX_EXTRA_CA_BUNDLE_BYTES + 1);
+        std::io::Read::read_to_end(&mut reader, &mut pem)
+    });
+    match read_result {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!(%key, path = %path.display(), "optional CA bundle is absent");
+            tracing::debug!(%key, "optional CA bundle is absent");
             return Vec::new();
         }
         Err(error) => {
-            tracing::warn!(%key, path = %path.display(), %error, "cannot read optional CA bundle");
+            tracing::warn!(%key, error_kind = ?error.kind(), "cannot read optional CA bundle");
             return Vec::new();
         }
-    };
+    }
+    if pem.len() as u64 > MAX_EXTRA_CA_BUNDLE_BYTES {
+        tracing::warn!(%key, max_bytes = MAX_EXTRA_CA_BUNDLE_BYTES, "optional CA bundle exceeds size limit");
+        return Vec::new();
+    }
     match Certificate::from_pem_bundle(&pem) {
         Ok(certificates) if !certificates.is_empty() => {
-            tracing::debug!(%key, path = %path.display(), count = certificates.len(), "loaded additional CA certificates");
+            tracing::debug!(%key, count = certificates.len(), "loaded additional CA certificates");
             certificates
         }
         Ok(_) => {
-            tracing::warn!(%key, path = %path.display(), "optional CA bundle contains no PEM certificates");
+            tracing::warn!(%key, "optional CA bundle contains no PEM certificates");
             Vec::new()
         }
-        Err(error) => {
-            tracing::warn!(%key, path = %path.display(), %error, "cannot parse optional CA bundle");
+        Err(_) => {
+            tracing::warn!(%key, "cannot parse optional CA bundle");
             Vec::new()
         }
     }
@@ -194,6 +205,26 @@ CGjSsk8fWb9UmpA8o8Jq8o/qe78mBrp+diMqilX7VJe6xZEsfIQi/BSbOP6hsfO7
         );
         assert_eq!(loaded, 0);
         builder.build().unwrap();
+    }
+
+    #[test]
+    fn extra_ca_size_limit_and_symlinked_bundle_are_handled() {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = directory.path().join("bundle.pem");
+        let oversized = usize::try_from(MAX_EXTRA_CA_BUNDLE_BYTES).unwrap() + 1;
+        std::fs::write(&bundle, vec![b'x'; oversized]).unwrap();
+        assert!(read_extra_ca_certificates("HERMES_EXTRA_CA_CERT", &bundle).is_empty());
+
+        #[cfg(unix)]
+        {
+            std::fs::write(&bundle, TEST_CA).unwrap();
+            let projected = directory.path().join("projected-ca.pem");
+            std::os::unix::fs::symlink(&bundle, &projected).unwrap();
+            assert_eq!(
+                read_extra_ca_certificates("HERMES_EXTRA_CA_CERT", &projected).len(),
+                1
+            );
+        }
     }
 
     #[test]

@@ -76,6 +76,7 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
 import { PortalSidebar } from './portal/portal-sidebar'
+import { $sessionListPinDragging } from './reorderable-list'
 import { cleanupSidebarState, resetSidebarState } from './simplified-agent-sidebar.harness'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))

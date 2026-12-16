@@ -4,6 +4,7 @@ import { vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { $treeDragging } from '@/components/pane-shell/tree/store'
 import { $pluginRecords } from '@/contrib/plugins-store'
+import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
@@ -38,8 +39,6 @@ import {
   $messagingPlatformTotals,
   $messagingSessions,
   $messagingTruncated,
-  $openBotChat,
-  $pendingBotOpen,
   $selectedStoredSessionId,
   $sessionProfilesTruncated,
   $sessions,

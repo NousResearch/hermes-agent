@@ -639,6 +639,8 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // A card states its chats, never its open unsent drafts: those are views of a
   // draft tab, so counting one would make an agent with no history read "1 chat".
   const storedChatsOf = (agent: SimplifiedAgent) => chatsOf(agent).filter(row => !row.provisional)
+  // A machine whose inline editor currently holds focus; see the lone-device fold below.
+  const [editingMachine, setEditingMachine] = useState<string | null>(null)
   const [armedMachine, setArmedMachine] = useState<null | string>(null)
   const machineDragOrigin = useRef<MachineDragOrigin | null>(null)
   const [dragMachine, setDragMachine] = useState<null | string>(null)
@@ -883,7 +885,11 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           // A lone device's agents ARE the list: keep the SAME keyed wrapper and disclosure mounted
           // across a 1 ↔ 2 machine flip, only dropping the row that would fold it. Adding a saved
           // remote must not remount the agent cards (an unfinished project rename would be wiped).
-          const open = singleDevice || Boolean(query) || (expandedOpen ?? true)
+          // A saved-closed device would also fold here the moment a remote joins, so a machine an
+          // inline editor holds focus in stays open until that editor blurs — the saved preference
+          // itself is never rewritten, so the fold still lands on blur.
+          const open =
+            singleDevice || editingMachine === machineKey || Boolean(query) || (expandedOpen ?? true)
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)
           // A lone device has no row to grab or fold, so drag state belongs to a fleet only.
@@ -898,6 +904,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               data-slot={singleDevice ? undefined : 'gateway-group'}
               draggable={!singleDevice && armedMachine === machineKey}
               key={gatewayId}
+              onBlurCapture={event => {
+                // Only a focus that leaves the device entirely reopens the fold question; tabbing
+                // between two fields inside it must not drop the one just left.
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setEditingMachine(current => (current === machineKey ? null : current))
+                }
+              }}
               onDragEnd={() => {
                 const origin = machineDragOrigin.current
                 const foldsRow = !singleDevice && !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
@@ -964,6 +977,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 setDragMachine(null)
                 setDragOverMachine(null)
               }}
+              onFocusCapture={event => {
+                // On a lone device the cards are the list, so focus reaches them with no row in
+                // between: a saved fold deferred for that editor must hold until it leaves.
+                if (singleDevice && event.target instanceof HTMLInputElement) {
+                  setEditingMachine(machineKey)
+                }
+              }}
               // Native drag starts only from the machine's own name row: a press anywhere else (an
               // agent card, its chats) stays theirs, and a plain click on the row still folds it.
               onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
@@ -1010,7 +1030,16 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   moveUpDisabled={machineIndex <= 0}
                   onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
                   onNewAgent={props.onNewAgent}
-                  onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
+                  onToggle={
+                    query
+                      ? undefined
+                      : () => {
+                          // An explicit fold outranks the deferral, so the header's own click works
+                          // even while focus is still inside the device it is folding.
+                          setEditingMachine(null)
+                          props.onToggle(gatewayId, open)
+                        }
+                  }
                   open={open}
                 />
               )}

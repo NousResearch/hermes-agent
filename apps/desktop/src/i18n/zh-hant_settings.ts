@@ -363,6 +363,9 @@ export const zhHantSettings = {
       sessionDensityCompact: '緊湊',
       sessionDensityComfortable: '舒適',
       sessionDensityDetailed: '詳細',
+      sessionTabsTitle: '在分頁中開啟對話',
+      sessionTabsDesc:
+        '按一下側邊欄的 +，或按住 Ctrl/⌘ 點選對話或用滑鼠中鍵點選對話時，開啟新分頁。關閉後會使用主對話。',
       tabStripTitle: '分頁列',
       tabStripDesc: '在分區上方顯示分頁。自動模式會在分區只有一個面板時隱藏分頁，除非還開著其他聊天或磚塊分區。',
       tabStripAuto: '自動',

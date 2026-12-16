@@ -77,6 +77,7 @@ import {
   setMessages
 } from '@/store/session'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -716,7 +717,11 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const owner = options?.owner
       setWorkspaceScope('sessions')
 
-      if (options?.openTab && mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())) {
+      if (
+        options?.openTab &&
+        $sessionTabsEnabled.get() &&
+        mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())
+      ) {
         void openNewSessionTile('center', {
           cwd: path,
           listed: false,

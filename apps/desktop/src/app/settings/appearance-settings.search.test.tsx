@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -24,6 +25,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setSessionTabsEnabled(true)
   $shellChoice.set(initialChoice)
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
@@ -134,6 +136,20 @@ describe('Appearance page search', () => {
 
     expect(classicIds).not.toContain('setting:appearance.reading-width')
     expect(redesignIds).toContain('setting:appearance.reading-width')
+  })
+
+  it('finds the session tab setting in both shells and remembers the choice', () => {
+    for (const portal of [true, false]) {
+      const entries = appearanceSearchEntries(en, 'en', portal)
+      expect(entries.some(entry => entry.id === 'setting:appearance.session-tabs')).toBe(true)
+    }
+
+    $shellChoice.set(false)
+    renderPage('window-layout')
+    const toggle = screen.getByRole('switch', { name: en.settings.appearance.sessionTabsTitle })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    expect(window.localStorage.getItem('hermes.desktop.sessionTabs.v1')).toBe('false')
   })
 
   it('hides the dead Tab Strip row in Portal while keeping it in Classic', () => {

@@ -654,6 +654,9 @@ export const jaOverrides = {
       sessionDensityCompact: 'コンパクト',
       sessionDensityComfortable: '標準',
       sessionDensityDetailed: '詳細',
+      sessionTabsTitle: 'チャットをタブで開く',
+      sessionTabsDesc:
+        'サイドバーの＋や、チャットの Ctrl/⌘ クリックまたは中クリックで新しいタブを開きます。オフにするとメインチャットを使います。',
       tabStripTitle: 'タブバー',
       tabStripDesc:
         'ゾーンの上にタブを表示します。自動では、他にチャットやタイルのゾーンがない限り、ペインが1つのときに隠します。',

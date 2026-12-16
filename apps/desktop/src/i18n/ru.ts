@@ -610,6 +610,9 @@ export const ruOverrides = {
       sessionDensityCompact: 'Компактно',
       sessionDensityComfortable: 'Комфортно',
       sessionDensityDetailed: 'Подробно',
+      sessionTabsTitle: 'Открывать чаты во вкладках',
+      sessionTabsDesc:
+        'Кнопка + на боковой панели, щелчок по чату с Ctrl/⌘ или средней кнопкой мыши открывают новую вкладку. Отключите, чтобы использовать основной чат.',
       tabStripTitle: 'Панель вкладок',
       tabStripDesc:
         'Показывать вкладки над зоной. Автоматически скрываются для одной панели, если не открыта другая зона чата или плитки.',

@@ -48,6 +48,7 @@ import {
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
 import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
@@ -314,11 +315,12 @@ function resolveNotificationFocusAction(
     return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
   }
 
-  // When main is a blank draft and no tile exists, openSession(..., 'stack')
+  // When main is blank or tabs are off, a notification without a tile
   // routes into main by stored id alone; seed requestSessionResume so route
   // resume keeps the captured notification owner over any same-id Hub row/hint.
   const queueMainResumeOwner =
-    explicitOwnerRoute && !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
+    explicitOwnerRoute &&
+    (!$sessionTabsEnabled.get() || !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
       ? explicitOwnerRoute
       : undefined
 

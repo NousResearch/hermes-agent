@@ -3,6 +3,9 @@
  * session switcher, refs, cron/artifacts) goes through here so a chat that's
  * already a tile (or the main tab) is JUMPED TO instead of yanked into main.
  *
+ * With session tabs disabled, tab and stack reuse main when the current
+ * workspace and router allow it. Explicit window opens stay available.
+ *
  * Intents:
  *   - `in-place` (sidebar click / Enter) — focus existing tile/main if on
  *     screen; else load into main (same as the left sessions sidebar).
@@ -30,11 +33,12 @@ import {
   reuseBlankDraftTile,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { $workspaceIsPage, sessionRoute } from './routes'
-import { noteSessionVisit } from './shell/session-history'
+import { noteSessionVisit, sessionHistoryNavigator } from './shell/session-history'
 
 export type OpenSessionIntent = 'in-place' | 'main' | 'stack' | 'tab' | 'window'
 
@@ -112,20 +116,14 @@ export function openSessionFromPicker(
   openSession(storedSessionId, navigate, resolved, workspaceScope)
 }
 
-/**
- * @param navigate Required for `in-place` (route into main when not on screen).
- *   `tab` / `window` route nothing themselves, and their state-only visit entry
- *   is recorded through the window's live router navigator
- *   (`useSessionHistoryReplay`), so a caller outside the router may pass a no-op.
- */
 function navigateToMainSession(
   storedSessionId: string,
-  navigate: OpenSessionNavigate,
+  navigate: OpenSessionNavigate | null,
   ownerRoute: SessionProfileRoute | undefined,
   needsRoute: boolean,
   syncUrl: boolean
 ): void {
-  if (needsRoute) {
+  if (needsRoute && navigate) {
     navigate(sessionRoute(storedSessionId, sessionRouteOwnerForWindow(ownerRoute)))
   }
 
@@ -144,9 +142,11 @@ export function promoteSessionToMain(
   navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
 }
 
+/** Pass null outside the router. If no live navigator is mounted, a session
+ *  reference can still open a tile instead of trying to navigate nowhere. */
 export function openSession(
   storedSessionId: string,
-  navigate: OpenSessionNavigate,
+  callerNavigate: OpenSessionNavigate | null,
   intent: OpenSessionIntent = 'in-place',
   workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' }
 ): void {
@@ -184,8 +184,17 @@ export function openSession(
 
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 
-  // No pop-out support → treat like a new tab.
+  const navigate = callerNavigate ?? sessionHistoryNavigator()
+
+  // A Bot chat belongs to its own workspace, even when Sessions reuses main.
+  // An unsupported window follows the same policy as a tab.
   let resolved: OpenSessionIntent = intent === 'window' ? 'tab' : intent
+
+  if (!navigate) {
+    resolved = 'tab'
+  } else if (!botWorkspaceScope && !$sessionTabsEnabled.get() && (resolved === 'tab' || resolved === 'stack')) {
+    resolved = 'in-place'
+  }
 
   // A chat opened in this window: the launch restore must not close it.
   noteUserSessionOpen()

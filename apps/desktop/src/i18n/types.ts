@@ -889,6 +889,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionDensityCompact: string
       sessionDensityComfortable: string
       sessionDensityDetailed: string
+      sessionTabsTitle: string
+      sessionTabsDesc: string
       tabStripTitle: string
       tabStripDesc: string
       tabStripAuto: string

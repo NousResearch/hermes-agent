@@ -246,7 +246,7 @@ export function BranchForkMarker({ fork, visible = true }: { fork: BranchForkInf
       requestSessionResume(fork.parentId, fork.ownerRoute)
     }
 
-    openSession(fork.parentId, navigate ?? (() => {}), intent, {
+    openSession(fork.parentId, navigate, intent, {
       ownerRoute: fork.ownerRoute,
       workspaceMode: 'sessions'
     })

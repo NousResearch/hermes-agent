@@ -45,6 +45,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sessionListDensity',
   'hermes.desktop.sessionOrder',
   'hermes.desktop.sessionOrder.manual',
+  'hermes.desktop.sessionTabs.v1',
   'hermes.desktop.showAllProfiles',
   'hermes.desktop.sidebarAgentsGrouped.allProfiles',
   'hermes.desktop.sidebarCardRows',

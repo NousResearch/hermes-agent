@@ -13,6 +13,7 @@ import * as notifications from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, _resetSessionOwnerHintsForTests, mergeSessionPage } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -25,16 +26,16 @@ const remote = makeSessionInfo({ id: 'search-only', connection_id: owner.connect
 const noop = () => {}
 const originalBridge = window.hermesDesktop
 
-function mountRow(redesign: boolean) {
+function mountRow(redesign: boolean, onResume = noop) {
   setPortalPreferred(redesign)
 
   return render(
     <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
       {redesign ? <SimplifiedSessionList
         activeSessionId={null} ambiguousIds={new Set()} onArchiveSession={noop} onBranchSession={noop}
-        onDeleteSession={noop} onResumeSession={noop} onUpdate={noop} pinnedIds={new Set()} sessions={[remote]}
+        onDeleteSession={noop} onResumeSession={onResume} onUpdate={noop} pinnedIds={new Set()} sessions={[remote]}
       /> : <SidebarSessionRow isPinned={false} isSelected={false} onArchive={noop} onDelete={noop}
-        onPin={noop} onResume={noop} onToggleUnread={noop} session={remote} unread={false} />}
+        onPin={noop} onResume={onResume} onToggleUnread={noop} session={remote} unread={false} />}
     </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
   )
 }
@@ -53,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setSessionTabsEnabled(true)
   $sessionTiles.set([])
   $sessions.set([])
   $layoutTree.set(null)
@@ -64,6 +66,22 @@ afterEach(() => {
 })
 
 describe.each([false, true])('session row navigation, redesign=%s', redesign => {
+  it('resumes on modified and middle clicks with tabs off and no window bridge', () => {
+    setSessionTabsEnabled(false)
+    const onResume = vi.fn()
+    mountRow(redesign, onResume)
+    const row = screen.getByText(remote.title!)
+    fireEvent.click(row, { ctrlKey: true })
+    fireEvent.click(row, { metaKey: true, shiftKey: true })
+    fireEvent.pointerDown(row, { button: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(row, { button: 1, pointerType: 'mouse' })
+    expect(onResume).toHaveBeenCalledTimes(3)
+    if (redesign) {
+      expect(onResume).toHaveBeenCalledWith(remote.id, remote)
+    }
+    expect($sessionTiles.get()).toEqual([])
+  })
+
   it('carries an uncached remote search result into a new sessions tab', () => {
     mountRow(redesign)
     fireEvent.click(screen.getByText(remote.title!), { ctrlKey: true })

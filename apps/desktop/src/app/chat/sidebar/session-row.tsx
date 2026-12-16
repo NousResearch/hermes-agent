@@ -36,8 +36,10 @@ import { $sessionListDensity } from '@/store/session-list-density'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $openStoredSessionIds } from '@/store/session-states'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 import { $todoProgressBySession } from '@/store/todos'
+import { canOpenSessionWindow } from '@/store/windows'
 
 import { SessionStatusDot } from '../session-status-dot'
 
@@ -154,6 +156,22 @@ function SidebarSessionRowImpl({
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
   const density = useStore($sessionListDensity)
+
+  const resume = () => {
+    if (canOpenSessionOwner(session.id, sessionOwnerRouteFromRow(session))) {
+      onResume()
+    }
+  }
+
+  const openTab = () => {
+    if (!$sessionTabsEnabled.get()) {
+      resume()
+
+      return
+    }
+
+    openSession(session.id, null, 'tab', { workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session) })
+  }
 
   const details = sessionRowDetails(session, {
     messageCount: t.sidebar.messageCount,
@@ -458,12 +476,9 @@ function SidebarSessionRowImpl({
             // with its own tighter internal flex gap.
             card && 'flex-col items-stretch justify-center py-1.5 [--card-gap:0.4rem] gap-(--card-gap)'
           )}
-          // Middle-click = open in a new tab (browser muscle memory).
           {...middleClickHandlers(() => {
             triggerHaptic('selection')
-            openSession(session.id, () => undefined, 'tab', {
-              workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
-            })
+            openTab()
           })}
           onClick={event => {
             // Modifier-click gestures on a row (see `resolveSessionRowClick`):
@@ -473,15 +488,10 @@ function SidebarSessionRowImpl({
             //   ⌥ + ⇧      → archive
             // A plain click resumes. Archive also lives in the row's ⋯ and
             // right-click menus and as a rebindable hotkey (`session.archive`).
-            // `openSession`'s 'window' intent already falls back to 'tab' when
-            // the bridge lacks standalone windows, so the resolver can always
-            // offer the window action here.
-            const action = resolveSessionRowClick(event, { canOpenWindow: true })
+            const action = resolveSessionRowClick(event, { canOpenWindow: canOpenSessionWindow() })
 
             if (action === 'resume') {
-              if (canOpenSessionOwner(session.id, sessionOwnerRouteFromRow(session))) {
-                onResume()
-              }
+              resume()
 
               return
             }
@@ -495,11 +505,9 @@ function SidebarSessionRowImpl({
             } else if (action === 'pin') {
               onPin()
             } else if (action === 'newTab') {
-              openSession(session.id, () => undefined, 'tab', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
-              })
+              openTab()
             } else {
-              openSession(session.id, () => undefined, 'window', {
+              openSession(session.id, null, 'window', {
                 workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
               })
             }

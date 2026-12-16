@@ -22,6 +22,7 @@ import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced 
 import { refreshProjectTree } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
@@ -39,6 +40,7 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   windowState.canOpenSessionWindow = false
+  setSessionTabsEnabled(true)
 })
 
 // Exercises the real SessionActionsMenu end-to-end (no DropdownMenu mock) so
@@ -215,6 +217,20 @@ describe('SessionActionsMenu', () => {
     expect(screen.getByRole('menuitem', { name: /archive/i })).toBeTruthy()
   })
 
+  it('keeps New window but omits the tab action when session tabs are disabled', async () => {
+    windowState.canOpenSessionWindow = true
+    setSessionTabsEnabled(false)
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    expect(await screen.findByRole('menuitem', { name: 'New window' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
+  })
+
   it('leads an unopened row menu with an enabled Open in new tab, above New window', async () => {
     windowState.canOpenSessionWindow = true
     vi.mocked(openSession).mockClear()
@@ -235,7 +251,7 @@ describe('SessionActionsMenu', () => {
     expect(within(openInNewTab).queryByText('Already open')).toBeNull()
 
     fireEvent.click(openInNewTab)
-    expect(vi.mocked(openSession).mock.calls[0]?.slice(0, 3)).toEqual(['s1', expect.any(Function), 'tab'])
+    expect(vi.mocked(openSession).mock.calls[0]?.slice(0, 3)).toEqual(['s1', null, 'tab'])
   })
 
   it.each([

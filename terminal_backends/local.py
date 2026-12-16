@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.runtime_cwd import process_cwd
-from agent.secret_scope import current_secret_scope_home
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -525,11 +526,16 @@ def served_model_cli_env() -> dict[str, str]:
     not the launch home) it gets that profile's credentials (:func:`served_profile_child_env`), never
     the launch profile's, with the Tier-1 secrets the overlay carried (bot tokens, a vault bootstrap
     token) stripped again. The launch profile's own child is built as before."""
-    target = get_hermes_home_override() or current_secret_scope_home()
-    base = None
-    if target and _is_routed_home(target):
-        base = served_profile_child_env(target_home=target, inherit_credentials=True)
-    return hermes_subprocess_env(inherit_credentials=True, base_env=base)
+    override = get_hermes_home_override()
+    target = override or current_secret_scope_home()
+    if not (target and _is_routed_home(target)):
+        return hermes_subprocess_env(inherit_credentials=True)
+    # The scrub reads the active home's policy (a renamed vault token): a scope stamped for the
+    # target with no override is scrubbed under the target's home, its bound secrets kept.
+    with contextlib.nullcontext() if override else bind_state(
+            scope_for_profile(target), secrets=current_secret_scope(), terminal=False):
+        return hermes_subprocess_env(inherit_credentials=True,
+                                     base_env=served_profile_child_env(target_home=target, inherit_credentials=True))
 
 
 def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:

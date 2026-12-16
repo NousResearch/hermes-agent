@@ -1,45 +1,34 @@
-﻿"""The shared download opener must not serialize TLS handshakes across threads."""
+"""The shared download opener must not serialize TLS handshakes across threads."""
 
 import threading
 
 from pm import downloader
 
 
-def _contexts_seen_by_threads(count):
-    seen, barrier = [], threading.Barrier(count)
+def test_live_threads_do_not_share_a_tls_context(monkeypatch):
+    by_thread, lock, barrier = {}, threading.Lock(), threading.Barrier(4)
+
+    def https_open(handler, req):
+        with lock:
+            by_thread.setdefault(threading.get_ident(), []).append(handler._tls)
+        raise OSError("stop before the network")
+
+    monkeypatch.setattr(downloader._HTTPSHandler, "https_open", https_open)
 
     def worker():
-        barrier.wait()  # all threads alive at once, so none can reuse a finished thread's context
-        opener = downloader._OPENER
-        opener.open  # noqa: B018 -- attribute exists on the public surface
-        seen.append(_ssl_context_of(opener))
+        barrier.wait()
+        for _ in range(2):
+            try:
+                downloader._OPENER.open("https://127.0.0.1:1/")
+            except OSError:
+                pass
 
-    threads = [threading.Thread(target=worker) for _ in range(count)]
+    threads = [threading.Thread(target=worker) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    return seen
 
-
-def _ssl_context_of(opener):
-    # Force this thread's lazily built opener, then read its HTTPS handler's context.
-    try:
-        opener.open("http://127.0.0.1:1/", timeout=0.1)
-    except OSError:
-        pass
-    director = opener._local.opener
-    return next(handler._tls for handler in director.handlers if isinstance(handler, downloader._HTTPSHandler))
-
-
-def test_each_thread_gets_its_own_ssl_context():
-    contexts = _contexts_seen_by_threads(4)
-
-    assert len({id(context) for context in contexts}) == 4
-
-
-def test_one_thread_reuses_its_context():
-    first = _ssl_context_of(downloader._OPENER)
-    second = _ssl_context_of(downloader._OPENER)
-
-    assert first is second
+    assert len(by_thread) == 4
+    assert all(len(contexts) == 2 and contexts[0] is contexts[1] for contexts in by_thread.values())
+    assert len({id(contexts[0]) for contexts in by_thread.values()}) == 4

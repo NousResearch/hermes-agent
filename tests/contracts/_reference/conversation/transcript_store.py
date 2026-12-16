@@ -400,16 +400,20 @@ def _placed(pairs: Sequence[tuple[str, _StoredRow]]) -> list[tuple[int, str, _St
 
 
 def _later_tool_copies(placed: Sequence[tuple[int, str, _StoredRow]]) -> set[int]:
-    """Ids of the tool rows a display read skips so a compacted tool result paints once: a copy in a later slot than its archived original (a compaction-archived tool row of the same session, uid and timestamp)."""
-    def owner(sid: str, row: _StoredRow) -> Optional[tuple[str, str, float]]:
+    """Ids of the rows a display read skips so a compacted tool result, or a row a replay redaction rewrote (``display_metadata.redaction_revision``), paints once: a copy in a later slot than its archived original (a compaction-archived row of the same session, uid, timestamp and role)."""
+    def owner(sid: str, row: _StoredRow) -> Optional[tuple[str, str, float, str]]:
         m = row.message
-        return (sid, m.message_uid, m.timestamp) if m.role == "tool" and m.message_uid and m.timestamp is not None else None
+        return (sid, m.message_uid, m.timestamp, m.role) if m.message_uid and m.timestamp is not None else None
 
-    first: dict[tuple[str, str, float], int] = {}
+    def is_copy(row: _StoredRow) -> bool:
+        revision = (row.message.display_metadata or {}).get("redaction_revision")
+        return row.message.role == "tool" or (type(revision) is int and revision > 0)
+
+    first: dict[tuple[str, str, float, str], int] = {}
     for slot, sid, row in placed:
         if (key := owner(sid, row)) and row.visibility is RowVisibility.COMPACTION_ARCHIVED:
             first[key] = min(first.get(key, slot), slot)
-    return {row.id for slot, sid, row in placed if (key := owner(sid, row)) and first.get(key, slot) < slot}
+    return {row.id for slot, sid, row in placed if is_copy(row) and (key := owner(sid, row)) and first.get(key, slot) < slot}
 
 
 def display_slots(pairs: Sequence[tuple[str, _StoredRow]]) -> list[tuple[int, tuple[str, _StoredRow]]]:

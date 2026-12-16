@@ -70,24 +70,32 @@ function proseText(el: HTMLElement): { snippet: string; text: string } {
     const value = node.nodeValue ?? ''
 
     if (parent.closest('a')) {
-      // A number in a link label is part of the title, not evidence for a source.
-      text += NOT_PROSE_GAP
+      // Mask the label at equal width, retaining the closing Markdown boundary
+      // so a following [2] still matches. Keep the original label for the tip.
+      text += ']'.repeat(value.length)
       snippet += value
     } else if (parent.closest(NOT_PROSE_SELECTOR)) {
       text += NOT_PROSE_GAP
+      snippet += ' '
     } else {
       text += value
-      snippet += value.replace(CITATION_MARKER_RE, '')
+      snippet += value
     }
   }
 
-  return { snippet: snippet.replace(/\s+/g, ' ').trim(), text }
+  return { snippet, text }
 }
 
-function citedIds(text: string, sources: Map<string, CitationSource | null>): string[] {
+function blockEvidence(el: HTMLElement, sources: Map<string, CitationSource | null>) {
+  const { snippet, text } = proseText(el)
   const ids = new Set<string>()
+  let start = 0
+  let label = ''
 
+  // Match once across formatting boundaries; use the same spans for the tip.
   for (const match of text.matchAll(CITATION_MARKER_RE)) {
+    label += snippet.slice(start, match.index)
+    start = match.index + match[0].length
     const listed = citationMarkerIds(match[0])
 
     if (listed.every(id => sources.get(id))) {
@@ -95,7 +103,7 @@ function citedIds(text: string, sources: Map<string, CitationSource | null>): st
     }
   }
 
-  return [...ids]
+  return { ids: [...ids], snippet: (label + snippet.slice(start)).replace(/\s+/g, ' ').trim() }
 }
 
 function readSections(root: HTMLElement, sources: Map<string, CitationSource | null>): ReportSection[] {
@@ -118,8 +126,7 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
       continue
     }
 
-    const { snippet, text } = proseText(el)
-    const ids = citedIds(text, sources)
+    const { ids, snippet } = blockEvidence(el, sources)
 
     section.blocks += 1
 

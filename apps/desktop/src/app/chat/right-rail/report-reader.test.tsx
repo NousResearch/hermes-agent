@@ -171,6 +171,14 @@ describe('ReportReader', () => {
       '',
       'See [Version[1]](https://example.org/version).',
       '',
+      '[Ice[1]](https://example.org/ice)[2]',
+      '',
+      '[Docs][ref][2]',
+      '',
+      '**Claim**[2]',
+      '',
+      '[ref]: https://example.org/docs',
+      '',
       '## Sources',
       '',
       '[1] https://example.com/ice — Why ice floats',
@@ -190,7 +198,11 @@ describe('ReportReader', () => {
       .map(button => button.getAttribute('aria-label') ?? button.textContent)
 
     // Parent ¶1 cites [1]; Child ¶2 and Leaf ¶4 cite [2]; ¶5 follows code; ¶6 is an authored link.
-    expect(jumps).toEqual(['Go to paragraph 1', 'Go to paragraph 2', 'Go to paragraph 4'])
+    // ¶7 and ¶8 cite only [2] after a link; ¶9 cites it after emphasis.
+    expect(jumps).toEqual([1, 2, 4, 7, 8, 9].map(n => `Go to paragraph ${n}`))
+    fireEvent.keyDown(document, { key: 'Tab' })
+    act(() => within(evidence).getByRole('button', { name: 'Go to paragraph 9' }).focus())
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Claim')
   })
 
   it('keeps a tight parent item whose nested list is loose, and reads a loose item once', async () => {

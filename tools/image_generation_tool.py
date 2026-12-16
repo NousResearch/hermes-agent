@@ -910,7 +910,7 @@ def _handle_image_generate(args, **kw):
     # A confirmed brief pins the backend AND model the guard just checked: the exact model is passed
     # (no plugin default-chain fallback) and no automatic fallback may render elsewhere.
     raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, controls=controls or None, route=route,
-                                       model=route.model if pinned is not None else None, **sources)
+                                       model=route.model if pinned is not None else None, confirmed_send=False, **sources)
     if raw is None:
         raw = _maybe_route_managed_model(prompt, aspect_ratio, controls=controls or None, route=route, **sources)
         if raw is not None and pinned is None:

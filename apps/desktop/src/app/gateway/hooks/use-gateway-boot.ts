@@ -23,6 +23,7 @@ import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
+import { stripIpcErrorPrefix } from '@/lib/ipc-error'
 import { browserLaunchProfile } from '@/lib/platform'
 import {
   BACKEND_BOOT_WAIT_TIMEOUT_MS,
@@ -1082,7 +1083,7 @@ export function useGatewayBoot({
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
 
         if (mayPublishFailure) {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = stripIpcErrorPrefix(err instanceof Error ? err.message : String(err))
           bootFailed = true
           failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
@@ -1846,7 +1847,7 @@ export function useGatewayBoot({
         }
 
         if (!cancelled) {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = stripIpcErrorPrefix(err instanceof Error ? err.message : String(err))
 
           // Main's classification (#82679) still decides every failure it can
           // see. The one it cannot see is the renderer-owned WebSocket dial:

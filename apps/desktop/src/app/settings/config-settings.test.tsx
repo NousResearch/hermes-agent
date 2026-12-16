@@ -1,11 +1,13 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { bindConfigReadOrigin } from '@/api/config'
+import { queryClient } from '@/lib/query-client'
 import type * as Notifications from '@/store/notifications'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -44,6 +46,8 @@ vi.mock('@/hermes', async () => ({
   // Forward the options only when they carry a removal, so the plain-save assertions keep two args.
   saveHermesConfig: (config: unknown, profile?: string, options?: { unset?: unknown[] }) =>
     options?.unset?.length ? saveHermesConfig(config, profile, options) : saveHermesConfig(config, profile),
+  saveHermesConfigRecord: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
+  getProfiles: async () => ({ profiles: [] }),
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
@@ -105,6 +109,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  queryClient.clear()
   $shellChoice.set(null)
   vi.clearAllMocks()
 })
@@ -131,7 +136,7 @@ function renderConfigSettings(
     </MemoryRouter>
   )
 
-  return { ...result, importInputRef }
+  return { ...result, client, importInputRef }
 }
 
 /** Reads the live ?field so a test can assert the deep link was consumed. */
@@ -143,6 +148,213 @@ function FieldLinkProbe() {
 
 // The redesign's one Safety page also carries the usage-stats switch, so the checkpoints row is named.
 const CHECKPOINTS = { name: 'File Checkpoints' }
+
+describe('ConfigSettings server-truth refresh', () => {
+  it.each(['settings', 'voice'])('refetches server truth after %s autosave', async surface => {
+    let disk = { checkpoints: { enabled: false }, stt: { openai: { model: 'whisper-1' } }, model: 'initial' }
+    getHermesConfigRecord.mockImplementation(async () => {
+      const record = structuredClone(disk)
+      bindConfigReadOrigin(record, { profile: 'default' })
+
+      return record
+    })
+    saveHermesConfig.mockImplementation(async patch => {
+      disk = { ...disk, ...patch }
+
+      return { ok: true }
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      let client: QueryClient
+
+      if (surface === 'settings') {
+        ;({ client } = renderConfigSettings('safety', undefined, '/', queryClient))
+        await screen.findByRole('switch', CHECKPOINTS)
+      } else {
+        const { VoiceProviderFields } = await import('./voice-provider-fields')
+        client = queryClient
+        render(
+          <QueryClientProvider client={client}>
+            <VoiceProviderFields profile="default" providerKey="openai" section="stt" />
+          </QueryClientProvider>
+        )
+        await screen.findByDisplayValue('whisper-1')
+      }
+
+      disk = { ...disk, model: 'external' }
+      await act(async () => {
+        if (surface === 'settings') {
+          screen.getByRole('switch', CHECKPOINTS).click()
+        } else {
+          fireEvent.change(screen.getByDisplayValue('whisper-1'), { target: { value: 'gpt-4o-transcribe' } })
+        }
+
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      expect(saveHermesConfig).toHaveBeenCalledWith(
+        surface === 'settings'
+          ? { checkpoints: { enabled: true } }
+          : { stt: { openai: { model: 'gpt-4o-transcribe' } } },
+        { profile: 'default' }
+      )
+      await waitFor(() => expect(client.getQueryData(['hermes-config-record', 'default'])).toEqual(disk))
+      await act(async () => void (await vi.advanceTimersByTimeAsync(6500)))
+      expect(saveHermesConfig).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['settings', 'voice'])('reports a %s refresh that exhausts its retries', async surface => {
+    getHermesConfigRecord.mockResolvedValueOnce({ checkpoints: { enabled: false }, stt: { openai: { model: 'whisper-1' } } })
+    getHermesConfigRecord.mockRejectedValue(new Error('refresh failed'))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      if (surface === 'settings') {
+        renderConfigSettings('safety', undefined, '/', queryClient)
+        await screen.findByRole('switch', CHECKPOINTS)
+      } else {
+        const { VoiceProviderFields } = await import('./voice-provider-fields')
+        render(
+          <QueryClientProvider client={queryClient}>
+            <VoiceProviderFields profile="default" providerKey="openai" section="stt" />
+          </QueryClientProvider>
+        )
+        await screen.findByDisplayValue('whisper-1')
+      }
+
+      await act(async () => {
+        if (surface === 'settings') {
+          screen.getByRole('switch', CHECKPOINTS).click()
+        } else {
+          fireEvent.change(screen.getByDisplayValue('whisper-1'), { target: { value: 'gpt-4o-transcribe' } })
+        }
+
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      // React Query retries a failed read three times (1s, 2s, 4s) before the refetch settles as an error.
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['paused', 'failed'])('keeps writing while the config refresh is %s', async refresh => {
+    let disk = { checkpoints: { enabled: false } }
+    getHermesConfigRecord.mockImplementation(async () => structuredClone(disk))
+    saveHermesConfig.mockImplementation(async patch => {
+      disk = { ...disk, ...patch }
+
+      return { ok: true }
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      renderConfigSettings('safety', undefined, '/', queryClient)
+      const toggle = await screen.findByRole('switch', CHECKPOINTS)
+
+      if (refresh === 'paused') {
+        onlineManager.setOnline(false)
+      } else {
+        getHermesConfigRecord.mockRejectedValueOnce(new Error('refresh failed'))
+      }
+
+      await act(async () => {
+        toggle.click()
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      expect(saveHermesConfig).toHaveBeenCalledTimes(1)
+
+      if (refresh === 'paused') {
+        expect(queryClient.getQueryState(['hermes-config-record', 'default'])?.fetchStatus).toBe('paused')
+        expect(getHermesConfigRecord).toHaveBeenCalledTimes(1)
+      }
+
+      await act(async () => {
+        toggle.click()
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      expect(saveHermesConfig).toHaveBeenCalledTimes(2)
+      expect(saveHermesConfig.mock.calls[1][0]).toEqual({ checkpoints: { enabled: false } })
+      expect(disk.checkpoints.enabled).toBe(false)
+      await act(async () => {
+        onlineManager.setOnline(true)
+        await queryClient.refetchQueries({ queryKey: ['hermes-config-record', 'default'] })
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      expect(queryClient.getQueryData(['hermes-config-record', 'default'])).toEqual(disk)
+      expect(saveHermesConfig).toHaveBeenCalledTimes(2)
+    } finally {
+      onlineManager.setOnline(true)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { section: 'stt' as const, field: 'model', original: 'whisper-1', edited: 'gpt-4o-transcribe' },
+    { section: 'tts' as const, field: 'voice', original: 'alloy', edited: 'nova' }
+  ])('orders a pending voice $section / $field edit and revert at its read origin', async ({ section, field, original, edited }) => {
+    let disk = { [section]: { openai: { [field]: original } } }
+    const origin = { connectionId: 'voice-origin', profile: 'default' }
+    getHermesConfigRecord.mockImplementation(async () => {
+      const record = structuredClone(disk)
+      bindConfigReadOrigin(record, origin)
+
+      return record
+    })
+    let acknowledge!: () => void
+    saveHermesConfig.mockImplementation(async patch => {
+      if (saveHermesConfig.mock.calls.length === 1) {
+        await new Promise<void>(resolve => {
+          acknowledge = resolve
+        })
+      }
+
+      disk = { ...disk, ...patch }
+
+      return { ok: true }
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      const { VoiceProviderFields } = await import('./voice-provider-fields')
+      render(
+        <QueryClientProvider client={queryClient}>
+          <VoiceProviderFields profile="default" providerKey="openai" section={section} />
+        </QueryClientProvider>
+      )
+      const input = await screen.findByDisplayValue(original)
+      await act(async () => {
+        fireEvent.change(input, { target: { value: edited } })
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      expect(saveHermesConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        fireEvent.change(input, { target: { value: original } })
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      expect(saveHermesConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        acknowledge()
+      })
+      await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(2))
+      expect(saveHermesConfig.mock.calls).toEqual([
+        [{ [section]: { openai: { [field]: edited } } }, origin],
+        [{ [section]: { openai: { [field]: original } } }, origin]
+      ])
+      await waitFor(() => expect(queryClient.getQueryData(['hermes-config-record', 'default'])).toEqual(disk))
+      expect(disk[section].openai[field]).toBe(original)
+      expect((input as HTMLInputElement).value).toBe(original)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simplified => {
   beforeEach(() => $shellChoice.set(simplified))
@@ -558,6 +770,8 @@ it('cancels an in-flight config refetch before mirroring an autosave', async () 
   const stale = Promise.withResolvers<Record<string, unknown>>()
   getHermesConfigRecord.mockResolvedValueOnce({ tts: { provider: 'edge' }, stt: { enabled: true } })
   getHermesConfigRecord.mockReturnValueOnce(stale.promise)
+  // After the PUT commits, the post-save server-truth refresh reads the updated disk record.
+  getHermesConfigRecord.mockResolvedValue({ tts: { provider: 'edge' }, stt: { enabled: false } })
   const cancel = vi.spyOn(client, 'cancelQueries')
   vi.useFakeTimers({ shouldAdvanceTime: true })
 

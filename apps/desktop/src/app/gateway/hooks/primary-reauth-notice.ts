@@ -3,6 +3,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { translateNow } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { type CloudSignInRequiredError, offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { stripIpcErrorPrefix } from '@/lib/ipc-error'
 import { $desktopBoot, completeDesktopBoot, failDesktopBoot } from '@/store/boot'
 import { activeGateway, isActivePrimary } from '@/store/gateway'
 import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -87,7 +88,7 @@ export function createPrimaryReauthState(options: {
       cause = err
 
       if (!notified) {
-        error = err instanceof Error ? err.message : String(err)
+        error = stripIpcErrorPrefix(err instanceof Error ? err.message : String(err))
         sync()
         notified = true
         notifyPrimaryReauth(error, () => error ?? '')

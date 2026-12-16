@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isCancelledError, type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ChangeEvent, ReactNode } from 'react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type SetURLSearchParams, useSearchParams } from 'react-router'
@@ -37,7 +37,7 @@ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
-import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
+import { hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
@@ -624,9 +624,13 @@ function ConfigSettingsInner({
           // adopts any clean loadedConfig). Drop it before caching our write.
           await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
 
-          // Mirror the saved record into the shared cache so MCP/model surfaces
-          // reflect the edit without their own refetch.
-          hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
+          // The server merges the patch; untouched draft fields may be stale.
+          // Publish server truth while keeping the local draft baseline above.
+          void refetchConfig({ throwOnError: true }).catch(err => {
+            if (!isCancelledError(err)) {
+              notifyError(err, c.autosaveFailed)
+            }
+          })
           const savedScope = pending.writeScope
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
@@ -665,7 +669,7 @@ function ConfigSettingsInner({
     }, 550)
 
     return () => window.clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read-origin identity changes on refetch, not edits; copy is stable
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */

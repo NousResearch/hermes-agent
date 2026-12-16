@@ -6,6 +6,7 @@ import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
+import { stripIpcErrorPrefix } from '@/lib/ipc-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
@@ -395,16 +396,12 @@ export function readableError(
   // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
   // never summarized, shortened or replaced by a generic SSH sentence.
   if (sshGatewayAttachErrorKind(error)) {
-    const message =
-      decodeSshGatewayAttachIpcMessage(raw)?.message ??
-      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
-      raw
+    const message = decodeSshGatewayAttachIpcMessage(raw)?.message ?? stripIpcErrorPrefix(raw)
 
     return { message, category: 'other' }
   }
 
-  const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
-  const cleaned = cleanErrorText(unwrapped)
+  const cleaned = cleanErrorText(stripIpcErrorPrefix(raw))
   const keyRejection = apiKeyRejection(cleaned)
 
   if (keyRejection) {

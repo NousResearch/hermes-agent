@@ -112,3 +112,20 @@ it("latches a Cloud machine's refused Nous login on the primary and offers the N
   expect(reauth.getError()).toBeNull()
   stop()
 })
+
+it('strips typed IPC wrappers from recorded reauth failures', () => {
+  const reauth = createPrimaryReauthState({
+    isBootCompleted: () => true,
+    isCancelled: () => false,
+    markBootCompleted: vi.fn()
+  })
+
+  reauth.recordFailure(
+    new GatewayReauthRequiredError(
+      "Error invoking remote method 'x': DesktopBridgeError: Your remote gateway session has expired."
+    )
+  )
+
+  expect(reauth.getError()).toBe('Your remote gateway session has expired.')
+  expect(errorToasts()[0]?.detail).toBe('Your remote gateway session has expired.')
+})

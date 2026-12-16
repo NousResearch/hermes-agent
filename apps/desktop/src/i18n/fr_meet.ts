@@ -88,6 +88,28 @@ export const frMeet = {
     },
     dismissWarning: 'Fermer Notes de réunion supprime cet enregistrement. Rien n’est sauvegardé.',
     discardedNotice: 'L’enregistrement a été supprimé à la fermeture de Notes de réunion. Rien n’a été sauvegardé ni envoyé.',
-    ownerLocked: (profile: string) => `Pour consulter cet enregistrement, revenez au profil ${profile} sur la connexion d’origine.`
+    ownerLocked: (profile: string) => `Pour consulter cet enregistrement, revenez au profil ${profile} sur la connexion d’origine.`,
+    quiet: {
+      toggle: 'M’avertir, puis arrêter l’enregistrement, si mon micro reste silencieux',
+      stopAfterLabel: 'Arrêter après',
+      minutes: minutes => `${minutes} min`,
+      explain: 'Désactivé sauf si vous l’activez. Hermes vérifie seulement le volume du son qui arrive à ce micro, dans cet enregistrement. Il ne peut pas savoir si quelqu’un d’autre parle. Un avertissement arrive 1 minute avant l’arrêt, et la pause met le minuteur de silence en pause.',
+      active: minutes => `Arrêt sur silence activé : avertit après ${minutes - 1} min de silence sur ce micro, arrête après ${minutes} min.`,
+      warning: stopIn => `Ce micro est silencieux depuis un moment. L’enregistrement s’arrête dans ${stopIn} sauf si vous continuez.`,
+      keepRecording: 'Continuer l’enregistrement',
+      unavailable: 'L’arrêt sur silence est désactivé pour cet enregistrement : le niveau du micro n’a pas pu être mesuré.',
+      stopped: minutes => `Arrêté après ${minutes} min de silence sur ce micro, comme choisi avant le début.`
+    }
+  },
+  reminder: {
+    optIn: 'Me prévenir quand un appel commence',
+    optInDetail: 'Quand un plugin de réunion ou d’agenda de cet agent signale qu’un appel commence, une invite propose d’ouvrir les notes de réunion. Rien n’est enregistré et personne ne rejoint l’appel.',
+    titled: (title: string) => `${title} commence`,
+    untitled: 'Un appel commence',
+    detail: (source: string) => `Signalé par ${source}. Ouvrir les notes de réunion ?`,
+    openNotes: 'Ouvrir les notes',
+    decline: 'Pas maintenant',
+    unsupported: 'Cette passerelle ne peut pas envoyer de rappels d\'appel. Mettez Hermes à jour sur celle-ci pour les utiliser.',
+    failed: 'Impossible d\'activer les rappels d\'appel. Hermes réessaiera à la reconnexion de la passerelle.'
   }
 } satisfies MeetCopy

@@ -2113,6 +2113,24 @@
       }
     },
     {
+      "name": "meeting.call_reminders.subscribe",
+      "summary": "Per-connection, per-profile opt-in for call-state reminders (deny by default).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CallRemindersSubscribeParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CallRemindersSubscribeResult"
+        }
+      }
+    },
+    {
       "name": "message.react",
       "summary": "Set/clear one author's emoji reaction on a message; returns the row's full reaction list.",
       "params": [
@@ -8338,6 +8356,47 @@
           "level"
         ],
         "title": "BrowserProgressPayload",
+        "type": "object"
+      },
+      "CallRemindersSubscribeParams": {
+        "additionalProperties": false,
+        "description": "Opt THIS connection in or out of one profile's ``plugin.<id>.meeting.call_state`` frames.\nNothing is delivered until a connection subscribes; a disconnect forgets every subscription, so a\nclient re-sends it after each (re)connect while its opt-in is on.",
+        "properties": {
+          "profile": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile",
+          "enabled"
+        ],
+        "title": "CallRemindersSubscribeParams",
+        "type": "object"
+      },
+      "CallRemindersSubscribeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile",
+          "enabled"
+        ],
+        "title": "CallRemindersSubscribeResult",
         "type": "object"
       },
       "CanonicalApprovalParams": {

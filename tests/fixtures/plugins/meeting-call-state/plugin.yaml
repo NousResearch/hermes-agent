@@ -1,0 +1,3 @@
+name: meeting-call-state
+version: 0.1.0
+description: Fixture calendar plugin that reports call state through speech.meetings.call_state.

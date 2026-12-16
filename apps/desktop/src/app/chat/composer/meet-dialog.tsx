@@ -4,6 +4,13 @@ import { useEffect, useMemo, useState } from 'react'
 
 import type { MeetingAudioReadiness } from '@/app/meet/audio-readiness'
 import { MeetingAudioReadinessPanel } from '@/app/meet/audio-readiness-panel'
+import {
+  $callReminderDelivery,
+  $callReminderOptInVersion,
+  callRemindersEnabled,
+  reminderScope,
+  setCallRemindersEnabled
+} from '@/app/meet/call-reminders'
 import { useActiveRouteConnectionId } from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -16,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import type { MeetCopy } from '@/i18n/types_meet'
@@ -460,6 +468,37 @@ function useForeignComposerAgent(profile: string): null | string {
   return sameProfile && sameConnection ? null : owner.profile
 }
 
+/** Opt-in, per gateway + profile, off by default: a local prompt when a meeting
+ *  or calendar plugin reports this agent's call starting. Opens notes only. */
+function CallReminderOptIn({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
+  const version = useStore($callReminderOptInVersion)
+  const delivery = useStore($callReminderDelivery)
+  const scope = reminderScope(owner)
+  const enabled = callRemindersEnabled(scope, version)
+  // Never imply reminders work when the gateway refused or lacks the subscription.
+  const problem = enabled && delivery.scope === scope ? delivery.state : null
+
+  return (
+    <label className="flex items-start gap-2 text-sm" data-meet-call-reminder-opt-in>
+      <Switch
+        checked={enabled}
+        className="mt-0.5"
+        onCheckedChange={checked => setCallRemindersEnabled(scope, checked)}
+        size="xs"
+      />
+      <span className="flex flex-col gap-0.5">
+        {m.reminder.optIn}
+        <span className="text-muted-foreground text-xs">{m.reminder.optInDetail}</span>
+        {problem === 'unsupported' || problem === 'failed' ? (
+          <span className="text-xs text-destructive" data-meet-call-reminder-delivery={problem} role="status">
+            {problem === 'unsupported' ? m.reminder.unsupported : m.reminder.failed}
+          </span>
+        ) : null}
+      </span>
+    </label>
+  )
+}
+
 export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
   const m = t.meet
@@ -518,6 +557,7 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         {showMeeting && canRetryRecording ? (
           <MeetSetup key={`${meetOwnerKey(owner)}|retry|${recording?.startedAt ?? 'none'}`} m={m} owner={owner} retry />
         ) : null}
+        {showMeeting ? <CallReminderOptIn m={m} owner={owner} /> : null}
       </DialogContent>
     </Dialog>
   )

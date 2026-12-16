@@ -88,6 +88,28 @@ export const jaMeet = {
     },
     dismissWarning: '会議メモを閉じるとこの録音は破棄されます。何も保存されません。',
     discardedNotice: '会議メモを閉じたため録音を破棄しました。何も保存・送信されていません。',
-    ownerLocked: (profile: string) => `この録音を確認するには、元の接続でプロファイル ${profile} に戻ってください。`
+    ownerLocked: (profile: string) => `この録音を確認するには、元の接続でプロファイル ${profile} に戻ってください。`,
+    quiet: {
+      toggle: 'マイクが静かなままなら警告してから録音を停止する',
+      stopAfterLabel: '停止までの時間',
+      minutes: minutes => `${minutes} 分`,
+      explain: 'オンにしない限りオフです。Hermes が確認するのは、この録音でこのマイクに届く音の大きさだけです。他の人が話しているかどうかは判断できません。停止の 1 分前に警告が表示され、一時停止中は無音タイマーも止まります。',
+      active: minutes => `無音停止オン: このマイクが ${minutes - 1} 分静かなら警告し、${minutes} 分で停止します。`,
+      warning: stopIn => `このマイクはしばらく静かです。録音を続けない場合、${stopIn} 後に停止します。`,
+      keepRecording: '録音を続ける',
+      unavailable: 'この録音では無音停止はオフです: マイクの音量を測定できませんでした。',
+      stopped: minutes => `開始前の設定どおり、このマイクが ${minutes} 分静かだったため停止しました。`
+    }
+  },
+  reminder: {
+    optIn: '通話の開始時に知らせる',
+    optInDetail: 'このエージェントの会議・カレンダープラグインが通話の開始を報告すると、会議メモを開くか確認します。録音や通話への参加は行いません。',
+    titled: (title: string) => `${title} が始まります`,
+    untitled: '通話が始まります',
+    detail: (source: string) => `${source} からの通知。会議メモを開きますか？`,
+    openNotes: 'メモを開く',
+    decline: '後で',
+    unsupported: 'このゲートウェイは通話リマインダーを配信できません。利用するにはゲートウェイの Hermes を更新してください。',
+    failed: '通話リマインダーをオンにできませんでした。ゲートウェイの再接続時に Hermes が再試行します。'
   }
 } satisfies MeetCopy

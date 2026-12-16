@@ -13,8 +13,16 @@
 //   `stop('disconnect')`) and byte/chunk/duration caps.
 // - A recorder error keeps nothing: the take ends in `error` with every
 //   buffered chunk dropped and no playback URL.
+// - Opt-in quiet watch (WORK-039, off unless `start()` gets a config): the
+//   level of the SAME granted stream is sampled on the elapsed ticker. Only
+//   measured, recording time counts as quiet, on a monotonic clock; a gap
+//   between samples longer than a few ticks is never credited; pause holds
+//   the timer; the warning runs its full window before a `silence` stop;
+//   `keepRecording()` restarts the timer. Nothing ever resumes a paused or
+//   stopped take.
 
 import { type MeetingAudioReadiness, micStateForError } from './audio-readiness'
+import { createStreamLevelMeter, type LevelMeter, type QuietWatchConfig } from './quiet-watch'
 
 export type LocalCaptureStatus = 'idle' | 'requesting' | 'recording' | 'paused' | 'stopping' | 'stopped' | 'error'
 
@@ -24,7 +32,7 @@ export type CaptureStopReason =
   | 'hidden'
   | 'device-ended'
   | 'owner-changed'
-  /** Never produced here; kept so the Meet store's stop-cause map still type-checks. */
+  /** The opted-in quiet watch ran out after its warning. */
   | 'silence'
   | 'limit'
   | 'recorder-error'
@@ -50,6 +58,20 @@ export interface LocalCaptureLimits {
   maxDurationMs: number
 }
 
+/** Opt-in quiet watch state; `null` on the snapshot when the take has none. */
+export interface QuietWatchSnapshot {
+  warnAfterMs: number
+  stopAfterMs: number
+  /** Measured quiet time so far (recording time only). */
+  quietMs: number
+  /** The warning is showing; the take stops when `stopInMs` reaches 0. */
+  warning: boolean
+  /** Time left in the warning window; `null` before the warning. */
+  stopInMs: number | null
+  /** The level could not be measured, so the quiet watch is not running. */
+  unavailable: boolean
+}
+
 export interface LocalCaptureSnapshot {
   status: LocalCaptureStatus
   error: LocalCaptureError | null
@@ -60,6 +82,7 @@ export interface LocalCaptureSnapshot {
   limits: LocalCaptureLimits
   playbackUrl: string | null
   mimeType: string | null
+  quiet: QuietWatchSnapshot | null
 }
 
 /** The slice of MediaRecorder the controller drives. */
@@ -84,6 +107,8 @@ export interface LocalCaptureMedia {
   createRecorder?: (stream: MediaStream) => RecorderLike
   createObjectURL?: (blob: Blob) => string
   revokeObjectURL?: (url: string) => void
+  /** Level meter on the granted stream (no new capture); `null` = unmeasurable. */
+  createLevelMeter?: (stream: MediaStream) => LevelMeter | null
 }
 
 export interface LocalCaptureOptions {
@@ -101,6 +126,8 @@ export interface StartCaptureInput {
   readiness: MeetingAudioReadiness
   consent: boolean
   deviceId?: string
+  /** Opt-in quiet watch for this take; omitted or `null` keeps it off. */
+  quiet?: QuietWatchConfig | null
 }
 
 export interface StartCaptureResult {
@@ -116,6 +143,8 @@ export interface LocalCaptureController {
   pause: () => void
   resume: () => void
   stop: (reason?: CaptureStopReason) => void
+  /** Restart the quiet timer (the warning's "Keep recording"). */
+  keepRecording: () => void
   setOwner: (ownerKey: string | null) => void
   discard: () => void
   dispose: () => void
@@ -136,7 +165,8 @@ function defaultMedia(): LocalCaptureMedia {
     getUserMedia: devices?.getUserMedia ? constraints => devices.getUserMedia(constraints) : undefined,
     createRecorder: Recorder ? stream => new Recorder(stream) as unknown as RecorderLike : undefined,
     createObjectURL: typeof URL?.createObjectURL === 'function' ? blob => URL.createObjectURL(blob) : undefined,
-    revokeObjectURL: typeof URL?.revokeObjectURL === 'function' ? url => URL.revokeObjectURL(url) : undefined
+    revokeObjectURL: typeof URL?.revokeObjectURL === 'function' ? url => URL.revokeObjectURL(url) : undefined,
+    createLevelMeter: createStreamLevelMeter
   }
 }
 
@@ -187,6 +217,13 @@ interface Take {
   permissionTimer: ReturnType<typeof setTimeout> | undefined
   segmentStartedAt: number | null
   recordedMs: number
+  quiet: QuietWatchConfig | null
+  meter: LevelMeter | null
+  quietMs: number
+  /** `quietMs` when the warning showed; the stop waits out the whole window. */
+  warnedAtMs: number | null
+  /** Last level sample time; `null` while paused, so paused time never counts. */
+  sampledAt: number | null
   dead: boolean
   /** Resolves a pending start() when the take ends before the grant does. */
   settle: (() => void) | null
@@ -194,9 +231,12 @@ interface Take {
 
 export function createLocalCaptureController(options: LocalCaptureOptions = {}): LocalCaptureController {
   const media = { ...defaultMedia(), ...options.media }
-  const now = options.now ?? (() => Date.now())
+  // Monotonic: a wall-clock change never moves elapsed or quiet time.
+  const now = options.now ?? (() => performance.now())
   const timesliceMs = options.timesliceMs ?? LOCAL_CAPTURE_DEFAULTS.timesliceMs
   const tickMs = options.tickMs ?? LOCAL_CAPTURE_DEFAULTS.tickMs
+  /** Longest sample gap still counted as observed quiet (timer jitter, 1 s background clamp). */
+  const maxQuietStepMs = Math.max(4 * tickMs, 1_000)
   const permissionTimeoutMs = options.permissionTimeoutMs ?? LOCAL_CAPTURE_DEFAULTS.permissionTimeoutMs
   const limits: LocalCaptureLimits = { ...LOCAL_CAPTURE_DEFAULTS.limits, ...options.limits }
   const listeners = new Set<(snapshot: LocalCaptureSnapshot) => void>()
@@ -213,7 +253,8 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     chunks: 0,
     limits,
     playbackUrl: null,
-    mimeType: null
+    mimeType: null,
+    quiet: null
   }
 
   const emit = (patch: Partial<LocalCaptureSnapshot>) => {
@@ -234,8 +275,76 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     clearInterval(t.ticker)
     clearTimeout(t.permissionTimer)
     t.ticker = undefined
+    t.meter?.close()
+    t.meter = null
+    t.sampledAt = null
     stopTracks(t.stream)
     t.stream = null
+  }
+
+  const quietSnapshot = (t: Take, unavailable = false): QuietWatchSnapshot | null => {
+    if (!t.quiet) {
+      return null
+    }
+
+    const windowMs = t.quiet.stopAfterMs - t.quiet.warnAfterMs
+
+    return {
+      warnAfterMs: t.quiet.warnAfterMs,
+      stopAfterMs: t.quiet.stopAfterMs,
+      quietMs: t.quietMs,
+      warning: t.warnedAtMs !== null,
+      stopInMs: t.warnedAtMs === null ? null : Math.max(0, windowMs - (t.quietMs - t.warnedAtMs)),
+      unavailable
+    }
+  }
+
+  /** One level sample; returns true when the quiet watch ended the take. */
+  const sampleQuiet = (t: Take): boolean => {
+    if (!t.quiet || !t.meter) {
+      return false
+    }
+
+    const at = now()
+    const step = at - (t.sampledAt ?? at)
+    t.sampledAt = at
+    const level = t.meter.read()
+
+    if (level === null) {
+      // Unmeasured time is never quiet time.
+      return false
+    }
+
+    if (level >= t.quiet.threshold) {
+      t.quietMs = 0
+      t.warnedAtMs = null
+
+      return false
+    }
+
+    // Only the span since a sample one tick ago was observed; a longer gap
+    // (sleep, a starved or throttled timer) or a clock step credits nothing.
+    if (step > 0 && step <= maxQuietStepMs) {
+      t.quietMs += step
+    }
+
+    if (t.warnedAtMs === null) {
+      if (t.quietMs >= t.quiet.warnAfterMs) {
+        t.warnedAtMs = t.quietMs
+      }
+
+      return false
+    }
+
+    // The stop comes only after the full warning window was shown.
+    if (t.quietMs - t.warnedAtMs >= t.quiet.stopAfterMs - t.quiet.warnAfterMs) {
+      emit({ quiet: quietSnapshot(t) })
+      stop('silence')
+
+      return true
+    }
+
+    return false
   }
 
   const tick = (t: Take) => {
@@ -252,7 +361,11 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       return
     }
 
-    emit({ elapsedMs })
+    if (sampleQuiet(t)) {
+      return
+    }
+
+    emit({ elapsedMs, quiet: quietSnapshot(t, snapshot.quiet?.unavailable) })
   }
 
   /** End the take keeping nothing: mic released, every chunk dropped, no URL. */
@@ -274,7 +387,7 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       take = null
     }
 
-    emit({ status: 'error', error, stopReason, bytes: 0, chunks: 0, elapsedMs: 0, playbackUrl: null })
+    emit({ status: 'error', error, stopReason, bytes: 0, chunks: 0, elapsedMs: 0, playbackUrl: null, quiet: null })
     t.settle?.()
   }
 
@@ -345,8 +458,22 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     }
 
     t.segmentStartedAt = now()
+    let unavailable = false
+
+    if (t.quiet) {
+      // The level comes from the stream the recorder already holds.
+      try {
+        t.meter = media.createLevelMeter?.(stream) ?? null
+      } catch {
+        t.meter = null
+      }
+
+      unavailable = t.meter === null
+      t.sampledAt = t.segmentStartedAt
+    }
+
     t.ticker = setInterval(() => tick(t), tickMs)
-    emit({ status: 'recording', mimeType: recorder.mimeType || null })
+    emit({ status: 'recording', mimeType: recorder.mimeType || null, quiet: quietSnapshot(t, unavailable) })
   }
 
   const result = (): StartCaptureResult => ({
@@ -389,6 +516,11 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       permissionTimer: undefined,
       segmentStartedAt: null,
       recordedMs: 0,
+      quiet: input.quiet && input.quiet.stopAfterMs > input.quiet.warnAfterMs ? { ...input.quiet } : null,
+      meter: null,
+      quietMs: 0,
+      warnedAtMs: null,
+      sampledAt: null,
       dead: false,
       settle: null
     }
@@ -402,7 +534,8 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       bytes: 0,
       chunks: 0,
       playbackUrl: null,
-      mimeType: null
+      mimeType: null,
+      quiet: null
     })
 
     const audio: MediaTrackConstraints | true = input.deviceId ? { deviceId: { exact: input.deviceId } } : true
@@ -450,6 +583,8 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     t.recorder.pause()
     t.recordedMs = elapsed(t)
     t.segmentStartedAt = null
+    // The quiet timer holds its value while paused and counts nothing.
+    t.sampledAt = null
     emit({ status: 'paused', elapsedMs: t.recordedMs })
   }
 
@@ -462,7 +597,20 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
 
     t.recorder.resume()
     t.segmentStartedAt = now()
+    t.sampledAt = t.meter ? t.segmentStartedAt : null
     emit({ status: 'recording' })
+  }
+
+  const keepRecording = () => {
+    const t = take
+
+    if (!t || t.dead || !t.quiet || (snapshot.status !== 'recording' && snapshot.status !== 'paused')) {
+      return
+    }
+
+    t.quietMs = 0
+    t.warnedAtMs = null
+    emit({ quiet: quietSnapshot(t, snapshot.quiet?.unavailable) })
   }
 
   function stop(reason: CaptureStopReason = 'user') {
@@ -537,7 +685,8 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
       bytes: 0,
       chunks: 0,
       playbackUrl: null,
-      mimeType: null
+      mimeType: null,
+      quiet: null
     })
     t?.settle?.()
   }
@@ -571,6 +720,7 @@ export function createLocalCaptureController(options: LocalCaptureOptions = {}):
     pause,
     resume,
     stop,
+    keepRecording,
     setOwner,
     discard,
     dispose

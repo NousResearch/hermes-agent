@@ -1,0 +1,72 @@
+[
+  {
+    "type": "plugin.calendar.meeting.call_state",
+    "payload": {
+      "schema": 1,
+      "source": "calendar",
+      "state": "scheduled",
+      "title": null,
+      "scheduled_start": 1767000000.0,
+      "profile": "work",
+      "call_id": "cs1_502a91f0c7377cb5c06a8e862f8d56d1",
+      "ical_uid": "cs1_e974f8e55c39a4ff5942d64ef0ff3e79",
+      "join_url": "cs1_ce6a8b898c6cd76349a4d5a73d93b220"
+    }
+  },
+  {
+    "type": "plugin.calendar.meeting.call_state",
+    "payload": {
+      "schema": 1,
+      "source": "calendar",
+      "state": "starting",
+      "title": null,
+      "scheduled_start": 1767000000.0,
+      "profile": "work",
+      "call_id": "cs1_502a91f0c7377cb5c06a8e862f8d56d1",
+      "ical_uid": "cs1_e974f8e55c39a4ff5942d64ef0ff3e79",
+      "join_url": "cs1_ce6a8b898c6cd76349a4d5a73d93b220"
+    }
+  },
+  {
+    "type": "plugin.meeting-app.meeting.call_state",
+    "payload": {
+      "schema": 1,
+      "source": "meeting-app",
+      "state": "started",
+      "title": null,
+      "scheduled_start": null,
+      "profile": "work",
+      "call_id": "cs1_6d25bda7924698edd9c60ec3e84c7d08",
+      "ical_uid": null,
+      "join_url": "cs1_ce6a8b898c6cd76349a4d5a73d93b220"
+    }
+  },
+  {
+    "type": "plugin.calendar.meeting.call_state",
+    "payload": {
+      "schema": 1,
+      "source": "calendar",
+      "state": "ended",
+      "title": null,
+      "scheduled_start": 1767000000.0,
+      "profile": "work",
+      "call_id": "cs1_502a91f0c7377cb5c06a8e862f8d56d1",
+      "ical_uid": "cs1_e974f8e55c39a4ff5942d64ef0ff3e79",
+      "join_url": null
+    }
+  },
+  {
+    "type": "plugin.calendar.meeting.call_state",
+    "payload": {
+      "schema": 1,
+      "source": "calendar",
+      "state": "starting",
+      "title": null,
+      "scheduled_start": 1767604800.0,
+      "profile": "work",
+      "call_id": "cs1_502a91f0c7377cb5c06a8e862f8d56d1",
+      "ical_uid": "cs1_e974f8e55c39a4ff5942d64ef0ff3e79",
+      "join_url": "cs1_ce6a8b898c6cd76349a4d5a73d93b220"
+    }
+  }
+]

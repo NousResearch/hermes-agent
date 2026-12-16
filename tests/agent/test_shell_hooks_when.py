@@ -80,3 +80,44 @@ def test_widening_a_filter_needs_fresh_consent_narrowing_does_not(tmp_path):
     shell_hooks.revoke(command)
     shell_hooks._record_approval("on_session_end", command)
     assert allowed({"failure_class": ["rate_limit", "auth"]}) and allowed(None)
+
+
+def test_refresh_removes_stale_lifecycle_callbacks_even_with_malformed_sibling(tmp_path):
+    from hermes_cli.plugins import get_plugin_manager
+
+    script, log = _recording_script(tmp_path)
+    command = str(script)
+    shell_hooks._record_approval("on_session_end", command)
+    shell_hooks.sync_from_config(lambda: _cfg(command, None))
+    cfg = _cfg(command, {"failure_class": "rate_limit"})
+    cfg["hooks"]["on_session_end"].append({"command": command, "when": {"typo": "auth"}})
+    shell_hooks.sync_from_config(lambda: cfg)
+    manager = get_plugin_manager()
+    for reason in ("auth", "rate_limit"):
+        manager.invoke_hook("on_session_end", failure_class=reason)
+    shell_hooks.revoke(command)
+    shell_hooks.sync_from_config(lambda: cfg)
+    manager.invoke_hook("on_session_end", failure_class="rate_limit")
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_unsaved_launch_grant_narrows_and_yields_to_persisted_approval(tmp_path, monkeypatch):
+    from hermes_cli.plugins import get_plugin_manager
+
+    script, log = _recording_script(tmp_path)
+    command = str(script)
+    narrow = _cfg(command, {"failure_class": "rate_limit"})
+    with monkeypatch.context() as unwritable:
+        unwritable.setattr(shell_hooks, "atomic_json_write", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
+        shell_hooks.accept_for_launch(_cfg(command, {"failure_class": ["auth", "rate_limit"]}))
+    for _ in range(2):
+        shell_hooks.sync_from_config(lambda: narrow)
+    manager = get_plugin_manager()
+    manager.invoke_hook("on_session_end", failure_class="rate_limit")
+    assert log.exists()
+    shell_hooks._record_approval("on_session_end", command)
+    shell_hooks.sync_from_config(lambda: narrow)
+    shell_hooks.revoke(command)
+    shell_hooks.sync_from_config(lambda: narrow)
+    manager.invoke_hook("on_session_end", failure_class="rate_limit")
+    assert len(log.read_text().splitlines()) == 1

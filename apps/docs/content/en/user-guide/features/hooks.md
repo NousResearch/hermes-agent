@@ -2124,8 +2124,8 @@ On Windows, a `command` that starts with an existing script file — the `~/.her
 |---|---|---|
 | `on_session_end` | `failure_class` | the error classifier's reasons, e.g. `rate_limit`, `billing`, `auth`, `auth_permanent`, `overloaded`, `server_error`, `timeout`, `context_overflow`, `model_not_found`, `unknown` (`null` on success, interruption and local failures, so a filtered hook never fires then) |
 | `subagent_stop` | `child_role` | `leaf`, `orchestrator` |
-| `post_compaction` | `kind` | `summarize`, `micro_summarize`, `prune_tool_results`, `provider_native` |
-| `post_compaction` | `reason` | `manual`, `turn_start_threshold`, `pre_api`, `post_tool`, `idle`, `engine_preflight`, `overflow`, `gateway_hygiene`, `cache_expiry`, `between_turns`, `proactive_prune`, `provider`, `unknown` |
+| `post_compaction` | `kind` | `summarize`, `micro_summarize`, `prune_tool_results`, `provider_native`, `other` |
+| `post_compaction` | `reason` | `manual`, `turn_start_threshold`, `pre_api`, `post_tool`, `idle`, `engine_preflight`, `overflow`, `gateway_hygiene`, `cache_expiry`, `between_turns`, `proactive_prune`, `provider`, `unknown`, `other` |
 
 ```yaml
 hooks:

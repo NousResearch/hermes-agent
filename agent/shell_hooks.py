@@ -50,7 +50,9 @@ _TOP_LEVEL_PAYLOAD_KEYS = {"tool_name", "args", "session_id", "parent_session_id
 
 # (home, event, matcher[+when], command) wired in this process: matcher in the key (one script may register
 # per-tool under one event), home so multiplexed-gateway profiles can register identical triples.
-_registered: set[tuple[str, str, Optional[str], str]] = set()
+WhenKey = Optional[tuple[tuple[str, tuple[str, ...]], ...]]
+RegistrationKey = tuple[str, str, tuple[Optional[str], WhenKey], str]
+_registered: set[RegistrationKey] = set()
 _registered_lock = threading.Lock()
 # Non-POSIX fallback for allowlist read-modify-write; separate from _registered_lock so an allowlist
 # write never waits on (or nests inside) a registry update.
@@ -92,12 +94,12 @@ def _child_roles() -> frozenset[str]:
 
 def _compaction_kinds() -> frozenset[str]:
     from agent.compaction_events import _KINDS
-    return _KINDS
+    return _KINDS | {"other"}
 
 
 def _compaction_triggers() -> frozenset[str]:
     from agent.compaction_events import _TRIGGERS
-    return _TRIGGERS
+    return _TRIGGERS | {"other"}
 
 
 _WHEN_FIELDS: dict[str, dict[str, Callable[[], frozenset[str]]]] = {
@@ -106,7 +108,6 @@ _WHEN_FIELDS: dict[str, dict[str, Callable[[], frozenset[str]]]] = {
     "post_compaction": {"kind": _compaction_kinds, "reason": _compaction_triggers},
 }
 # Canonical filter: ((field, (value, ...)), ...) sorted, hashable; None = no filter (every event).
-WhenKey = Optional[tuple[tuple[str, tuple[str, ...]], ...]]
 
 
 def _when_key(raw: Any) -> WhenKey:
@@ -256,7 +257,8 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
     ``HERMES_ACCEPT_HOOKS`` / this process's own ``--accept-hooks``), or a launch's ``--accept-hooks``
     whose allowlist write failed (``accept_for_launch``). Never prompts or writes. An empty config
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
-    disarm a ``fail_closed`` guard, so each adds but never removes. Config and allowlist are read
+    disarm a ``fail_closed`` guard. Lifecycle callbacks cannot block, so stale ones must still
+    be removed on a partial refresh. Config and allowlist are read
     under the same lock as the apply, so the last sync to run always applies the newest state."""
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     with _sync_lock:
@@ -267,9 +269,8 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
         allowlist, readable = _read_allowlist()
         allowed = _approved_scopes(allowlist["approvals"])
         home_key = _home_key()
-        # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
-        _launch_consent.difference_update({(home_key, *scope) for scope in allowed})
-        allowed |= {consent[1:] for consent in _launch_consent if consent[0] == home_key}
+        complete = readable and complete
+        allowed |= _refresh_launch_consent(home_key, specs, allowed, complete)
         accept = _resolve_effective_accept(cfg, False)
         wanted = []
         for spec in specs:
@@ -282,27 +283,40 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
                                "hooks_auto_accept: true.", spec.event, spec.command, allowlist_path())
         manager = get_plugin_manager()
         with _registered_lock:
-            _wire(manager, home_key, wanted)
-            if not (readable and complete):
+            if not complete:
                 suspended = (home_key, "", "removal")
                 if suspended not in _skip_logged:
                     _skip_logged.add(suspended)
-                    logger.warning("shell hooks: %s, so removed or revoked hooks stay registered until it is "
+                    logger.warning("shell hooks: %s, so removal of non-lifecycle hooks is suspended until it is "
                                    "fixed", "the allowlist is unreadable" if not readable
                                    else "a hooks: entry in config.yaml is malformed")
-                return
-            # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
-            configured = {(home_key, *_scope(spec)) for spec in specs}
-            _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
             keep = {_key(home_key, spec) for spec in wanted}
-            stale = {k for k in _registered if k[0] == home_key and k not in keep}
+            stale = {k for k in _registered if k[0] == home_key and k not in keep
+                     and (complete or k[1] in _WHEN_FIELDS)}
             _registered.difference_update(stale)
             for event in {k[1] for k in stale}:
                 # Replaced, never edited in place: a concurrent invoke_hook keeps iterating the old list.
                 manager._hooks[event] = [cb for cb in manager._hooks.get(event, [])
                                          if getattr(cb, "shell_hook_key", None) not in stale]
+            _wire(manager, home_key, wanted)
     for _home, event, _matcher, command in stale:
         logger.info("shell hook unregistered (removed from config or allowlist): %s -> %s", event, command)
+
+
+def _refresh_launch_consent(home_key, specs, saved, complete):
+    """Transfer unsaved consent only to configured scopes it still covers.
+
+    A saved grant supersedes in-memory consent, including when it is broader.
+    Keep guards on incomplete reads, but never resurrect stale lifecycle callbacks.
+    """
+    prior = {item for item in _launch_consent if item[0] == home_key}
+    pending = {item[1:] for item in prior}
+    retained = {_scope(spec) for spec in specs if _covered(spec, pending) and not _covered(spec, saved)}
+    if not complete:
+        retained.update(scope for scope in pending if scope[0] not in _WHEN_FIELDS and scope not in saved)
+    _launch_consent.difference_update(prior)
+    _launch_consent.update((home_key, *scope) for scope in retained)
+    return retained
 
 
 def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False) -> list[ShellHookSpec]:
@@ -351,10 +365,8 @@ def _hook_specs(cfg: Optional[dict[str, Any]]) -> tuple[Optional[list[ShellHookS
     return _parse_hooks(cfg.get("hooks"))
 
 
-def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Any, str]:
-    # Filtered entries carry their filter in the matcher slot, so one command registered twice under
-    # different ``when:`` filters is two hooks; unfiltered keys keep their historical shape.
-    return (home_key, spec.event, (spec.matcher, spec.when) if spec.when else spec.matcher, spec.command)
+def _key(home_key: str, spec: ShellHookSpec) -> RegistrationKey:
+    return (home_key, spec.event, (spec.matcher, spec.when), spec.command)
 
 
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
@@ -536,8 +548,10 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
         warn(".timeout=%ds exceeds max %ds; clamping", timeout, MAX_TIMEOUT_SECONDS)
         timeout = MAX_TIMEOUT_SECONDS
     # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat).
-    when = _parse_when(event, raw.get("when"), warn)
-    if when is False:
+    try:
+        when = _parse_when(event, raw.get("when"))
+    except ValueError as exc:
+        warn(".when %s; hook refused", exc)
         return None
     fail_closed = raw.get("fail_closed", raw.get("failClosed", False))
     if not isinstance(fail_closed, bool):
@@ -551,26 +565,17 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
                          fail_closed=fail_closed, when=when)
 
 
-def _parse_when(event: str, raw: Any, warn: Callable[..., None]) -> Any:
-    """The entry's canonical ``when:`` filter, ``None`` without one, or ``False`` when it is invalid:
-    the whole entry is then refused, since a hook with its filter dropped would fire on every event."""
-    try:
-        key = _when_key(raw)
-    except ValueError as exc:
-        warn(".when %s; hook refused", exc)
-        return False
+def _parse_when(event: str, raw: Any) -> WhenKey:
+    key = _when_key(raw)
     fields = _WHEN_FIELDS.get(event, {})
     for name, values in key or ():
         if name not in fields:
-            warn(".when field %r is not filterable on %s (filterable: %s); hook refused", name, event,
-                 ", ".join(sorted(fields)) or "none")
-            return False
+            choices = ", ".join(sorted(fields)) or "none"
+            raise ValueError(f"field {name!r} is not filterable on {event} (filterable: {choices})")
         allowed = fields[name]()
         unknown = sorted(set(values) - allowed)
         if unknown:
-            warn(".when.%s has unknown value(s) %s (valid: %s); hook refused", name, ", ".join(unknown),
-                 ", ".join(sorted(allowed)))
-            return False
+            raise ValueError(f"{name} has unknown value(s) {', '.join(unknown)} (valid: {', '.join(sorted(allowed))})")
     return key
 
 

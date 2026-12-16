@@ -855,11 +855,20 @@ class MemoryStore:
     def _write_mutes(self, mutes: dict[str, list[str]]) -> None:
         atomic_write_text(self._mutes_path(), json.dumps(mutes, indent=2, sort_keys=True), tmp_prefix=".mutes_")
 
-    def set_muted(self, target: str, fingerprint: str, muted: bool) -> None:
+    def set_muted(self, target: str, fingerprint: str, muted: bool, *, entry_required: bool = False) -> bool:
         """Lock order is always the target's memory lock, then the ledger lock (``_mutate`` too):
-        a mute can never land between a rewrite's file write and its mute transfer."""
-        with self._file_lock(self._path_for(target)):
+        a mute can never land between a rewrite's file write and its mute transfer.
+
+        With *entry_required*, the entry is re-read under that lock and nothing changes (False)
+        when no entry carries *fingerprint* any more: a rewrite that landed after the caller read
+        the entry has already moved its mute to the new text, so muting or unmuting the old key
+        would report success while the next chat shows the opposite."""
+        path = self._path_for(target)
+        with self._file_lock(path):
+            if entry_required and all(memory_fingerprint(e) != fingerprint for e in self._read_file(path)):
+                return False
             self._update_mutes(target, lambda fps: [*fps, fingerprint] if muted else [f for f in fps if f != fingerprint])
+        return True
 
     def _write_with_mutes(self, target: str, path: Path, after: list[str], before: list[str],
                           rewrites: dict[str, str]) -> None:

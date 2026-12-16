@@ -228,12 +228,15 @@ def mute_node(node_id: str, muted: bool = True) -> dict[str, Any]:
         path, chunks, local = _locate_memory(node_id)
     except (ValueError, IndexError) as exc:
         return {"ok": False, "message": str(exc)}
-    from tools.memory_tool import load_on_disk_store
+    from tools.memory_tool import MemoryStore
     from tools.memory_tool_store import MUTES_FILE, MuteLedgerUnreadable
 
     source, _, _ = _parse_memory_id(node_id)
+    # Check the fingerprint under the file lock: a rewrite may have moved the mute.
     try:
-        load_on_disk_store().set_muted(_STORE_TARGETS[source], memory_fingerprint(chunks[local]), muted)
+        if not MemoryStore().set_muted(_STORE_TARGETS[source], memory_fingerprint(chunks[local]), muted,
+                                       entry_required=True):
+            return {"ok": False, "message": "memory node id is stale — refresh the graph"}
     except MuteLedgerUnreadable:
         return {"ok": False, "message": (
             f"{MUTES_FILE} in the memories folder could not be read, so it was left untouched; "

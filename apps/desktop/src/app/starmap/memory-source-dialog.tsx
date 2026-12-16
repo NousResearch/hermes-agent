@@ -14,8 +14,8 @@ import {
   type MemorySourceVersion
 } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
+import { publicTranscriptTurns, type PublicTurn } from '@/lib/chat-messages'
 import { relativeTime } from '@/lib/time'
-import type { SessionMessage } from '@/types/hermes'
 
 type SourceCopy = Translations['memorySource']
 
@@ -35,7 +35,7 @@ interface MemorySourceDialogProps {
 
 type TranscriptState =
   | { error: string; status: 'error' }
-  | { messages: SessionMessage[]; status: 'ready'; title: string }
+  | { status: 'ready'; title: string; turns: PublicTurn[] }
   | { status: 'loading' }
 
 const ORIGIN_COPY: Record<string, (copy: SourceCopy) => string> = {
@@ -73,23 +73,6 @@ function liveChatRef(source: MemorySource | undefined, sessionId: string): Memor
   return [source, ...source.history]
     .flatMap(version => version.sources)
     .find(ref => ref.kind === 'chat' && ref.session_id === sessionId)
-}
-
-function messageText(message: SessionMessage): string {
-  const { content } = message
-
-  if (typeof content === 'string') {
-    return content
-  }
-
-  if (Array.isArray(content)) {
-    return content
-      .map(part => (part && typeof part === 'object' && 'text' in part ? String(part.text ?? '') : ''))
-      .filter(Boolean)
-      .join('\n')
-  }
-
-  return ''
 }
 
 // Every grid here names its one column `minmax(0,1fr)`. An implicit `auto` track sizes to its
@@ -195,16 +178,14 @@ function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: ()
         <>
           <p className="text-xs text-muted-foreground">{copy.readOnlyNote}</p>
           <ol aria-label={copy.chat} className="grid min-w-0 max-h-[50vh] grid-cols-[minmax(0,1fr)] gap-2 overflow-y-auto">
-            {state.messages
-              .filter(message => message.role === 'user' || message.role === 'assistant')
-              .map((message, i) => (
-                <li className="rounded-md border border-border/60 px-3 py-2" key={message.id ?? `i${i}`}>
-                  <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
-                    {message.role === 'user' ? copy.roleUser : copy.roleAssistant}
-                  </div>
-                  <div className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{messageText(message)}</div>
-                </li>
-              ))}
+            {state.turns.map(turn => (
+              <li className="rounded-md border border-border/60 px-3 py-2" key={turn.id}>
+                <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
+                  {turn.role === 'user' ? copy.roleUser : copy.roleAssistant}
+                </div>
+                <div className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{turn.text}</div>
+              </li>
+            ))}
           </ol>
         </>
       )}
@@ -273,7 +254,7 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
       const messages = await getExactSessionTranscript(sessionId, view.owner)
 
       if (!stale()) {
-        setTranscript({ messages, status: 'ready', title: fresh.title ?? '' })
+        setTranscript({ status: 'ready', title: fresh.title ?? '', turns: publicTranscriptTurns(messages) })
       }
     } catch (err) {
       if (!stale()) {

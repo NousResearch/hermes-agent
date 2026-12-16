@@ -126,6 +126,27 @@ describe('Where this came from', () => {
     expect(vi.mocked(openSession)).not.toHaveBeenCalled()
   })
 
+  it('shows the chat as the transcript does: hidden rows skipped, display text and Responses replies used', async () => {
+    vi.mocked(getLearningNode).mockResolvedValue(recorded)
+    vi.mocked(getExactSessionTranscript).mockResolvedValue([
+      { content: 'MODEL ONLY HEARTBEAT', display_kind: 'hidden', role: 'user', row_id: 1 },
+      { content: 'MODEL ONLY SKILL BODY', display_content: '/remember the office', role: 'user', row_id: 2 },
+      {
+        codex_message_items: [{ content: [{ text: 'Saved Porto.', type: 'output_text' }], role: 'assistant', type: 'message' }],
+        content: '',
+        role: 'assistant',
+        row_id: 3
+      }
+    ] as never)
+
+    await openSources()
+    fireEvent.click(screen.getAllByRole('button', { name: 'View chat' })[0])
+
+    expect(await screen.findByText('/remember the office')).toBeTruthy()
+    expect(screen.getByText('Saved Porto.')).toBeTruthy()
+    expect(screen.queryByText(/MODEL ONLY/)).toBeNull()
+  })
+
   it('refuses a chat deleted since the list was read', async () => {
     vi.mocked(getLearningNode).mockResolvedValueOnce(recorded).mockResolvedValueOnce(
       detail({

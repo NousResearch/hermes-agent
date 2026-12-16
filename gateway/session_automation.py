@@ -453,8 +453,20 @@ def committed_route_envelope(authority, entry, *, human_only=False, user_id=None
     automation wake's own envelope, so a reused route cannot launder a sender through it;
     ``user_id`` keeps a shared route's wake on the producer's own authenticated sender."""
     # Admissions belong to the logical root; ``entry.session_id`` is only the transcript tip.
-    prior = authority_persistence(authority).admissions.list(session_id=authority.logical_owner(entry.session_id),
-                                                             pending_only=False)
+    store = authority_persistence(authority)
+    owner = authority.logical_owner(entry.session_id)
+    if user_id is None and not human_only:
+        # The unfiltered read wants the newest envelope, which is what a whole-history scan finds
+        # first: ask the ledger for it directly (newest-first, stops at the first match) instead of
+        # decoding every row on the delivery path (#165095 review). A row whose envelope value is
+        # empty falls back to the scan below.
+        row = store.admissions.latest_admission(session_id=owner, payload_marker='native_text_v1')
+        envelope = row.payload.get('native_text_v1') if row is not None else None
+        if envelope:
+            return envelope if 'provenance' in envelope else None
+        if row is None:
+            return None
+    prior = store.admissions.list(session_id=owner, pending_only=False)
     for row in reversed(prior):
         envelope = row.payload.get('native_text_v1')
         if not envelope or (human_only and 'automation' in envelope):

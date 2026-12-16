@@ -243,6 +243,10 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
             "not writable."
         ),
     },
+    "updates.branch": {
+        "type": "string",
+        "description": "Git branch for source updates (empty follows the install channel)",
+    },
     "updates.repo_url": {
         "type": "string",
         "description": (

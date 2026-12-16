@@ -671,6 +671,15 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         channel_config = profile_config
     else:
         channel_config = read_channel_config(raw_home)
+    if not embedded and branch is None and channel is None:
+        from hermes_cli.update_source import configured_branch as saved_branch
+        try:
+            branch = saved_branch(profile_config if profile_config is not None else (
+                channel_config if home == root_cfg_path.parent.resolve() else require_readable_config_before_write(home / "config.yaml")))
+        except ValueError as exc:
+            return {**result, "error": "invalid-branch", "message": str(exc)}
+        if branch:
+            channel = "main"
     channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
     co = _read_checkout(root, _installed_git(git), embedded)

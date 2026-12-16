@@ -2382,6 +2382,7 @@ updates:
   # read from it, and no upstream sync runs.
   # repo_url: "your-name/hermes-agent"
   repo_url: ""
+  branch: ""  # e.g. dev-test; --branch or --channel overrides this for one run
 
 
 # =============================================================================

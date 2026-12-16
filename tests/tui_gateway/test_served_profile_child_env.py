@@ -186,6 +186,9 @@ def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_pro
     monkeypatch.setenv("TERMINAL_CUSTOM_SECRET", "a-terminal")
     monkeypatch.setenv("TERMINAL_DOCKER_ENV", '{"K": "a-key"}')
     monkeypatch.setenv("TERMINAL_SSH_USER", "operator-user")
+    for home in (a, b):  # profile home mode: HOME is the profile's own home dir
+        (home / "home").mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("terminal:\n  home_mode: profile\n", encoding="utf-8")
     launch_scratch = str(get_scratch_dir(a))
     for name in ("TMPDIR", "HERMES_SCRATCH_DIR"):  # what Hermes exports for the launch home
         monkeypatch.setenv(name, launch_scratch)
@@ -202,6 +205,7 @@ def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_pro
                                  "TERMINAL_CUSTOM_SECRET")] == [None] * 5
     assert "a-key" not in env.get("TERMINAL_DOCKER_ENV", "")  # B's own bridged value, if any
     assert env["TMPDIR"] == str(get_scratch_dir(b)) != launch_scratch
+    assert env["HOME"] == str(b / "home")
 
 
 @pytest.mark.parametrize("bound", [False, True])

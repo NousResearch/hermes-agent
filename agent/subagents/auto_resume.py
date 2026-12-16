@@ -333,7 +333,7 @@ def confirm_start(path: Any, sid: str) -> Optional[str]:
     return write(path, lambda ledger: ledger.confirm_auto_start(subagent_id=sid)) if path is not None else CANCELLED
 
 
-def _settle_refusal(sid: str, attempts: int, error: str) -> None:
+def _settle_refusal(sid: str, claimed_at: float, attempts: int, error: str) -> None:
     """A continue refused before anything ran: the claim goes back (unless the parent already moved the row), a
     transient refusal refunds the attempt, any other one (a changed route, a missing transcript) ends automatic
     resumes of this record."""
@@ -345,8 +345,15 @@ def _settle_refusal(sid: str, attempts: int, error: str) -> None:
         kind = AutoRefusal.TRANSIENT
     else:
         kind = AutoRefusal.PERMANENT
-    _write(lambda ledger: ledger.settle_auto_refusal(subagent_id=sid, kind=kind, attempts=attempts, note=note,
-                                                     owner_pid=os.getpid()))
+    from agent.subagents.resumable import _write as write, hand_back_or_queue
+    scope, owner = _db(), os.getpid()
+
+    def settle(ledger):
+        ledger.settle_auto_refusal(subagent_id=sid, claimed_at=claimed_at, kind=kind, attempts=attempts,
+                                   note=note, owner_pid=owner)
+        return True
+
+    hand_back_or_queue(lambda: write(scope, settle) is True)
 
 
 def _resume(record: dict[str, Any], unit: dict[str, Any], start: Callable[..., Optional[str]]) -> Optional[str]:
@@ -363,7 +370,7 @@ def _resume(record: dict[str, Any], unit: dict[str, Any], start: Callable[..., O
         logger.warning("automatic resume of subagent %s failed", sid, exc_info=True)
         error = f"{type(exc).__name__}: {exc}"
     if error:
-        _settle_refusal(sid, attempts, error)
+        _settle_refusal(sid, claimed["auto_last_at"], attempts, error)
         logger.info("automatic resume of subagent %s refused: %s", sid, error)
         return None
     # Dispatched: the run-start write may still find the parent cancelled it (the child then never runs).

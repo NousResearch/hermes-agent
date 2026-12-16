@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from utils.git import run_git
 
@@ -664,17 +664,14 @@ def release_unstarted(child: Any) -> bool:
     stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
                and getattr(child, "_delegate_stop_requested", False) is True)
     pending = (path, sid, "stopped" if stopped else state, False if stopped else None)
-    committed = _hand_back_pending(pending)
-    if not committed:  # the store is busy: the queue owns the claim now, and the scheduler's tick retries it
-        with _PENDING_HAND_BACKS_LOCK:
-            _PENDING_HAND_BACKS.append(pending)
+    committed = hand_back_or_queue(lambda: _hand_back_pending(pending))
     child._delegate_claim = None
     return committed
 
 
 # Hand-backs whose write failed (``release_unstarted``): a row left ``claimed`` by this live process is invisible to
 # the scheduler and to boot recovery, so a promised child would never report while the process lives.
-_PENDING_HAND_BACKS: list[tuple[Optional[Path], str, str, Optional[bool]]] = []
+_PENDING_HAND_BACKS: list[Callable[[], bool]] = []
 _PENDING_HAND_BACKS_LOCK = threading.Lock()
 
 
@@ -685,12 +682,21 @@ def _hand_back_pending(pending: tuple[Optional[Path], str, str, Optional[bool]])
                                         True)[1]) is True
 
 
+def hand_back_or_queue(commit: Callable[[], bool]) -> bool:
+    """Keep a failed claim release with its original store and retry on the next tick."""
+    if commit():
+        return True
+    with _PENDING_HAND_BACKS_LOCK:
+        _PENDING_HAND_BACKS.append(commit)
+    return False
+
+
 def retry_hand_backs() -> None:
     """Scheduler tick: retry each queued hand-back once, keeping only the ones that still failed."""
     with _PENDING_HAND_BACKS_LOCK:
         queued = list(_PENDING_HAND_BACKS)
         _PENDING_HAND_BACKS.clear()
-    failed = [p for p in queued if not _hand_back_pending(p)]
+    failed = [commit for commit in queued if not commit()]
     if failed:
         with _PENDING_HAND_BACKS_LOCK:
             _PENDING_HAND_BACKS.extend(failed)

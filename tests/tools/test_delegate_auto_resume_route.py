@@ -112,6 +112,18 @@ def test_a_stand_in_that_cannot_be_built_retries_later_and_never_turns_auto_resu
     assert (state, record.get("auto_off"), record.get("auto_attempts")) == ("resumable", None, 0)
 
 
+def test_refusal_is_retried_after_a_store_failure_even_without_capacity(tmp_path):
+    from agent.subagents.auto_resume import STAND_IN_FAILED, tick
+    from persistence.sqlite.authority.subagents import SubagentLedgerVerbs
+    parent, _, sid = _limited_child_of_session(tmp_path)
+    with patch.object(SubagentLedgerVerbs, "settle_auto_refusal", side_effect=OSError("busy")):
+        assert tick(lambda *args: STAND_IN_FAILED, capacity=1) == []
+    assert _db_rows(parent)[sid][0] == "claimed"
+    tick(lambda *args: None, capacity=0)
+    state, _, record = _db_rows(parent)[sid]
+    assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
+
+
 def test_capacity_counts_only_this_profiles_running_units(tmp_path, monkeypatch):
     """One gateway serves many profiles: another profile's running units never use up this one's slots."""
     from agent.runtime_scope import bind_profile_scope

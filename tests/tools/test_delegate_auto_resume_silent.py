@@ -120,6 +120,19 @@ def test_boot_keeps_a_recorded_batch_stop_silent_until_its_promised_outcome(tmp_
     assert [e["results"][0]["subagent_id"] for e in _events(unit)] == [sid]
 
 
+def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, _ = _silent_stop(tmp_path, parent)
+    with patch("run_agent.AIAgent", side_effect=_ScriptedModel()), \
+            patch("agent.subagents.batch._dispatch_unit", return_value={"error": "full"}) as dispatch:
+        assert tick(_scheduler(parent, []), capacity=1) == []
+    dispatch.assert_called_once()
+    state, _, record = _db_rows(parent)[sid]
+    assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
+
+
 def test_a_crash_during_the_last_attempt_reports_the_give_up_once_not_outcome_unknown(tmp_path):
     import sqlite3
     from agent.subagents.background import recover_abandoned_delegations

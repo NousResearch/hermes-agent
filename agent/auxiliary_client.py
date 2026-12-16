@@ -1712,10 +1712,8 @@ class _AnthropicCompletionsAdapter:
         offered_tool_names = tuple(
             name for t in (kwargs.get("tools") or ())
             if isinstance(t, dict)
-            and isinstance(
-                name := ((t["function"].get("name") if isinstance(t.get("function"), dict) else None) or t.get("name")),
-                str,
-            )
+            and isinstance(t.get("function"), dict)
+            and isinstance(name := t["function"].get("name"), str)
             and name
         )
         _nr = get_transport("anthropic_messages").normalize_response(

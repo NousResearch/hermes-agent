@@ -78,7 +78,7 @@ def test_oauth_auxiliary_unprefixes_unregistered_offered_tool(monkeypatch):
 )
 def test_oauth_auxiliary_preserves_offered_mcp_prefix_variants(monkeypatch, offered_name, wire_name):
     """Offered tools starting with ``mcp_`` or ``mcp__`` resolve back to the exact offered spelling."""
-    _stub_create(monkeypatch, _fake_response(wire_name))
+    seen = _stub_create(monkeypatch, _fake_response(wire_name))
     adapter = aux._AnthropicCompletionsAdapter(
         object(), "claude-haiku-5-5", is_oauth=True, base_url="https://api.anthropic.com"
     )
@@ -90,29 +90,31 @@ def test_oauth_auxiliary_preserves_offered_mcp_prefix_variants(monkeypatch, offe
         max_tokens=64,
     )
 
+    assert seen["wire_tools"] == [wire_name]
     assert [tc.function.name for tc in resp.choices[0].message.tool_calls] == [offered_name]
 
 
-def test_oauth_auxiliary_accepts_anthropic_shape_tool_definitions(monkeypatch):
-    """Top-level ``name`` tool dicts are also included in ``tool_names``."""
-    _stub_create(monkeypatch, _fake_response("mcp__lookup_order"))
+def test_oauth_auxiliary_unprefixes_selected_tool_among_multiple_offered(monkeypatch):
+    """When multiple unregistered tools are offered, the called one resolves to its offered name."""
+    seen = _stub_create(monkeypatch, _fake_response("mcp__b_tool"))
     adapter = aux._AnthropicCompletionsAdapter(
         object(), "claude-haiku-5-5", is_oauth=True, base_url="https://api.anthropic.com"
     )
 
     resp = adapter.create(
         model="claude-haiku-5-5",
-        messages=[{"role": "user", "content": "Look up"}],
-        tools=[{"name": "lookup_order", "description": "Look up", "input_schema": {"type": "object"}}],
+        messages=[{"role": "user", "content": "Call b_tool"}],
+        tools=[_openai_tool("a_tool"), _openai_tool("b_tool")],
         max_tokens=64,
     )
 
-    assert [tc.function.name for tc in resp.choices[0].message.tool_calls] == ["lookup_order"]
+    assert seen["wire_tools"] == ["mcp__a_tool", "mcp__b_tool"]
+    assert [tc.function.name for tc in resp.choices[0].message.tool_calls] == ["b_tool"]
 
 
 def test_non_oauth_auxiliary_leaves_tool_names_untouched(monkeypatch):
     """Non-OAuth routes do not strip ``mcp__`` prefixes."""
-    _stub_create(monkeypatch, _fake_response("mcp__lookup_order"))
+    seen = _stub_create(monkeypatch, _fake_response("mcp__lookup_order"))
     adapter = aux._AnthropicCompletionsAdapter(
         object(), "claude-haiku-5-5", is_oauth=False, base_url="https://api.anthropic.com"
     )
@@ -124,4 +126,5 @@ def test_non_oauth_auxiliary_leaves_tool_names_untouched(monkeypatch):
         max_tokens=64,
     )
 
+    assert seen["wire_tools"] == ["lookup_order"]
     assert [tc.function.name for tc in resp.choices[0].message.tool_calls] == ["mcp__lookup_order"]

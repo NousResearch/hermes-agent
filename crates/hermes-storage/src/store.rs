@@ -173,6 +173,8 @@ impl StateStore {
             ensure_private_dir(parent)?;
         }
 
+        reject_symlink_sidecar(path, "-wal")?;
+        reject_symlink_sidecar(path, "-shm")?;
         prepare_private_database_file(path)?;
         reject_symlink_sidecar(path, "-wal")?;
         reject_symlink_sidecar(path, "-shm")?;
@@ -2004,19 +2006,19 @@ fn insert_session_row(
     let parent_session_id = meta.parent_session_id.as_ref().map(SessionId::as_str);
     let created_at = encode_time(meta.created_at);
     let updated_at = encode_time(meta.updated_at);
-    let verb = if ignore_conflict {
-        "INSERT OR IGNORE"
+    let conflict_action = if ignore_conflict {
+        "ON CONFLICT(id) DO NOTHING"
     } else {
-        "INSERT"
+        ""
     };
     let sql = format!(
-        "{verb} INTO sessions (
+        "INSERT INTO sessions (
             id, title, platform, provider, model, cwd, parent_session_id,
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
             reasoning_tokens, message_count, created_at, updated_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
-        )"
+        ) {conflict_action}"
     );
     let changed = connection
         .execute(
@@ -2867,6 +2869,7 @@ mod hs18_19_tests {
             StateStore::open(&wal_db),
             Err(HermesError::Security(_))
         ));
+        assert!(!wal_db.exists());
     }
 
     #[test]

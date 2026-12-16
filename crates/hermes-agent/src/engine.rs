@@ -347,13 +347,6 @@ impl AIAgent {
         session_id: &SessionId,
         platform: &str,
     ) -> HermesResult<SessionMetadata> {
-        if self.store.get_session(session_id)?.is_some() {
-            self.ensure_system_prompt(session_id)?;
-            return self
-                .store
-                .get_session(session_id)?
-                .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")));
-        }
         let now = Utc::now();
         let metadata = SessionMetadata {
             id: session_id.clone(),
@@ -368,12 +361,14 @@ impl AIAgent {
             created_at: now,
             updated_at: now,
         };
-        self.store.create_session(&metadata)?;
-        let system = Message::system(self.render_system_prompt()?);
-        if let Err(error) = self.store.append_message(session_id, &system) {
-            let _ = self.store.delete_session(session_id);
-            return Err(error);
+        let system_message = Some(Message::system(self.render_system_prompt()?));
+        let (metadata, created) = self
+            .store
+            .ensure_session_atomic(&metadata, system_message.as_ref())?;
+        if created {
+            return Ok(metadata);
         }
+        self.ensure_system_prompt(session_id)?;
         self.store
             .get_session(session_id)?
             .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")))

@@ -4540,9 +4540,6 @@ fn ensure_session(
     platform: &str,
     model: &str,
 ) -> HermesResult<SessionMetadata> {
-    if let Some(metadata) = store.get_session(id)? {
-        return Ok(metadata);
-    }
     let now = Utc::now();
     let metadata = SessionMetadata {
         id: id.clone(),
@@ -4557,21 +4554,10 @@ fn ensure_session(
         created_at: now,
         updated_at: now,
     };
-    match store.create_session(&metadata) {
-        Ok(()) => {}
-        Err(error) if is_session_exists_error(&error) => {
-            if let Some(existing) = store.get_session(id)? {
-                return Ok(existing);
-            }
-            return Err(error);
-        }
-        Err(error) => return Err(error),
-    }
-    store.append_message(
-        id,
-        &Message::system("You are Hermes, a helpful AI assistant."),
-    )?;
-    Ok(metadata)
+    let initial_message = Some(Message::system("You are Hermes, a helpful AI assistant."));
+    store
+        .ensure_session_atomic(&metadata, initial_message.as_ref())
+        .map(|(metadata, _)| metadata)
 }
 
 fn sanitize_hermes_error_message(error: &HermesError) -> String {

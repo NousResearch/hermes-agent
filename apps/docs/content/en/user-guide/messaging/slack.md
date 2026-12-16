@@ -95,6 +95,7 @@ Navigate to **Features → OAuth & Permissions** in the sidebar. Scroll to **Sco
 | `users:read` | Look up user information |
 | `files:read` | Read and download attached files, including voice notes/audio |
 | `files:write` | Upload files (images, audio, documents) |
+| `reactions:write` | Add the processing ack reactions (`:eyes:` while working, `:white_check_mark:`/`:x:` outcome). Without it the reaction calls fail silently in the logs and processing continues normally |
 
 :::caution[Missing scopes = missing features]
 Without `channels:history` and `groups:history`, the bot **will not receive messages in channels** —
@@ -711,6 +712,12 @@ Each of these keys also has an environment variable for the agent's `.env`, and 
 | `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
 | `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
 | `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
+| `ack_reaction` | `SLACK_ACK_REACTION` | Emoji name for the while-processing ack reaction (default `eyes`, colons tolerated). Under multiplexing each profile reads its own value, so per-agent emojis are possible; a single bot cannot show the same emoji twice, so give agents distinct emojis to keep every ack visible |
+| `ack_reaction_users` | `SLACK_ACK_REACTION_USERS` | Comma-separated Slack member IDs whose messages earn the ack reaction (YAML list works too). Unset acks every processed DM/mention from an authorized sender; set your own member ID to ack owner-only |
+
+:::note[Ack reactions and the `reactions:write` scope]
+When the agent starts processing a message (a 1:1 DM, a mention, or an authorized thread reply), it first adds an ack reaction — `:eyes:` by default — then responds; on completion the ack is swapped for `:white_check_mark:` (success) or `:x:` (failure). Adding reactions needs the **`reactions:write`** bot scope: add it under **OAuth & Permissions** and **reinstall the app** (see the reinstall note below). A failed reaction only leaves a log line — it never delays or blocks the reply.
+:::
 
 :::tip[When to use `strict_mention`]
 Set this to `true` in busy workspaces where Slack's default "the bot remembers this thread" behavior surprises users — for example, a long tech-support thread where the bot helped at the start and you'd rather it stay silent unless explicitly pinged again. DMs and active interactive sessions are unaffected.

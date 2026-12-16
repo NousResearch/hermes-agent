@@ -70,6 +70,7 @@ description: "使用 Socket Mode 将 Hermes Agent 设置为 Slack 机器人"
 | `users:read` | 查询用户信息 |
 | `files:read` | 读取并下载附件文件，包括语音备忘录/音频 |
 | `files:write` | 上传文件（图片、音频、文档） |
+| `reactions:write` | 添加处理过程中的 ack 反应（处理中 `:eyes:`，结束后 `:white_check_mark:`/`:x:`）。缺少该权限时反应调用仅在日志中静默失败，消息处理照常进行 |
 
 :::caution[缺少权限范围 = 功能缺失]
 没有 `channels:history` 和 `groups:history`，机器人**将无法接收频道消息**——它只能在私信中工作。没有 `files:read`，Hermes 可以聊天，但**无法可靠读取用户上传的附件**。这是最常被遗漏的权限范围。
@@ -369,6 +370,8 @@ slack:
 | `disable_dms` | `SLACK_DISABLE_DMS` | 设为 `true` 时忽略发给机器人的一对一私信 |
 | `ignored_channels` | `SLACK_IGNORED_CHANNELS` | 逗号分隔的频道 ID，机器人在其中从不响应 |
 | `reactions` | `SLACK_REACTIONS` | 设为 `false` 关闭 `:eyes:` / 结果反应（默认 `true`） |
+| `ack_reaction` | `SLACK_ACK_REACTION` | 处理开始时的 ack 反应表情（默认 `eyes`，可带冒号）。多路复用下每个 profile 读取自己的值，因此各智能体可用不同表情；同一机器人对同一表情只显示一个，建议各智能体使用不同表情 |
+| `ack_reaction_users` | `SLACK_ACK_REACTION_USERS` | 逗号分隔的 Slack 成员 ID，仅对这些发送者的消息添加 ack 反应（也支持 YAML 列表）。未设置时对所有已授权发送者的 DM/提及都会 ack；填入自己的成员 ID 即可仅对 owner 的消息 ack |
 
 :::tip[何时使用 `strict_mention`]
 在繁忙工作区中，如果 Slack 默认的"机器人记住此话题"行为让用户感到意外，请将此项设为 `true`——例如，在一个长技术支持话题中，机器人在开始时提供了帮助，而你希望它保持沉默，除非被明确 @ 提及。私信和活跃的交互会话不受影响。

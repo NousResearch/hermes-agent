@@ -3187,6 +3187,38 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         configured = _extra_or_secret(self.config.extra, "reactions", "SLACK_REACTIONS", "true")
         return str(configured).lower() not in {"false", "0", "no"}
 
+    def _ack_reaction_name(self) -> str:
+        """Emoji name for the in-progress ack reaction (scoped ``SLACK_ACK_REACTION`` →
+        ``extra.ack_reaction`` → ``eyes``). Surrounding colons are tolerated, so ``":eyes:"``
+        works too; a blank value falls back to the default. Under multiplexing each profile
+        reads its own ``extra``/``.env``, so every agent can pick its own emoji (a single bot
+        showing the same emoji twice collapses to one reaction, so distinct per-agent emojis
+        stay individually visible)."""
+        name = str(
+            _extra_or_secret(self.config.extra, "ack_reaction", "SLACK_ACK_REACTION", "eyes")
+        ).strip().strip(":")
+        return name or "eyes"
+
+    def _ack_reaction_users(self) -> frozenset[str]:
+        """Slack user IDs whose messages earn the ack reaction (scoped ``SLACK_ACK_REACTION_USERS``
+        → ``extra.ack_reaction_users``, a YAML list or a comma-separated string). Empty or unset
+        keeps the stock behavior: every sender whose message is processed already passed the
+        adapter's user authorization, so all of them are acked. Set the owner's member ID (or a
+        small allowlist) to restrict the ack to those senders."""
+        raw = _extra_or_secret(
+            self.config.extra, "ack_reaction_users", "SLACK_ACK_REACTION_USERS", "")
+        if isinstance(raw, (list, tuple, set, frozenset)):
+            parts = [str(item) for item in raw]
+        else:
+            parts = str(raw).replace("[", "").replace("]", "").replace('"', "").split(",")
+        return frozenset(part.strip().strip(":") for part in parts if part.strip())
+
+    def _ack_reaction_wanted(self, user_id: str) -> bool:
+        """Sender gate for the ack reaction: an explicit ``ack_reaction_users`` list limits it to
+        those senders; empty keeps the stock behavior of acking every processed DM/mention."""
+        users = self._ack_reaction_users()
+        return not users or str(user_id or "") in users
+
     def _reacting_target(self, event: MessageEvent) -> Optional[tuple[str, str, Any]]:
         """``(ts, team_id, marker)`` when reactions are on and ``event`` is being tracked."""
         if not self._reactions_enabled():
@@ -3208,7 +3240,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         ts, team_id, _marker = target
         channel_id = getattr(event.source, "chat_id", None)
         if channel_id:
-            await self._react(channel_id, ts, "eyes", team_id, remove=False)
+            await self._react(
+                channel_id, ts, self._ack_reaction_name(), team_id, remove=False)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for a final success/failure reaction."""
@@ -3220,7 +3253,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         channel_id = getattr(event.source, "chat_id", None)
         if not channel_id:
             return
-        await self._react(channel_id, ts, "eyes", team_id, remove=True)
+        await self._react(
+            channel_id, ts, self._ack_reaction_name(), team_id, remove=True)
         final = {ProcessingOutcome.SUCCESS: "white_check_mark", ProcessingOutcome.FAILURE: "x"}
         if outcome in final:
             await self._react(channel_id, ts, final[outcome], team_id, remove=False)
@@ -4764,8 +4798,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 channel_thread_followup=is_thread_reply and not is_dm,
                 addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
         # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
-        if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
+        # mention like any channel. ``ack_reaction_users`` narrows the ack to
+        # specific senders (e.g. the owner); every tracked sender has already
+        # passed user authorization.
+        if (
+            (is_one_to_one_dm or is_mentioned)
+            and self._reactions_enabled()
+            and self._ack_reaction_wanted(user_id)
+        ):
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.

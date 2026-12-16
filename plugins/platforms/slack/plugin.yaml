@@ -7,7 +7,9 @@ description: >
   Connects to Slack via slack-bolt in Socket Mode and relays messages
   between Slack channels/DMs and the Hermes agent. Supports slash
   commands, threads, mrkdwn rendering, approval blocks, free-response
-  channels, mention gating, and channel skill bindings.
+  channels, mention gating, channel skill bindings, and emoji ack
+  reactions while a message is being processed (needs the
+  ``reactions:write`` bot scope).
 author: NousResearch
 requires_env:
   - name: SLACK_BOT_TOKEN
@@ -42,4 +44,22 @@ optional_env:
       Require an explicit @mention for Slack thread replies while preserving
       top-level free response channels
     prompt: "Require mentions in Slack threads? (true/false)"
+    password: false
+  - name: SLACK_ACK_REACTION
+    description: >-
+      Emoji name for the in-progress ack reaction added when a message starts
+      being processed (default "eyes"; requires the reactions:write bot scope,
+      added under OAuth & Permissions followed by an app reinstall). Under
+      multiplexing each profile reads its own setting, so per-agent emojis are
+      possible; one bot cannot show the same emoji twice, so distinct emojis
+      stay individually visible
+    prompt: "Ack reaction emoji name (default eyes)"
+    password: false
+  - name: SLACK_ACK_REACTION_USERS
+    description: >-
+      Comma-separated Slack member IDs whose messages earn the ack reaction.
+      Unset keeps the default of acking every processed DM/mention from an
+      authorized sender; set the owner's member ID (e.g. U037HRB1T9S) to ack
+      owner-only. YAML equivalent: platforms.slack.extra.ack_reaction_users
+    prompt: "Ack reaction users (comma-separated, empty = all authorized)"
     password: false

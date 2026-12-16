@@ -42,6 +42,12 @@ async function savedConnectionFor(
     identity?.connectionId ? row.id === identity.connectionId : sameUrl(row.url, remoteUrl)
   )
 
+  // Add passes a null id. Only URL-only reconnects (including Cloud) may reuse an OAuth row,
+  // and a URL match alone must never authorize an edit.
+  if (known && !identity?.connectionId && (identity?.connectionId === null || known.authMode !== 'oauth')) {
+    throw new Error(`A connection to this gateway URL already exists ("${known.label}").`)
+  }
+
   if (known && known.authMode === 'oauth' && sameUrl(known.url, remoteUrl)) {
     return known.id
   }

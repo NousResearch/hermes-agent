@@ -10,7 +10,7 @@
 //!   detection and executable/HTML polyglot rejection for outbound media
 //!   payloads.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use chrono::{DateTime, Utc};
@@ -19,6 +19,12 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum number of records retained by a default [`DeliveryLedger`].
 pub const MAX_LEDGER_ENTRIES: usize = 10_000;
+
+/// Maximum raw JSON size accepted when restoring a ledger snapshot.
+pub const MAX_LEDGER_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Baseline maximum number of entries accepted in a ledger snapshot.
+pub const MAX_LEDGER_SNAPSHOT_ENTRIES: usize = 100_000;
 
 /// PNG magic bytes.
 const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -199,8 +205,12 @@ const LEDGER_SNAPSHOT_VERSION: u32 = 1;
 /// Interior mutable ledger state.
 #[derive(Debug, Default)]
 struct LedgerState {
-    /// Least-recently-used order of ids, oldest first.
-    order: VecDeque<(String, String)>,
+    /// Least-recently-used order of `(tick, id)`, oldest first.
+    order: BTreeSet<(u64, (String, String))>,
+    /// Current recency tick for each retained id.
+    last_ticks: HashMap<(String, String), u64>,
+    /// Next recency tick to assign.
+    next_tick: u64,
     /// Records keyed by `(platform, idempotency_key)`.
     records: HashMap<(String, String), DeliveryRecord>,
 }
@@ -305,7 +315,7 @@ impl DeliveryLedger {
         if let Some(existing) = state.records.get_mut(&id) {
             existing.status = status;
             existing.updated_at = Utc::now();
-            touch_order(&mut state.order, &id);
+            touch_order(&mut state, &id);
             return Ok(());
         }
         insert_record(&mut state, self.capacity, platform, idempotency_key, status);
@@ -326,7 +336,7 @@ impl DeliveryLedger {
         };
         existing.status = status;
         existing.updated_at = Utc::now();
-        touch_order(&mut state.order, &id);
+        touch_order(&mut state, &id);
         true
     }
 
@@ -336,7 +346,7 @@ impl DeliveryLedger {
         state
             .order
             .iter()
-            .filter_map(|id| state.records.get(id).cloned())
+            .filter_map(|(_, id)| state.records.get(id).cloned())
             .collect()
     }
 
@@ -360,8 +370,27 @@ impl DeliveryLedger {
     /// explicit capacity; entries beyond the capacity are evicted
     /// oldest-first.
     pub fn from_json_with_capacity(json: &str, capacity: usize) -> HermesResult<Self> {
+        if json.len() > MAX_LEDGER_SNAPSHOT_BYTES {
+            return Err(HermesError::Validation(format!(
+                "delivery ledger snapshot is {} bytes; the limit is {MAX_LEDGER_SNAPSHOT_BYTES}",
+                json.len()
+            )));
+        }
         let snapshot: LedgerSnapshot = serde_json::from_str(json)
             .map_err(|error| HermesError::Serialization(error.to_string()))?;
+        if snapshot.version != LEDGER_SNAPSHOT_VERSION {
+            return Err(HermesError::Validation(format!(
+                "unsupported delivery ledger snapshot version {}; expected {LEDGER_SNAPSHOT_VERSION}",
+                snapshot.version
+            )));
+        }
+        let max_entries = MAX_LEDGER_SNAPSHOT_ENTRIES.max(capacity.max(1).saturating_mul(4));
+        if snapshot.entries.len() > max_entries {
+            return Err(HermesError::Validation(format!(
+                "delivery ledger snapshot contains {} entries; the limit is {max_entries}",
+                snapshot.entries.len()
+            )));
+        }
         let ledger = Self::with_capacity(capacity)?;
         {
             let mut state = ledger.write_state();
@@ -374,7 +403,8 @@ impl DeliveryLedger {
                 }
                 let id = (entry.platform.clone(), entry.idempotency_key.clone());
                 if state.records.contains_key(&id) {
-                    touch_order(&mut state.order, &id);
+                    let _ = state.records.insert(id.clone(), entry);
+                    touch_order(&mut state, &id);
                     continue;
                 }
                 insert_record(
@@ -416,7 +446,7 @@ impl DeliveryLedger {
         let mut state = self.write_state();
         let id = (platform.to_owned(), idempotency_key.to_owned());
         if state.records.contains_key(&id) {
-            touch_order(&mut state.order, &id);
+            touch_order(&mut state, &id);
             return false;
         }
         insert_record(&mut state, self.capacity, platform, idempotency_key, status);
@@ -430,12 +460,15 @@ impl Default for DeliveryLedger {
     }
 }
 
-/// Move `id` to the back of the eviction order (most recently used).
-fn touch_order(order: &mut VecDeque<(String, String)>, id: &(String, String)) {
-    if let Some(position) = order.iter().position(|existing| existing == id) {
-        let _ = order.remove(position);
+/// Assign `id` a fresh recency tick and move it to the back of the eviction order.
+fn touch_order(state: &mut LedgerState, id: &(String, String)) {
+    if let Some(previous_tick) = state.last_ticks.get(id).copied() {
+        let _ = state.order.remove(&(previous_tick, id.clone()));
     }
-    order.push_back(id.clone());
+    let tick = state.next_tick;
+    state.next_tick = state.next_tick.saturating_add(1);
+    let _ = state.last_ticks.insert(id.clone(), tick);
+    let _ = state.order.insert((tick, id.clone()));
 }
 
 /// Insert a record, evicting the least-recently-used entries to stay bounded.
@@ -447,15 +480,16 @@ fn insert_record(
     status: DeliveryStatus,
 ) {
     while state.records.len() >= capacity {
-        let Some(oldest) = state.order.pop_front() else {
+        let Some((_, oldest)) = state.order.pop_first() else {
             break;
         };
         let _ = state.records.remove(&oldest);
+        let _ = state.last_ticks.remove(&oldest);
     }
     let record = DeliveryRecord::new(platform, idempotency_key, status);
     let id = (record.platform.clone(), record.idempotency_key.clone());
-    state.order.push_back(id.clone());
-    let _ = state.records.insert(id, record);
+    let _ = state.records.insert(id.clone(), record);
+    touch_order(state, &id);
 }
 
 /// Detected media type of a byte payload.
@@ -773,6 +807,48 @@ mod tests {
         let tiny = DeliveryLedger::from_json_with_capacity(&json, 1).unwrap();
         assert_eq!(tiny.len(), 1);
         assert!(tiny.contains("msgraph", "notif-1"));
+    }
+
+    #[test]
+    fn ledger_json_rejects_wrong_version_and_oversized_input() {
+        assert!(matches!(
+            DeliveryLedger::from_json(r#"{"version":99,"entries":[]}"#),
+            Err(HermesError::Validation(_))
+        ));
+
+        let oversized = " ".repeat(MAX_LEDGER_SNAPSHOT_BYTES + 1);
+        assert!(matches!(
+            DeliveryLedger::from_json(&oversized),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn ledger_json_duplicate_replaces_record_and_refreshes_recency() {
+        let older = DeliveryRecord::new("whatsapp", "a", DeliveryStatus::Pending);
+        let evicted = DeliveryRecord::new("whatsapp", "b", DeliveryStatus::Pending);
+        let newer = DeliveryRecord {
+            status: DeliveryStatus::Delivered,
+            updated_at: older.updated_at + chrono::Duration::seconds(1),
+            ..older.clone()
+        };
+        let latest = DeliveryRecord::new("whatsapp", "c", DeliveryStatus::Pending);
+        let snapshot = LedgerSnapshot {
+            version: LEDGER_SNAPSHOT_VERSION,
+            entries: vec![older, evicted, newer.clone(), latest],
+        };
+        let json = serde_json::to_string(&snapshot).unwrap();
+
+        let restored = DeliveryLedger::from_json_with_capacity(&json, 2).unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(!restored.contains("whatsapp", "b"));
+        assert_eq!(restored.get("whatsapp", "a"), Some(newer));
+        let keys = restored
+            .records()
+            .into_iter()
+            .map(|record| record.idempotency_key)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, vec!["a".to_owned(), "c".to_owned()]);
     }
 
     #[test]

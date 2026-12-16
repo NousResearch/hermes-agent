@@ -10,6 +10,9 @@ use crate::audio::WakeWordMatcher;
 /// Maximum characters accepted in one voice turn.
 pub const MAX_VOICE_TURN_CHARS: usize = 64 * 1024;
 
+/// Maximum committed turns retained by a voice session.
+pub const DEFAULT_MAX_VOICE_TURNS: usize = 512;
+
 /// Maximum bytes emitted by [`VoiceModeController::export_transcript`].
 pub const MAX_TRANSCRIPT_EXPORT_BYTES: usize = 1024 * 1024;
 
@@ -215,7 +218,7 @@ impl VoiceModeController {
         }
         validate_turn_text(text)?;
         let turn = VoiceTurn::user(text);
-        self.state.turns.push(turn.clone());
+        self.push_turn(turn.clone());
         self.state.interrupted = false;
         Ok(Some(turn))
     }
@@ -230,9 +233,22 @@ impl VoiceModeController {
             ));
         }
         let chunks = split_tts_sentences(text, max_chars);
-        self.state.turns.push(VoiceTurn::assistant(text));
+        self.push_turn(VoiceTurn::assistant(text));
         self.state.interrupted = false;
         Ok(chunks)
+    }
+
+    /// Commit a turn, discarding the oldest turns above the retention limit.
+    fn push_turn(&mut self, turn: VoiceTurn) {
+        self.state.turns.push(turn);
+        let excess = self
+            .state
+            .turns
+            .len()
+            .saturating_sub(DEFAULT_MAX_VOICE_TURNS);
+        if excess > 0 {
+            drop(self.state.turns.drain(..excess));
+        }
     }
 
     /// Drop every committed turn without changing mode or capture state.
@@ -389,5 +405,50 @@ fn split_long_sentence(sentence: &str, max_chars: usize, chunks: &mut Vec<String
     }
     if !current.is_empty() {
         chunks.push(current);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_turn_history_keeps_newest_turns_within_limit() {
+        let mut controller = VoiceModeController::new(VoiceMode::Continuous);
+        for index in 0..=DEFAULT_MAX_VOICE_TURNS {
+            let transcript = format!("user {index}");
+            assert!(controller.accept_transcript(&transcript).unwrap().is_some());
+        }
+        assert_eq!(controller.turn_count(), DEFAULT_MAX_VOICE_TURNS);
+        assert_eq!(controller.turns().first().unwrap().text, "user 1");
+        assert_eq!(
+            controller.turns().last().unwrap().text,
+            format!("user {DEFAULT_MAX_VOICE_TURNS}")
+        );
+
+        for index in 0..3 {
+            let chunks = controller
+                .prepare_speech(&format!("assistant {index}"), 180)
+                .unwrap();
+            assert_eq!(chunks.len(), 1);
+        }
+
+        assert_eq!(controller.turn_count(), DEFAULT_MAX_VOICE_TURNS);
+        assert_eq!(controller.turns().first().unwrap().text, "user 4");
+        assert_eq!(
+            controller.turns().last().unwrap().role,
+            VoiceRole::Assistant
+        );
+        let expected = (4..=DEFAULT_MAX_VOICE_TURNS)
+            .map(|index| format!("user {index}"))
+            .chain((0..3).map(|index| format!("assistant {index}")))
+            .collect::<Vec<_>>();
+        let actual = controller
+            .turns()
+            .iter()
+            .map(|turn| turn.text.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
     }
 }

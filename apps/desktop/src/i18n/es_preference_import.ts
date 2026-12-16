@@ -55,5 +55,11 @@ export const esPreferenceImport: PreferenceImportTranslations = {
   staged: agent =>
     `${agent} revisa los cambios de memoria antes de guardarlos, así que la importación espera como un cambio pendiente. Apruébalo con /memory pending.`,
   failedTitle: 'No se pudo importar',
-  previewFailed: 'No se pudo leer esa respuesta. Inténtalo de nuevo.'
+  previewFailed: 'No se pudo leer esa respuesta. Inténtalo de nuevo.',
+  stalePreview:
+    'Esta vista previa está desactualizada: los datos guardados del agente cambiaron o una vista previa más reciente la reemplazó. Genera la vista previa de nuevo antes de guardar.',
+  unsupported:
+    'El Hermes al que estás conectado es demasiado antiguo para importar preferencias de forma segura. Actualízalo e inténtalo de nuevo.',
+  machineChanged: 'La conexión cambió, así que esa vista previa ya no sirve. Genera la vista previa de nuevo.',
+  conflictingPicks: 'Algunos datos elegidos dan valores distintos al mismo tema. Conserva solo uno de ellos.'
 }

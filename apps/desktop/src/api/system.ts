@@ -113,26 +113,45 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
-/** Preferences pasted from another assistant: `profile` is the agent whose USER.md receives them,
- *  named in the body (the routes refuse an unnamed target) and used as the request scope. */
-export function previewPreferenceImport(profile: string, text: string): Promise<PreferenceImportPreviewResponse> {
+/** The agent whose USER.md receives an import: its machine (registry connection; `null` = the
+ *  window's own route) and profile, both pinned for the preview and the save. */
+export interface PreferenceImportTarget {
+  connectionId: null | string
+  profile: string
+}
+
+/** Preferences pasted from another assistant: the target profile is named in the body (the routes
+ *  refuse an unnamed target) and, with its machine, used as the request scope. */
+export function previewPreferenceImport(
+  target: PreferenceImportTarget,
+  text: string
+): Promise<PreferenceImportPreviewResponse> {
   return hermesApi<PreferenceImportPreviewResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(target),
     path: '/api/memory/import/preview',
     method: 'POST',
-    body: { profile, text }
+    body: { profile: target.profile, text }
   })
 }
 
+/** What a save is bound to: the exact paste a preview read and the token that preview returned. */
+export interface PreferenceImportPreviewed {
+  text: string
+  previewToken: string
+}
+
+/** Saves picks from ONE preview: its paste and token are echoed exactly, so the server refuses
+ *  (409 `preview_stale`) a save built on a preview that is no longer current or was already used. */
 export function applyPreferenceImport(
-  profile: string,
+  target: PreferenceImportTarget,
+  previewed: PreferenceImportPreviewed,
   facts: { text: string; resolution: PreferenceImportResolution }[]
 ): Promise<PreferenceImportApplyResponse> {
   return hermesApi<PreferenceImportApplyResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(target),
     path: '/api/memory/import/apply',
     method: 'POST',
-    body: { profile, facts }
+    body: { profile: target.profile, text: previewed.text, preview_token: previewed.previewToken, facts }
   })
 }
 

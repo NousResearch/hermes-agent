@@ -51,5 +51,9 @@ export const zhPreferenceImport: PreferenceImportTranslations = {
   stagedTitle: '等待你批准',
   staged: agent => `${agent} 会在保存前审核记忆写入，因此本次导入作为一项待处理更改等待中。用 /memory pending 批准。`,
   failedTitle: '无法导入',
-  previewFailed: '无法读取该回答。请重试。'
+  previewFailed: '无法读取该回答。请重试。',
+  stalePreview: '此预览已过期：智能体已保存的信息发生了变化，或已被更新的预览取代。保存前请重新预览。',
+  unsupported: '当前连接的 Hermes 版本过旧，无法安全导入偏好。请更新后重试。',
+  machineChanged: '连接已切换，该预览不再适用。请重新预览。',
+  conflictingPicks: '部分所选信息为同一主题给出了不同的值。请只保留其中一个。'
 }

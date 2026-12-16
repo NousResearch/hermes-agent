@@ -1935,6 +1935,8 @@ export interface PreferenceImportPreviewResponse {
   candidates: PreferenceImportCandidate[]
   usage: PreferenceImportUsage
   user_profile_enabled: boolean
+  /** Names this preview; the save echoes it. Backends without it predate the import. */
+  preview_token: string
 }
 
 export type PreferenceImportResolution = 'add' | 'replace'

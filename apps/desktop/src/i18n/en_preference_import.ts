@@ -63,5 +63,10 @@ export const enPreferenceImport: PreferenceImportTranslations = {
   staged: agent =>
     `${agent} reviews memory writes before saving them, so the import is waiting as one pending change. Approve it with /memory pending.`,
   failedTitle: 'Couldn’t import',
-  previewFailed: 'Couldn’t read that answer. Try again.'
+  previewFailed: 'Couldn’t read that answer. Try again.',
+  stalePreview:
+    'This preview is out of date: the agent’s saved facts changed or a newer preview replaced it. Preview again before saving.',
+  unsupported: 'The Hermes you’re connected to is too old to import preferences safely. Update it, then try again.',
+  machineChanged: 'The connection changed, so that preview no longer applies. Preview again.',
+  conflictingPicks: 'Some picked facts give the same subject different values. Keep only one of them.'
 }

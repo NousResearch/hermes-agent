@@ -51,5 +51,9 @@ export const zhHantPreferenceImport: PreferenceImportTranslations = {
   stagedTitle: '等待你核准',
   staged: agent => `${agent} 會在儲存前審核記憶寫入，因此本次匯入作為一項待處理變更等待中。用 /memory pending 核准。`,
   failedTitle: '無法匯入',
-  previewFailed: '無法讀取該回答。請再試一次。'
+  previewFailed: '無法讀取該回答。請再試一次。',
+  stalePreview: '此預覽已過期：代理已儲存的資訊有所變更，或已被較新的預覽取代。儲存前請重新預覽。',
+  unsupported: '目前連線的 Hermes 版本過舊，無法安全匯入偏好。請更新後再試一次。',
+  machineChanged: '連線已切換，該預覽不再適用。請重新預覽。',
+  conflictingPicks: '部分所選資訊為同一主題給出了不同的值。請只保留其中一個。'
 }

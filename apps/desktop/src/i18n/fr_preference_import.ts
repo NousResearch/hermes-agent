@@ -60,5 +60,11 @@ export const frPreferenceImport: PreferenceImportTranslations = {
   staged: agent =>
     `${agent} vérifie les écritures en mémoire avant de les enregistrer : l’import attend donc comme une modification en attente. Approuve-la avec /memory pending.`,
   failedTitle: 'Import impossible',
-  previewFailed: 'Impossible de lire cette réponse. Réessaie.'
+  previewFailed: 'Impossible de lire cette réponse. Réessaie.',
+  stalePreview:
+    'Cet aperçu n’est plus à jour : les faits enregistrés de l’agent ont changé ou un aperçu plus récent l’a remplacé. Relance l’aperçu avant d’enregistrer.',
+  unsupported:
+    'Le Hermes auquel tu es connecté est trop ancien pour importer des préférences en toute sécurité. Mets-le à jour, puis réessaie.',
+  machineChanged: 'La connexion a changé, cet aperçu ne s’applique donc plus. Relance l’aperçu.',
+  conflictingPicks: 'Certains faits choisis donnent des valeurs différentes au même sujet. N’en garde qu’un seul.'
 }

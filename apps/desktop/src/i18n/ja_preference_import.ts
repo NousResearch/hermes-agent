@@ -55,5 +55,10 @@ export const jaPreferenceImport: PreferenceImportTranslations = {
   staged: agent =>
     `${agent} はメモリへの書き込みを保存前に確認するため、取り込みは保留中の変更として待機しています。/memory pending で承認してください。`,
   failedTitle: '取り込めませんでした',
-  previewFailed: 'その回答を読み取れませんでした。もう一度お試しください。'
+  previewFailed: 'その回答を読み取れませんでした。もう一度お試しください。',
+  stalePreview:
+    'このプレビューは古くなっています。エージェントの保存済みの情報が変わったか、新しいプレビューに置き換えられました。保存する前にもう一度プレビューしてください。',
+  unsupported: '接続先の Hermes は古いため、好みを安全にインポートできません。更新してからもう一度お試しください。',
+  machineChanged: '接続先が切り替わったため、このプレビューは使えなくなりました。もう一度プレビューしてください。',
+  conflictingPicks: '選んだ情報の中に、同じ項目に異なる値を持つものがあります。どれか1つだけにしてください。'
 }

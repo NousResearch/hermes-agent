@@ -51,4 +51,12 @@ export interface PreferenceImportTranslations {
   staged: (agent: string) => string
   failedTitle: string
   previewFailed: string
+  /** A save refused (409) because its preview is no longer current. */
+  stalePreview: string
+  /** The target machine's backend predates the import (no route, or no preview token). */
+  unsupported: string
+  /** The connection (machine) or embedded agent changed while a preview was open or being read. */
+  machineChanged: string
+  /** A save refused (409) because two picked lines give one subject different values. */
+  conflictingPicks: string
 }

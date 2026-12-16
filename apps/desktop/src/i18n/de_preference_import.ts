@@ -58,5 +58,11 @@ export const dePreferenceImport: PreferenceImportTranslations = {
   staged: agent =>
     `${agent} prüft Gedächtnis-Änderungen vor dem Speichern, daher wartet der Import als eine ausstehende Änderung. Gib sie mit /memory pending frei.`,
   failedTitle: 'Import nicht möglich',
-  previewFailed: 'Die Antwort konnte nicht gelesen werden. Versuch es noch einmal.'
+  previewFailed: 'Die Antwort konnte nicht gelesen werden. Versuch es noch einmal.',
+  stalePreview:
+    'Diese Vorschau ist veraltet: Die gespeicherten Fakten des Agenten haben sich geändert oder eine neuere Vorschau hat sie ersetzt. Erstelle vor dem Speichern eine neue Vorschau.',
+  unsupported:
+    'Das verbundene Hermes ist zu alt, um Präferenzen sicher zu importieren. Aktualisiere es und versuch es dann noch einmal.',
+  machineChanged: 'Die Verbindung hat gewechselt, daher gilt diese Vorschau nicht mehr. Erstelle eine neue Vorschau.',
+  conflictingPicks: 'Einige ausgewählte Fakten geben demselben Thema unterschiedliche Werte. Behalte nur einen davon.'
 }

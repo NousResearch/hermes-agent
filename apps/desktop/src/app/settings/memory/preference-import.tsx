@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -17,7 +18,7 @@ import { Field, FieldHint } from '@/components/ui/field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { applyPreferenceImport, previewPreferenceImport } from '@/hermes'
+import { applyPreferenceImport, type PreferenceImportTarget, previewPreferenceImport } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { PreferenceImportTranslations } from '@/i18n/types_preference_import'
 import { $memoryStatusRevision } from '@/store/memory-status'
@@ -95,10 +96,65 @@ export function PreferenceImportRow({ profile }: { profile?: string }) {
   )
 }
 
+/** A pick step belongs to the preview (and the agent) it was read for, never to the dialog's current
+ *  target: a save always goes where its preview came from, with that preview's token. */
 type Step =
-  | { kind: 'done'; result: PreferenceImportApplyResponse }
+  | { kind: 'done'; agent: string; result: PreferenceImportApplyResponse }
   | { kind: 'paste' }
-  | { kind: 'pick'; choices: PreferenceChoice[]; preview: PreferenceImportPreviewResponse }
+  | {
+      kind: 'pick'
+      agent: string
+      choices: PreferenceChoice[]
+      preview: PreferenceImportPreviewResponse
+      target: PreferenceImportTarget
+      /** The paste exactly as previewed: the save echoes it with the preview's token. */
+      text: string
+    }
+
+export interface ImportError {
+  status: number
+  /** The route's stable refusal id (`preview_stale`, `conflicting_picks`, …), or ''. */
+  code: string
+  message: string
+}
+
+/** A REST helper's error as the import reads it: the HTTP status (`statusCode`, or the bridge's
+ *  `"409: {json}"` prefix) and FastAPI's `detail`, a string or `{ code, message }`. */
+export function importError(err: unknown): ImportError {
+  const raw = err instanceof Error ? err.message : String(err)
+  const prefix = /^(\d{3}):\s*/.exec(raw)
+  const statusCode = (err as { statusCode?: unknown } | null)?.statusCode
+  const status = typeof statusCode === 'number' ? statusCode : prefix ? Number(prefix[1]) : Number.NaN
+  const body = prefix ? raw.slice(prefix[0].length) : raw
+
+  try {
+    const detail = (JSON.parse(body) as { detail?: unknown }).detail
+
+    if (typeof detail === 'string') {
+      return { code: '', message: detail, status }
+    }
+
+    if (detail && typeof detail === 'object') {
+      const { code, message } = detail as { code?: unknown; message?: unknown }
+
+      return {
+        code: typeof code === 'string' ? code : '',
+        message: typeof message === 'string' ? message : body,
+        status
+      }
+    }
+  } catch {
+    // Not JSON: the text itself.
+  }
+
+  return { code: '', message: body, status }
+}
+
+/** A backend that predates the import: the route is missing (FastAPI's bare 404 / a 405). An unknown
+ *  profile is also a 404, but names the profile, so it is shown as is. */
+function unsupportedBackend({ message, status }: ImportError): boolean {
+  return status === 405 || (status === 404 && message === 'Not Found')
+}
 
 function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () => void; profile?: string }) {
   const { t } = useI18n()
@@ -107,42 +163,157 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
   const pinned = settingsScopeProfile(scope)
   const scopeProfile = useStore($settingsScopeProfile)
   const profiles = useStore($profiles)
-  // An embedded agent page pins its owner; Settings starts on the page's scope and lets the user pick.
+  const ambientMachine = useStore($apiRequestScope).connectionId
+  // An embedded agent page pins its owner (machine and profile); Settings starts on the page's scope
+  // and lets the user pick the profile on the window's machine.
   const fixed = typeof scope === 'object' && scope !== null
+  // An owner without a connection id is on the window's active machine.
+  const machine = (fixed && scope.connectionId) || ambientMachine
   const [target, setTarget] = useState(() => pinned || scopeProfile || 'default')
   const [text, setText] = useState('')
   const [step, setStep] = useState<Step>({ kind: 'paste' })
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'' | 'preview' | 'save'>('')
   const [error, setError] = useState('')
+  // Every request takes a ticket; only the latest one may touch the dialog. A machine or owner
+  // switch, or closing the dialog, retires the ticket in flight.
+  const ticket = useRef(0)
+  const inFlight = useRef<'' | 'preview' | 'save'>('')
+  const owner = `${machine ?? ''}::${fixed ? pinned : ''}`
+  const [seenOwner, setSeenOwner] = useState(owner)
   const info = profiles.find(row => row.name === target)
   const agent = info ? settingsScopeLabel(info) : target
 
+  /** Retires the request in flight: its answer, when it lands, no longer touches the dialog. */
+  const retire = () => {
+    ticket.current += 1
+    inFlight.current = ''
+  }
+
+  useEffect(() => retire, [])
+
+  // The machine (or the embedded page's agent) changed under the dialog: a preview read from the old
+  // one must not be saved here. A save already sent finishes and reports where it went.
+  useEffect(() => {
+    if (owner === seenOwner) {
+      return
+    }
+
+    setSeenOwner(owner)
+
+    if (fixed && pinned) {
+      setTarget(pinned)
+    }
+
+    if (inFlight.current === 'save') {
+      return
+    }
+
+    if (inFlight.current === 'preview' || step.kind === 'pick') {
+      retire()
+      setBusy('')
+      setStep({ kind: 'paste' })
+      setError(p.machineChanged)
+    }
+  }, [fixed, owner, p.machineChanged, pinned, seenOwner, step.kind])
+
   const runPreview = async () => {
-    setBusy(true)
+    if (inFlight.current) {
+      return
+    }
+
+    const mine = ++ticket.current
+    const requestTarget: PreferenceImportTarget = { connectionId: machine, profile: target }
+    const requestText = text
+    inFlight.current = 'preview'
+    setBusy('preview')
     setError('')
 
     try {
-      const preview = await previewPreferenceImport(target, text)
-      setStep({ choices: preview.candidates.map(defaultChoice), kind: 'pick', preview })
+      const preview = await previewPreferenceImport(requestTarget, requestText)
+
+      if (mine !== ticket.current) {
+        return
+      }
+
+      if (typeof preview.preview_token !== 'string' || !preview.preview_token) {
+        setError(p.unsupported)
+
+        return
+      }
+
+      setStep({
+        agent,
+        choices: preview.candidates.map(defaultChoice),
+        kind: 'pick',
+        preview,
+        target: requestTarget,
+        text: requestText
+      })
     } catch (err) {
-      setError(err instanceof Error && err.message ? `${p.previewFailed} ${err.message}` : p.previewFailed)
+      if (mine !== ticket.current) {
+        return
+      }
+
+      const failure = importError(err)
+      setError(
+        unsupportedBackend(failure)
+          ? p.unsupported
+          : failure.message
+            ? `${p.previewFailed} ${failure.message}`
+            : p.previewFailed
+      )
     } finally {
-      setBusy(false)
+      if (mine === ticket.current) {
+        inFlight.current = ''
+        setBusy('')
+      }
     }
   }
 
-  const runApply = async (preview: PreferenceImportPreviewResponse, choices: PreferenceChoice[]) => {
-    setBusy(true)
+  const runApply = async (pick: Extract<Step, { kind: 'pick' }>) => {
+    if (inFlight.current) {
+      return
+    }
+
+    const mine = ++ticket.current
+    inFlight.current = 'save'
+    setBusy('save')
     setError('')
 
     try {
-      const result = await applyPreferenceImport(target, importPicks(preview.candidates, choices))
+      const result = await applyPreferenceImport(
+        pick.target,
+        { previewToken: pick.preview.preview_token, text: pick.text },
+        importPicks(pick.preview.candidates, pick.choices)
+      )
+
+      // The write happened whatever the dialog shows now; memory views re-read either way.
       $memoryStatusRevision.set($memoryStatusRevision.get() + 1)
-      setStep({ kind: 'done', result })
+
+      if (mine === ticket.current) {
+        setStep({ agent: pick.agent, kind: 'done', result })
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mine !== ticket.current) {
+        return
+      }
+
+      const failure = importError(err)
+
+      if (failure.status === 409 && failure.code !== 'conflicting_picks') {
+        // The memory changed since this preview, or its token was already used: it can't be saved.
+        setStep({ kind: 'paste' })
+        setError(p.stalePreview)
+      } else if (failure.code === 'conflicting_picks') {
+        setError(p.conflictingPicks)
+      } else {
+        setError(unsupportedBackend(failure) ? p.unsupported : failure.message)
+      }
     } finally {
-      setBusy(false)
+      if (mine === ticket.current) {
+        inFlight.current = ''
+        setBusy('')
+      }
     }
   }
 
@@ -150,7 +321,7 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
     <Dialog onOpenChange={open => !open && onClose()} open>
       <DialogContent className="max-w-2xl" data-slot="preference-import-dialog">
         <DialogHeader>
-          <DialogTitle>{step.kind === 'pick' ? p.previewTitle(agent) : p.title}</DialogTitle>
+          <DialogTitle>{step.kind === 'pick' ? p.previewTitle(step.agent) : p.title}</DialogTitle>
           {step.kind === 'paste' ? <DialogDescription>{p.description}</DialogDescription> : null}
         </DialogHeader>
 
@@ -175,7 +346,7 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
               </div>
             </Field>
             <Field htmlFor="preference-import-target" label={p.targetLabel}>
-              <Select disabled={fixed} onValueChange={setTarget} value={target}>
+              <Select disabled={fixed || Boolean(busy)} onValueChange={setTarget} value={target}>
                 <SelectTrigger
                   className="sm:max-w-72"
                   data-slot="preference-import-target"
@@ -200,6 +371,7 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
                 id="preference-import-paste"
                 onChange={event => setText(event.target.value)}
                 placeholder={p.pastePlaceholder}
+                readOnly={Boolean(busy)}
                 value={text}
               />
               <FieldHint error={Boolean(error)}>{error || p.untrustedNote}</FieldHint>
@@ -210,7 +382,7 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
               </Button>
               <Button
                 data-slot="preference-import-preview"
-                disabled={busy || !text.trim()}
+                disabled={Boolean(busy) || !text.trim()}
                 onClick={() => void runPreview()}
               >
                 {busy ? p.previewing : p.preview}
@@ -221,18 +393,21 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
 
         {step.kind === 'pick' ? (
           <PickStep
-            busy={busy}
+            busy={busy === 'save'}
             choices={step.choices}
             error={error}
-            onBack={() => setStep({ kind: 'paste' })}
+            onBack={() => {
+              setError('')
+              setStep({ kind: 'paste' })
+            }}
             onChange={choices => setStep({ ...step, choices })}
-            onSave={() => void runApply(step.preview, step.choices)}
+            onSave={() => void runApply(step)}
             p={p}
             preview={step.preview}
           />
         ) : null}
 
-        {step.kind === 'done' ? <DoneStep agent={agent} onClose={onClose} p={p} result={step.result} /> : null}
+        {step.kind === 'done' ? <DoneStep agent={step.agent} onClose={onClose} p={p} result={step.result} /> : null}
       </DialogContent>
     </Dialog>
   )
@@ -273,7 +448,7 @@ function PickStep({ busy, choices, error, onBack, onChange, onSave, p, preview }
       </p>
       {error ? <FieldHint error>{error}</FieldHint> : null}
       <DialogFooter>
-        <Button onClick={onBack} type="button" variant="outline">
+        <Button data-slot="preference-import-back" disabled={busy} onClick={onBack} type="button" variant="outline">
           {p.back}
         </Button>
         <Button

@@ -195,6 +195,21 @@ describe('WebhooksView filters', () => {
     fireEvent.click(screen.getByRole('button', { name: /root slack messages/i }))
   }
 
+  it.each([
+    ['422: Preview stopped: a regex check took too long on this sample. Simplify the pattern.', /simpler pattern/i],
+    ['429: Other previews are still running. Try again shortly.', /try again in a moment/i]
+  ] as const)('explains how to retry a stopped preview: %s', async (message, expected) => {
+    mocks.previewWebhookFilters.mockRejectedValueOnce(new Error(message))
+    await openWithStarterFilters()
+    fireEvent.click(screen.getByRole('button', { name: /test against sample/i }))
+    await waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringMatching(expected) })
+      )
+    )
+    expect(mocks.notifyError).not.toHaveBeenCalled()
+  })
+
   it('previews on the view profile and drops a late failure once the profile switched', async () => {
     const preview = deferred<never>()
     mocks.previewWebhookFilters.mockReturnValue(preview.promise)

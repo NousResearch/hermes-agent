@@ -13,6 +13,8 @@ export const frWebhookFilters: WebhookFiltersCopy = {
   preview: 'Tester sur l’exemple',
   previewHint: 'Exécute le comparateur du gateway sur un exemple caviardé. Aucun script, agent ni outil ne s’exécute, et rien n’est enregistré.',
   previewFailed: 'Impossible de prévisualiser les filtres',
+  previewTimeout: 'Ce test a pris trop de temps. Essayez une expression régulière plus simple.',
+  previewBusy: 'D’autres aperçus sont en cours. Réessayez dans un instant.',
   updateRequired: 'Mettez à jour Hermes sur ce backend pour enregistrer des filtres. L’abonnement n’a pas été créé.',
   wouldRun: 'Correspond aux filtres',
   wouldIgnore: 'Ne correspond pas aux filtres',

@@ -7,7 +7,7 @@ import { previewWebhookFilters, type WebhookFilterOp, type WebhookFilterPreviewR
 import { useI18n } from '@/i18n'
 import { Plus, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 
 import {
   FILTER_OPS,
@@ -103,24 +103,29 @@ export function WebhookFilterEditor({ onChange, profile, rows }: WebhookFilterEd
     setPreviewing(true)
 
     try {
-      const next = await previewWebhookFilters(
-        { filters: rowsToSpecs(rows), sample: preset.samples[sample] },
-        profile
-      )
+      const next = await previewWebhookFilters({ filters: rowsToSpecs(rows), sample: preset.samples[sample] }, profile)
 
       if (run === generation.current) {
         setResult(next)
       }
     } catch (err) {
       if (run === generation.current) {
-        notifyError(err, f.previewFailed)
+        // A 422 can also be a validation error. Match only the preview endpoint's own details.
+        const detail = err instanceof Error ? err.message : String(err)
+        if (detail.includes('Preview stopped: a regex check took too long on this sample.')) {
+          notify({ kind: 'error', message: f.previewTimeout })
+        } else if (detail.includes('Other previews are still running. Try again shortly.')) {
+          notify({ kind: 'error', message: f.previewBusy })
+        } else {
+          notifyError(err, f.previewFailed)
+        }
       }
     } finally {
       if (mounted.current) {
         setPreviewing(false)
       }
     }
-  }, [f.previewFailed, preset, profile, rows, sample])
+  }, [f.previewBusy, f.previewFailed, f.previewTimeout, preset, profile, rows, sample])
 
   const fieldLabel = (path: string) => {
     const key = FIELD_KEYS.find(k => preset.fields[k] === path)

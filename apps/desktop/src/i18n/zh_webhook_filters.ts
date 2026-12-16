@@ -13,6 +13,8 @@ export const zhWebhookFilters: WebhookFiltersCopy = {
   preview: '用示例测试',
   previewHint: '在脱敏示例上运行网关匹配器。不会运行任何脚本、智能体或工具，也不会保存任何内容。',
   previewFailed: '无法预览过滤条件',
+  previewTimeout: '正则表达式检查超时。请尝试更简单的模式。',
+  previewBusy: '其他预览正在运行。请稍后重试。',
   updateRequired: '请更新此后端上的 Hermes 以保存过滤器。订阅未创建。',
   wouldRun: '符合筛选条件',
   wouldIgnore: '不符合筛选条件',

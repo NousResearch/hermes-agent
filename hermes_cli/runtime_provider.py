@@ -489,6 +489,23 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
     return cfg_base_url if _anthropic_base_url_override_ok(cfg_base_url) else ""
 
 
+def _no_anthropic_credentials_message() -> str:
+    """The no-credentials refusal, naming the plugin that took over the Claude Code login.
+
+    A profile that still defaults to the built-in provider relied on the borrowed login; once a
+    provider plugin serves that login (#169233), "hermes auth add anthropic" is the wrong remedy
+    for a subscription user, who meant the plugin's route (#170616).
+    """
+    from agent.credential_sources import cli_login_served_by
+
+    serving = cli_login_served_by("claude_code")
+    if not serving:
+        return _NO_ANTHROPIC_CREDENTIALS_MSG
+    return (_NO_ANTHROPIC_CREDENTIALS_MSG
+            + f" The Claude Code login is used by {serving} instead; to use that subscription, point this"
+              " profile's model.provider at its plugin (`hermes model`, or model.provider in config.yaml).")
+
+
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
     from agent.anthropic_credentials import resolve_anthropic_token
     token = resolve_anthropic_token(model=model)
@@ -508,7 +525,7 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
                             provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
+        raise AuthError(_no_anthropic_credentials_message(), provider="anthropic")
     return token
 
 

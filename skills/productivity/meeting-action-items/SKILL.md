@@ -72,7 +72,11 @@ Use a timecode such as `[00:11:30] Sam` for each draftable action’s source. St
 
 ### 4b. Review proposals and start selected drafts
 
-Run `scripts/action_review.py serve <dir>` (separate from `minutes.py`; it never edits the minutes, notes or sources) and give the user the printed `http://127.0.0.1:<port>/` URL. Each proposal shows its source span, editable owner and due date (a date is `YYYY-MM-DD` or `unresolved`), and duplicate warnings. Start draft writes exactly one `drafts/<id>.json`, even on a double-click or a second Start; proposals with the same outcome share that one draft. Start takes the same workspace lock as `minutes.py`, so it waits for a running refresh and never drafts from half-refreshed minutes. A proposal whose ticket id or outcome matches an existing ticket offers only Review existing ticket: nothing is recreated. A draft holds only the selected action plus the meeting title, date and that action's source span: no private notes, other actions, transcript pointers or ticket data. Run the draft from that file alone; any ticket write or send from it still needs its own approval (step 7). Shell equivalent: `action_review.py start <dir> <id> [--owner O] [--due D]`. Done when each started draft is listed by `action_review.py list <dir>`.
+Run `scripts/action_review.py serve <dir>` and give the user the printed loopback URL. Review the source span, owner, due date (`YYYY-MM-DD` or `unresolved`) and any duplicate warnings. If any duplicate matches an existing ticket, review that ticket instead of starting or reopening a draft.
+
+Each browser edit or Start applies to the revision shown. If the minutes changed, reload and review the new proposal before retrying. Start waits for a running refresh. A double-click or duplicate outcome opens the same draft; its owner and due date are then locked. If a refreshed action reuses an ID for different content, starting its new draft moves the previous version to `drafts/superseded/`.
+
+From the shell, use `action_review.py list <dir>` to review the current proposals before `action_review.py start <dir> <id> [--owner O] [--due D]`. Unlike the browser, the CLI uses the current action for that ID. Run only from the selected `drafts/<id>.json`, which includes the action, meeting title and date, source span and permitted quote. Do not pass the entire workspace. A ticket write or send still needs separate approval (step 7).
 
 ### 5. Prepare the follow-up package
 

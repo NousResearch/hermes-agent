@@ -79,6 +79,13 @@ def _too_old(row: dict[str, Any], now: float) -> bool:
     return bool(age_basis) and (now - age_basis) > DELEGATION_REPLAY_MAX_AGE_SECONDS
 
 
+def _startup_candidate(row: dict[str, Any], now: float) -> bool:
+    claimed_at = row["delivery_claimed_at"]
+    held = row["delivery_claim"] is not None and claimed_at is not None and claimed_at >= now - DELEGATION_CLAIM_STALE_SECONDS
+    return (row["state"] not in _IN_FLIGHT and row["delivery_state"] == DeliveryState.PENDING
+            and row["event"] is not None and not (held and _too_old(row, now)))
+
+
 def _orphan_candidate(row: dict[str, Any], now: float) -> bool:
     """An orphaned completion: not in flight, its event pending delivery, stale, and unclaimed or holding a stale claim."""
     claimed_at = row["delivery_claimed_at"]
@@ -174,13 +181,12 @@ class DelegationLedger:
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
         now = time.time()
-        rows = sorted((row for row in self._ledger().values() if row["state"] != "running"
-                       and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None), key=_replay_order)
+        rows = sorted((row for row in self._ledger().values() if _startup_candidate(row, now)), key=_replay_order)
         return self._offer(rows, now)
 
     def has_replayable_completions(self) -> bool:
-        return any(row["state"] != "running" and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None
-                   for row in self._ledger().values())
+        now = time.time()
+        return any(_startup_candidate(row, now) for row in self._ledger().values())
 
     def _offer(self, rows: list[dict[str, Any]], now: float) -> tuple[PendingCompletion, ...]:
         """The pending replay without the queue: a row past the replay age is dropped, the rest returned."""

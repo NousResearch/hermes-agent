@@ -352,10 +352,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
 
 def restore_undelivered_completions(target_queue) -> int:
     """Enqueue durable pending completions as fresh turns after process start.
-    Restored events are stamped ``restored=True`` in memory only: they came from a PREVIOUS
-    process, so drains without an ownership filter must leave them for a consumer that can
-    prove ownership. Rows older than ``_MAX_COMPLETION_REPLAY_AGE_S`` are terminally dropped
-    instead of replaying a turn nobody is waiting on.
+
+    Past the replay window, leave a live claim to its consumer and drop other pending events.
 
     Every restored event is stamped ``restored=True`` (in-memory only — the stamp is added after the durable
     payload is deserialized and is never persisted). Restored events originate from a *previous* process, so
@@ -380,9 +378,10 @@ def restore_undelivered_completions(target_queue) -> int:
 
 
 def _offer_pending(completions, target_queue, *, startup: bool = False) -> int:
-    """Put each pending completion's event on ``target_queue`` stamped ``restored`` (the store already dropped
-    rows past ``_MAX_COMPLETION_REPLAY_AGE_S``). Records the offer so the orphan sweep skips the row until the
-    copy is handed back (``return_completion_offer``)."""
+    """Put each pending completion's event on ``target_queue`` stamped ``restored``.
+
+    Records the offer so the orphan sweep skips the row until the copy is handed back (``return_completion_offer``).
+    """
     home, restored = hermes_home_key(get_hermes_home()), 0
     for completion in completions:
         delegation_id = completion.delegation_id

@@ -98,7 +98,17 @@ def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_
     return json.dumps(event), json.dumps(result), delivery
 
 
-# The in-memory offer of each returned completion stays with the caller.
+# An expired row under a live claim is left to its claimant; a row inside the window is returned even while
+# claimed, because its copy needs the startup marker for the TUI ownership check.
+_STARTUP_REPLAY_SQL = """state != 'running' AND delivery_state='pending' AND event_json IS NOT NULL
+    AND (delivery_claim IS NULL OR delivery_claimed_at IS NULL OR delivery_claimed_at < :stale_before
+         OR :now - COALESCE(NULLIF(completed_at, 0), NULLIF(dispatched_at, 0), :now) <= :max_age)"""
+
+
+def _startup_replay_params(now: float) -> dict[str, float]:
+    return {"stale_before": now - DELEGATION_CLAIM_STALE_SECONDS, "now": now, "max_age": DELEGATION_REPLAY_MAX_AGE_SECONDS}
+
+
 def _replay_pending(conn, rows, now: float) -> tuple[PendingCompletion, ...]:
     """Each pending ``(delegation_id, event_json, completed_at, dispatched_at)`` row as a completion to offer, or
     terminally dropped past ``DELEGATION_REPLAY_MAX_AGE_SECONDS``."""
@@ -573,14 +583,12 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             return self._ledger_write(_do)
 
-    # Every finished, undelivered completion to replay, oldest first; one past the replay age cap is dropped.
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
         now = time.time()
         def _do(conn):
-            rows = conn.execute("""SELECT delegation_id, event_json, completed_at, dispatched_at
-                   FROM async_delegations
-                   WHERE state != 'running' AND delivery_state='pending' AND event_json IS NOT NULL
-                   ORDER BY completed_at, delegation_id""").fetchall()
+            rows = conn.execute(f"""SELECT delegation_id, event_json, completed_at, dispatched_at
+                   FROM async_delegations WHERE {_STARTUP_REPLAY_SQL}
+                   ORDER BY completed_at, delegation_id""", _startup_replay_params(now)).fetchall()
             return _replay_pending(conn, rows, now)
         with translated():
             return self._ledger_write(_do)
@@ -777,9 +785,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
 
     def has_replayable_completions(self) -> bool:
         def _read(conn):
-            return conn.execute("""SELECT 1 FROM async_delegations
-                   WHERE state != 'running' AND delivery_state='pending' AND event_json IS NOT NULL
-                   LIMIT 1""").fetchone()
+            return conn.execute(f"SELECT 1 FROM async_delegations WHERE {_STARTUP_REPLAY_SQL} LIMIT 1",
+                                _startup_replay_params(time.time())).fetchone()
         with translated():
             return self._ledger_read(_read) is not None
 

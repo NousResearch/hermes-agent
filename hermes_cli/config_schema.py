@@ -67,8 +67,10 @@ class FieldSpec:
     strict_type: bool = False  # reject string/float coercion (e.g. runtime.* ints)
     invalid_value: Any = _USE_DEFAULT  # fallback when invalid (_USE_DEFAULT -> spec.default)
     choices: Optional[frozenset[str]] = None  # lowercase canonical choices for STR
+    aliases: tuple[tuple[Any, Any], ...] = ()  # exact-type/value raw rewrites (e.g. YAML 1.1 False -> "off")
     min_value: Optional[int | float] = None
     max_value: Optional[int | float] = None
+    clamp_min: bool = False  # clamp < min_value to min_value (still records a warning)
     hint: str = ""
 
 
@@ -186,6 +188,10 @@ def _parse_field_value(
 ) -> Any:
     if raw is _MISSING:
         return _freeze(copy.deepcopy(spec.default))
+    for alias_raw, alias_target in spec.aliases:
+        if type(raw) is type(alias_raw) and raw == alias_raw:
+            raw = alias_target
+            break
     if raw is None:
         if spec.nullable:
             return None
@@ -229,6 +235,18 @@ def _parse_field_value(
     if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
         if spec.min_value is not None and parsed < spec.min_value:
             dotted = ".".join((*section_path, spec.name))
+            if spec.clamp_min:
+                clamped = int(spec.min_value) if spec.kind is FieldKind.INT else float(spec.min_value)
+                problems.append(
+                    SchemaProblem(
+                        path=dotted,
+                        expected=f">= {spec.min_value}",
+                        found=_freeze(raw),
+                        message=f"{dotted} must be >= {spec.min_value}, got {raw!r}; clamping to {clamped!r}",
+                        hint=spec.hint or f"Set {dotted} to a number >= {spec.min_value}",
+                    )
+                )
+                return clamped
             fallback, action = _fallback_for(spec)
             problems.append(
                 SchemaProblem(

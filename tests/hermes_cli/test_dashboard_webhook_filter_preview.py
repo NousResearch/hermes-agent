@@ -94,13 +94,13 @@ def test_saved_filters_are_validated_kept_through_edits_and_listed_as_a_count(cl
     from hermes_cli.webhook import _load_subscriptions
 
     header_filter = [{"field": "headers.Authorization", "equals": "private-token"}]
-    for bad in ([{"field": "payload.x", "regex": "("}], [{"field": "payload.x"}], [{"field": "", "equals": "a"}],
+    for bad in ([{"field": "payload.x", "regex": "a{4294967296}"}], [{"field": "payload.x", "regex": "("}], [{"field": "payload.x"}], [{"field": "", "equals": "a"}],
                 [{"field": "payload.x", "equals": "a", "contains": "b"}], [{"any": []}], [{"field": "payload.x", "missing": False}]):
         r = client.post("/api/webhooks", json={"name": "bad", "filters": bad})
         assert r.status_code == 400, bad
     assert "bad" not in _load_subscriptions()
 
-    assert client.post("/api/webhooks", json={"name": "slack", "filters": header_filter}).status_code == 200
+    assert client.post("/api/webhooks/filtered", json={"name": "slack", "filters": header_filter}).status_code == 200
     assert client.post("/api/webhooks", json={"name": "slack", "prompt": "edited"}).status_code == 200
     assert _load_subscriptions()["slack"]["filters"] == header_filter
 
@@ -126,6 +126,10 @@ def test_preview_verdict_equals_gateway_verdict_over_a_corpus(client):
         {"field": "payload.event.thread_ts", "exists": True},
         {"field": "payload.event.thread_ts", "missing": True},
     ]
+    for operand in ([], {}):
+        spec = {"field": "payload.x", "contains": operand}
+        response = client.post("/api/webhooks/preview-filters", json={"filters": [spec], "sample": {"x": {}}})
+        assert response.json()["results"][0]["reason"] == "value_mismatch"
     specs = [*([leaf] for leaf in leaves), [{"any": leaves[:2]}], [{"not": leaves[5]}], [{"all": [leaves[0], {"not": leaves[1]}]}]]
     samples = [_slack(user="U_SAMPLE_AUTHOR", ts="1.0"), _slack(user="U2", ts="2.0", thread_ts="1.0"), _slack(ts="3.0")]
     gateway = WebhookRouteProcessor()

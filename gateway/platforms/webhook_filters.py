@@ -79,6 +79,8 @@ def _load_filter_file_values(path_value: Any) -> list[Any]:
 def _op_contains(value: Any, needle: Any) -> bool:
     if value is _MISSING:
         return False
+    if isinstance(value, (dict, set)) and isinstance(needle, (list, dict)):
+        return False  # JSON arrays and objects cannot be keys; list membership below still supports both.
     return needle in value if isinstance(value, (list, tuple, set, dict)) else str(needle) in _stringify_filter_value(value)
 
 
@@ -87,7 +89,7 @@ def _op_regex(value: Any, pattern: Any) -> bool:
         return False
     try:
         return re.search(str(pattern), _stringify_filter_value(value)) is not None
-    except re.error as exc:
+    except (re.error, OverflowError, RecursionError) as exc:
         logger.warning("[webhook] Invalid webhook filter regex: %s", exc)
         return False
 
@@ -136,7 +138,7 @@ def _leaf_operand_error(op: str, arg: Any) -> Optional[str]:
             return "regex takes a pattern string"
         try:
             re.compile(arg)
-        except re.error:
+        except (re.error, OverflowError, RecursionError):
             return "regex does not compile"
     return None
 

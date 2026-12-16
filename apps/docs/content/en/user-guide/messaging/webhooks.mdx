@@ -173,6 +173,8 @@ The Desktop **Webhooks → New subscription** form has a **Filters** section. Pi
 
 **Test against sample** runs the gateway's own filter matcher on a built-in redacted sample (root message, thread reply, or message with no author) and shows a verdict per row: matches, no value for this field, field present but must be absent, or value differs. The dry run stores nothing and never runs a route script, an agent or a tool; `in_file` checks are reported as not previewed because they read a file on the gateway. The response carries field paths and reason codes only, never sample values. The same dry run is available as `POST /api/webhooks/preview-filters` with `{"filters": [...], "sample": {...}}`.
 
+A sample has no request headers. For `event` and `event_type` filters, the preview uses the sample’s event type unless you supply `event_type` in the API request. GitHub and GitLab deliveries can override the sample value with a provider header. To test those rules, supply the expected header value as `event_type`. Desktop saves filtered subscriptions through `POST /api/webhooks/filtered` so an older gateway cannot silently save them without their rules.
+
 ### Event Coalescing [#event-coalescing]
 
 Providers often fire several distinct events for the same logical entity in quick succession — five rapid pushes to one pull request, a burst of edits to one ticket, a flapping monitoring alert. Each event carries a fresh delivery ID, so the idempotency cache cannot suppress them and every event wakes a separate agent run.

@@ -227,6 +227,15 @@ def _dashboard_route_signature(requested: Optional[str], expected: object) -> di
     return {"signature": expected["signature"]} if "signature" in expected else {}
 
 
+# Older gateways silently discard unknown fields. A filtered save must never reach
+# their unfiltered create handler, even when the Desktop app is newer.
+@router.post("/api/webhooks/filtered")
+async def create_filtered_webhook(body: WebhookCreate, profile: Optional[str] = None):
+    if not body.filters:
+        raise HTTPException(status_code=400, detail="At least one filter is required")
+    return await create_webhook(body, profile)
+
+
 @router.post("/api/webhooks")
 async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     import hermes_cli.webhook as wh

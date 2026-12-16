@@ -53,3 +53,15 @@ def test_plain_dm_is_still_not_shared():
     assert is_shared_multi_user_session(src) is False
     assert label_shared_sender(src, "hello") == "hello"
     assert "DM with" in build_session_context_prompt(_context(src))
+
+
+def test_shared_group_dm_mid_turn_steer_carries_the_same_sender_label():
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+
+    src = _mpim("Ana", "U1")
+    event = MessageEvent(text="request", source=src, message_id="m1")
+    runner = GatewayRunner(config=GatewayConfig())
+    rendered = runner._steer_text_with_origin(event.text, event)
+    assert rendered.endswith("\n\n[Ana | Slack user <@U1>] request")

@@ -102,6 +102,7 @@ class TestPluginEngineCompressionRearm:
             _seed(db, sid, "plugin-engine")
             agent = _make_agent(db, sid)
             agent.context_compressor.compress = _rewrite_compress
+            del agent.context_compressor._last_compression_made_progress  # plugin engines never define it
             # The plugin contract has no record_completed_compaction: the boundary
             # must fall back to arming the latch directly (getattr on the class).
             with patch.object(ContextCompressor, "record_completed_compaction", None):
@@ -141,6 +142,29 @@ class TestPluginEngineCompressionRearm:
         # Unchanged input -> rejected before the boundary; nothing armed.
         assert len(compressed) == 8
         assert agent.context_compressor._verify_compaction_cleared_threshold is False
+
+
+def test_builtin_noop_that_drops_blank_echoes_does_not_arm():
+    """The built-in's "no compressible window" return can differ from its input (blank
+    user echoes dropped) while its own verdict says no progress; that verdict wins."""
+    from agent.conversation_compression import compress_context
+    from hermes_state import SessionDB
+
+    calls = [{"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+             for i in range(6)]
+    messages = [{"role": "user", "content": "do it"}, {"role": "user", "content": ""},
+                {"role": "assistant", "content": "", "tool_calls": calls}]
+    messages += [{"role": "tool", "tool_call_id": f"c{i}", "content": "ok"} for i in range(6)]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = SessionDB(db_path=Path(tmp) / "state.db")
+        _seed(db, "20260904_120200_blank001", "blank-echo")
+        agent = _make_agent(db, "20260904_120200_blank001")
+        compress_context(agent, list(messages), approx_tokens=100_000, system_message="sys")
+
+    engine = agent.context_compressor
+    assert engine._last_compression_telemetry["failure_class"] == "no_compressible_window"
+    assert engine._verify_compaction_cleared_threshold is False
 
 
 class TestPluginEngineLatchIsOneShot:
@@ -244,3 +268,16 @@ class TestPluginEngineLatchIsOneShot:
             "(one-shot semantics, #11529)"
         )
         assert outcome.compression_attempts == 1  # attempt stays burnt
+
+    def test_usage_less_response_consumes_the_latch(self):
+        """No usage on the first post-compaction response: the verdict is forfeited,
+        as with the built-in, not carried over to a later response."""
+        from agent.turn_usage import record_response_usage
+
+        comp = _PluginEngineShim(armed=True)
+        comp.awaiting_real_usage_after_compression = True
+        record_response_usage(
+            self._agent(comp), SimpleNamespace(usage=None), messages=[], api_call_count=1,
+            api_duration=0.1, compression_attempts=1, max_compression_attempts=3,
+        )
+        assert comp._verify_compaction_cleared_threshold is False

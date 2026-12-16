@@ -189,3 +189,42 @@ def test_only_loopback_compression_pauses_budgets_during_suspend(clock, monkeypa
     assert fence.deadline_monotonic == pytest.approx(clock[0] + 600)
     clock[0] += 601
     assert fence.deadline_exceeded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["retry", "fallback"])
+async def test_async_compression_recovery_keeps_loopback_sleep_credit(clock, monkeypatch, route):
+    from agent import sleep_clock
+
+    awake = [10.0]
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake[0])
+    fence = CompressionCommitFence(total_ceiling_seconds=600)
+
+    async def chunks():
+        clock[0] += 3610
+        awake[0] += 10
+        yield _token("summary")
+
+    async def create(**kwargs):
+        assert kwargs["stream"]
+        return chunks()
+
+    client = SimpleNamespace(base_url="http://localhost:8080/v1", chat=SimpleNamespace(
+        completions=SimpleNamespace(create=create)))
+    messages = [{"role": "user", "content": "summarize"}]
+    with (
+        compression_deadline_scope(fence), auxiliary_client.aux_progress_hook(fence.touch_progress),
+        auxiliary_client._relay_aux_call_scope((), {"task": "compression"}),
+        patch.object(auxiliary_client, "_mark_provider_unhealthy"),
+    ):
+        if route == "retry":
+            response = await auxiliary_client._relay_async_completion(
+                client, {"model": "test", "messages": messages, "timeout": 300}, provider="custom")
+        else:
+            response = await auxiliary_client._call_fallback_candidate_async(
+                client, "test", "custom", task="compression", messages=messages, temperature=None,
+                max_tokens=None, tools=None, effective_timeout=300, effective_extra_body={},
+                reasoning_config=None, classify_as="custom")
+    assert response is not None
+    assert response.choices[0].message.content == "summary"
+    assert fence.deadline_monotonic == pytest.approx(clock[0] + 590)

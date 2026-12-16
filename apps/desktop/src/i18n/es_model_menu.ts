@@ -39,6 +39,8 @@ export const esModelMenu = {
   poolLimited: (limited: number, total: number) => `${limited}/${total} cuentas limitadas`,
   poolAccount: (number: number) => `Cuenta ${number}`,
   poolUnknown: 'Uso no disponible',
+  sessionExpired: 'Sesión caducada',
+  signInExpired: (provider: string) => (provider ? `El inicio de sesión en ${provider} ha caducado` : 'El inicio de sesión ha caducado'),
   poolUnavailable: 'Vuelve a iniciar sesión',
   usageTip: (provider: string) => `${provider} está cerca de su límite de uso.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

@@ -42,6 +42,9 @@ export interface BackendJsonTransportDeps {
       timeoutMs?: number
     }
   ) => Promise<unknown>
+  /** Answers a read from a memo or runs `fetch` (the Archived load memo, #160495). Nested
+   *  per-profile reads of a native gateway's cross-profile list pass through it too. */
+  readThrough?: (descriptor: any, path: string, opts: BackendFetchOptions, fetch: () => Promise<any>) => Promise<any>
 }
 
 /** Recheck after alias translation and on every redial, using the exact descriptor about to receive the body. */
@@ -55,7 +58,10 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
     throw new Error('The routine no longer routes to the selected agent.')
   }
 
-  const target = await read(`${pathname}?profile=${encodeURIComponent(profile)}`) as { install_id?: string; profile?: string }
+  const target = (await read(`${pathname}?profile=${encodeURIComponent(profile)}`)) as {
+    install_id?: string
+    profile?: string
+  }
 
   if (target?.install_id !== install || target.profile !== expected) {
     throw new Error('The routine no longer routes to the selected machine or agent.')
@@ -69,11 +75,13 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
  * bearer and cookie legs of OAuth fallback (#112072).
  */
 export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
-  async function fetchJsonForBackend(
-    descriptor: any,
-    path: string,
-    opts: BackendFetchOptions = {}
-  ): Promise<any> {
+  async function fetchJsonForBackend(descriptor: any, path: string, opts: BackendFetchOptions = {}): Promise<any> {
+    return deps.readThrough
+      ? deps.readThrough(descriptor, path, opts, () => fetchFromBackend(descriptor, path, opts))
+      : fetchFromBackend(descriptor, path, opts)
+  }
+
+  async function fetchFromBackend(descriptor: any, path: string, opts: BackendFetchOptions): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
     if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {

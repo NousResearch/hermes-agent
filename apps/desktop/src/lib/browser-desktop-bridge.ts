@@ -22,7 +22,7 @@ import {
   createBrowserSavedConnections,
   relayBasePath
 } from '@/lib/browser-saved-connections'
-import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
+import { createBrowserArchivedLoads, fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
 import {
@@ -92,6 +92,7 @@ export function installBrowserDesktopBridge(): boolean {
   })
 
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
+  const archivedLoads = createBrowserArchivedLoads()
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
   // A request names its connection; untagged, it goes to the one this window is on.
@@ -128,12 +129,10 @@ export function installBrowserDesktopBridge(): boolean {
       // A relayed secondary pop-out tab is pinned to one remote gateway and must
       // not fan session-list reads out to Hub or other saved gateways (HADESK-151),
       // while still keeping the single-gateway legacy `/api/sessions` fallback.
-      return fetchMergedBrowserSessions<T>(
-        request,
-        relays,
-        bootstrapFor,
-        pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : undefined
-      )
+      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor, {
+        archivedLoads,
+        ...(pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : {})
+      })
     }
 
     const owner = request.connectionId || LOCAL_CONNECTION_ID

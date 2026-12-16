@@ -4,6 +4,7 @@ import type { DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, type BrowserBootstrap } from '@/lib/browser-transport'
 
+import { type ArchivedLoad, type ArchivedLoads, createArchivedLoads } from '../../electron/archived-load-memo'
 import {
   buildSidebarSessionSliceParams,
   isNotFoundApiError,
@@ -19,6 +20,22 @@ const RELAYED_SESSION_LIST_TIMEOUT_MS = 10_000
 const AGGREGATE_SESSION_PAGE_LIMIT = 500
 /** Backend FastAPI page cap for legacy `/api/sessions` (`le=100`). */
 const LEGACY_SESSION_PAGE_LIMIT = 100
+
+/** #160495: an Archived load's pages re-read every gateway's prefix; through these loads each read
+ *  is sent once per load. One per bridge; an older gateway's 404 is replayed within a load. */
+export function createBrowserArchivedLoads(): ArchivedLoads {
+  return createArchivedLoads(isNotFoundApiError)
+}
+
+/** One gateway's reads within an Archived load: `fetch`, unless the load already read `path`. */
+type PageRead = <T>(path: string, fetch: () => Promise<T>) => Promise<T>
+
+interface GatewayReadOptions {
+  passive: boolean
+  read?: PageRead
+  singleGateway?: boolean
+  timeoutMs?: number
+}
 
 type SessionRecord = Record<string, unknown>
 
@@ -56,10 +73,7 @@ function rowsOf(payload: unknown): SessionRecord[] {
 }
 
 function rowTimestamp(row: SessionRecord, order: string): number {
-  const raw =
-    order === 'created'
-      ? (row.started_at ?? row.last_active)
-      : (row.last_active ?? row.started_at)
+  const raw = order === 'created' ? (row.started_at ?? row.last_active) : (row.last_active ?? row.started_at)
 
   return Number(raw) || 0
 }
@@ -242,7 +256,7 @@ async function fetchLegacySessionsPrefix(
   bootstrap: BrowserBootstrap,
   request: HermesApiRequest,
   searchParams: URLSearchParams,
-  options: { passive: boolean; singleGateway?: boolean; timeoutMs?: number }
+  options: GatewayReadOptions
 ): Promise<SessionSlicePayload> {
   const legacy = new URLSearchParams(searchParams)
   legacy.delete('profile')
@@ -257,12 +271,22 @@ async function fetchLegacySessionsPrefix(
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
   })
 
-  if ((offset === 0 || options.singleGateway) && limit <= LEGACY_SESSION_PAGE_LIMIT) {
-    return browserApi<SessionSlicePayload>(bootstrap, buildRequest(`/api/sessions?${legacy}`))
+  const fetchPage = (pagePath: string) => {
+    const fetch = () => browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath))
+
+    return options.read ? options.read(pagePath, fetch) : fetch()
   }
 
-  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, pagePath =>
-    browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)),
+  if ((offset === 0 || options.singleGateway) && limit <= LEGACY_SESSION_PAGE_LIMIT) {
+    return fetchPage(`/api/sessions?${legacy}`)
+  }
+
+  return fetchPagedSessionPrefix(
+    '/api/sessions',
+    legacy,
+    prefixLimit,
+    LEGACY_SESSION_PAGE_LIMIT,
+    fetchPage,
     startOffset
   )
 }
@@ -435,7 +459,7 @@ async function fetchGatewayAggregatePage(
   request: HermesApiRequest,
   pathname: string,
   searchParams: URLSearchParams,
-  options: { passive: boolean; singleGateway?: boolean; timeoutMs?: number }
+  options: GatewayReadOptions
 ): Promise<unknown> {
   const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
@@ -443,13 +467,17 @@ async function fetchGatewayAggregatePage(
     pathname === '/api/profiles/sessions' &&
     ((!options.singleGateway && offset > 0) || limit > AGGREGATE_SESSION_PAGE_LIMIT)
 
-  const fetchPage = <T>(path?: string) =>
-    browserApi<T>(bootstrap, {
-      ...request,
-      ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
-      ...(path ? { path } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
-    })
+  const fetchPage = <T>(path?: string) => {
+    const fetch = () =>
+      browserApi<T>(bootstrap, {
+        ...request,
+        ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+        ...(path ? { path } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+      })
+
+    return options.read ? options.read(path ?? request.path, fetch) : fetch()
+  }
 
   if (pathname === '/api/profiles/sessions/sidebar') {
     return deepenSidebarRecents(await fetchPage<SidebarPayload>(), searchParams, fetchPage<SessionSlicePayload>)
@@ -560,7 +588,7 @@ async function fetchGatewaySessions(
   request: HermesApiRequest,
   pathname: string,
   searchParams: URLSearchParams,
-  options: { passive: boolean; singleGateway?: boolean; timeoutMs?: number }
+  options: GatewayReadOptions
 ): Promise<unknown> {
   // Secondary reads strip the serving tab's ambient `profile` and always pass
   // `passive: true` so sleeping Hermes Cloud machines stay asleep (409 ->
@@ -624,18 +652,16 @@ function resolveSavedGatewaysBounded(
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve([]), timeoutMs)
 
-    relays
-      .gateways()
-      .then(
-        rows => {
-          clearTimeout(timer)
-          resolve(rows)
-        },
-        () => {
-          clearTimeout(timer)
-          resolve([])
-        }
-      )
+    relays.gateways().then(
+      rows => {
+        clearTimeout(timer)
+        resolve(rows)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve([])
+      }
+    )
   })
 }
 
@@ -690,11 +716,7 @@ function mergeSidebarGatewayResponses(
   }
 }
 
-function sliceSingleGatewayResponse(
-  response: unknown,
-  pathname: string,
-  searchParams: URLSearchParams
-): unknown {
+function sliceSingleGatewayResponse(response: unknown, pathname: string, searchParams: URLSearchParams): unknown {
   if (pathname !== '/api/profiles/sessions' || !response || typeof response !== 'object') {
     return response
   }
@@ -786,39 +808,57 @@ async function fetchPinnedGatewaySessions<T>(
   return tagged as T
 }
 
+/** Each gateway's reads for one list request: through its Archived load, keyed by the
+ *  connection and the relay path that reaches it, or plain reads off an Archived load. */
+function archivedGatewayReads(
+  request: HermesApiRequest,
+  parsed: URL,
+  bootstrapFor: (connectionId: string) => BrowserBootstrap,
+  options: MergedSessionsOptions = {}
+): (connectionId: string) => PageRead | undefined {
+  const { archivedLoads } = options
+  const scope = `${request.connectionId || LOCAL_CONNECTION_ID}\0${options.pinnedConnectionId ?? ''}`
+  archivedLoads?.notePage(request.path, scope)
+  const load: ArchivedLoad | null =
+    parsed.pathname === '/api/profiles/sessions' ? (archivedLoads?.begin(parsed.searchParams, scope) ?? null) : null
+
+  return connectionId =>
+    load
+      ? (path, fetch) => load.read(`${connectionId}\0${bootstrapFor(connectionId).basePath}`, path, fetch)
+      : undefined
+}
+
+interface MergedSessionsOptions {
+  /** The bridge's Archived loads; without them every read is sent. */
+  archivedLoads?: ArchivedLoads
+  pinnedConnectionId?: null | string
+}
+
 export async function fetchMergedBrowserSessions<T>(
   request: HermesApiRequest,
   relays: BrowserSavedConnections,
   bootstrapFor: (connectionId: string) => BrowserBootstrap,
-  options?: { pinnedConnectionId?: null | string }
+  options?: MergedSessionsOptions
 ): Promise<T> {
   const parsed = new URL(request.path, 'http://webapp.local')
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
+  const readsOf = archivedGatewayReads(request, parsed, bootstrapFor, options)
 
   // A relayed secondary pop-out is pinned to one saved gateway (HADESK-151):
   // keep the single-gateway read and its legacy `/api/sessions` 404 fallback,
   // without fanning out to Hub or other saved gateways.
   if (options?.pinnedConnectionId) {
-    return fetchPinnedGatewaySessions<T>(
-      options.pinnedConnectionId,
-      request,
-      parsed,
-      relays,
-      bootstrapFor,
-      timeoutMs
-    )
+    return fetchPinnedGatewaySessions<T>(options.pinnedConnectionId, request, parsed, relays, bootstrapFor, timeoutMs)
   }
 
   const owner = request.connectionId || LOCAL_CONNECTION_ID
 
   const startPrimary = (singleGateway = false) =>
-    fetchGatewaySessions(
-      bootstrapFor(owner),
-      request,
-      parsed.pathname,
-      parsed.searchParams,
-      { passive: false, singleGateway }
-    ).then(
+    fetchGatewaySessions(bootstrapFor(owner), request, parsed.pathname, parsed.searchParams, {
+      passive: false,
+      read: readsOf(owner),
+      singleGateway
+    }).then(
       raw => ({ ok: true as const, response: tagRegistrySessionResponse(request.path, raw, owner) }),
       error => ({ error, ok: false as const, response: null })
     )
@@ -871,7 +911,7 @@ export async function fetchMergedBrowserSessions<T>(
         { method: 'GET', path: request.path },
         parsed.pathname,
         parsed.searchParams,
-        { passive: true, timeoutMs }
+        { passive: true, read: readsOf(connectionId), timeoutMs }
       )
 
       return {

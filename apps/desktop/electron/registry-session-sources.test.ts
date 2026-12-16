@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { normalizeRegistry, REGISTRY_VERSION } from './connection-registry'
 import { hasPinnedRegistrySessionSource, mergeRegistrySessionRows } from './profile-session-routing'
-import { collectRegistrySessionSources } from './registry-session-sources'
+import { collectRegistrySessionSources, reusedPrimarySshDescriptor } from './registry-session-sources'
 import { resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 
 // Box (SSH) is the window's primary; a URL remote is connected as a registry
@@ -62,5 +63,42 @@ describe('registry session sources with the SSH primary reused', () => {
     })
 
     expect(scopes.sort()).toEqual(['box/box-default-1', 'box/box-gamma-1', 'lan/lan-eps-1'])
+  })
+})
+
+describe('reusedPrimarySshDescriptor', () => {
+  const registry = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'box',
+    launchMode: 'primary',
+    lastUsed: 'box',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'box', kind: 'ssh', label: 'Box', host: 'box' }
+    ]
+  })
+
+  const boxPrimary = { connectionId: 'box', mode: 'remote' as const, remoteKind: 'ssh' as const, ssh: { host: 'box' } }
+
+  it('stands the running primary in for the SSH connection it serves', async () => {
+    expect(await reusedPrimarySshDescriptor(registry, 'box', Promise.resolve(boxPrimary))).toBe(boxPrimary)
+  })
+
+  it('never lends the primary to another connection, a non-SSH primary or a primary still dialing', async () => {
+    expect(await reusedPrimarySshDescriptor(registry, 'local', Promise.resolve(boxPrimary))).toBeNull()
+    expect(
+      await reusedPrimarySshDescriptor(registry, 'box', Promise.resolve({ ...boxPrimary, remoteKind: 'url' as const }))
+    ).toBeNull()
+    expect(await reusedPrimarySshDescriptor(registry, 'box', null)).toBeNull()
+
+    vi.useFakeTimers()
+
+    try {
+      const dialing = reusedPrimarySshDescriptor(registry, 'box', new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await dialing).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -980,7 +980,9 @@ class WebhookAdapter(BasePlatformAdapter):
         delivery_id = mcp_delivery_id or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
-        receipt.delivery_id, receipt.event_type = delivery_id, event_type
+        # Only a string is an event label. Never bind or serialize a payload subtree into history.
+        receipt.delivery_id = delivery_id
+        receipt.event_type = event_type if isinstance(event_type, str) else "unknown"
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1023,7 +1025,7 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_id, route_name)
             receipt.ref = receipts.GAVE_UP_REF
             return gave_up
-        if non_durable and not await self._record_delivery_id(delivery_identity, now, receipt, event_type):
+        if non_durable and not await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type):
             return await self._replay_response(delivery_identity, route_name)
         if route_config.get("cron_job") or route_config.get("deliver_only"):  # ty: ignore[missing-union-attribute]
             # Both act outside the admission ledger: once the effect may have started, a cut-short

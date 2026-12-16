@@ -55,6 +55,20 @@ async def _post(adapter, delivery_id, event="push", n=1, full=False):
         return (response.status, body) if full else (response.status, body.get("status"))
 
 
+@pytest.mark.asyncio
+async def test_structured_event_metadata_does_not_break_delivery_or_leak_into_history():
+    sent = []
+    adapter = _gateway(sent, routes={"alerts": {**ROUTES["alerts"], "events": []}})
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        for n, value in enumerate(({"nested": "private"}, ["private"])):
+            response = await client.post("/webhooks/alerts", json={"n": n, "type": value})
+            assert response.status == 200 and (await response.json())["status"] == "delivered"
+    assert sent == ["alert 0", "alert 1"]
+    assert [row["event_type"] for row in read_history(receipts_path(get_hermes_home()))] == ["unknown", "unknown"]
+
+
 def _history(**kw):
     return [(r["outcome"], r["delivery_id"], r["reason"]) for r in
             read_history(receipts_path(get_hermes_home()), **kw)]

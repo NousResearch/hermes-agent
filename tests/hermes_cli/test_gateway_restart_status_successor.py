@@ -55,6 +55,7 @@ def _replacement():
 
     assert _start_gateway_claim_pid_file()
     try:
+        assert "hermes_cli.web_server" not in sys.modules
         answers = {}
         if mode not in ("unpolled", "child-unpolled"):
             client = _client()
@@ -131,11 +132,9 @@ def old_gateway(home):
     release_gateway_runtime_lock()
 
 
-@pytest.fixture()
-def restart_child(monkeypatch, home):
+def _stub_restart(monkeypatch, home):
     """The real restart spawn with the ``hermes gateway restart`` argv swapped for a stand-in."""
     import hermes_cli._launchers as launchers
-    from hermes_cli import web_server
     import hermes_cli.web_server_gateway as gw
 
     env = {**os.environ, "HERMES_HOME": str(home)}
@@ -143,7 +142,14 @@ def restart_child(monkeypatch, home):
     monkeypatch.setattr(gw, "_profile_action_environment", lambda _subcommand, _overrides=None: dict(env))
     child = {"argv": ["-c", "pass"], "env": env}
     monkeypatch.setattr(launchers, "runtime_command", lambda _root, _subcommand: [sys.executable, *child["argv"]])
-    yield child
+    return child
+
+
+@pytest.fixture()
+def restart_child(monkeypatch, home):
+    from hermes_cli import web_server
+
+    yield _stub_restart(monkeypatch, home)
     recent = web_server._LAST_GATEWAY_RESTART
     if recent is not None and recent[1].poll() is None:
         recent[1].kill()
@@ -166,6 +172,38 @@ def _wait_for_child() -> int:
 def _waiting_child(port, exit_code=0):
     return ["-c", f"import socket; s = socket.create_connection(('127.0.0.1', {port}), timeout=120); "
                   f"s.recv(1); s.close(); raise SystemExit({exit_code})"]
+
+
+def _restart_after_update(out: Path):
+    # Boot cached the planned-notice module before the checkout changed. Neither
+    # dashboard consumer can rely on a new name having appeared in that module.
+    from gateway import restart_notice
+    from gateway.status import acquire_gateway_runtime_lock, release_gateway_runtime_lock
+
+    for name in ("track_restart", "restart_successor_result", "bind_restart_record"):
+        vars(restart_notice).pop(name, None)
+    assert "hermes_cli.web_server" not in sys.modules
+    assert acquire_gateway_runtime_lock()
+    try:
+        client = _client()
+        assert _status(client) == NEVER_STARTED
+        with pytest.MonkeyPatch.context() as patch:
+            _stub_restart(patch, Path(os.environ["HERMES_HOME"]))
+            pid = _restart(client)
+            assert _wait_for_child() == 0
+            out.write_text(str(pid), encoding="utf-8")
+    finally:
+        release_gateway_runtime_lock()
+
+
+def test_first_dashboard_import_after_update_can_hand_off_a_restart(tmp_path):
+    out = tmp_path / "pid"
+    script = ("from tests.hermes_cli.test_gateway_restart_status_successor import _restart_after_update; "
+              "from pathlib import Path; import sys; _restart_after_update(Path(sys.argv[1]))")
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=_CHILD_TIMEOUT,
+                   cwd=Path(__file__).resolve().parents[2])
+    pid = int(out.read_text(encoding="utf-8"))
+    assert _run_replacement(tmp_path / "later.json")["restart"] == {"pid": pid, "running": False, "exit_code": 0}
 
 
 def test_the_restart_child_that_became_the_gateway_reports_the_restart_finished(
@@ -322,7 +360,7 @@ def test_unreaped_restart_child_is_finished(client, home, old_gateway, tmp_path)
 
 @pytest.mark.parametrize("damage", ["missing", "not json {", "corrupt-shape", "directory", "unreadable", "too deep"])
 def test_an_unreadable_record_degrades_to_the_base_answer(client, home, old_gateway, damage):
-    from gateway.restart_notice import bind_restart_record
+    from gateway.action_handoff import bind_restart_record
 
     record = _record(home)
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -339,7 +377,7 @@ def test_an_unreadable_record_degrades_to_the_base_answer(client, home, old_gate
 
 
 def test_a_separate_dashboard_never_touches_the_record_at_startup(client, home, old_gateway, restart_child):
-    from gateway.restart_notice import bind_restart_record
+    from gateway.action_handoff import bind_restart_record
     from hermes_cli import web_server_gateway as gw
 
     _restart(client)

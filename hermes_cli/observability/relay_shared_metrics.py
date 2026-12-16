@@ -1451,6 +1451,9 @@ def _reconcile_send_consent_once() -> None:
 
 # Hooks whose only effect is a process mark (no task, no scope): gated like record_process_mark.
 _PROCESS_MARK_HOOKS = frozenset({"post_auxiliary_call"})
+# Session-teardown hooks only retire or close an already-open session (no new scope under
+# current_turn()): never gated by the caller's turn state, and never create a runtime.
+_SESSION_TEARDOWN_HOOKS = frozenset({"subagent_stop", "on_session_finalize", "on_session_reset"})
 
 
 def _process_marks_admitted() -> bool:
@@ -1469,14 +1472,19 @@ def observe_lifecycle(hook_name: str, **kwargs: Any) -> None:
     _reconcile_send_consent_once()
     if not handles_hook(hook_name):
         return
-    if not (
-        _process_marks_admitted() if hook_name in _PROCESS_MARK_HOOKS
-        else relay_runtime.relay_instrumentation_enabled()
-    ):
-        return
-    runtime = _get_runtime()
-    if runtime is None:
-        return
+    if hook_name in _SESSION_TEARDOWN_HOOKS:
+        runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+        if not isinstance(runtime, _Runtime):
+            return
+    else:
+        if not (
+            _process_marks_admitted() if hook_name in _PROCESS_MARK_HOOKS
+            else relay_runtime.relay_instrumentation_enabled()
+        ):
+            return
+        runtime = _get_runtime()
+        if runtime is None:
+            return
     try:
         _HOOK_HANDLERS[hook_name](runtime, kwargs)
     except Exception:

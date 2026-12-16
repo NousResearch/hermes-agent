@@ -56,6 +56,24 @@ def _get_auxiliary_task_config(task: str, _seen: frozenset = frozenset()) -> dic
     return config
 
 
+def summary_ceiling(context_length: int, default: int, minimum: int) -> int:
+    """Prompt target only: retain the context guard when raising the ceiling."""
+    value = _get_auxiliary_task_config("compression").get("max_summary_tokens")
+    ceiling = value if type(value) is int and value >= minimum else default
+    return min(int(context_length * 0.05), ceiling)
+
+
+def summary_output_limit(provider: str, model: str, extra_body: dict | None) -> int | None:
+    """Only the pinned route opts in; explicit request fields take precedence."""
+    if extra_body and ("max_tokens" in extra_body or "max_completion_tokens" in extra_body):
+        return None
+    config = _get_auxiliary_task_config("compression")
+    if config.get("provider") != provider or config.get("model") != model:
+        return None
+    limit = config.get("max_tokens")
+    return limit if type(limit) is int and limit > 0 else None
+
+
 def _task_config(task: str, _seen: frozenset) -> dict[str, Any]:
     aux = _SESSION_AUXILIARY.get()
     if aux is None:

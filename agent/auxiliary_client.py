@@ -5988,7 +5988,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.auxiliary_task_config import _get_auxiliary_task_config, summary_output_limit
 
 
 class CompressionFastLane(NamedTuple):
@@ -6286,14 +6286,10 @@ def _is_gemini_native_route(provider_norm: str, effective_base: str) -> bool:
 
 
 def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effective_base: str, task: Optional[str]) -> bool:
-    """Whether an explicit max_tokens is forwarded on this route.
-
-    No default cap elsewhere (omitted = provider default; avoids max_completion_tokens / ZAI-vision
-    quirks). Forward only where mandatory or honored: Anthropic Messages wire (400 without it);
-    NVIDIA NIM (empty choices[] when omitted); MoA reference slots; Gemini native (fixed 65,535
-    ceiling otherwise); OpenRouter (budgets the FULL window when omitted → 402 on low credit);
-    managed local llama-server (uncapped decode with no EOS burns the GPU to the context window);
-    a provider profile opting in via ``forwards_max_tokens``.
+    """Forward explicit caller caps only where mandatory or honored; omission avoids ZAI vision
+    and max_completion_tokens quirks. Anthropic requires a cap, NIM can return empty choices,
+    Gemini otherwise caps at 65,535, OpenRouter may bill the full window (402), and local
+    servers can decode until context exhaustion. Compression config opts in separately.
     """
     return (
         _is_anthropic_compat_endpoint(provider, effective_base)
@@ -6455,6 +6451,10 @@ def _build_call_kwargs(
         if not _forbids_sampling_params(model):
             kwargs["temperature"] = temperature
     provider_norm = str(provider or "").strip().lower()
+    if task == "compression" and max_tokens is None and not getattr(task, "route_authoritative", False):
+        limit = summary_output_limit(provider_norm, model, extra_body)
+        if limit is not None:
+            kwargs.update(auxiliary_max_tokens_param(limit, model=model))
     if max_tokens is not None and _forwards_max_tokens(provider, provider_norm, model, effective_base, task):
         kwargs.update(auxiliary_max_tokens_param(max_tokens, model=model))  # picks max_completion_tokens where needed
     if tools:

@@ -20,6 +20,7 @@ from agent.compression_marker import (
     elide,
     elide_middle,
 )
+from agent.auxiliary_task_config import summary_ceiling
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -746,14 +747,13 @@ def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout
 
 _MIN_SUMMARY_TOKENS = 2000
 _SUMMARY_RATIO = 0.20
-# Summaries above ~10K tokens are themselves a context-pressure source.
-_SUMMARY_TOKENS_CEILING = 10_000
+_SUMMARY_TOKENS_CEILING = 10_000  # Larger summaries can themselves create context pressure.
 
 # After this many failures at one cursor, skip the exchange to avoid busy-looping.
 _MICRO_COMPACT_MAX_CONSECUTIVE_FAILURES = 3
 
 # Prompt-side char cap on the serialized turn block (~40K tokens; head+tail kept,
-# see _bound_summary_input). NEVER add a max_tokens wire cap on the summary call.
+# see _bound_summary_input). NEVER derive a max_tokens wire cap from this target on the summary call.
 _SUMMARY_INPUT_MAX_CHARS = 160_000
 
 _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
@@ -2154,7 +2154,7 @@ class ContextCompressor(
     @property
     def max_summary_tokens(self) -> int:
         if self._max_summary_tokens is None:
-            self._max_summary_tokens = min(int(self.context_length * 0.05), _SUMMARY_TOKENS_CEILING)
+            self._max_summary_tokens = summary_ceiling(self.context_length, _SUMMARY_TOKENS_CEILING, _MIN_SUMMARY_TOKENS)
         return self._max_summary_tokens
 
     @max_summary_tokens.setter
@@ -2574,7 +2574,7 @@ class ContextCompressor(
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None
         _ = self.tail_token_budget  # eager recompute, same timing as before
-        self.max_summary_tokens = min(int(context_length * 0.05), _SUMMARY_TOKENS_CEILING)
+        self.max_summary_tokens = summary_ceiling(context_length, _SUMMARY_TOKENS_CEILING, _MIN_SUMMARY_TOKENS)
         # Old usage cannot price a new model. Clear it without arming the post-compaction
         # latch: the next response supplies usage or enables the usage-less fallback.
         self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = 0
@@ -3463,7 +3463,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 "api_mode": self.api_mode,
             },
             "messages": list(messages), "route_info": _aux_route, "data_use": data_use,
-            # NO max_tokens: a forwarded hard cap truncates summaries (thinking models burn it). Timeout: call_llm config.
+            # No implicit max_tokens: thinking consumes it. Explicit limits belong to the resolved route.
         }
         # Pinned route (stall fallback) replaces task routing so the retry leaves the stalled backend.
         self._apply_summary_route(call_kwargs, _pinned_summary_call_kwargs())

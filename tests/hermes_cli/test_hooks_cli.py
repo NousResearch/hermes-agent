@@ -260,3 +260,12 @@ def test_hooks_test_distinguishes_fail_closed_from_fail_open(tmp_path):
     assert "failed closed" in closed
     assert '"action": "block"' not in open_
     assert "contributed nothing" in open_
+
+
+def test_empty_profile_lists_hooks_without_loading_hook_runtimes(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "agent.outbound_webhooks", None)
+    monkeypatch.delattr("agent.outbound_webhooks", raising=False)
+    with patch("hermes_cli.config.load_config", return_value={"hooks": {}}):
+        assert "No shell hooks or outbound webhooks" in _run(SimpleNamespace(hooks_action="list"))

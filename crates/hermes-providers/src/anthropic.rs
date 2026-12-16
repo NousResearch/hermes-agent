@@ -505,6 +505,11 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
                 }
             }
             Some("tool_use") => {
+                if tool_calls.len() >= MAX_PENDING_TOOL_CALLS {
+                    return Err(ProviderError::Protocol(format!(
+                        "Anthropic response exceeded maximum of {MAX_PENDING_TOOL_CALLS} tool calls"
+                    )));
+                }
                 tool_calls.push(ToolCall {
                     id: block
                         .get("id")
@@ -1033,6 +1038,36 @@ mod tests {
         assert!(
             matches!(&result, Err(ProviderError::Cancelled(_))),
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn parse_response_enforces_max_pending_tool_calls() {
+        let make_response = |count: usize| {
+            let mut content = vec![json!({"type": "text", "text": "calling tools"})];
+            content.extend((0..count).map(|idx| {
+                json!({
+                    "type": "tool_use",
+                    "id": format!("toolu_{idx}"),
+                    "name": "lookup",
+                    "input": {},
+                })
+            }));
+            json!({
+                "model": "test-model",
+                "content": content,
+                "stop_reason": "tool_use",
+            })
+        };
+
+        let ok = parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS)).unwrap();
+        assert_eq!(ok.message.tool_calls.len(), MAX_PENDING_TOOL_CALLS);
+
+        let err =
+            parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS + 1)).unwrap_err();
+        assert!(
+            matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
+            "{err}"
         );
     }
 }

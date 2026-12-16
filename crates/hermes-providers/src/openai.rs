@@ -434,6 +434,11 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
         .filter(|text| !text.is_empty());
     let mut pending = BTreeMap::new();
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+        if calls.len() > MAX_PENDING_TOOL_CALLS {
+            return Err(ProviderError::Protocol(format!(
+                "OpenAI response exceeded maximum of {MAX_PENDING_TOOL_CALLS} tool calls"
+            )));
+        }
         for (position, call) in calls.iter().enumerate() {
             accumulate_tool_call(&mut pending, position as u64, call, None)?;
         }
@@ -943,6 +948,38 @@ mod tests {
         assert!(
             matches!(&result, Err(ProviderError::Cancelled(_))),
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn parse_response_enforces_max_pending_tool_calls() {
+        let make_response = |count: usize| {
+            let calls: Vec<Value> = (0..count)
+                .map(|idx| {
+                    json!({
+                        "id": format!("call_{idx}"),
+                        "type": "function",
+                        "function": { "name": "lookup", "arguments": "{}" },
+                    })
+                })
+                .collect();
+            json!({
+                "model": "test-model",
+                "choices": [{
+                    "message": { "role": "assistant", "content": "", "tool_calls": calls },
+                    "finish_reason": "tool_calls",
+                }],
+            })
+        };
+
+        let ok = parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS)).unwrap();
+        assert_eq!(ok.message.tool_calls.len(), MAX_PENDING_TOOL_CALLS);
+
+        let err =
+            parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS + 1)).unwrap_err();
+        assert!(
+            matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
+            "{err}"
         );
     }
 }

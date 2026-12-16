@@ -14,6 +14,7 @@ use hermes_core::{
     Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, TokenUsage,
     ToolCall, truncate_head_tail,
 };
+use hermes_providers::MAX_PENDING_TOOL_CALLS;
 use hermes_providers::diagnostics::{
     ProviderFailureClass, ProviderTurnTracker, TurnTrace, TurnTraceGuard, current_provider_turn,
     current_turn_trace, is_refusal_finish, scope_provider_turn, scope_turn_trace,
@@ -60,6 +61,9 @@ pub const MAX_SESSION_SUBSCRIBERS_PER_SESSION: usize = 64;
 
 /// Maximum total concurrent per-session event subscribers across all sessions.
 pub const MAX_SESSION_SUBSCRIBERS_TOTAL: usize = 1_024;
+
+/// Maximum tool-call entries accepted from a single provider assistant response.
+pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = MAX_PENDING_TOOL_CALLS;
 
 /// Default maximum delegation nesting depth exposed to tool contexts.
 const DEFAULT_MAX_DELEGATION_DEPTH: usize = 3;
@@ -978,6 +982,7 @@ impl AIAgent {
             )
             .await??;
             usage.add_assign(response.usage);
+            validate_tool_call_count(response.message.tool_calls.len())?;
             let assistant = Self::assistant_message(&response.message);
             let calls = assistant.tool_calls.clone();
             self.store.append_message(session_id, &assistant)?;
@@ -1512,6 +1517,10 @@ impl AIAgent {
         if let Err(error) = forwarder.await {
             tracing::warn!(%error, "stream forwarding task failed");
         }
+        let result = result.and_then(|response| {
+            validate_tool_call_count(response.message.tool_calls.len())?;
+            Ok(response)
+        });
 
         let route = ProviderRoute::new(self.provider.name(), request.model.clone());
         if matches!(&result, Ok(response) if is_refusal_finish(&response.finish_reason)) {
@@ -1843,6 +1852,7 @@ impl AIAgent {
         messages: &mut Vec<Message>,
         calls: &[ToolCall],
     ) -> HermesResult<()> {
+        validate_tool_call_count(calls.len())?;
         for call in calls {
             let message = Message::tool_result(
                 call.id.clone(),
@@ -2053,9 +2063,151 @@ fn recorded_class_matches_terminal_error(
             ))
 }
 
+fn validate_tool_call_count(count: usize) -> HermesResult<()> {
+    if count > MAX_TOOL_CALLS_PER_RESPONSE {
+        return Err(HermesError::Protocol(format!(
+            "provider response contained {count} tool calls, exceeding the maximum of {MAX_TOOL_CALLS_PER_RESPONSE}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{ToolCall, approval_pattern_for_call};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hermes_core::{
+        ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult, Message, Role,
+        SecretScope, TokenUsage,
+    };
+    use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
+    use hermes_tools::registry::ToolRegistry;
+    use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
+    use tempfile::tempdir;
+    use tokio::sync::watch;
+
+    use super::{
+        AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalHandler,
+        MAX_TOOL_CALLS_PER_RESPONSE, NullTerminal, ToolCall, approval_pattern_for_call,
+    };
+
+    struct CountingTool {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for CountingTool {
+        fn name(&self) -> &str {
+            "lookup"
+        }
+
+        fn description(&self) -> &str {
+            "Count invocations."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    #[tokio::test]
+    async fn run_turn_rejects_excess_tool_calls_before_execution_or_persistence() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let calls: Vec<ToolCall> = (0..=MAX_TOOL_CALLS_PER_RESPONSE)
+            .map(|idx| ToolCall {
+                id: format!("call_{idx}"),
+                name: "lookup".to_owned(),
+                arguments: serde_json::json!({}),
+            })
+            .collect();
+        let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![ChatResponse {
+            message: Message::assistant("", None, calls.clone()),
+            usage: TokenUsage::default(),
+            finish_reason: "tool_calls".to_owned(),
+            model: "mock-model".to_owned(),
+        }]));
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        let tool: Arc<dyn Tool> = Arc::new(CountingTool {
+            calls: Arc::clone(&executed),
+        });
+        registry.register(tool);
+
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+        let secrets = Arc::new(SecretScope::in_memory());
+        let approval_handler: Arc<dyn ApprovalHandler> = Arc::new(AllowAllApprovalHandler);
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(NullTerminal);
+        let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            provider,
+            Arc::new(registry),
+            Arc::clone(&store),
+            skills,
+            secrets,
+            approval_handler,
+            terminal,
+            background,
+            Vec::new(),
+        )
+        .unwrap();
+
+        let session = agent.new_session("tool-cap", "cli").unwrap();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let err = agent
+            .run_turn(&session.id, "trigger burst", cancel_rx)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Protocol(_)), "{err}");
+        assert_eq!(executed.load(Ordering::SeqCst), 0);
+        let stored = store.load_messages(&session.id).unwrap();
+        assert!(
+            stored.iter().all(|message| message.role != Role::Assistant),
+            "oversized assistant message must not be persisted"
+        );
+
+        let mut cancelled_messages = Vec::new();
+        let cancel_err = agent
+            .persist_cancelled_tool_calls(&session.id, &mut cancelled_messages, &calls)
+            .unwrap_err();
+        assert!(
+            matches!(cancel_err, HermesError::Protocol(_)),
+            "{cancel_err}"
+        );
+        assert_eq!(cancelled_messages.len(), 0);
+    }
 
     #[test]
     fn approval_pattern_for_call_only_matches_exact_terminal_commands() {

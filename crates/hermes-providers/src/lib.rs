@@ -58,8 +58,8 @@ pub(crate) const MAX_ERROR_DISPLAY_CHARS: usize = 8_192;
 pub(crate) const MAX_SSE_EVENT_ERROR_CHARS: usize = 1_024;
 /// Maximum cumulative output bytes (`content` + `reasoning` + `pending` tool calls) in SSE.
 pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum distinct pending tool-call entries tracked in one SSE stream.
-pub(crate) const MAX_PENDING_TOOL_CALLS: usize = 256;
+/// Maximum tool-call entries permitted in a single provider response or SSE stream.
+pub const MAX_PENDING_TOOL_CALLS: usize = 256;
 
 const DNS_LOOKUP_CONCURRENCY: usize = 16;
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);

@@ -89,7 +89,8 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
-# Leaf lock (nothing is taken under it): each pass replaces a home's values and restore records as one pair.
+# Leaf lock (nothing is taken under it): every write, pop or clear of a home's values and restore records holds
+# it, so a reader never sees half a change.
 _SECRET_SOURCE_RECORD_LOCK = threading.Lock()
 
 # What THIS process has published from dotenv files, per variable: (value before our first publish, or
@@ -244,12 +245,12 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
 
 def get_secret_source_record(hermes_home: str | Path) -> tuple[dict[str, str], frozenset[str]]:
     """The home's source values (``get_secret_source_values``) and the names among them a source applied over the
-    ``.env`` (``AppliedVar.authoritative``), read as one pair: a pass replaces both under the same lock. Only
-    where both records hold the same value, as a pass that recorded no values leaves the old ones."""
-    home_key = hermes_home_key(hermes_home)
+    ``.env`` (``AppliedVar.authoritative``), read as one pair under the record lock. A name holds authority only
+    where both records hold the same value, so a values record replaced without its restore record (as tests
+    do) lends no stale value authority."""
     with _SECRET_SOURCE_RECORD_LOCK:
-        values = dict(_SECRET_SOURCE_VALUES_BY_HOME.get(home_key, {}))
-        restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(home_key, {})
+        values = get_secret_source_values(hermes_home)
+        restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {})
     return values, frozenset(n for n, v in restore.items() if values.get(n) == v)
 
 

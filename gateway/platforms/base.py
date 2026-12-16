@@ -20,6 +20,7 @@ import weakref
 from abc import ABC, abstractmethod
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
+from gateway.platforms.base_image_batch import ImageBatchOutcome, send_images_individually
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
@@ -2767,6 +2768,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         await self.stop_typing(chat_id)
 
+    _image_batch_outcome = staticmethod(ImageBatchOutcome)
+
     async def send_multiple_images(
         self, chat_id: str, images: list[tuple[str, str]],
         metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult:
@@ -2774,33 +2777,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         local files via ``send_image_file``); override to bundle natively (Signal). Returns success when at
         least one image was delivered (a ``link_fallback`` text is not one, #160210) — the outcome the turn-level
         delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153)."""
-        delivered = False
-        for image_url, alt_text in images:
-            if human_delay > 0:
-                await asyncio.sleep(human_delay)
-            try:
-                logger.info("[%s] Sending image: %s (alt=%d chars)", self.name,
-                            safe_url_for_log(image_url), len(alt_text or ""))
-                if image_url.startswith("file://"):
-                    from urllib.request import url2pathname
-                    sender, url_kw = self.send_image_file, {"image_path": url2pathname(image_url[7:])}
-                elif self._is_animation_url(image_url):
-                    sender, url_kw = self.send_animation, {"animation_url": image_url}
-                else:
-                    sender, url_kw = self.send_image, {"image_url": image_url}
-                img_result = await sender(
-                    chat_id=chat_id, **url_kw, caption=alt_text or None, metadata=metadata)
-                if not img_result.success:
-                    logger.error("[%s] Failed to send image: %s", self.name, img_result.error)
-                else:
-                    delivered = delivered or not img_result.link_fallback
-            except Exception as img_err:
-                logger.error("[%s] Error sending image: %s", self.name, img_err, exc_info=True)
-        if not images:
-            return SendResult(success=False, error="no images to send")
-        return SendResult(
-            success=delivered,
-            error=None if delivered else "all images failed to send")
+        return await send_images_individually(self, chat_id, images, metadata, human_delay)
 
     async def send_image(
         self, chat_id: str, image_url: str, caption: Optional[str] = None,

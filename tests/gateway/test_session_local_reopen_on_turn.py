@@ -1,4 +1,5 @@
 """Mounting a finalized local session is a read; the first admitted turn reopens it (#85303)."""
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,85 @@ async def test_resuming_a_finalized_local_session_leaves_it_ended(tmp_path, monk
         assert (row['end_reason'], row['ended_at'] is not None) == ('tui_shutdown', True), \
             'a mount with no new activity must not re-light a finalized row'
     finally:
+        await connection.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_voice_capture_reopens_a_resumed_local_chat_without_an_admission(tmp_path, monkeypatch):
+    from persistence.conversation.live_voice import VoiceFragment
+    from speech.voice import live, live_auth
+
+    authority, connection, ref = await _ended_local_session(tmp_path, monkeypatch)
+
+    @asynccontextmanager
+    async def sideband(*args, **kwargs):
+        async def events():
+            yield VoiceFragment('recorded', 'assistant', 'Welcome back.', 0, 400)
+            yield None
+        yield events()
+
+    monkeypatch.setattr('gateway.session_voice_capture.voice_capture_socket', sideband)
+    key = live_auth.LiveCredential('fixture-key', 'https://example.invalid/v1', live_auth.KIND_API_KEY, 'fixture')
+    monkeypatch.setattr(live, '_resolve_credentials',
+                        lambda _: live._Credentials('api_key', [key], None, key, live._NousLogin()))
+    monkeypatch.setattr(live, '_open', lambda *_args: {
+        'session': {'id': 'test-call'}, 'transport': {'type': 'webrtc', 'sdp': 'answer'},
+    })
+    try:
+        args = {'session_id': ref.session_id}
+        resumed = await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': args})
+        assert 'result' in resumed, resumed
+        started = await connection.dispatch({'id': 2, 'method': 'voice.live.start', 'params': {**args, 'sdp': 'offer'}})
+        assert started.get('result', {}).get('capture_status') == 'recording', started
+        await authority.voice_captures.tasks['test-call']
+        row = session_row(authority.persistence, ref.session_id)
+        assert row is not None and row['ended_at'] is None
+        assert [row.content for row in authority.persistence.messages.read_transcript(ref.session_id)] == [
+            'earlier turn', 'Welcome back.',
+        ]
+        assert not authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
+    finally:
+        await authority.voice_captures.close()
+        await connection.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_voice_live_owner_keeps_nous_release_on_fallback(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from speech.voice import live, live_auth
+
+    authority, connection, ref = await _ended_local_session(tmp_path, monkeypatch)
+    key = live_auth.LiveCredential('fixture-key', 'https://example.invalid/v1', live_auth.KIND_API_KEY, 'fixture')
+    nous = live_auth.LiveCredential('fixture-nous', 'https://example.invalid/v1', live_auth.KIND_NOUS, 'fixture')
+    monkeypatch.setattr(live, '_opened', OrderedDict())
+    monkeypatch.setattr(live, '_resolve_credentials',
+                        lambda _: live._Credentials('auto', [key, nous], None, key, live._NousLogin(nous)))
+
+    def open_call(credential, *_args):
+        if credential == key:
+            raise live_auth.VendorRefusal(503, 'unavailable')
+        assert credential == nous
+        return {'session': {'id': 'nous-call'}, 'transport': {'type': 'webrtc', 'sdp': 'answer'}}
+
+    def no_sideband(*_args, **_kwargs):
+        pytest.fail('The Nous token must not be lent to the transcript socket')
+
+    monkeypatch.setattr(live, '_open', open_call)
+    monkeypatch.setattr('gateway.session_voice_capture.voice_capture_socket', no_sideband)
+    try:
+        args = {'session_id': ref.session_id}
+        resumed = await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': args})
+        assert 'result' in resumed, resumed
+        started = await connection.dispatch({'id': 2, 'method': 'voice.live.start', 'params': {**args, 'sdp': 'offer'}})
+        result = started['result']
+        assert result['capture_status'] == 'unavailable'
+        assert result['release_id'] == 'nous-call'
+        assert result['auth_fallback']['to'] == live_auth.KIND_NOUS
+        assert live._opened['nous-call'][1] == nous
+    finally:
+        await authority.voice_captures.close()
         await connection.close()
         close_stores_under(authority.persistence.scope.profile_dir)
 

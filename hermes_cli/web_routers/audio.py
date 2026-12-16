@@ -17,6 +17,7 @@ import os
 import urllib.parse
 import urllib.request
 from fastapi import APIRouter
+from functools import partial
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
 from hermes_cli.web_deps import late
@@ -193,7 +194,9 @@ async def get_voice_live_status(profile: Optional[str] = None):
 
 
 @router.post("/api/audio/voice-live/session")
-async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
+async def create_voice_live_session(
+    payload: VoiceLiveSessionRequest, request: Request, profile: Optional[str] = None,
+):
     """Open a session on one live voice engine with the profile's credentials.
 
     Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
@@ -205,15 +208,21 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     answer carries ``greeting`` (``voice.greeting``).
     """
     from speech.voice.live_auth import KeyRejected
-    from speech.voice.live_engines import LiveSessionRequest, create_live_session
+    from speech.voice.live_engines import LiveSessionRequest, create_live_session, normalize_voice_chat_mode
     from speech.voice.live_policy import MissingLiveCredential
     # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
-    request = LiveSessionRequest(
+    live_request = LiveSessionRequest(
         engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
         voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
     try:
-        result = await _run_config_scoped(profile, lambda: create_live_session(request))
+        if payload.session_id and normalize_voice_chat_mode(payload.engine) == "gpt-live":
+            if not live_request.sdp.strip():
+                raise HTTPException(status_code=400, detail="An SDP offer is required")
+            result = await _start_chat_voice(request, profile, payload.session_id, live_request.sdp, payload.history)
+            if result is not None:
+                return {"ok": True, **result}
+        result = await _run_config_scoped(profile, lambda: create_live_session(live_request))
     except MissingLiveCredential as exc:
         raise HTTPException(status_code=503, detail=client_error(exc))
     except ValueError as exc:
@@ -225,7 +234,37 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
             "kind": "api_key_rejected", "message": client_error(exc), "key": exc.key})
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
-    return {"ok": True, **result}
+    return {"ok": True, **result, "capture_status": "unavailable"}
+
+
+async def _start_chat_voice(request, profile, session_id, sdp, history):
+    from pathlib import Path
+
+    from gateway.session_contract import SessionRef
+    from gateway.session_voice_capture import negotiate_live_voice, start_live_voice
+    from hermes_cli.web_server_sessions import _MUTATION_REFUSAL_STATUS, _native_history_transport, _session_mutation_context
+    from hermes_cli.web_voice_local import find_local_voice_chat, start_local_capture
+    from hermes_cli.web_voice_owner import start_via_voice_owner
+    from persistence.core.errors import AuthorityRefusal
+
+    owner, actor = _session_mutation_context(request, profile)
+    try:
+        if owner is not None:
+            with _native_history_transport(request, owner, actor):
+                return await start_live_voice(owner, actor, SessionRef(owner.profile_id, session_id), sdp, history)
+        chat = await asyncio.to_thread(find_local_voice_chat, actor, session_id)
+        if chat is None:
+            return await start_via_voice_owner(Path(actor.profile_id), actor, session_id, sdp, history)
+        result, sideband = await _run_config_scoped(profile, partial(negotiate_live_voice, sdp, history))
+        recording = sideband is not None and await start_local_capture(
+            chat, actor, result['session']['id'], api_key=sideband.bearer, base_url=sideband.base_url,
+        )
+        return {**result, 'capture_status': 'recording' if recording else 'unavailable'}
+    except AuthorityRefusal as exc:
+        status = {'voice_provider_unavailable': 502, 'voice_capture_unavailable': 503}.get(
+            exc.reason, _MUTATION_REFUSAL_STATUS.get(exc.reason, 409),
+        )
+        raise HTTPException(status_code=status, detail=exc.reason) from None
 
 
 @router.post("/api/audio/voice-live/release")

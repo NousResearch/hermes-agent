@@ -222,6 +222,10 @@ def test_machine_file_shell_follows_caller_cwd_until_host_changes(monkeypatch, t
     store.save_connection({**machine, "host": "new.lan"})
     assert dispatch("child") == "~"
 
+    dispatch("child", "/after-edit")
+    clear_task_env_overrides(ssh_machine_env_key("devbox", "chat"))
+    assert dispatch("child") == "~"
+
 
 def test_ssh_environment_supports_alias_without_explicit_user(monkeypatch):
     monkeypatch.setattr(SSHEnvironment, "_establish_connection", lambda self: None)

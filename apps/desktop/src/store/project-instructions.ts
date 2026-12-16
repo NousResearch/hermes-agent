@@ -4,16 +4,29 @@
 import { JsonRpcGatewayError, type ProjectInstructionFile, type ProjectInstructionsResult } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { requestGatewayForAgent } from './gateway'
+import { activeGatewayConnectionId, requestGatewayForAgent } from './gateway'
+import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { activeProjectsContext, projectParams } from './projects'
 
 /** Error codes `projects.save_instructions` answers (tui_gateway/methods_projects.py). */
 export const INSTRUCTIONS_STALE = 5067
 
-/** The machine and agent that own the project. Absent = the active gateway's profile (classic sidebar). */
+/** The machine and agent that own the project. `window` marks a classic sidebar project: it lives on
+ *  the window's active gateway, so requests use that socket, and only while it still is this owner. */
 export interface ProjectInstructionsOwner {
   connectionId: null | string
   profile: string
+  window?: true
+}
+
+/** The window's active gateway and profile: the owner of a classic sidebar project. Pin it when the
+ *  dialog opens, so a later profile or connection switch cannot redirect its reads and saves. */
+export function activeProjectInstructionsOwner(): ProjectInstructionsOwner {
+  return {
+    connectionId: activeGatewayConnectionId(),
+    profile: normalizeProfileKey($activeGatewayProfile.get()),
+    window: true
+  }
 }
 
 export interface ProjectInstructionsDialogState {
@@ -28,17 +41,25 @@ export function openProjectInstructions(project: { id: string; name: string }, o
   $projectInstructionsDialog.set({ name: project.name, projectId: project.id, ...(owner ? { owner } : {}) })
 }
 
-/** Sends to the project's own machine and agent; without an owner, to the active project context. */
+/** Sends to the project's own machine and agent. A window-owned project goes over the active socket,
+ *  refused once the window has switched to another profile or connection. No owner = the window's now. */
 async function requestForProject<T>(
   method: string,
   params: Record<string, unknown>,
-  owner?: ProjectInstructionsOwner
+  owner: ProjectInstructionsOwner = activeProjectInstructionsOwner()
 ): Promise<T> {
-  if (owner) {
+  if (!owner.window) {
     return requestGatewayForAgent<T>(owner.connectionId, owner.profile, method, { ...params, profile: owner.profile })
   }
 
-  const context = await activeProjectsContext()
+  const current = activeProjectInstructionsOwner()
+
+  if (current.connectionId !== owner.connectionId || current.profile !== owner.profile) {
+    throw new Error('Project instructions belong to a profile or connection that is no longer active')
+  }
+
+  // activeProjectsContext re-checks the same profile and connection after any reconnect.
+  const context = await activeProjectsContext(owner.profile)
 
   return context.gateway.request<T>(method, projectParams(params, context.profile))
 }

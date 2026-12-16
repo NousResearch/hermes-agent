@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import type * as GatewayStore from '@/store/gateway'
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
-import { $projectInstructionsDialog } from '@/store/project-instructions'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $projectInstructionsDialog, saveProjectInstructions } from '@/store/project-instructions'
 import { revealPath } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
@@ -72,7 +74,39 @@ vi.mock('@/store/notifications', () => ({
   notify: vi.fn()
 }))
 
+// The window's active gateway: which connection it is on, and one socket per (connection, profile).
+const windowGateway = vi.hoisted(() => {
+  const sockets = new Map<string, { request: ReturnType<typeof vi.fn> }>()
+  const state = {
+    connectionId: 'machine-a' as null | string,
+    socket(connectionId: null | string, profile: string) {
+      const key = `${connectionId}/${profile}`
+
+      if (!sockets.has(key)) {
+        sockets.set(key, { request: vi.fn(async () => ({ editable: { content: 'x', revision: 'r2' } })) })
+      }
+
+      return sockets.get(key)!
+    }
+  }
+
+  return state
+})
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
+  activeGatewayConnectionId: () => windowGateway.connectionId,
+  requestGatewayForAgent: vi.fn()
+}))
+
 vi.mock('@/store/projects', () => ({
+  activeProjectsContext: async (profile: string = $activeGatewayProfile.get()) => ({
+    connectionId: windowGateway.connectionId,
+    gateway: windowGateway.socket(windowGateway.connectionId, profile),
+    profile,
+    stampLocal: false
+  }),
+  projectParams: (params: Record<string, unknown>, profile: string) => ({ ...params, profile }),
   copyPath: vi.fn(),
   deleteProject: vi.fn(),
   openProjectAddFolder: vi.fn(),
@@ -131,14 +165,39 @@ describe('ProjectMenu', () => {
     expect(await screen.findByRole('button', { name: 'No color' })).toBeTruthy()
   }, 15000)
 
-  it('opens Project instructions for the project the menu belongs to', async () => {
-    render(<ProjectMenu isActive={false} project={project} />)
+  // The dialog it opens saves to the window profile the menu was used on, never to one switched to later.
+  const switches: [axis: string, switchOwner: () => void, connectionId: string, profile: string][] = [
+    ['nothing', () => {}, 'machine-a', 'alpha'],
+    ['the profile', () => void $activeGatewayProfile.set('beta'), 'machine-a', 'beta'],
+    ['the connection', () => void (windowGateway.connectionId = 'machine-b'), 'machine-b', 'alpha']
+  ]
 
-    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Project instructions…' }))
+  it.each(switches)(
+    'opens Project instructions on its own profile after switching %s',
+    async (axis, switchOwner, connectionId, profile) => {
+      windowGateway.connectionId = 'machine-a'
+      $activeGatewayProfile.set('alpha')
+      render(<ProjectMenu isActive={false} project={project} />)
 
-    expect($projectInstructionsDialog.get()).toEqual({ name: project.label, projectId: project.id })
-  })
+      openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Project instructions…' }))
+      switchOwner()
+
+      const dialog = $projectInstructionsDialog.get()!
+
+      expect(dialog).toMatchObject({ name: project.label, projectId: project.id })
+      const save = saveProjectInstructions(dialog.projectId, '/repo', 'rules', 'r1', dialog.owner)
+      const socket = windowGateway.socket(connectionId, profile)
+
+      if (axis === 'nothing') {
+        await expect(save).resolves.toEqual({ content: 'x', revision: 'r2' })
+        expect(socket.request).toHaveBeenCalledWith('projects.save_instructions', expect.objectContaining({ profile }))
+      } else {
+        await expect(save).rejects.toThrow()
+        expect(socket.request).not.toHaveBeenCalled()
+      }
+    }
+  )
 
   // #73091: "Hide from sidebar" on an auto project used to be one-way — the
   // toast had no Undo and there was no restore control, so a mis-click was

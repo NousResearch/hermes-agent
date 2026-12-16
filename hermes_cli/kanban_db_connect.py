@@ -741,8 +741,10 @@ def _board_lifecycle_lock_path(db_path: Path) -> Optional[Path]:
     if _kb._IS_WINDOWS or db_path.name != "kanban.db":
         return None
     parent = db_path.absolute().parent
-    root = _kb.boards_root().absolute()
-    if parent.parent != root:
+    # Resolve above the board dir: the gateway opens a ``resolve()``d db path, which
+    # must map to the same lock when HERMES_HOME sits behind a symlink.
+    root = _kb.boards_root().resolve()
+    if parent.parent.resolve() != root:
         return None
     try:
         slug = _kb._normalize_board_slug(parent.name)
@@ -823,12 +825,12 @@ def _board_lock_holders(lock_path: Path) -> list[tuple[int, float]]:
     holders: list[tuple[int, float]] = []
     for entry in entries:
         try:
-            raw = json.loads(entry.read_text(encoding="utf-8"))
+            raw = json.loads(entry.read_text(encoding="utf-8-sig"))
             pid, since = int(raw["pid"]), float(raw["since"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
         try:
-            os.kill(pid, 0)
+            os.kill(pid, 0)  # windows-footgun: ok — POSIX only, the fence yields on Windows
         except ProcessLookupError:
             _forget_board_lock_holder(entry)
             continue

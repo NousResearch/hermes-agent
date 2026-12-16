@@ -632,3 +632,23 @@ def test_removal_override_logs_holders_and_removes_anyway(fresh_home, monkeypatc
     ]
     assert len(logged) == 1, [r.getMessage() for r in caplog.records]
     assert f"pid {os.getpid()}" in logged[0]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("home_is_link", [True, False])
+def test_removal_fence_matches_connections_across_symlinked_home(
+    fresh_home, tmp_path, monkeypatch, home_is_link
+):
+    """One spelling of the db path goes through a symlinked home, the other does not."""
+    link = tmp_path / "home_link"
+    link.symlink_to(fresh_home, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(link if home_is_link else fresh_home))
+    kb.create_board("linked")
+    db = kb.board_dir("linked") / "kanban.db"
+    other = db.resolve() if home_is_link else link / db.relative_to(fresh_home)
+
+    with kbc.connect_closing(other):
+        with pytest.raises(ValueError, match="active SQLite connections"):
+            kb.remove_board("linked", archive=False)
+
+    assert kb.board_exists("linked")

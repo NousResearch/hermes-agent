@@ -25,6 +25,67 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Fixed read buffer used by the bounded pipe reader.
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 
+struct ProcessGroupGuard {
+    pid: Option<u32>,
+}
+
+impl ProcessGroupGuard {
+    const fn new(pid: Option<u32>) -> Self {
+        Self { pid }
+    }
+
+    fn kill(&self) {
+        if let Some(pid) = self.pid {
+            kill_process_group(pid);
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    // Absolute helpers provide process-group signals without libc or unsafe code.
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    if pid <= 0 {
+        return;
+    }
+    let group = format!("-{pid}");
+    for executable in ["/bin/kill", "/usr/bin/kill"] {
+        if let Ok(status) = std::process::Command::new(executable)
+            .args(["-KILL", "--", &group])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            && status.success()
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: u32) {}
+
 /// Complete description of one argv-only command invocation.
 pub(crate) struct CommandPlan<'a> {
     /// Executable path or name resolved without a shell.
@@ -60,6 +121,8 @@ pub(crate) async fn run_command(plan: CommandPlan<'_>) -> HermesResult<CommandOu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command.spawn().map_err(|error| {
         HermesError::Provider(format!(
             "{} command could not start: {}",
@@ -67,6 +130,7 @@ pub(crate) async fn run_command(plan: CommandPlan<'_>) -> HermesResult<CommandOu
             Redactor::redact_text(&error.to_string(), None)
         ))
     })?;
+    let mut process_group = ProcessGroupGuard::new(child.id());
 
     let stdout_pipe = child.stdout.take().ok_or_else(|| {
         HermesError::Provider(format!("{} command produced no stdout pipe", plan.label))
@@ -77,33 +141,47 @@ pub(crate) async fn run_command(plan: CommandPlan<'_>) -> HermesResult<CommandOu
     let stdout_task = tokio::spawn(read_limited(stdout_pipe, plan.max_stdout));
     let stderr_task = tokio::spawn(read_limited(stderr_pipe, plan.max_stderr));
 
-    if let Some(payload) = plan.stdin {
+    let _stdin_task = if let Some(payload) = plan.stdin {
         let payload = payload.to_vec();
         let label = plan.label.to_owned();
-        if let Some(mut stdin) = child.stdin.take() {
-            tokio::spawn(async move {
+        child.stdin.take().map(|mut stdin| {
+            AbortOnDrop(tokio::spawn(async move {
                 if let Err(error) = stdin.write_all(&payload).await {
                     tracing::debug!(%error, label, "command stdin closed early");
                 }
                 if let Err(error) = stdin.shutdown().await {
                     tracing::debug!(%error, label, "command stdin shutdown failed");
                 }
-            });
-        }
+            }))
+        })
     } else {
         drop(child.stdin.take());
-    }
+        None
+    };
 
     let status = match tokio::time::timeout(plan.timeout, child.wait()).await {
-        Ok(Ok(status)) => status,
+        Ok(Ok(status)) => {
+            process_group.disarm();
+            status
+        }
         Ok(Err(error)) => {
             stdout_task.abort();
             stderr_task.abort();
             return Err(HermesError::Io(error));
         }
         Err(_) => {
-            if let Err(error) = child.kill().await {
-                tracing::debug!(%error, label = plan.label, "failed to kill timed-out command");
+            process_group.kill();
+            match child.kill().await {
+                Ok(()) => process_group.disarm(),
+                Err(error) => {
+                    tracing::debug!(%error, label = plan.label, "failed to kill timed-out command");
+                }
+            }
+            match child.wait().await {
+                Ok(_) => process_group.disarm(),
+                Err(error) => {
+                    tracing::debug!(%error, label = plan.label, "failed to reap timed-out command");
+                }
             }
             stdout_task.abort();
             stderr_task.abort();
@@ -114,7 +192,13 @@ pub(crate) async fn run_command(plan: CommandPlan<'_>) -> HermesResult<CommandOu
         }
     };
 
-    let (stdout, stdout_truncated) = await_reader(stdout_task, plan.label, "stdout").await?;
+    let (stdout, stdout_truncated) = match await_reader(stdout_task, plan.label, "stdout").await {
+        Ok(output) => output,
+        Err(error) => {
+            stderr_task.abort();
+            return Err(error);
+        }
+    };
     let (stderr, _stderr_truncated) = await_reader(stderr_task, plan.label, "stderr").await?;
     if stdout_truncated {
         return Err(HermesError::Provider(format!(
@@ -169,42 +253,44 @@ fn exit_description(status: ExitStatus) -> String {
     }
 }
 
-/// Read at most `limit` bytes, reporting whether the stream continued past it.
+/// Capture at most `limit` bytes and drain the remainder to avoid a broken pipe.
 async fn read_limited<R>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)>
 where
     R: AsyncRead + Unpin,
 {
     let mut payload = Vec::new();
     let mut buffer = [0_u8; READ_CHUNK_BYTES];
+    let mut truncated = false;
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
-            return Ok((payload, false));
+            return Ok((payload, truncated));
         }
         let capacity = limit.saturating_sub(payload.len());
-        if read > capacity {
-            payload.extend_from_slice(&buffer[..capacity]);
-            return Ok((payload, true));
-        }
-        payload.extend_from_slice(&buffer[..read]);
+        let retained = read.min(capacity);
+        payload.extend_from_slice(&buffer[..retained]);
+        truncated |= retained < read;
     }
 }
 
 /// Await one bounded pipe reader, aborting cleanly on a stuck descendant.
 async fn await_reader(
-    task: JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    mut task: JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
     label: &str,
     stream: &str,
 ) -> HermesResult<(Vec<u8>, bool)> {
-    match tokio::time::timeout(DRAIN_TIMEOUT, task).await {
+    match tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
         Ok(Ok(Ok(value))) => Ok(value),
         Ok(Ok(Err(error))) => Err(HermesError::Io(error)),
         Ok(Err(error)) => Err(HermesError::Provider(format!(
             "{label} {stream} reader task failed: {error}"
         ))),
-        Err(_) => Err(HermesError::Timeout(format!(
-            "{label} {stream} reader did not finish within {DRAIN_TIMEOUT:?}"
-        ))),
+        Err(_) => {
+            task.abort();
+            Err(HermesError::Timeout(format!(
+                "{label} {stream} reader did not finish within {DRAIN_TIMEOUT:?}"
+            )))
+        }
     }
 }
 
@@ -502,5 +588,75 @@ mod tests {
             matches!(&error, HermesError::Validation(message) if message.contains("is not a regular file")),
             "{error:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_stderr_is_drained_without_sigpipe() {
+        const STDERR_LIMIT: usize = 64 * 1024;
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "printf '%131072s' x >&2"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command.process_group(0);
+        let mut child = command.spawn().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let reader = tokio::spawn(read_limited(stderr, STDERR_LIMIT));
+        let status = child.wait().await.unwrap();
+        let (captured, truncated) = reader.await.unwrap().unwrap();
+
+        assert!(status.success(), "verbose child failed: {status}");
+        assert!(truncated);
+        assert_eq!(captured.len(), STDERR_LIMIT);
+        assert!(captured.iter().all(|byte| *byte == b' '));
+    }
+
+    #[cfg(unix)]
+    fn process_is_running(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        stat.rsplit_once(") ")
+            .and_then(|(_, fields)| fields.chars().next())
+            .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_timeout_kills_sleeping_grandchild() {
+        let marker = TempMediaFile::reserve("group-kill", "pid").unwrap();
+        let args = vec![
+            "-c".to_owned(),
+            "/bin/sleep 30 & echo $! > \"$1\"; wait".to_owned(),
+            "sh".to_owned(),
+            marker.path().to_string_lossy().into_owned(),
+        ];
+        let result = run_command(CommandPlan {
+            program: "/bin/sh",
+            args: &args,
+            stdin: None,
+            timeout: Duration::from_millis(500),
+            max_stdout: 16,
+            max_stderr: 64 * 1024,
+            label: "process-group test",
+        })
+        .await;
+        assert!(matches!(&result, Err(HermesError::Timeout(_))));
+
+        let pid = std::fs::read_to_string(marker.path())
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert!(pid > 0);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while process_is_running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!process_is_running(pid), "grandchild {pid} survived");
     }
 }
